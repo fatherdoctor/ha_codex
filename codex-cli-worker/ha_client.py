@@ -50,8 +50,9 @@ def read_limited(token: str, method: str, path: str, *, max_bytes: int, timeout:
                  deadline: float | None = None, **options: Any) -> tuple[int, bytes]:
     """Send one REST request and read its body inside max_bytes and deadline seconds; return (status, body).
 
-    A redirect is never followed, and the body of an answer other than HTTP 200 is never read, so the body is
-    empty then. Raises ResponseTooLarge past either limit; connection errors are raised as they come.
+    A redirect is never followed. This function does not read the body of an answer other than HTTP 200, so the
+    body it returns is empty then; the Requests library may still read a redirect body itself. Raises
+    ResponseTooLarge past either limit; connection errors are raised as they come.
     """
     stop = None if deadline is None else time.monotonic() + deadline
     with rest(token, method, path, timeout=timeout, stream=True, allow_redirects=False, **options) as response:
