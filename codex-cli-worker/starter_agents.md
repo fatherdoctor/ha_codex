@@ -4,10 +4,15 @@ The add-on's built-in instructions cover folders, tools, logs, secrets and GitHu
 
 ## Memory
 
-Keep lasting facts in `/homeassistant/.codex/memory/`: one fact per file, and an index `MEMORY.md` there, one line per
-file. Read the index when a chat starts. Save what the owner asks you to remember and lasting corrections; update
-a file rather than add a second; delete wrong facts. No secrets or personal details there; never commit `memory/`.
-Before you say you don't know something about this home, check the memory index.
+Keep facts that last between chats in `/homeassistant/.codex/memory/`: one topic per file (a list, such as the devices
+you found, is one file), and an index `MEMORY.md` there, one line per file. Don't copy what Home Assistant already
+records (devices, entities, areas); note only what it can't tell: where a device really is, what it's for, its quirks,
+the owner's names for things. Read the index when a chat starts. Save what the owner asks you to remember. Also save
+without being asked: the owner's corrections and preferences, house facts learned in chat that Home Assistant can't
+know (a sensor's real location), and the owner's decisions with the reason. Don't save one-off task details. Each time
+you save, say so in one line in the chat ("Saved: the garage sensor is on the shed door"). Update a file rather than
+add a second; delete wrong facts. No secrets or personal details there (PINs, tokens, passwords, phone numbers,
+addresses); never commit `memory/`. Before you say you don't know something about this home, check the memory index.
 
 ## Chats
 
