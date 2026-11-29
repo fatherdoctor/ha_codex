@@ -15,6 +15,14 @@ Please open an issue before starting large or risky changes. This helps avoid du
 
 Small fixes, documentation updates, and clearly scoped bug fixes can usually go straight to a pull request.
 
+### Claiming an issue
+
+Every bug fix and new feature has an open issue; open one first if none exists. Before you start work on an issue,
+check that it has no assignee and no comment from someone else saying they are working on it. To claim it, assign
+yourself or comment "working this". Claim an issue only when you start the work, not to reserve it. If someone else
+has claimed it, do not start: pick another issue, or ask on the issue. An issue that nobody has claimed is open to
+anyone. Mention the issue in your pull request.
+
 ## Reporting Bugs
 
 When reporting a bug, please include:
