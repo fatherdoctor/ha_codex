@@ -599,6 +599,7 @@ class ConversationTests(unittest.TestCase):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
                 self.assertTrue(asset.data.startswith(b'"use strict";\n'), name)
+                self.assertLess(len(asset.data.splitlines()), 1500, name)
 
 
 if __name__ == "__main__":

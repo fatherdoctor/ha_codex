@@ -6,7 +6,7 @@ reads all of them joined, so a line that moves between them does not change what
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "web" / "assets"
-CHAT_SCRIPTS = ("chat-core.js", "chat-thread.js", "chat-settings.js", "chat-shell.js")
+CHAT_SCRIPTS = ("chat-core.js", "chat-thread.js", "chat-settings.js", "chat-compose.js", "chat-shell.js")
 
 
 def chat_source() -> str:
