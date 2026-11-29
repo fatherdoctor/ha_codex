@@ -95,6 +95,7 @@ cannot resume it, the run starts a new chat.
 - A scheduled run still asks before a step that needs more access. Open its chat to answer with **Allow once** or
   **Deny**. The run waits for your answer only until its **Time limit for a task** (one hour by default) ends. Then
   the run stops, and the step it asked about does not run.
+  If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
 - Times follow your Home Assistant time zone. A run waits while another chat is working.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).
