@@ -62,6 +62,9 @@ lands a clean module adds one line here; code that misses the standard is never 
 - A commit may end with a `Co-Authored-By:` line for the agent; never a session link or other URL back to an
   agent session, in a commit or a pull request.
 - US English in code, comments, documentation and commit messages.
+- Every bug fix and new feature has an open issue. Claim it (assign yourself, or comment "working this") only when
+  you start the work, and only after you check it has no assignee and no claim comment from someone else. If someone
+  else has claimed it, do not start. An unclaimed issue is open to anyone. The pull request names the issue.
 - A pull request follows `.github/pull_request_template.md` and stays a draft until it is ready for review.
 - Every pull request gets an independent adversarial review before it merges; each finding is fixed, or declined
   in writing with the reason.
