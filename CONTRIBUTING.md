@@ -13,7 +13,8 @@ Contributions are welcome, including bug reports, documentation improvements, co
 
 Please open an issue before starting large or risky changes. This helps avoid duplicated work and gives maintainers a chance to discuss the approach first.
 
-Small fixes, documentation updates, and clearly scoped bug fixes can usually go straight to a pull request.
+Small fixes, documentation updates, and clearly scoped bug fixes can skip that discussion: open the issue, claim it
+(see below), and send the pull request.
 
 ### Claiming an issue
 
