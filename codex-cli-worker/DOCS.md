@@ -30,7 +30,7 @@ about GitHub into the chat.
    the repositories it reaches as soon as GitHub confirms. The code works for 15 minutes. After that, choose
    **Connect GitHub** again for a new one.
 4. Codex reaches only the repositories that the App is installed on. To add one, choose **Add repositories** under
-   the list, pick the repository on GitHub's page, then choose **Check now** and **Accept this access**.
+   the list, pick the repository on GitHub's page, then choose **Accept this access** when it appears.
 
 If your organization does not allow the App, choose **Use a token instead**. On github.com, make a fine-grained
 token (**Settings** > **Developer settings** > **Fine-grained tokens**) for **one** repository, with **Contents:
@@ -78,11 +78,13 @@ More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
   backup leaves `/media` out unless you include it.
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
   short starter file once. It is yours to change or delete.
+- The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
+  them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
   `/homeassistant`. Attachments are removed after 7 days or with the chat.
 - Keep your own Home Assistant backups. The app's saved copies of changed files can be missing, and `secrets.yaml`
-  and `.storage` are never copied. Codex can read and change both, like the rest of `/homeassistant`; the starter
-  `AGENTS.md` tells it when to leave them alone.
+  and `.storage` are never copied. Codex can read and change both, like the rest of `/homeassistant`; the built-in
+  instructions tell it to keep secrets out of chat, other files and commits.
 
 More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#backups).
 
@@ -91,7 +93,8 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 A scheduled run sends a chat's message again on a timetable, such as every morning at 7. Open a chat's menu and choose
 **Schedule**, pick **Hourly**, **Daily**, **Weekly** or **Custom**, and choose **Create schedule**. Each run is the
 next message in that chat, so Codex remembers everything said before. If the chat was deleted or archived, or Codex
-cannot resume it, the run starts a new chat.
+cannot resume it, the run starts a new chat. To start a new chat for each run instead, set **Runs in** to **A new
+chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own settings.
 
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the

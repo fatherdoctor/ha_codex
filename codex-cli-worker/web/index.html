@@ -15,6 +15,8 @@
     <script src="assets/text-size.js"></script>
     <script src="assets/vendor/marked.umd.js" defer></script>
     <script src="assets/markdown.js" defer></script>
+    <script src="assets/chat-core.js" defer></script>
+    <script src="assets/chat-settings.js" defer></script>
     <script src="assets/chat.js" defer></script>
     <script src="assets/studio.js" defer></script>
     <script src="assets/schedules.js" defer></script>
@@ -416,11 +418,14 @@
     <dialog id="schedule-dialog" class="studio-sheet" aria-labelledby="schedule-title">
       <div class="dialog-header"><h2 id="schedule-title">Schedule this chat</h2><button type="button" class="icon icon-close" data-close="schedule-dialog" aria-label="Close schedule"></button></div>
       <form id="schedule-form">
-        <input id="schedule-id" type="hidden" /><input id="schedule-chat" type="hidden" />
+        <input id="schedule-id" type="hidden" />
         <label for="schedule-name">Name</label><input id="schedule-name" maxlength="80" autocomplete="off" required />
         <label for="schedule-prompt">Prompt</label><textarea id="schedule-prompt" rows="6" maxlength="16000" required></textarea>
         <p id="schedule-masked" class="muted" hidden>This prompt contains masked credentials, so it cannot be edited here. Delete this schedule and make a new one with a complete prompt.</p>
         <label for="schedule-model">Model</label><select id="schedule-model"></select>
+        <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
+        <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
+        <p id="schedule-chat-note" class="muted"></p>
         <div class="schedule-trigger">
           <div><label for="schedule-trigger">Trigger</label><select id="schedule-trigger"><option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom</option></select></div>
           <div id="schedule-weekday-field"><label for="schedule-weekday">Day</label><select id="schedule-weekday"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></div>
@@ -465,7 +470,7 @@
       </div>
     </dialog>
     <dialog id="connection-dialog" data-remote class="studio-sheet" aria-labelledby="connection-title"><div class="dialog-header"><button id="connection-back" class="icon icon-back" type="button" aria-label="Back to Settings"></button><h2 id="connection-title">Remote connection</h2><button class="icon icon-close" data-close="connection-dialog" aria-label="Close remote connection"></button></div><div id="connection-content"></div><p id="connection-result" role="alert"></p></dialog>
-    <dialog id="workspace-dialog" class="studio-sheet" aria-labelledby="workspace-title"><div class="dialog-header"><h2 id="workspace-title">Workspace rules (Codex AGENTS.md)</h2><button class="icon icon-close" data-close="workspace-dialog" aria-label="Close workspace rules"></button></div><div id="workspace-content"><label for="agents">AGENTS.md</label
+    <dialog id="workspace-dialog" class="studio-sheet" aria-labelledby="workspace-title"><div class="dialog-header"><h2 id="workspace-title">Workspace rules (Codex AGENTS.md)</h2><button class="icon icon-close" data-close="workspace-dialog" aria-label="Close workspace rules"></button></div><div id="workspace-content"><section id="builtin-instructions" aria-labelledby="builtin-label"><p id="builtin-label">Built in, updated with the app. Your AGENTS.md below takes priority.</p><pre id="builtin-text" tabindex="0"></pre></section><label for="agents">AGENTS.md</label
       ><textarea id="agents" rows="12" spellcheck="false"></textarea
       ><div class="dialog-actions"><button type="button" class="subtle" data-close="workspace-dialog">Cancel</button><button id="save-agents">Save instructions</button></div></div><p id="workspace-result" role="status"></p></dialog>
     <dialog id="settings">
@@ -494,7 +499,7 @@
           <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it, and every push goes through the push guard first.</p>
           <dl id="github-details" class="github-details signin-hide" hidden></dl>
           <ul id="github-repositories" class="github-repositories signin-hide" hidden></ul>
-          <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. <a id="github-add-repositories-link" target="_blank" rel="noopener noreferrer">Add repositories</a> on GitHub, then press Check now.</p>
+          <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. <a id="github-add-repositories-link" target="_blank" rel="noopener noreferrer">Add repositories</a> on GitHub, then press Accept this access when it appears.</p>
           <div id="github-flow"></div>
           <div class="settings-actions">
             <button id="github-connect">Connect GitHub</button
