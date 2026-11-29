@@ -183,7 +183,7 @@ class VerificationTests(unittest.TestCase):
         """The dashboard capture is gone: the tool does not offer it and the worker refuses it without a Core call."""
         self.assertNotIn("dashboard", verification_mcp.TOOL["inputSchema"]["properties"]["operation"]["enum"])
         self.assertNotIn("screenshot", verification_mcp.TOOL["description"])
-        with patch.object(self.engine, "core") as core, patch("verification.requests.request") as request:
+        with patch.object(self.engine, "core") as core, patch("ha_client.requests.request") as request:
             result = self.engine.run("chat", {"operation": "dashboard", "path": "/lovelace/0"})
         self.assertEqual(result["status"], "unavailable")
         self.assertNotIn("dashboard,", result["message"])

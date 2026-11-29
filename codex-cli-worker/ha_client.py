@@ -1,7 +1,7 @@
 """The worker's client for Home Assistant: REST, WebSocket and persistent notifications.
 
-server.py, ha_data.py and verification.py make their Home Assistant calls here, through the Supervisor proxy with
-the Supervisor token. Three files still talk to Home Assistant on their own: update_status.py (its own WebSocket
+server.py, ha_data.py and verification.py make all their Home Assistant calls here, REST and WebSocket, through the
+Supervisor proxy with the Supervisor token. Three files still talk to Home Assistant on their own: update_status.py (its own WebSocket
 login), relay_reads.py and ha_call.py (their own proxy address); a later step moves them here. The app's `ha_url`
 option is only the address Codex gets for its own calls (core_address.py); the worker never uses it.
 """
@@ -32,10 +32,37 @@ def api_url(path: str) -> str:
     return API_URL + path.removeprefix("/").removeprefix("api/")
 
 
-def rest(token: str, method: str, path: str, json: Any = None, *, timeout: float = 15) -> requests.Response:
-    """Send one REST request to Home Assistant and return the response; connection errors are raised."""
+def rest(token: str, method: str, path: str, json: Any = None, *, timeout: Any = 15,
+         **options: Any) -> requests.Response:
+    """Send one REST request to Home Assistant and return the response; connection errors are raised.
+
+    options go to requests unchanged (params, stream, allow_redirects).
+    """
     return requests.request(method, api_url(path), headers={"Authorization": f"Bearer {token}"},
-                            json=json, timeout=timeout)
+                            json=json, timeout=timeout, **options)
+
+
+class ResponseTooLarge(Exception):
+    """A reply body that passed its byte limit or its deadline before it was read in full."""
+
+
+def read_limited(token: str, method: str, path: str, *, max_bytes: int, timeout: Any,
+                 deadline: float | None = None, **options: Any) -> tuple[int, bytes]:
+    """Send one REST request and read its body inside max_bytes and deadline seconds; return (status, body).
+
+    A redirect is never followed, and the body of an answer other than HTTP 200 is never read, so the body is
+    empty then. Raises ResponseTooLarge past either limit; connection errors are raised as they come.
+    """
+    stop = None if deadline is None else time.monotonic() + deadline
+    with rest(token, method, path, timeout=timeout, stream=True, allow_redirects=False, **options) as response:
+        if response.status_code != 200:
+            return response.status_code, b""
+        content = bytearray()
+        for chunk in response.iter_content(8192):
+            content.extend(chunk)
+            if len(content) > max_bytes or (stop is not None and time.monotonic() > stop):
+                raise ResponseTooLarge()
+        return 200, bytes(content)
 
 
 def post(token: str, path: str, data: dict[str, Any]) -> tuple[bool, str]:

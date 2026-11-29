@@ -151,6 +151,58 @@ class RestTests(unittest.TestCase):
             self.assertFalse(hasattr(server, name), name)
 
 
+class ReadLimitedTests(unittest.TestCase):
+    """ha_client.read_limited: the bounded REST read of the history and diagnostic callers."""
+
+    def response(self, status=200, chunks=(b"[]",)):
+        """A streaming response stand-in that records whether its body was read and the connection closed."""
+        response = Mock(status_code=status)
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.iter_content.return_value = list(chunks)
+        return response
+
+    def read(self, response, **limits):
+        """Run read_limited against the stand-in and return the requests mock and the result."""
+        limits = {"max_bytes": 10, "timeout": 20, **limits}
+        with patch.object(ha_client.requests, "request", return_value=response) as request:
+            return request, ha_client.read_limited(TOKEN, "GET", "states/sensor.a", params={"a": "1"}, **limits)
+
+    def test_streams_once_to_the_proxy_without_redirects(self):
+        """One streamed request with the token and the caller's options; the body is returned and the reply closed."""
+        response = self.response(chunks=(b"[1,", b"2]"))
+        request, result = self.read(response)
+        self.assertEqual(result, (200, b"[1,2]"))
+        self.assertEqual(request.call_args.args, ("GET", "http://supervisor/core/api/states/sensor.a"))
+        self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(request.call_args.kwargs["params"], {"a": "1"})
+        self.assertIs(request.call_args.kwargs["stream"], True)
+        self.assertIs(request.call_args.kwargs["allow_redirects"], False)
+        response.__exit__.assert_called_once()
+
+    def test_an_answer_other_than_200_is_not_read(self):
+        """A redirect or an error returns its status with an empty body; the error body is never read."""
+        for status in (302, 401, 500):
+            response = self.response(status=status, chunks=(b"private",))
+            self.assertEqual(self.read(response)[1], (status, b""))
+            response.iter_content.assert_not_called()
+            response.__exit__.assert_called_once()
+
+    def test_byte_limit(self):
+        """A body at max_bytes is read; one byte more raises ResponseTooLarge and closes the reply."""
+        self.assertEqual(self.read(self.response(chunks=(b"x" * 10,)))[1], (200, b"x" * 10))
+        response = self.response(chunks=(b"x" * 6, b"x" * 5, b"never"))
+        with self.assertRaises(ha_client.ResponseTooLarge):
+            self.read(response)
+        response.__exit__.assert_called_once()
+
+    def test_deadline_bounds_the_whole_read(self):
+        """A body still arriving after the deadline raises ResponseTooLarge."""
+        with patch.object(ha_client.time, "monotonic", side_effect=[100.0, 100.5, 146.0]):
+            with self.assertRaises(ha_client.ResponseTooLarge):
+                self.read(self.response(chunks=(b"[", b"]")), deadline=45)
+
+
 class ServerCallerTests(unittest.TestCase):
     """The server's two WebSocket callers keep their messages and take the strict login."""
 

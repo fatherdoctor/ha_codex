@@ -14,11 +14,9 @@ import socketserver
 import sys
 import tempfile
 import threading
-import time
 from typing import Any
 from urllib.parse import quote
 
-import requests
 
 import ha_client
 import tool_threads
@@ -342,19 +340,16 @@ class HomeAssistantData:
 
     def history(self, query: dict[str, Any]) -> dict[str, Any]:
         """GET the fixed REST history route, retaining only timestamped state values for requested entities."""
-        url = ha_client.api_url("history/period/" + quote(query["start_time"], safe=""))
+        path = "history/period/" + quote(query["start_time"], safe="")
         params = {"filter_entity_id": ",".join(query["entity_ids"]), "end_time": query["end_time"],
                   "minimal_response": "1", "no_attributes": "1", "significant_changes_only": "0"}
-        deadline = time.monotonic() + 45
-        with requests.get(url, params=params, headers={"Authorization": f"Bearer {self.token()}"},
-                          timeout=(5, 20), stream=True, allow_redirects=False) as response:
-            if response.status_code != 200:
-                raise DataError(f"Home Assistant history returned HTTP {response.status_code}; check Recorder and API access")
-            content = bytearray()
-            for chunk in response.iter_content(8192):
-                content.extend(chunk)
-                if len(content) > MAX_SOURCE_BYTES or time.monotonic() > deadline:
-                    raise DataError("History response exceeds the query limit; use fewer IDs, a shorter window or statistics")
+        try:
+            status, content = ha_client.read_limited(self.token(), "GET", path, params=params, max_bytes=MAX_SOURCE_BYTES,
+                                                     timeout=(5, 20), deadline=45)
+        except ha_client.ResponseTooLarge:
+            raise DataError("History response exceeds the query limit; use fewer IDs, a shorter window or statistics") from None
+        if status != 200:
+            raise DataError(f"Home Assistant history returned HTTP {status}; check Recorder and API access")
         raw = json.loads(content)
         if not isinstance(raw, list):
             raise DataError("Home Assistant returned invalid history data")

@@ -12,7 +12,6 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Protocol
 
-import requests
 
 import ha_client
 from relay_reads import PRIVATE, ReadError, fetch_states, password_state
@@ -195,20 +194,15 @@ class Verification:
         token = self.worker.ha_token()
         if not token:
             raise ValueError("Home Assistant authentication is unavailable")
-        headers = {"Authorization": f"Bearer {token}"}
         if path.startswith("codex_cli/"):
             kwargs["json"] = {**kwargs.get("json", {}), "worker_token": self.worker.api_token()}
-        # The automatic token belongs to the Supervisor proxy, never a supplied URL.
-        url = ha_client.api_url(path)
-        with requests.request(method, url, headers=headers, timeout=20,
-                              allow_redirects=False, stream=True, **kwargs) as response:
-            if response.status_code != 200:
-                raise ValueError(f"Home Assistant returned HTTP {response.status_code}")
-            content = bytearray()
-            for chunk in response.iter_content(8192):
-                content.extend(chunk)
-                if len(content) > 256 * 1024:
-                    raise ValueError("Home Assistant response exceeds the diagnostic limit")
+        # The automatic token belongs to the Supervisor proxy, never a supplied URL: ha_client sends it there only.
+        try:
+            status, content = ha_client.read_limited(token, method, path, max_bytes=256 * 1024, timeout=20, **kwargs)
+        except ha_client.ResponseTooLarge:
+            raise ValueError("Home Assistant response exceeds the diagnostic limit") from None
+        if status != 200:
+            raise ValueError(f"Home Assistant returned HTTP {status}")
         return json.loads(content)
 
     def ws_read(self, message: dict[str, Any]) -> Any:

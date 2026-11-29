@@ -52,6 +52,9 @@ lands a clean module adds one line here; code that misses the standard is never 
 - `codex-cli-worker/task_store.py` - a store that owns its state and its lock, takes what it needs from the rest of
   the worker as arguments, and holds the one atomic JSON writer (`atomic_json_write`) that the rest of the worker
   writes `task.json` through; its tests are in `codex-cli-worker/tests/test_task_store.py`.
+- `codex-cli-worker/ha_client.py` - the one Home Assistant client: callers pass the token and their own limits
+  (`WsLimits`, `read_limited`'s byte limit and deadline) and turn its error kinds into their own messages, so no
+  Home Assistant text leaks by default; its tests are in `codex-cli-worker/tests/test_ha_client.py`.
 
 ## Rules
 

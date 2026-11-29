@@ -33,8 +33,9 @@
   selects the code instead, so you can copy it by hand.
 - The GitHub card's help text no longer mentions the **Check now** button that 0.5.1 removed. After you add repositories
   on GitHub, it says to press **Accept this access** when it appears, and a failed read test points to the repository list.
-- The app now has one Home Assistant client, `ha_client.py`, for the REST calls, WebSocket reads and persistent
-  notifications of the worker's main modules (three smaller files move to it later). The four copies of the
+- The app now has one Home Assistant client, `ha_client.py`, for every REST call, WebSocket read and persistent
+  notification of `server.py`, `ha_data.py` and `verification.py`, the history and diagnostic reads with their
+  size limits included (three smaller files move to it later). The four copies of the
   WebSocket login in those modules are now one. That login is strict everywhere:
   Home Assistant must ask for authentication before it accepts it, as the statistics read already required. The
   REST calls no longer build a second, Supervisor-only attempt, because the first attempt already went to the

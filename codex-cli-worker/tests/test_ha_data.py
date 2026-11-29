@@ -114,7 +114,7 @@ class HistoricalDataTests(unittest.TestCase):
             {"operation": "call_service"}, {"operation": "sql"},
             {"end_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
         ]
-        with patch("ha_data.requests.get") as rest, patch("ha_client.websocket.create_connection") as ws:
+        with patch("ha_client.requests.request") as rest, patch("ha_client.websocket.create_connection") as ws:
             for fields in invalid:
                 with self.subTest(fields=fields):
                     self.assertEqual(self.engine.dispatch(self.payload(**fields))["status"], "unavailable")
@@ -235,10 +235,10 @@ class HistoricalDataTests(unittest.TestCase):
             {"last_changed": "2026-01-01T02:00:00+00:00", "state": "unavailable"},
         ], [{"entity_id": "sensor.unrequested", "last_changed": START, "state": "private"}]]
         response = self.rest_response(raw)
-        with patch("ha_data.requests.get", return_value=response) as get:
+        with patch("ha_client.requests.request", return_value=response) as get:
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["sensor.kitchen", "sensor.empty"])))
         call = get.call_args
-        self.assertEqual(call.args, ("http://supervisor/core/api/history/period/2026-01-01T00%3A00%3A00%2B00%3A00",))
+        self.assertEqual(call.args, ("GET", "http://supervisor/core/api/history/period/2026-01-01T00%3A00%3A00%2B00%3A00",))
         self.assertEqual(call.kwargs["params"], {"filter_entity_id": "sensor.kitchen,sensor.empty", "end_time": END,
                                                "minimal_response": "1", "no_attributes": "1", "significant_changes_only": "0"})
         self.assertEqual(call.kwargs["headers"], {"Authorization": "Bearer supervisor-secret"})
@@ -256,7 +256,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Preserve source order and allocate points to both sensors instead of silently losing one."""
         raw = [[{"entity_id": entity, "last_changed": START, "state": str(index)} for index in range(3)]
                for entity in ("sensor.a", "sensor.b")]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["sensor.a", "sensor.b"], max_points=4)))
         self.assertTrue(result["truncated"])
         for item in result["series"].values():
@@ -274,7 +274,7 @@ class HistoricalDataTests(unittest.TestCase):
                     (START, "heat"), ("2025-12-31T23:00:00Z", "heat"),
                     ("2026-01-01T01:00:00Z", "off"), ("2026-01-01T02:00:00Z", "heat"),
                 ])]]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["climate.kitchen"])))
         item = result["series"]["climate.kitchen"]
         self.assertEqual([point["state"] for point in item["points"]], ["heat", "off", "heat"])
@@ -289,7 +289,7 @@ class HistoricalDataTests(unittest.TestCase):
         oversized.iter_content.return_value = [b"x" * (MAX_SOURCE_BYTES + 1)]
         responses.append(oversized)
         for response in responses:
-            with self.subTest(response=response), patch("ha_data.requests.get", return_value=response):
+            with self.subTest(response=response), patch("ha_client.requests.request", return_value=response):
                 result = self.engine.dispatch(self.payload())
             self.assertEqual(result["status"], "unavailable")
             self.assertNotIn("private", json.dumps(result))
@@ -369,7 +369,7 @@ class HistoricalDataTests(unittest.TestCase):
     def test_absent_credentials_do_not_open_any_network_connection(self):
         """Fail locally when automatic HA authentication is unavailable."""
         self.worker.ha_token.return_value = ""
-        with patch("ha_data.requests.get") as rest, patch("ha_client.websocket.create_connection") as ws:
+        with patch("ha_client.requests.request") as rest, patch("ha_client.websocket.create_connection") as ws:
             for operation in ("history", "statistics"):
                 self.assertIn("authentication", self.engine.dispatch(self.payload(operation))["message"])
         rest.assert_not_called()
@@ -401,7 +401,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Keep the middle of a large series accessible without sending it through CLI output truncation."""
         raw = [[{"entity_id": "sensor.kitchen", "last_changed": (datetime.fromisoformat(START) + timedelta(seconds=index)).isoformat(),
                  "state": str(index)} for index in range(1000)]]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             receipt = self.engine.dispatch(self.payload())
         result = self.saved_result(receipt)
         self.assertLess(len(json.dumps(receipt).encode()), 2000)
