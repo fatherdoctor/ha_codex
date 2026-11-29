@@ -2,6 +2,10 @@
 
 ## 0.6.0 (unreleased)
 
+- **Scheduled run history stays short.** Each schedule shows its latest five runs. The worker also clears older
+  chats that the schedule opened. A chat stays if a person wrote in it, a schedule continues it, it is pinned,
+  or it is in use. The daily run limits stay the same.
+
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
   continue (the run starts a new chat, and later runs continue there), and that a run waits while a chat is working.
