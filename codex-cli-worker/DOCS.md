@@ -106,6 +106,16 @@ chat each run**. Each run uses the schedule's model at the app's reasoning level
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).
 
+## Local Home Assistant documentation
+
+The app keeps a copy of the Home Assistant documentation in its private storage, and Codex searches it before it
+uses web search. The app downloads a new copy when Home Assistant Core updates and when the copy is a week old. The
+note that points Codex at the copy also says which Core version your house runs, so Codex knows when the pages can
+describe a newer release. Turn the copy off with **Local Home Assistant documentation** in the app's **Configuration**
+tab.
+
+More: [Local Home Assistant documentation](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
+
 ## Backups and old chats
 
 - Before Codex changes, moves or deletes a file under `/homeassistant`, it copies the file. These copies are a safety net,
