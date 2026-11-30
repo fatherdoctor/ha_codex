@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2 (unreleased)
+
+- **Finding Core no longer risks a ban.** When Supervisor cannot tell the app Core's port, the app tries ports 8123
+  and 80 itself. It used to ask Core's API there with no sign-in, and Home Assistant counts each such request as a
+  failed login: after enough of them, for example ten app starts while Supervisor was slow, Home Assistant banned the
+  app's address and every call from the app failed. The app now asks `/manifest.json` instead, which needs no
+  sign-in and is never counted. It accepts a port when the answer is Home Assistant's manifest, or when Core answers
+  that the address is already banned, so the right port is still found.
+
 ## 0.5.1 (unreleased)
 
 - **Memory note.** The starter instructions now tell Codex to keep personal details, not only secrets, out of its

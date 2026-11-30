@@ -99,18 +99,36 @@ class ReviewTests(unittest.TestCase):
 
 class TransportEdges(unittest.TestCase):
     def test_f1_probe_is_bounded_fixed_and_never_sends_supervisor_credential(self):
-        raw,client,session=response(b'401: Unauthorized');raw.status_code=401
+        manifest=json.dumps({'name':'Home Assistant','short_name':'Home Assistant','display':'standalone'}).encode()
+        raw,client,session=response(manifest)
+        raw.headers={'Content-Type':'application/manifest+json'}
         with patch.object(core_address.requests,'Session',return_value=session):
             self.assertTrue(core_address.probe_core(80))
         self.assertFalse(client.trust_env)
         args,kwargs=client.get.call_args
-        self.assertEqual(args,('http://homeassistant:80/api/',))
+        self.assertEqual(args,('http://homeassistant:80/manifest.json',))
         self.assertEqual(kwargs['headers'],{});self.assertFalse(kwargs['allow_redirects'])
         self.assertEqual(kwargs['timeout'],(1,2))
-        for code,body in ((200,b'{"message":"API running."}'),(302,b''),(200,b'{"message":"unrelated"}'),(401,b'unrelated'),(200,b'x'*65537)):
-            with self.subTest(code=code,length=len(body)),patch.object(core_address.requests,'Session',return_value=session):
-                raw.status_code=code;raw.iter_content.return_value=[body]
-                self.assertEqual(core_address.probe_core(8123),code==200 and body==b'{"message":"API running."}')
+
+    def test_probe_accepts_core_by_manifest_body_or_ban_answer_only(self):
+        """200 with Home Assistant's manifest, or Core's 403 for a banned address (still the right port)."""
+        manifest=json.dumps({'name':'Home Assistant'}).encode()
+        cases=(('200 manifest',200,manifest,True),('403 banned',403,b'403: Forbidden',True),
+               ('another server',200,b'{"name":"Sample Router"}',False),('another server html',200,b'<html></html>',False),
+               ('403 elsewhere',403,b'Access denied',False),('401',401,b'401: Unauthorized',False),
+               ('redirect',302,b'',False),('not a dict',200,b'["Home Assistant"]',False),
+               ('oversized',200,manifest+b' '*65537,False),('oversized 403',403,b'403: Forbidden'+b' '*65537,False))
+        for label,code,body,expected in cases:
+            raw,_,session=response(body);raw.status_code=code
+            with self.subTest(label),patch.object(core_address.requests,'Session',return_value=session):
+                self.assertIs(core_address.probe_core(8123),expected)
+
+    def test_probe_never_asks_the_api_that_counts_failed_logins(self):
+        raw,client,session=response(b'401: Unauthorized');raw.status_code=401
+        for port in (8123,80):
+            with patch.object(core_address.requests,'Session',return_value=session):
+                self.assertFalse(core_address.probe_core(port))
+            self.assertNotIn('/api',client.get.call_args.args[0])
 
     def test_f1_fallback_order_and_both_failed_probes_stay_unavailable(self):
         for failure in (ValueError('403'),TimeoutError(),ValueError('JSON')):
