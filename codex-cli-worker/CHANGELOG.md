@@ -3,7 +3,7 @@
 ## 0.6.0 (unreleased)
 
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
-  **Model**: **Account default** (Codex's level for the account's model, as before), a level from `low` to `ultra`,
+  **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
   field keeps working while the drop-down is **Account default**.
 

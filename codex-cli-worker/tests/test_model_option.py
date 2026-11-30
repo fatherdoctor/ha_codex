@@ -35,6 +35,7 @@ class ModelOptionSchemaTests(unittest.TestCase):
         self.assertEqual(choices[0], "Account default")
         self.assertEqual(choices[-1], "custom")
         self.assertTrue(set(choices[1:-1]) <= server_levels())
+        self.assertEqual(choices[1], "minimal")
 
     def test_translation_says_how_to_find_model_names(self):
         translations = yaml.safe_load(

@@ -265,6 +265,7 @@ The worker treats the legacy `gpt-5.3-codex` value as `default`. The retired `gp
 **Reasoning effort** (`reasoning_effort_choice`) sets how much reasoning Codex asks supported models to use in a chat that has not chosen its own level. The app passes the level for each exchange, through the app-server turn. The choices are:
 
 - **Account default**: a chat that follows the model Codex picks for the account (Account default, with no saved custom model or pin) runs on the level Codex gives that model, as the ChatGPT apps do. A chat on any other model runs on `medium`. This is the default.
+- `minimal`: the lightest level. No bundled model supports it yet, so it runs as `medium`.
 - `low`: lighter reasoning.
 - `medium`: balanced. Chosen here, it applies to every model, the account's default model included.
 - `high`: more reasoning, usually slower and more quota-intensive.
