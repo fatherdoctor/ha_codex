@@ -709,7 +709,8 @@ class GitRunner:
         name = valid_repository(repository)
         connected = {item.lower(): item for item in self.connected()}
         if name.lower() not in connected:
-            raise GitHubError("That repository is not one of the connected GitHub repositories.")
+            raise GitHubError("That repository is not one of the connected GitHub repositories. If it was added on "
+                              "GitHub, accept it under Settings > GitHub first.")
         return connected[name.lower()]
 
     def clone_target(self, name: str, folder: Any) -> Path:

@@ -7,8 +7,8 @@
   writable, and the sign-in has at least Contents read and write and Metadata read. More permissions or more
   repositories no longer raise a Home Assistant notice or repair, and no longer stop GitHub work; a token with more
   than one repository or more permissions is accepted. A new repository is still usable by Codex only after
-  **Accept this access**. **Settings** > **GitHub** lists only the repositories the app works with, and one line counts
-  the others the sign-in can reach.
+  **Accept this access**: **Clone** and **Link** offer it only after that. **Settings** > **GitHub** lists only the
+  repositories the app works with, and one line counts the others the sign-in can reach.
 
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot

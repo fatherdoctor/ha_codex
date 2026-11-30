@@ -828,7 +828,10 @@ function renderGithub(github) {
   const added = (github.extra || []).length > 0;
   $("github-accept").hidden = !((state === "access_changed" || added) && !github.permission_problem);
   const usable = ["ok", "near_expiry"].includes(state);
-  const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string").map((repo) => repo.full_name) : [];
+  // Clone and Link offer only accepted repositories: the worker refuses one added on GitHub until Accept.
+  const accepted = new Set((github.expected_repositories || []).map((name) => String(name).toLowerCase()));
+  const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string"
+    && accepted.has(repo.full_name.toLowerCase())).map((repo) => repo.full_name) : [];
   for (const id of ["github-clone-repository", "github-link-repository"]) {
     const select = $(id);
     const chosen = select.value;

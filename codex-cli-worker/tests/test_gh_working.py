@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    APP_TOKEN, OTHER, PAT, REPO, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
+    APP_TOKEN, OTHER, PAT, REPO, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
 )
 
 import github_access as gh  # noqa: E402
@@ -134,6 +134,13 @@ class NoAccessIsWidenedTests(ServiceCase):
         self.service.accept()
         self.assertEqual(sorted(self.service.connected_repositories()), [OTHER, REPO])
 
+    def test_an_added_repository_is_refused_with_a_pointer_to_accept(self):
+        self.connect_app()
+        self.http.gets = app_answers(repos=(REPO, OTHER))
+        self.service.check()
+        with self.assertRaisesRegex(gh.GitHubError, r"accept it under Settings > GitHub first"):
+            self.service.runner.connected_name(OTHER)
+
     def test_accept_needs_a_change(self):
         self.connect_app()
         with self.assertRaises(gh.GitHubError):
@@ -151,6 +158,19 @@ class WorkingRepositoriesTests(ServiceCase):
         self.service.remember_working(OTHER)
         self.assertEqual(self.service.status()["working"], [OTHER])
         self.assertEqual(self.service.store.read_state()["working"], [OTHER.upper()])
+
+    def test_a_repository_git_uses_while_github_answers_stays_remembered(self):
+        self.connect_app(working=())
+        service, answers = self.service, app_answers(repos=(REPO, OTHER))
+
+        class GitDuringCheck(FakeHttp):
+            def get(self, url, token, params=None):
+                service.remember_working(OTHER)
+                return super().get(url, token, params)
+
+        self.service.http = GitDuringCheck(gets=answers)
+        self.service.check()
+        self.assertEqual(self.service.store.read_state()["working"], [OTHER])
 
     def test_nothing_is_remembered_without_a_sign_in(self):
         self.service.remember_working(REPO)

@@ -154,6 +154,9 @@ function status(state, extra = {}) {
       assert.match(listed, /The sign-in can also reach 2 other repositories\. 1 of them is new: choose Accept this access to let Codex use it\./);
       assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner, 1 repository');
       assert.equal(await page.locator('#github-banner').isHidden(), true);
+      // Clone and Link offer only accepted repositories, never the new one before Accept.
+      const offered = await page.locator('#github-clone-repository option').allTextContents();
+      assert.deepEqual(offered, ['synthetic-owner/house', 'synthetic-owner/shed']);
       // With no repository in use yet, the list says so and the header names no number.
       github = status('ok', {working: []});
       await reread();
