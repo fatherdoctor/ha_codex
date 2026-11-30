@@ -191,6 +191,7 @@ HA_DOCS_GIT_STALL_SECONDS = 60
 DEFAULT_OPTIONS = {
     "model_choice": "Account default",
     "codex_model": "default",
+    "reasoning_effort_choice": "Account default",
     "model_reasoning_effort": "medium",
     "reasoning_summary": "concise",
     "codex_sandbox": "workspace-write",
@@ -719,6 +720,22 @@ def model_reasoning_effort(options: dict[str, Any]) -> str:
     return effort
 
 
+def configured_effort(options: dict[str, Any]) -> str | None:
+    """Return the level the owner set for a chat that chose none, or None to follow Codex's level for the account.
+
+    The Reasoning effort drop-down (reasoning_effort_choice) names a level, or Custom for the free-text
+    model_reasoning_effort. At Account default a free-text level other than the shipped medium still applies, as a
+    saved custom model does for Model, so a level typed there is not dropped.
+    """
+    choice = str(options.get("reasoning_effort_choice") or "Account default").strip().lower()
+    if choice == "custom":
+        return model_reasoning_effort(options)
+    if choice == "account default":
+        effort = model_reasoning_effort(options)
+        return None if effort == DEFAULT_OPTIONS["model_reasoning_effort"] else effort
+    return choice if EFFORT_RE.fullmatch(choice) else None
+
+
 def reasoning_summary(options: dict[str, Any]) -> str:
     """Return the add-on's reasoning summary level, falling back to the default."""
     value = str(options.get("reasoning_summary") or DEFAULT_OPTIONS["reasoning_summary"]).strip().lower()
@@ -875,18 +892,19 @@ def run_fast(choice: bool | None, offered: bool | None) -> bool | None:
 
 
 def default_effort(options: dict[str, Any], model: str, efforts: tuple[str, ...]) -> str:
-    """Return the level of a run whose chat chose none: the add-on's level, or Codex's own for the account's model.
+    """Return the level of a run whose chat chose none: the owner's level, or Codex's own for the account's model.
 
-    The model_reasoning_effort option ships as medium, so medium cannot tell an owner's choice from the shipped value.
-    At that value a run that follows Codex's model (default, no pin) takes the level Codex gives that model, as the
-    ChatGPT apps do; any other value is the owner's and applies to every model that offers it.
+    With no level set (configured_effort is None), a run that follows Codex's model (default, no pin) takes the level
+    Codex gives that model, as the ChatGPT apps do, and any other run takes medium. A level the owner set applies to
+    every model that offers it.
     """
-    effort = model_reasoning_effort(options)
-    default = live_default()
-    if (model == "default" and effort == DEFAULT_OPTIONS["model_reasoning_effort"] and default
-            and default.effort in efforts):
-        return default.effort
-    # The add-on level may not suit the model: none offered supports minimal, and
+    effort = configured_effort(options)
+    if effort is None:
+        default = live_default()
+        if model == "default" and default and default.effort in efforts:
+            return default.effort
+        effort = "medium"
+    # The level may not suit the model: none offered supports minimal, and
     # neither does the model the CLI picks for default, which gets it unchanged.
     return effort if effort in efforts else "medium"
 

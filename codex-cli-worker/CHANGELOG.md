@@ -2,6 +2,11 @@
 
 ## 0.6.0 (unreleased)
 
+- **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
+  **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
+  or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
+  field keeps working while the drop-down is **Account default**.
+
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
   continue (the run starts a new chat, and later runs continue there), and that a run waits while a chat is working.
