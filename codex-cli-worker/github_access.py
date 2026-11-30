@@ -31,7 +31,9 @@ GITHUB_CLIENT_ID = "Iv23liyct2Akj5MXK0eF"
 GITHUB_CHECK_SECONDS = 3600
 NEAR_EXPIRY_DAYS = 7
 FAILURES_BEFORE_FAILED = 3
-EXPECTED_PERMISSIONS = {"contents": "write", "metadata": "read"}
+# The least the App needs; more is allowed and never reported as a problem.
+MINIMUM_PERMISSIONS = {"contents": "write", "metadata": "read"}
+PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
 API = "https://api.github.com"
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -346,8 +348,8 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
     """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error.
 
     F2: repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
-    For the App, "more" or "less" comes from the installation's permission map and the repository set; for a
-    pasted token, from /user/repos (exactly one repository) and a probe of an Administration endpoint.
+    Only too little is a problem: for the App, the installations' permission map below the minimum; for a pasted
+    token, its repository not readable or not pushable. More permissions or more repositories are allowed.
     """
     try:
         response = http.get(API + "/user", token)
@@ -372,14 +374,16 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
                                               "permissions": dict(inst_permissions),
                                               "configure_url": configure_url(installation)})
                 for name, level in inst_permissions.items():
-                    permissions[str(name)] = str(level)
+                    # The highest level any installation grants, so a narrower second installation hides nothing.
+                    if PERMISSION_LEVELS.get(str(level), 0) >= PERMISSION_LEVELS.get(permissions.get(str(name)), 0):
+                        permissions[str(name)] = str(level)
                 for item in _paged(http, f"{API}/user/installations/{inst_id}/repositories", token, key="repositories"):
                     entry = _repo_entry(item)
                     if entry:
                         repositories[entry["full_name"].lower()] = entry
             live["permissions"] = permissions or None
             live["repositories"] = sorted(repositories.values(), key=lambda r: r["full_name"].lower())
-            live["permission_problem"] = permission_problem(permissions if installations else None, live["repositories"])
+            live["permission_problem"] = permission_problem(permissions if installations else None)
             return live
         repository = valid_repository(token_repository)
         response = http.get(f"{API}/repos/{repository}", token)
@@ -392,18 +396,9 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
                         permission_problem=f"the token cannot read {repository} (HTTP {response.status_code})")
             return live
         entry = _repo_entry(_json(response) or {}) or {"full_name": repository, "private": True, "push": False}
-        listed = {item.get("full_name", "").lower() for item in _paged(http, API + "/user/repos", token)}
-        hooks = http.get(f"{API}/repos/{repository}/hooks", token)
-        problems = []
-        if listed - {repository.lower()}:
-            problems.append("the token reaches more than one repository")
-        if hooks.status_code not in (403, 404):
-            problems.append("more than Contents read and write")
-        if not entry["push"]:
-            problems.append("read only")
         live["repositories"] = [entry]
         live["permissions"] = None
-        live["permission_problem"] = "; ".join(problems) or None
+        live["permission_problem"] = None if entry["push"] else "read only"
         return live
     except (Revoked, GitHubError):
         raise
@@ -411,40 +406,49 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
         raise Unreachable("GitHub could not be reached.") from exc
 
 
-def permission_problem(permissions: dict[str, str] | None, repositories: list[dict[str, Any]]) -> str | None:
-    """The App's installation must hold exactly Contents write and Metadata read; the user must still write."""
+def permission_problem(permissions: dict[str, str] | None) -> str | None:
+    """The App's installations must hold at least Contents write and Metadata read; more is not a problem."""
     if permissions is None:
         return "the App is not installed on any repository"
-    if permissions != EXPECTED_PERMISSIONS:
-        extra = set(permissions) - set(EXPECTED_PERMISSIONS)
-        if not extra and permissions.get("contents") == "read":
-            return "read only"
-        return "more than Contents read and write" if extra or permissions.get("contents") not in ("read", None) \
-            else "less than Contents read and write"
-    if any(not repo.get("push") for repo in repositories):
-        return "read only"
+    if PERMISSION_LEVELS.get(permissions.get("metadata"), 0) < PERMISSION_LEVELS[MINIMUM_PERMISSIONS["metadata"]]:
+        return "no Metadata read"
+    contents = PERMISSION_LEVELS.get(permissions.get("contents"), 0)
+    if contents < PERMISSION_LEVELS[MINIMUM_PERMISSIONS["contents"]]:
+        return "read only" if contents else "no Contents access"
     return None
 
 
-def judge(live: dict[str, Any], expected: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
-    """Compare the live access with what the owner connected; return state, missing, extra and the reason."""
+def working_repositories(state: dict[str, Any]) -> list[str]:
+    """The repositories the add-on works with: the pasted token's one, and each one git used through the add-on."""
+    names = [state["token_repository"]] if isinstance(state.get("token_repository"), str) else []
+    for name in state.get("working") or []:
+        if isinstance(name, str) and name.lower() not in {item.lower() for item in names}:
+            names.append(name)
+    return names
+
+
+def judge(live: dict[str, Any], expected: dict[str, Any], working: list[str],
+          now: datetime | None = None) -> dict[str, Any]:
+    """Only lost minimum access on a working repository changes the state; added repositories are a note (extra)."""
     now = now or utc_now()
-    live_names = {repo["full_name"].lower(): repo["full_name"] for repo in live.get("repositories") or []}
-    expected_names = {name.lower(): name for name in expected.get("repositories") or []}
-    missing = sorted(expected_names[key] for key in set(expected_names) - set(live_names))
-    extra = sorted(live_names[key] for key in set(live_names) - set(expected_names))
+    live_repos = {repo["full_name"].lower(): repo for repo in live.get("repositories") or []}
+    expected_names = {name.lower() for name in expected.get("repositories") or []}
+    missing = sorted(name for name in working if name.lower() not in live_repos)
+    extra = sorted(repo["full_name"] for key, repo in live_repos.items() if key not in expected_names)
     expires = parse_time(live.get("expires_at"))
     problem = live.get("permission_problem")
+    if not problem and any(not live_repos[name.lower()].get("push") for name in working if name.lower() in live_repos):
+        problem = "read only"
     if expires and expires <= now:
         state, reason = "expired", "the sign-in has expired"
-    elif missing or extra or problem:
+    elif missing or problem:
         state = "access_changed"
-        reason = problem or ("repositories added" if extra and not missing else "repositories removed")
+        reason = problem or "repositories removed"
     elif expires and expires - now <= timedelta(days=NEAR_EXPIRY_DAYS):
         state, reason = "near_expiry", "the sign-in expires within 7 days"
     else:
         state, reason = "ok", ""
-    return {"state": state, "reason": reason, "missing": missing, "extra": extra}
+    return {"state": state, "reason": reason, "missing": missing, "extra": extra, "problem": problem}
 
 
 class DeviceFlow:
@@ -544,9 +548,11 @@ class GitRunner:
     def __init__(self, token_reader: Callable[[], str | None], connected: Callable[[], list[str]],
                  config_root: Path = CONFIG_ROOT, askpass: str = ASKPASS_PATH, guard: str = GUARD_PATH,
                  protected: tuple[str, ...] = (".storage", ".git/hooks"), python: str = sys.executable,
-                 share_root: Path = Path("/share"), protected_share: tuple[str, ...] = ("HomeAssistant",)):
+                 share_root: Path = Path("/share"), protected_share: tuple[str, ...] = ("HomeAssistant",),
+                 used: Callable[[str], Any] = lambda _name: None):
         self.token_reader = token_reader
         self.connected = connected
+        self.used = used  # told each repository git works with here, so the check and the page know them
         self.config_root = Path(config_root)
         self.share_root = Path(share_root)
         self.protected_share = protected_share
@@ -670,7 +676,9 @@ class GitRunner:
     def prepare(self, path: Any) -> tuple[Path, str]:
         repo = self.repository_path(path)
         self.check_config(repo)
-        return repo, self.origin_repository(repo)
+        name = self.origin_repository(repo)
+        self.used(name)
+        return repo, name
 
     def current_branch(self, repo: Path) -> str:
         proc = self._git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -747,7 +755,7 @@ class GitRunner:
         if proc.returncode != 0:
             return reply(False, "The origin remote could not be set.")
         self.check_config(repo)
-        self.origin_repository(repo)
+        self.used(self.origin_repository(repo))
         return {**reply(True, f"{repo} now uses {name} as origin."), "path": str(repo)}
 
     def fetch(self, path: Any) -> dict[str, Any]:
@@ -831,15 +839,28 @@ class GitHubService:
         self.last_test: dict[str, Any] | None = None
         self.failures = 0
         self.next_check = 0.0
-        self.runner = runner or GitRunner(self.store.read_token, self.connected_repositories)
+        self.runner = runner or GitRunner(self.store.read_token, self.connected_repositories, used=self.remember_working)
 
     # -- state ---------------------------------------------------------------------------------------------
     def connected_repositories(self) -> list[str]:
+        """Writable repositories the owner accepted; one added on GitHub since is usable only after Accept."""
         state = self.store.read_state()
         if not self.store.read_credential() or state.get("last_check", {}).get("state") not in ("ok", "near_expiry"):
             return []
+        accepted = {name.lower() for name in (state.get("expected") or {}).get("repositories") or []
+                    if isinstance(name, str)}
         return [repo["full_name"] for repo in state.get("repositories") or [] if isinstance(repo, dict)
-                and isinstance(repo.get("full_name"), str) and repo.get("push")]
+                and isinstance(repo.get("full_name"), str) and repo.get("push")
+                and repo["full_name"].lower() in accepted]
+
+    def remember_working(self, name: str) -> None:
+        """Add a repository git used through the add-on to the ones the check watches and the page shows."""
+        with self.store.lock:
+            state = self.store.read_state()
+            if not self.store.read_credential() or name.lower() in {w.lower() for w in working_repositories(state)}:
+                return
+            state["working"] = [*(state.get("working") or []), name]
+            self.store.write_state(state)
 
     def client_id_value(self) -> tuple[str, str]:
         option = (self.client_id() or "").strip()
@@ -862,6 +883,7 @@ class GitHubService:
             # Seconds the code still works, by the worker's clock, so the page's countdown does not depend
             # on the phone's clock.
             flow["expires_in"] = max(0, int(self.flow.deadline - time.monotonic()))
+        working = {name.lower() for name in working_repositories(state)}
         return {
             "state": self.current_state(),
             "kind": credential.get("kind"),
@@ -871,6 +893,9 @@ class GitHubService:
             "repositories": [{"full_name": r["full_name"], "private": bool(r.get("private")), "push": bool(r.get("push"))}
                              for r in state.get("repositories") or [] if isinstance(r, dict) and r.get("full_name")],
             "expected_repositories": list((state.get("expected") or {}).get("repositories") or []),
+            # The page lists only these and counts the rest; the github_git tool still gets every repository.
+            "working": [r["full_name"] for r in state.get("repositories") or [] if isinstance(r, dict)
+                        and isinstance(r.get("full_name"), str) and r["full_name"].lower() in working],
             "missing": list(state.get("missing") or []),
             "extra": list(state.get("extra") or []),
             "permissions": state.get("permissions"),
@@ -893,13 +918,17 @@ class GitHubService:
     # -- connecting ----------------------------------------------------------------------------------------
     def _save_connection(self, kind: str, token: str, live: dict[str, Any], token_repository: str | None) -> None:
         names = [repo["full_name"] for repo in live.get("repositories") or []]
-        result = judge(live, {"repositories": names})
+        with self.store.lock:
+            # A new sign-in keeps the repositories git already works with here.
+            kept = list(self.store.read_state().get("working") or []) if self.store.read_credential() else []
+        working = working_repositories({"token_repository": token_repository, "working": kept})
+        result = judge(live, {"repositories": names}, working)
         now = iso(utc_now())
         state = {
             "account": live.get("account"), "client_id": self.client_id_value()[0] if kind == "app" else "",
             "installations": live.get("installations") or [], "repositories": live.get("repositories") or [],
-            "permissions": live.get("permissions"), "permission_problem": live.get("permission_problem"),
-            "token_repository": token_repository, "connected_at": now, "expires_at": live.get("expires_at"),
+            "permissions": live.get("permissions"), "permission_problem": result["problem"],
+            "token_repository": token_repository, "working": kept, "connected_at": now, "expires_at": live.get("expires_at"),
             "missing": result["missing"], "extra": result["extra"],
             "last_check": {"at": now, "state": result["state"], "reason": result["reason"]},
             "expected": {"repositories": names, "permissions": live.get("permissions")},
@@ -956,8 +985,8 @@ class GitHubService:
             raise GitHubError(str(exc)) from None
         if not live.get("repositories") or live.get("permission_problem"):
             raise GitHubError("This token was not accepted: " + str(live.get("permission_problem") or
-                              "it cannot read the repository") + ". Make one for this repository only, with "
-                              "Contents read and write and nothing else.")
+                              "it cannot read the repository") + ". Make one that includes this repository, with "
+                              "at least Contents read and write.")
         self._save_connection("token", token, live, repository)
         with self.lock:
             # The result of an earlier App sign-in no longer describes the connection, so the page stops showing it.
@@ -981,13 +1010,19 @@ class GitHubService:
         return self.status()
 
     def accept(self) -> dict[str, Any]:
-        """F10: take the live repository set as the new baseline, only when the permissions are exact."""
+        """F10: take the live repository set as the new baseline, only when the minimum access is there.
+
+        Added repositories become usable; a removed working repository is no longer watched.
+        """
         with self.store.lock:
             state = self.store.read_state()
-            if not self.store.read_credential() or state.get("last_check", {}).get("state") != "access_changed":
+            changed = state.get("last_check", {}).get("state") == "access_changed" or state.get("extra")
+            if not self.store.read_credential() or not changed:
                 raise GitHubError("There is no access change to accept.")
             if state.get("permission_problem"):
-                raise GitHubError("The access is not exactly Contents read and write; change it on GitHub instead.")
+                raise GitHubError("The access is less than Contents read and write; change it on GitHub instead.")
+            live = {r["full_name"].lower() for r in state.get("repositories") or []}
+            state["working"] = [name for name in state.get("working") or [] if name.lower() in live]
             state["expected"] = {"repositories": [r["full_name"] for r in state.get("repositories") or []],
                                  "permissions": state.get("permissions")}
             self.store.write_state(state)
@@ -1029,14 +1064,17 @@ class GitHubService:
             self.failures = 0
             if credential.get("expires_at") and not live.get("expires_at"):
                 live["expires_at"] = credential["expires_at"]
-            result = judge(live, state.get("expected") or {}, now)
+            result = judge(live, state.get("expected") or {}, working_repositories(state), now)
         if live:
-            for key in ("account", "installations", "repositories", "permissions", "permission_problem", "expires_at"):
+            for key in ("account", "installations", "repositories", "permissions", "expires_at"):
                 state[key] = live.get(key)
+            state["permission_problem"] = result["problem"]
         state.update(missing=result["missing"], extra=result["extra"],
                      last_check={"at": iso(now), "state": result["state"], "reason": result["reason"]})
         with self.store.lock:
             if self.store.read_credential():  # a Disconnect during the check wins
+                # A repository git started to use while GitHub answered stays remembered.
+                state["working"] = self.store.read_state().get("working") or []
                 self.store.write_state(state)
             else:
                 return self.status()
