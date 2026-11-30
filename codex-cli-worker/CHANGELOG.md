@@ -2,10 +2,23 @@
 
 ## 0.6.0 (unreleased)
 
+- **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
+  name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
+  continue (the run starts a new chat, and later runs continue there), and that a run waits while a chat is working.
+  A schedule that starts a new chat for each run can be moved to the chat whose menu opened it. A line under
+  **Model** says that each run uses the app's reasoning level, and that the chat keeps its own model and level.
+
+- **The checks list says what it means.** A check that proves something did not work reads **Failed** and is the only
+  one in red. A check that could not confirm (Home Assistant was out of reach, or the check did not finish) now reads
+  **Not confirmed**, in a calm color, where it read **Unverified** under a red "1 failed". The closed line and the line
+  under the answer use the same words: "1 failed", "2 not confirmed", "1 check not confirmed", and both together when a turn has both
+  ("1 check failed, 2 not confirmed"). Readbacks of
+  read-only commands stay in the list as **Readback**: they are the evidence that a read happened.
+
 - **Allow for this chat.** A permission card for a command or a file change has a third button. It uses Codex's own
   session answer: the same command in the same folder, or the same files, run without a new question until the chat
   is paused or the app restarts. Other commands and files still ask. A tool request keeps only **Allow once** and
-  **Deny**.
+  **Deny**. A change of mode does not end the answer.
 - **Built-in instructions.** The app now sends its own instructions with every chat, on the page and in remote
   control: the folders, the Home Assistant tools, how to read logs, and the rules for secrets and for Git and GitHub.
   An update of the app updates them. **Settings** > **Workspace instructions** shows them read-only above the
@@ -19,9 +32,16 @@
   0.6"); keep them in your file if you want them. A chat from before the update gets the built-in instructions with
   its next message.
 
+- **The local Home Assistant documentation refreshes weekly.** The copy under `/data/ha-docs` is downloaded again when
+  it is a week old, as well as after a Home Assistant Core update. A failed download is still tried again an hour
+  later. The note that points Codex at the copy now also says which Core version this house runs, and which version
+  the copy was downloaded under when they differ, so Codex knows the pages can describe a newer release.
+
 - **Copy a code block.** Each code block in a chat message has a **Copy** button at its top left. It puts the code on
   the clipboard and shows "Copied" for two seconds. Where the browser or app has no clipboard or refuses it, the button
   selects the code instead, so you can copy it by hand.
+- The GitHub card's help text no longer mentions the **Check now** button that 0.5.1 removed. After you add repositories
+  on GitHub, it says to press **Accept this access** when it appears, and a failed read test points to the repository list.
 - **Settings > Scheduled runs** shows the name of each schedule's chat as a link. The link closes Settings and opens
   that chat. A schedule of no chat says that each run starts a new chat; a schedule whose chat is gone says that its
   next run starts a new one.
@@ -46,8 +66,9 @@
   Codex then runs the model on its Fast service tier (about twice the speed; it uses more of your plan). The chip
   shows a small bolt while Fast is on. A chat that never chose follows the model's own default from the Codex model
   list, and each turn that names its model tells Codex the tier, so a choice never carries over by mistake. A turn
-  that does not yet know which model Codex picks sends no tier and leaves the choice to Codex. The button is dimmed
-  for a model without Fast.
+  that names no model (Codex's pick is not known yet, or is a model the app does not know) sends no tier for a chat
+  that chose nothing, and leaves the choice to Codex; a chat that turned Fast on or off keeps its choice. The button
+  is dimmed for a model without Fast.
 - A one-time wakeup that Codex proposes (a schedule with a single time) is now on when Codex saves it. It runs one
   time, as the next message in the chat it came from, and that run still asks for permission like any other. A
   repeating proposal still waits for an administrator's approval. A wakeup counts against the 100 approved
@@ -169,6 +190,9 @@
   they cannot do it. The one exception is the API call that the **Home Assistant access token** option allows.
   Codex now gets `HA_URL`, Home Assistant's address, only when that option is set; before, it got the address
   without the token too.
+- A reply that arrives after Settings closes no longer restarts the sign-in or remote-control check: `poll()` now
+  ends its repeats when `stop()` is called while a check is still working. The page test also checks that the quota
+  check repeats every minute and the chat list at its working or idle pace.
 
 ## 0.5.0 (draft)
 
