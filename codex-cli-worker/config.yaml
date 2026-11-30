@@ -40,6 +40,7 @@ discovery:
 options:
   model_choice: Account default
   codex_model: default
+  reasoning_effort_choice: Account default
   model_reasoning_effort: medium
   reasoning_summary: concise
   codex_sandbox: workspace-write
@@ -60,6 +61,7 @@ schema:
   model_choice: list(Account default|gpt-6.2-sol|gpt-6-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-sol|gpt-6-luna|gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|custom)
   codex_model: str?
   model_pin: str?
+  reasoning_effort_choice: list(Account default|low|medium|high|xhigh|max|ultra|custom)
   model_reasoning_effort: str
   reasoning_summary: list(concise|detailed|none)
   codex_sandbox: list(workspace-write|read-only)

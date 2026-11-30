@@ -1,11 +1,19 @@
 """The optional custom model still accepts names outside the configuration drop-down."""
 
+import re
 import unittest
 from pathlib import Path
 
 import yaml
 
+
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yaml"
+
+
+def server_levels() -> set[str]:
+    """The levels the worker knows, read from server.py's text so this test needs none of its imports."""
+    text = (CONFIG_PATH.parent / "server.py").read_text(encoding="utf-8")
+    return set(re.findall(r'"(\w+)"', re.search(r"^REASONING_EFFORTS = \{(.*)\}$", text, re.M).group(1)))
 
 
 class ModelOptionSchemaTests(unittest.TestCase):
@@ -20,6 +28,13 @@ class ModelOptionSchemaTests(unittest.TestCase):
         # The pinned Codex takes any level a model advertises (max and ultra included), so no list here.
         self.assertEqual(self.config["schema"]["model_reasoning_effort"], "str")
         self.assertEqual(self.config["options"]["model_reasoning_effort"], "medium")
+
+    def test_reasoning_effort_drop_down_defaults_to_the_account_and_offers_custom(self):
+        self.assertEqual(self.config["options"]["reasoning_effort_choice"], "Account default")
+        choices = self.config["schema"]["reasoning_effort_choice"].removeprefix("list(").removesuffix(")").split("|")
+        self.assertEqual(choices[0], "Account default")
+        self.assertEqual(choices[-1], "custom")
+        self.assertTrue(set(choices[1:-1]) <= server_levels())
 
     def test_translation_says_how_to_find_model_names(self):
         translations = yaml.safe_load(

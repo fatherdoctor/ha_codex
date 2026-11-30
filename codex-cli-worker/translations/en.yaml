@@ -8,9 +8,12 @@ configuration:
   model_pin:
     name: Model pin
     description: Set a model to use it for every chat. Clear the field to turn the pin off.
-  model_reasoning_effort:
+  reasoning_effort_choice:
     name: Reasoning effort
-    description: How much the model thinks. Free text, such as low, medium, high, xhigh, max or ultra. Models that lack a level use medium.
+    description: Account default lets Codex choose for your account. Select a level, or custom to type one below. Models that lack a level use medium.
+  model_reasoning_effort:
+    name: Custom reasoning effort (when Reasoning effort is Custom)
+    description: A level name in lowercase, for a level a new model adds. At Account default, a value other than medium still applies.
   reasoning_summary:
     name: Show reasoning summaries
     description: How much of its thinking Codex shows in the chat while it works. Choose concise, detailed or none.

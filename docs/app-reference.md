@@ -262,15 +262,20 @@ After an upgrade, the app keeps your saved `codex_model`, even if it is missing 
 
 The worker treats the legacy `gpt-5.3-codex` value as `default`. The retired `gpt-5.5` value still starts for existing installations and runs `gpt-5.6-sol`; it is not offered in the chat's model picker.
 
-`model_reasoning_effort` controls how much reasoning Codex asks supported models to use for each task. The app passes it for each exchange, through the app-server turn. It is free text, not a dropdown, so a level that a new model adds works with no app update. Type the level name in lowercase. A model that does not support the level runs on `medium`. At the shipped value, `medium`, a chat that follows the model Codex picks for the account (Account default, with no saved custom model or pin) runs on the level Codex gives that model, as the ChatGPT apps do; any other value applies to every model that offers it. Common values are:
+**Reasoning effort** (`reasoning_effort_choice`) sets how much reasoning Codex asks supported models to use in a chat that has not chosen its own level. The app passes the level for each exchange, through the app-server turn. The choices are:
 
-- `minimal`: legacy value; no current model supports it, so it runs as `medium`.
+- **Account default**: a chat that follows the model Codex picks for the account (Account default, with no saved custom model or pin) runs on the level Codex gives that model, as the ChatGPT apps do. A chat on any other model runs on `medium`. This is the default.
 - `low`: lighter reasoning.
-- `medium`: balanced; the shipped value, which follows Codex's own level for the account's default model (see above).
+- `medium`: balanced. Chosen here, it applies to every model, the account's default model included.
 - `high`: more reasoning, usually slower and more quota-intensive.
-- `xhigh`: extra reasoning where the selected model supports it.
+- `xhigh`, `max`, `ultra`: extra reasoning where the selected model supports it.
+- `custom`: the level typed in **Custom reasoning effort (when Reasoning effort is Custom)** (`model_reasoning_effort`), for a level that a new model adds between app updates. Type the level name in lowercase; a value that is not a plain level name runs as `medium`.
 
-The bundled models also support `max`, and most support `ultra`. The chat page shows the levels each model supports; see [Per-conversation model and reasoning](#per-conversation-model-and-reasoning). The worker maps `minimal` to `medium`, including when the model is `default`. See the [Codex models guide](https://learn.chatgpt.com/docs/models) for current availability.
+A level the model does not support runs on `medium`. A level chosen in a chat wins over this option. **Model pin** limits the model, not the level.
+
+`model_reasoning_effort` is free text and ships as `medium`. While **Reasoning effort** is **Account default**, a value other than `medium` in it still applies to every model that offers it, so a level saved there before the drop-down existed keeps working. To follow the account again, set it back to `medium`.
+
+Most bundled models support `ultra`. The chat page shows the levels each model supports; see [Per-conversation model and reasoning](#per-conversation-model-and-reasoning). The worker maps `minimal` to `medium`, including when the model is `default`. See the [Codex models guide](https://learn.chatgpt.com/docs/models) for current availability.
 
 `reasoning_summary` controls the reasoning summaries shown in the activity list under your latest message. It is passed with each app-server turn. Summaries must be requested for them to appear, so the default is `concise`. This setting changes the reported summaries, not the selected reasoning effort. The newest summary also shows as the live **Thinking:** line while Codex works.
 
