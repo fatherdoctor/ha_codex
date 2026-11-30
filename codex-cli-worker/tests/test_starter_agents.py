@@ -188,7 +188,9 @@ class StarterAgentsText(unittest.TestCase):
                       "the owner's decisions with the reason", "Don't save one-off task details",
                       "say so in one line in the chat",
                       "Read the index when a chat starts",
-                      "Update a file rather than add a second", "delete wrong facts", "No secrets", "never commit",
+                      "Update a file rather than add a second", "delete wrong facts",
+                      "No secrets or personal details there (PINs, tokens, passwords, phone numbers, addresses)",
+                      "never commit `memory/`",
                       "check the memory index"):
             with self.subTest(words=words):
                 self.assertIn(words, section)
