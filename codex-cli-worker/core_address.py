@@ -53,26 +53,37 @@ def fetch_info(token):
     return get_json(INFO_URL, token, 65536)
 
 
+# Home Assistant's frontend serves this name in the web app manifest; it is fixed, not the owner's location name.
+CORE_MANIFEST_NAME = 'Home Assistant'
+# The body Core's ban check answers with: a banned address is still the right port.
+BANNED_BODY = b'403: Forbidden'
+
+
 def probe_core(port):
-    """Probe two fixed internal Core endpoints without forwarding any credential."""
+    """Probe Core's /manifest.json on a fixed internal port without forwarding any credential.
+
+    The manifest needs no sign-in, so the probe never counts as a failed login and can never get the app banned.
+    The old probe asked /api/ with no token, and each 401 was one failed login. Core sends the manifest as
+    application/manifest+json, so the body decides, not the content type.
+    """
     if port not in (8123, 80):
         raise ValueError('Unsupported Core probe port.')
     try:
         with requests.Session() as client:
             client.trust_env = False
-            with client.get(f'http://homeassistant:{port}/api/', headers={}, timeout=(1, 2),
+            with client.get(f'http://homeassistant:{port}/manifest.json', headers={}, timeout=(1, 2),
                             allow_redirects=False, stream=True) as response:
-                if response.status_code not in (200, 401):
+                if response.status_code not in (200, 403):
                     return False
                 data = bytearray()
                 for chunk in response.iter_content(4096):
                     data.extend(chunk)
                     if len(data) > 65536:
                         return False
-                if response.status_code == 401:
-                    return bytes(data).strip() == b'401: Unauthorized'
+                if response.status_code == 403:
+                    return bytes(data).strip() == BANNED_BODY
                 value = json.loads(data)
-                return isinstance(value, dict) and value.get('message') == 'API running.'
+                return isinstance(value, dict) and value.get('name') == CORE_MANIFEST_NAME
     except Exception:
         return False
 
