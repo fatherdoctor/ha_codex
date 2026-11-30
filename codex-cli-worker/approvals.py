@@ -617,7 +617,7 @@ class AppServerSession:
             record["note"] = "The complete action is missing, too large, or redacted. Deny it and request an action without hidden details."
         else:
             record["note"] = "Known credentials are hidden. This does not change your sandbox setting or approve future requests."
-        record.update(self._chat_offer(record, params))
+        record.update(self._chat_offer(record))
         record["confirmation"] = confirmation(record)
         self._records.append(record)
         self._pending[record["approval_id"]] = request_id
@@ -626,17 +626,18 @@ class AppServerSession:
         # Persist the reviewable request before it can receive a decision.
         self.on_approvals(copy.deepcopy(self._records))
 
-    def _chat_offer(self, record: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    def _chat_offer(self, record: dict[str, Any]) -> dict[str, Any]:
         """Say whether the card offers "Allow for this chat", with the button's label and what it means here.
 
         Only a command or a file change that can be allowed once gets it, because only those have Codex's session
         decision. A tool question is left out: its session answer would allow every later call of that tool with any
-        arguments, which the card cannot show. When Codex lists the decisions it accepts, the offer follows the list.
+        arguments, which the card cannot show. The offer does not follow the request's availableDecisions: Codex
+        0.166.0 lists acceptForSession for a network request only, yet takes it for any command and keeps it for
+        that exact command, folder and sandbox (app-server does not check the answer against the list; core caches
+        by ApprovalAction keys). test_live_proofs.py proves this on the pinned CLI, so a pin that changes it fails.
         On the start path the Codex process ends with the exchange, so the answer lasts for this message only.
         """
-        offered = params.get("availableDecisions")
-        if (record["kind"] not in ("command", "file_change") or not record["can_allow"]
-                or (isinstance(offered, list) and SESSION_DECISION not in offered)):
+        if record["kind"] not in ("command", "file_change") or not record["can_allow"]:
             return {"can_allow_chat": False}
         if record["kind"] == "file_change":
             what = "Codex changes these same files without asking again"
@@ -648,8 +649,11 @@ class AppServerSession:
             span, lasts = "this message", "until this message is done"
         else:
             span, lasts = "this chat", "until the chat is paused or the app restarts"
+        # The default note says the card approves no future request; with this offer only Allow once keeps that.
         return {"can_allow_chat": True, "chat_span": span, "chat_label": f"Allow for {span}",
-                "chat_scope": f"Allow for {span}: {what}, {lasts}. Other commands and files still ask."}
+                "chat_scope": f"Allow for {span}: {what}, {lasts}. Other commands and files still ask.",
+                "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve "
+                        "future requests."}
 
     def _app_names(self, tool: str, connector_name: Any) -> tuple[str, str]:
         """The tool and app names that an app card and its log line show; a name that redaction changes is generic."""

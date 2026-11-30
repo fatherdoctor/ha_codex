@@ -22,6 +22,14 @@ TOOL_QUESTION = {
               "tool_params": {"service": "light.turn_off", "target": {"entity_id": "light.example"}}},
 }
 
+# What Codex 0.166.0 lists in availableDecisions for a command request (protocol/src/approvals.rs): accept, an
+# execpolicy amendment when it proposes a rule, then cancel; acceptForSession only for a network request. The
+# command values below are invented; the lists have the shape of a captured request.
+PLAIN_COMMAND = ["accept", "cancel"]
+PROPOSED_RULE = ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["ls", "/homeassistant"]}},
+                 "cancel"]
+NETWORK_REQUEST = ["accept", "acceptForSession", "cancel"]
+
 
 class ChatDecisionTests(unittest.TestCase):
     """The session offers the chat-wide answer for a command or file change, and sends acceptForSession for it."""
@@ -52,7 +60,8 @@ class ChatDecisionTests(unittest.TestCase):
         """Send one request with its real protocol field names; return the record the page reads."""
         params = {"threadId": "thread", "turnId": "turn", "itemId": "item"}
         if method == COMMAND_APPROVAL:
-            params.update({"command": "ls /homeassistant", "cwd": "/homeassistant"})
+            # Codex sends availableDecisions with every command request; a plain command's list has no session answer.
+            params.update({"command": "ls /homeassistant", "cwd": "/homeassistant", "availableDecisions": PLAIN_COMMAND})
         session.receive({"id": request_id, "method": method, "params": {**params, **fields}})
         return self.saved[-1][-1]
 
@@ -94,8 +103,11 @@ class ChatDecisionTests(unittest.TestCase):
 
     def test_network_request_names_the_host(self):
         session = self.make(shared=True)
-        record = self.ask(session, networkApprovalContext={"host": "example.test", "protocol": "https"})
+        record = self.ask(session, networkApprovalContext={"host": "example.test", "protocol": "https"},
+                          availableDecisions=NETWORK_REQUEST)
         self.assertIn("Codex reaches example.test without asking again", record["chat_scope"])
+        session.decide(record["approval_id"], "allow_chat")
+        self.assertEqual(self.sent()["result"], {"decision": SESSION_DECISION})
 
     def test_allow_once_still_sends_one_approval(self):
         session = self.make(shared=True)
@@ -133,14 +145,27 @@ class ChatDecisionTests(unittest.TestCase):
                     session.decide(record["approval_id"], "allow_chat")
         self.assertEqual(self.writer.messages()[-1]["method"], "turn/start")
 
-    def test_the_offer_follows_the_decisions_codex_lists(self):
+    def test_a_command_gets_the_session_answer_whatever_codex_lists(self):
+        """The owner's choice: the button shows on a plain command, although Codex lists the session answer only for
+        a network request. Codex takes it anyway (test_live_proofs.py, P11, proves it on the pinned CLI)."""
         session = self.make(shared=True)
-        listed = self.ask(session, request_id=1, availableDecisions=["accept", "acceptForSession", "decline"])
-        self.assertTrue(listed["can_allow_chat"])
-        unlisted = self.ask(session, request_id=2, availableDecisions=["accept", "decline", "cancel"])
-        self.assertFalse(unlisted["can_allow_chat"])
-        with self.assertRaises(ValueError):
-            session.decide(unlisted["approval_id"], "allow_chat")
+        for request_id, offered in enumerate([PLAIN_COMMAND, PROPOSED_RULE, NETWORK_REQUEST, None], start=1):
+            with self.subTest(offered=offered):
+                fields = {"availableDecisions": offered} if offered else {}
+                record = self.ask(session, request_id=request_id, **fields)
+                self.assertTrue(record["can_allow_chat"])
+                session.decide(record["approval_id"], "allow_chat")
+                self.assertEqual(self.sent(), {"id": request_id, "result": {"decision": SESSION_DECISION}})
+
+    def test_the_note_of_a_card_with_the_offer_does_not_deny_it(self):
+        """The default note says the card approves no future request; beside Allow for this chat only Allow once
+        keeps that promise, so the note says so. A tool card keeps the default note."""
+        session = self.make(shared=True)
+        command = self.ask(session, request_id=1)
+        self.assertEqual(command["note"], "Known credentials are hidden. Allow once does not change your sandbox "
+                                          "setting or approve future requests.")
+        tool = self.ask(session, TOOL_APPROVAL, request_id=2, **TOOL_QUESTION)
+        self.assertNotIn("Allow once does not", tool.get("note", ""))
 
     def test_unknown_decision_words_are_refused(self):
         session = self.make(shared=True)

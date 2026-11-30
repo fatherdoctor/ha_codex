@@ -213,6 +213,7 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         process.on_turn = lambda: process.emit(id=0, method=COMMAND_APPROVAL, params={
             "threadId": SESSION_ID, "turnId": process.turn_id, "itemId": "item", "startedAtMs": 1,
             "command": "ls /homeassistant", "cwd": "/homeassistant", "reason": "List the configuration folder",
+            "availableDecisions": ["accept", "cancel"],  # what Codex lists for a plain command
         })
         runner = threading.Thread(target=self.run_codex, args=(task_id, None), kwargs={"process": process})
         runner.start()
