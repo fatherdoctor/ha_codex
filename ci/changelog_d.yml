@@ -1,0 +1,38 @@
+name: Changelog file
+
+# A pull request that changes the app or the integration adds one note under changelog.d/, or carries the
+# "no changelog" label (changelog.d/README.md). One file per change keeps open pull requests from editing the same
+# lines of CHANGELOG.md. This is its own workflow so that a title or label edit re-runs this check only.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - "release/**"
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  changelog-file:
+    name: A code change adds a changelog file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check for a changelog file
+        env:
+          # The title and labels are passed through the environment, never written into the script, so no title runs
+          # as code.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python scripts/changelog_d.py check --base "$BASE_SHA" --head "$HEAD_SHA" --title "$PR_TITLE"
+          --labels "$PR_LABELS"
