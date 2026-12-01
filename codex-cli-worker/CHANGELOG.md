@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **Codex CLI 0.172.0.** The app bundles the packaged Codex CLI 0.172.0 from OpenAI's release, in place of
+  0.166.0, still checked against a SHA-256 sum per architecture and still unable to update itself. The sandbox and
+  approval checks pass unchanged on it. One change shows: Codex now starts the GitHub tool program of a second or
+  resumed chat at that chat's first GitHub call, not when the chat opens. A chat never waited for that program, so
+  nothing changes on the page.
+
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
   **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
