@@ -56,7 +56,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-PINNED_VERSION = "0.166.0"
+PINNED_VERSION = "0.172.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
@@ -848,7 +848,9 @@ class LiveProofs(unittest.TestCase):
         mark = app.mark()
         resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": str(self.root / "workspace")})
         self.assertEqual(resumed["thread"]["id"], thread_id)
-        wait_ready(app, self.names, mark)
+        # The worker waits only for the required programs (server.live_tool_programs); Codex starts the optional
+        # GitHub program of a resumed thread at its first call (P11).
+        wait_ready(app, self.required_names(), mark)
         turns = resumed["thread"].get("turns") or []
         self.assertGreaterEqual(len(turns), 1, resumed)
         self.model.scripts["p3b"] = [{"final": "second"}]
@@ -1073,11 +1075,51 @@ class LiveProofs(unittest.TestCase):
                    if m.get("method", "").startswith(("turn/", "item/")) and "id" not in m
                    and (m.get("params") or {}).get("threadId") not in {first, second}]
         self.assertFalse(unnamed, unnamed)
-        programs = tool_processes(self.root, self.names)
+        programs = tool_processes(self.root, self.required_names())
         self.assertTrue(all(len(pids) == 2 for pids in programs.values()), programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
-              "notice names its thread; each thread has its own tool programs (2 of each); turn/interrupt of one "
-              "left the other to complete.")
+              "notice names its thread; each thread has its own required tool programs (2 of each); "
+              "turn/interrupt of one left the other to complete.")
+
+    # P11 ------------------------------------------------------------------------------------------------------
+    def test_p11_the_optional_program_of_a_later_thread_starts_at_its_first_call(self) -> None:
+        """The GitHub program is not required: Codex starts it for a later or resumed thread at the first call.
+
+        The chat never waits for it (server.live_tool_programs), so each thread must still reach its own program
+        when it calls the tool, and each call must name its thread.
+        """
+        app = self.start(["-c", "thread_unload_delay_secs=0"])
+        mark = app.mark()
+        first = self.thread(app)
+        second = self.thread(app)
+        wait_ready(app, self.required_names(), mark)
+        call = {"tool": ("codex_github", "github_git"), "arguments": {}}
+        self.model.scripts["p11a"] = [call, {"final": "first"}]
+        self.model.scripts["p11b"] = [call, {"final": "second"}]
+        app.turn(first, "[script:p11a] first chat")
+        app.turn(second, "[script:p11b] second chat")
+        mark = app.mark()
+        app.request("thread/unsubscribe", {"threadId": first})
+        app.wait_for(lambda m: m.get("method") == "thread/closed"
+                     and (m.get("params") or {}).get("threadId") == first, mark)
+        mark = app.mark()
+        app.request("thread/resume", {"threadId": first, "cwd": str(self.root / "workspace")})
+        wait_ready(app, self.required_names(), mark)
+        self.model.scripts["p11c"] = [call, {"final": "resumed"}]
+        app.turn(first, "[script:p11c] resumed chat")
+        threads = [(params.get("_meta") or {}).get("threadId") for _name, params in
+                   tool_calls(self.root, ["codex_github"])]
+        self.assertEqual(threads, [first, second, first])
+        for script in ("p11a", "p11b", "p11c"):
+            # With no worker behind it the program answers that the service is not reachable: an answer from the
+            # program itself, not a start failure of Codex.
+            answers = [item for item in self.model.requests_for(script)[-1]["input"]
+                       if item.get("type") == "function_call_output" and item.get("call_id") == f"{script}_0"]
+            self.assertEqual(len(answers), 1, script)
+            self.assertIn("The GitHub service is not reachable", json.dumps(answers[0]), script)
+        print("\nP11 holds: a second thread and a resumed thread each reached the GitHub program at their first "
+              f"call ({len(tool_processes(self.root, ['codex_github'])['codex_github'])} starts), and each call "
+              "named its thread.")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "codex-cli-worker"
 DOCKERFILE = (WORKER / "Dockerfile").read_text(encoding="utf-8")
 
-CODEX_VERSION = "0.166.0"
+CODEX_VERSION = "0.172.0"
 
 
 def arg(name: str) -> str:

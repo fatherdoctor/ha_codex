@@ -159,7 +159,7 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="Exercise the packaged SSH client against a local fixed-command server")
     args = parser.parse_args()
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.166.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.172.0" in subprocess.check_output([binary, "--version"], text=True)
     # Adopt orphaned plugin workers so the test can wait for them on Linux.
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         error = ctypes.get_errno()
