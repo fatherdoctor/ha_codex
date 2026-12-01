@@ -134,7 +134,8 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 
 On the **Configuration** tab, **Model** sets the model for new chats, and **Reasoning effort** sets how much it thinks.
 **Account default** lets Codex choose either one for your account. A chat can also pick its own model and reasoning
-level with the model button. Which models you see depends on your account. The **minimal** level is listed, but no
+level with the model button. A new chat starts on the model and level you chose last, unless an option above sets
+them; the reset button in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
 bundled model supports it yet, so it runs as medium.
 
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it

@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **New chats start on your last choice.** As in the ChatGPT desktop app, a new chat in the page starts on the
+  model, reasoning level and Fast setting you chose last in the model picker. The choice is kept by the worker, so
+  every device that opens the page uses it. The `model_pin` and **Model** options still set the model when they
+  are set, and the **Reasoning effort** option still sets the level. The reset button returns new chats to the
+  defaults. Chats started by Home Assistant actions or the API do not change the choice.
+
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
   **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
