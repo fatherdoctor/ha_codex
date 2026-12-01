@@ -1,5 +1,5 @@
 "use strict";
-/* global marked */
+/* global marked, katex */
 /**
  * Markdown for chat messages.
  *
@@ -38,7 +38,8 @@ const markdownParser = new marked.Marked({
   },
 });
 // Read math before marked treats a backslash before punctuation as an escape.
-// Reuse its code tokens so the delimiters and formula reach the page as literal text.
+// Each token keeps its source with the delimiters, for the code fallback, and the
+// formula without them. All three delimiters are two characters long.
 markdownParser.use({
   extensions: [
     {
@@ -52,7 +53,14 @@ markdownParser.use({
         const match = /^ {0,3}(\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$)/.exec(src);
         if (!match) return;
         const end = /^[ \t]*(?:\n|$)/.exec(src.slice(match[0].length));
-        if (end) return { type: "code", raw: match[0] + end[0], text: match[1] };
+        if (end)
+          return {
+            type: "displayMath",
+            raw: match[0] + end[0],
+            text: match[1],
+            formula: match[1].slice(2, -2),
+            display: true,
+          };
       },
     },
     {
@@ -64,7 +72,15 @@ markdownParser.use({
       tokenizer(src) {
         markdownTick();
         const match = /^(?:\\\([^\n]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$)/.exec(src);
-        if (match) return { type: "codespan", raw: match[0], text: match[0] };
+        if (match)
+          return {
+            type: "inlineMath",
+            raw: match[0],
+            text: match[0],
+            formula: match[0].slice(2, -2),
+            // \[ \] and $$ $$ inside a sentence are still display math.
+            display: !match[0].startsWith("\\("),
+          };
       },
     },
   ],
@@ -116,9 +132,9 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       parent.append(node);
       markdownInline(token.tokens, node, inCell, fileLink);
     } else if (token.type === "codespan") {
-      const code = document.createElement("code");
-      code.textContent = token.text;
-      parent.append(code);
+      parent.append(markdownCodeSpan(token.text));
+    } else if (token.type === "inlineMath") {
+      parent.append(mathElement(token) ?? markdownCodeSpan(token.text));
     } else if (token.type === "br" || (inCell && token.type === "html")) {
       parent.append(document.createElement("br"));
     } else if (token.type === "checkbox") {
@@ -148,6 +164,12 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       );
   }
 }
+/** Inline code: the text in a code element, shown as typed. */
+function markdownCodeSpan(text) {
+  const code = document.createElement("code");
+  code.textContent = text;
+  return code;
+}
 /** Build one table cell, aligned as its column asks. */
 function markdownCell(cell, tag, fileLink) {
   const node = document.createElement(tag);
@@ -170,6 +192,8 @@ function markdownBlocks(tokens, parent, fileLink = null) {
       parent.append(node);
     } else if (token.type === "code") {
       parent.append(markdownCodeBlock(token));
+    } else if (token.type === "displayMath") {
+      parent.append(mathElement(token) ?? markdownCodeBlock(token));
     } else if (token.type === "blockquote") {
       const node = document.createElement("blockquote");
       markdownBlocks(token.tokens, node, fileLink);
@@ -269,6 +293,54 @@ async function copyCodeText(code) {
     return false;
   }
 }
+// Math is typeset by the bundled KaTeX as MathML, which the browser draws in the
+// text color with the bundled math font. A formula that KaTeX refuses, that is
+// too long, or that starts after the time limit shows as code instead.
+const MATH_MAX_LENGTH = 2000;
+const MATH_BUDGET_MS = 300;
+const MATH_CACHE_SIZE = 500;
+const MATH_OPTIONS = {
+  output: "mathml",
+  throwOnError: true,
+  // No links, images or classes from a message, as for Markdown images.
+  trust: false,
+  // A refused command shows as its source in the text color, not in red.
+  errorColor: "currentColor",
+  // Stop a macro loop or a huge size at once.
+  maxExpand: 1000,
+  maxSize: 5,
+};
+let mathDeadline = 0;
+// The typeset element of each formula, so a redraw copies it instead of typesetting
+// again. A formula KaTeX refused or one that is too long is kept as null.
+const mathCache = new Map();
+/** Return the typeset element of a math token, or null to show its source as code. */
+function mathElement(token) {
+  const key = (token.display ? "d" : "i") + token.formula;
+  if (mathCache.has(key)) return mathCache.get(key)?.cloneNode(true) ?? null;
+  // An old web view with no MathML, or a script that did not load.
+  if (typeof MathMLElement === "undefined" || typeof katex === "undefined") return null;
+  let node = null;
+  if (token.formula.length <= MATH_MAX_LENGTH) {
+    // Out of time: not kept, so a later redraw typesets the formula.
+    if (performance.now() > mathDeadline) return null;
+    node = mathTypeset(token);
+  }
+  if (mathCache.size >= MATH_CACHE_SIZE) mathCache.clear();
+  mathCache.set(key, node);
+  return node?.cloneNode(true) ?? null;
+}
+/** Typeset one formula with KaTeX, or return null when KaTeX refuses it. */
+function mathTypeset(token) {
+  const node = document.createElement("span");
+  node.className = token.display ? "md-math md-math-display" : "md-math";
+  try {
+    katex.render(token.formula, node, { ...MATH_OPTIONS, displayMode: token.display });
+    return node;
+  } catch (_) {
+    return null;
+  }
+}
 // The chat is redrawn whenever it changes, so each message is parsed only once.
 const markdownCache = new Map();
 /** Split a message into Markdown tokens, or return null to show it as plain text. */
@@ -295,6 +367,8 @@ function renderMarkdown(text, className, fileLink = null) {
   node.className = className;
   text = String(text || "");
   const tokens = markdownTokens(text);
+  // One time limit for all the formulas of the message.
+  mathDeadline = performance.now() + MATH_BUDGET_MS;
   if (tokens)
     try {
       markdownBlocks(tokens, node, fileLink);
@@ -310,6 +384,10 @@ function renderMarkdown(text, className, fileLink = null) {
 function markdownPlain(text) {
   const node = renderMarkdown(text, "");
   for (const label of node.querySelectorAll(".md-code-bar")) label.remove();
+  // A preview shows the source of a formula, not the text of its symbols.
+  for (const math of node.querySelectorAll(".md-math")) {
+    math.textContent = math.querySelector("annotation")?.textContent ?? math.textContent;
+  }
   // Blocks carry no spaces between them, so keep their words apart.
   for (const part of node.querySelectorAll(
     "p, li, h3, h4, h5, h6, pre, th, td, br",

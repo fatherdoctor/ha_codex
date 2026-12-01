@@ -813,6 +813,29 @@ h1 {
   overflow-x: auto;
   scrollbar-width: thin;
 }
+/* Math from the bundled KaTeX, drawn by the browser as MathML in the text color.
+   The bundled font comes first, so brackets and roots stretch on every device. */
+@font-face {
+  font-family: "Codex Math";
+  src: url("vendor/noto-sans-math.woff2") format("woff2");
+  font-display: swap;
+}
+.md-math math {
+  font-family: "Codex Math", math;
+}
+.md-math-display {
+  display: block;
+  margin: 0 0 12px;
+  /* A wide formula scrolls sideways inside the message. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  font-size: 1.1em;
+  text-align: center;
+  scrollbar-width: thin;
+}
+.markdown > .md-math-display:last-child {
+  margin-bottom: 0;
+}
 .markdown table {
   border-collapse: collapse;
   width: 100%;

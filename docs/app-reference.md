@@ -1005,6 +1005,21 @@ Messages are treated as untrusted text:
 - Images are never loaded from a message, because a remote image would tell its server that the message was read. They appear as links. Images that Codex generates or that you attach are shown as before.
 - A message longer than 50,000 characters, or one that takes unusually long to format, is shown as plain text.
 
+#### Math
+
+From **0.6.0**, math in a message is typeset. Codex writes an equation in LaTeX between `\( ... \)` inside a sentence, or between `\[ ... \]` or `$$ ... $$` on its own line, and the page shows it as a formula with fractions, roots and matrices, as the ChatGPT app does. A formula on its own line is centered and scrolls sideways when it is wider than the message. A single dollar sign is never math, so prices such as "$5 and $10" stay as written.
+
+The page shows the LaTeX source as code instead, as it did before 0.6.0, when:
+
+- the formula uses a command that the typesetter does not know;
+- the formula is longer than 2,000 characters;
+- the formulas of one message take more than 300 ms to typeset; the ones that did not get their turn are typeset the next time the chat is drawn;
+- the browser cannot draw math (MathML), as in some old phone web views.
+
+Math is untrusted text too: a command that would make a link, load an image or set a style (`\href`, `\url`, `\includegraphics`, `\htmlClass` and the like) shows as its source in the text color, and sizes and macro expansion are limited so that a formula cannot freeze the page. Share keeps the LaTeX source, and the chat preview in the sidebar shows it too.
+
+The math is typeset by [KaTeX](https://katex.org/) 0.19.1 (MIT) as MathML, which the browser draws in the text color of the theme. The page bundles one math font, [Noto Sans Math](https://fonts.google.com/noto/specimen/Noto+Sans+Math) (SIL Open Font License 1.1), so that brackets and roots stretch to the height of what they enclose on every device; the browser downloads it only when a message has math. Both files are under `web/assets/vendor/` with their licenses, and `tests/test_fork_pins.py` pins their checksums.
+
 The Markdown parser, [marked](https://github.com/markedjs/marked) 18.0.14, is bundled with the app under `web/assets/vendor/` with its MIT license, so the chat does not load scripts from another server. The arrows are two Material Design Icons paths (`mdiChevronRight` and `mdiChevronDown` from [@mdi/js](https://github.com/Templarian/MaterialDesign-JS) 7.4.47, Apache-2.0, the icon set Home Assistant uses), inlined in `web/assets/chat.css` and `web/index.html`; `web/NOTICE` keeps the license note and goes into the image with the page. Codex decides how it writes its answers; to ask for Markdown, add an instruction to the app's `AGENTS.md` (**Settings** > **Workspace instructions**) as described under [Task output](../custom_components/codex_cli/README.md#task-output).
 
 ### Queueing messages while another chat works
