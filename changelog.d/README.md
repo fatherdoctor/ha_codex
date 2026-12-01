@@ -11,9 +11,10 @@ Each pull request that changes what owners see adds one Markdown file here, inst
   - **Copy a code block.** Each code block in a chat message has a **Copy** button at its top left.
   ```
 
-- A pull request that changes the app or the integration with nothing for owners to see (a refactor, a test) adds
-  no file and gets the `no changelog` label instead.
+- A pull request that changes the app, the integration or a release script with nothing for owners to see (a
+  refactor, a test) adds no file and gets the `no changelog` label instead.
 
-`python scripts/changelog_d.py check` fails a pull request that changes the app or the integration without a file
-here or the label. The release pull request runs `python scripts/changelog_d.py join <version>`: it adds every note to
+`python scripts/changelog_d.py check` fails a pull request that changes the app, the integration or a script under
+`scripts/` without a file here or the label. An edit to `codex-cli-worker/CHANGELOG.md` counts only for a branch that
+starts before this folder existed. The release pull request runs `python scripts/changelog_d.py join <version>`: it adds every note to
 the `## <version> (unreleased)` entry of the changelog and deletes the files. Details: CONTRIBUTING.md, "Releases".

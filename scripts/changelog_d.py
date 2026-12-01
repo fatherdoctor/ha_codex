@@ -9,9 +9,13 @@ Usage:
   changelog_d.py check --base <rev> --head <rev> --title <pull request title> [--labels <names>]
   changelog_d.py join <version> [--dry-run]
 
-`check` (the Changelog file workflow runs it on each pull request) fails a pull request that changes the app or the
-integration and adds no file under changelog.d/. The release pull request and a pull request labeled
-`no changelog` pass. `join` puts every file's text, in file-name order, at the end of the `## <version> (unreleased)`
+`check` (the Changelog file workflow runs it on each pull request) fails a pull request that changes the app, the
+integration or a release script under `scripts/` and adds no file under changelog.d/. The release pull request and a
+pull request labeled `no changelog` pass.
+
+Cutoff for direct edits: an edit to CHANGELOG.md takes the place of a file under changelog.d/ only when the pull
+request's branch starts before changelog.d/ existed, that is, when its merge base with the base branch has no
+`changelog.d/README.md`. Such a pull request was opened under the old rule. A branch that starts later needs a file. `join` puts every file's text, in file-name order, at the end of the `## <version> (unreleased)`
 entry of the changelog (it makes the heading when there is none) and deletes the files.
 
 Exit 0 when the rule is kept or the join is done, 1 when the rule is broken, 2 when git or a file cannot be read.
@@ -33,6 +37,8 @@ README = "README.md"
 SKIP_LABEL = "no changelog"
 TESTS = "codex-cli-worker/tests/"
 TITLE = "# Changelog"
+# The paths whose change needs a note: what an owner runs, and the scripts that make and undo a release.
+CHECKED_PATHS = (*CODE_PATHS, "scripts")
 
 
 class ChangelogRuleError(Exception):
@@ -47,11 +53,15 @@ class Change:
     path: str
 
 
-def changes(base: str, head: str, root: Path) -> list[Change]:
-    merge_base = git("merge-base", base, head, root=root).strip()
-    if not merge_base:
+def merge_base(base: str, head: str, root: Path) -> str:
+    found = git("merge-base", base, head, root=root).strip()
+    if not found:
         raise ReleaseError(f"no merge base between {base} and {head}; fetch more history")
-    out = git("diff", "--name-status", "--no-renames", merge_base, head, root=root)
+    return found
+
+
+def changes(start: str, head: str, root: Path) -> list[Change]:
+    out = git("diff", "--name-status", "--no-renames", start, head, root=root)
     return [Change(line.split("\t")[0], line.split("\t")[-1]) for line in out.splitlines() if line.strip()]
 
 
@@ -61,16 +71,22 @@ def is_fragment(path: str) -> bool:
 
 
 def is_code(path: str) -> bool:
-    """A file an owner runs: under the app or the integration, not a test and not Markdown."""
-    in_code = path.startswith(tuple(p + "/" for p in CODE_PATHS))
+    """A file that needs a note: under the app, the integration or the release scripts, not a test, not Markdown."""
+    in_code = path.startswith(tuple(p + "/" for p in CHECKED_PATHS))
     return in_code and not path.startswith(TESTS) and not path.endswith(".md")
+
+
+def before_notes(start: str, root: Path) -> bool:
+    """True when the branch starts before changelog.d/ existed: the docstring's cutoff for direct edits."""
+    return not git("ls-tree", "--name-only", start, "--", f"{FOLDER}/{README}", root=root).strip()
 
 
 def check(base: str, head: str, title: str, labels: list[str], root: Path = ROOT) -> str:
     """Return a one-line reason the pull request keeps the rule; raise ChangelogRuleError when it breaks it."""
     if release_version(title) is not None:
         return "ok: the release pull request joins the changelog files"
-    changed = changes(base, head, root)
+    start = merge_base(base, head, root)
+    changed = changes(start, head, root)
     added = [c.path for c in changed if c.status == "A" and is_fragment(c.path)]
     for path in added:
         if not git("show", f"{head}:{path}", root=root).strip():
@@ -79,16 +95,18 @@ def check(base: str, head: str, title: str, labels: list[str], root: Path = ROOT
         return f"ok: adds {', '.join(added)}"
     code = [c.path for c in changed if is_code(c.path)]
     if not code:
-        return "ok: no app or integration code changed"
+        return "ok: no app, integration or release script code changed"
     if SKIP_LABEL in (label.strip().lower() for label in labels):
         return f"ok: labeled '{SKIP_LABEL}'"
-    if any(c.path == CHANGELOG for c in changed):
-        return (f"ok: edits {CHANGELOG} directly; next time add one file under {FOLDER}/ instead, so open pull "
-                "requests do not conflict")
+    edits_changelog = any(c.path == CHANGELOG for c in changed)
+    if edits_changelog and before_notes(start, root):
+        return (f"ok: edits {CHANGELOG} directly on a branch that starts before {FOLDER}/ existed; next time add "
+                f"one file under {FOLDER}/ instead, so open pull requests do not conflict")
+    direct = f" An edit to {CHANGELOG} does not count; move the note into that file." if edits_changelog else ""
     raise ChangelogRuleError(
         f"this pull request changes {code[0]} and adds no file under {FOLDER}/. Add one Markdown file there with "
         f"the note for owners (see {FOLDER}/{README}), or label the pull request '{SKIP_LABEL}' when owners see "
-        "no change."
+        f"no change.{direct}"
     )
 
 

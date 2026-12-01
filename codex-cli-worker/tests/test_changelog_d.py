@@ -87,9 +87,19 @@ class CheckTests(RepoCase):
         self.write("codex-cli-worker/tests/test_new.py", "pass\n")
         self.write("codex-cli-worker/DOCS.md", "# Docs\n")
         self.write("docs/app-reference.md", "text\n")
-        self.write("scripts/tool.py", "pass\n")
+        self.write("scripts/README.md", "# Scripts\n")
         self.commit("tests and docs")
-        self.assertEqual(self.check(), "ok: no app or integration code changed")
+        self.assertEqual(self.check(), "ok: no app, integration or release script code changed")
+
+    def test_a_release_script_needs_a_changelog_file_or_the_label(self) -> None:
+        self.write("scripts/fork_release.py", "changed = True\n")
+        self.commit("script")
+        with self.assertRaisesRegex(cld.ChangelogRuleError, "changes scripts/fork_release.py"):
+            self.check()
+        self.assertEqual(self.check(labels=("no changelog",)), "ok: labeled 'no changelog'")
+        self.write("changelog.d/release-notes.md", "- **Release notes.**\n")
+        self.commit("note")
+        self.assertEqual(self.check(), "ok: adds changelog.d/release-notes.md")
 
     def test_the_readme_and_other_file_types_are_not_changelog_files(self) -> None:
         self.write("codex-cli-worker/server.py", "print('new')\n")
@@ -132,11 +142,41 @@ class CheckTests(RepoCase):
         with self.assertRaises(cld.ChangelogRuleError):
             self.check(title="Prepare Release 0.6.0")
 
-    def test_a_direct_changelog_edit_passes_with_a_hint(self) -> None:
+    def edit_code_and_changelog(self) -> None:
         self.write("codex-cli-worker/server.py", "print('new')\n")
         self.write(cld.CHANGELOG, CHANGELOG.replace("**Copy** button.", "**Copy** button.\n- Another."))
         self.commit("feature")
-        self.assertIn("next time add one file under changelog.d/", self.check())
+
+    def test_a_direct_changelog_edit_is_refused_on_a_branch_that_starts_after_the_notes_folder(self) -> None:
+        self.edit_code_and_changelog()
+        with self.assertRaisesRegex(cld.ChangelogRuleError, "An edit to codex-cli-worker/CHANGELOG.md does not count"):
+            self.check()
+
+    def start_before_the_notes_folder(self) -> None:
+        """main gets changelog.d/ only after the feature branch starts, as for pull requests opened earlier."""
+        run(self.repo, "checkout", "-q", "main")
+        run(self.repo, "rm", "-q", "changelog.d/README.md")
+        self.commit("before the notes folder")
+        run(self.repo, "checkout", "-q", "-B", "feature", "main")
+        run(self.repo, "checkout", "-q", "main")
+        self.write("changelog.d/README.md", "# Notes\n")
+        self.commit("the notes folder")
+        run(self.repo, "checkout", "-q", "feature")
+
+    def test_a_direct_changelog_edit_passes_with_a_hint_on_a_branch_from_before_the_notes_folder(self) -> None:
+        self.start_before_the_notes_folder()
+        self.edit_code_and_changelog()
+        self.assertIn("starts before changelog.d/ existed; next time add one file under changelog.d/", self.check())
+
+    def test_the_pull_request_that_adds_the_notes_folder_needs_a_file_or_the_label(self) -> None:
+        self.start_before_the_notes_folder()
+        self.write("changelog.d/README.md", "# Notes\n")
+        self.write("scripts/changelog_d.py", "pass\n")
+        self.write("ci/changelog_d.yml", "name: Changelog file\n")
+        self.commit("changelog notes")
+        with self.assertRaisesRegex(cld.ChangelogRuleError, "changes scripts/changelog_d.py"):
+            self.check()
+        self.assertEqual(self.check(labels=("no changelog",)), "ok: labeled 'no changelog'")
 
     def test_main_returns_1_on_a_refusal_and_2_without_a_merge_base(self) -> None:
         self.write("codex-cli-worker/server.py", "print('new')\n")

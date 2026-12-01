@@ -1,8 +1,8 @@
 name: Changelog file
 
-# A pull request that changes the app or the integration adds one note under changelog.d/, or carries the
-# "no changelog" label (changelog.d/README.md). One file per change keeps open pull requests from editing the same
-# lines of CHANGELOG.md. This is its own workflow so that a title or label edit re-runs this check only.
+# A pull request that changes the app, the integration or a release script adds one note under changelog.d/, or
+# carries the "no changelog" label (changelog.d/README.md). One file per change keeps open pull requests from editing
+# the same lines of CHANGELOG.md. This is its own workflow so that a title or label edit re-runs this check only.
 
 on:
   pull_request:
