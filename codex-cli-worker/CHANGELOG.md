@@ -2,6 +2,11 @@
 
 ## 0.6.0 (unreleased)
 
+- **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
+  **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
+  or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
+  field keeps working while the drop-down is **Account default**.
+
 - **The GitHub check asks for the minimum, not an exact match.** The check passes when each repository the app works
   with (the token's repository, or one that a clone, link, fetch, pull or push used through the app) is reached and
   writable, and the sign-in has at least Contents read and write and Metadata read. More permissions or more

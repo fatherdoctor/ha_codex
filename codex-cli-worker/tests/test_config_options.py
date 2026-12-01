@@ -12,6 +12,7 @@ OPTIONS = {
     "model_choice": ("default model drop-down", "server.py", "test_model_list.py"),
     "codex_model": ("default model for a chat", "server.py", "test_server.py"),
     "model_pin": ("the one model a chat may run on", "server.py", "test_sign_in_page.py"),
+    "reasoning_effort_choice": ("default reasoning effort drop-down", "server.py", "test_model_list.py"),
     "model_reasoning_effort": ("default reasoning effort", "server.py", "test_conversations.py"),
     "reasoning_summary": ("reasoning headlines in the activity list", "server.py", "test_activity.py"),
     "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals.py"),
