@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **Math shows as math.** An equation that Codex writes in LaTeX, between `\( \)` in a sentence or `\[ \]` and
+  `$$ $$` on its own line, is now typeset, with fractions, roots and matrices, where it showed as code. The app
+  bundles KaTeX 0.19.1 and the Noto Sans Math font, so the page loads nothing from another server. A formula the
+  page cannot typeset (an unknown command, more than 2,000 characters, a slow phone, a browser with no MathML)
+  shows as code, as before. Links, images and styles inside a formula are not made.
+
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
   **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
