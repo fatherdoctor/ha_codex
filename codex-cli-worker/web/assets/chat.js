@@ -196,9 +196,11 @@ function renderPicker() {
  * Store a model and reasoning selection for the open chat. A saved chat sends
  * it to the worker and keeps what the worker returns; a new chat sends it to
  * the worker only as the choice for new chats, and holds it in state until
- * its first message is sent. Either way the next new chat starts on it. The
- * open picker shows the choice while it is sent, and the earlier one again if
- * sending fails. Errors show above the composer.
+ * its first message is sent. Either way the worker keeps it for new chats,
+ * and the page reloads what the next new chat starts on, since an add-on
+ * option can still set the model or the level. The open picker shows the
+ * choice while it is sent, and the earlier one again if sending fails.
+ * Errors show above the composer.
  */
 async function saveSelection(settings) {
   const id = state.id;
@@ -217,9 +219,8 @@ async function saveSelection(settings) {
     settings = data.chat_settings;
     if (id && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
-    // The worker offers no choice for new chats while an add-on option sets the model.
-    if (state.catalog?.new_chat_settings)
-      state.catalog.new_chat_settings = settings;
+    // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
+    await loadChatOptions(true);
   } catch (error) {
     if (previous) state.chatSettings.set(id, previous);
     else state.chatSettings.delete(id);
@@ -373,9 +374,9 @@ $("effort-fast").onclick = async () => {
   await toggleFast();
   if (!$("effort-popover").hidden) $("effort-fast").focus();
 };
-// Reset goes back to the default model and its level, whatever the chat had selected, as in the ChatGPT apps.
+// Reset returns to the default model, level and Fast setting, whatever the chat had selected, as in the ChatGPT apps.
 $("effort-reset").onclick = async () => {
-  await saveSelection({ ...selectedSettings(), model: null, reasoning_effort: null });
+  await saveSelection({ ...NO_SELECTION });
   if (!$("effort-popover").hidden) $("effort-reset").focus();
 };
 document.addEventListener("pointerdown", (event) => {
