@@ -179,8 +179,19 @@ class PageControls(unittest.TestCase):
         self.assertLess(html.index('class="compose-area"'), hint)
         self.assertLess(hint, html.index('id="composer"'))
         self.assertIn('id="agents-hint-dismiss"', html)
-        self.assertIn('(await api("agents")).exists !== false', studio)
+        self.assertIn('$("agents-hint").hidden = data.exists !== false', studio)
         self.assertIn("localStorage.setItem(AGENTS_HINT_KEY", studio)
+
+    def test_agents_notice_sits_beside_the_hint_and_is_dismissible(self):
+        html = (WEB / "index.html").read_text()
+        studio = (WEB / "assets" / "studio.js").read_text()
+        notice = html.index('id="agents-notice"')
+        self.assertLess(html.index('id="agents-hint"'), notice)
+        self.assertLess(notice, html.index('id="composer"'))
+        self.assertIn('id="agents-notice-dismiss"', html)
+        # textContent, so a path in the notice is never read as markup.
+        self.assertIn('$("agents-notice-text").textContent = text', studio)
+        self.assertIn("localStorage.setItem(AGENTS_NOTICE_KEY", studio)
 
 
 if __name__ == "__main__":

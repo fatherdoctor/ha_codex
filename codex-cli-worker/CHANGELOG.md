@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- **An `AGENTS.md` that another tool keeps in `/config` stays there.** On its first start, 0.4 to 0.5.1 moved any
+  `/config/AGENTS.md` into the app's own folder when that folder had none, so another agent tool lost its
+  instructions. Now the app moves a file only when it holds the sentence that this app's older starter text
+  wrote ("The app wrote this starter text once"). Any other file stays in `/config`, and a new install still gets
+  its own starter text. The chat page shows a notice that names the file and says that the app did not write it.
+  When an earlier start moved a file, the notice gives the path of the backup copy, so an owner can put another
+  tool's text back. Dismiss hides a notice in that browser.
+
 ## 0.5.1 - 2026-11-24
 
 - **Memory note.** The starter instructions now tell Codex to keep personal details, not only secrets, out of its
