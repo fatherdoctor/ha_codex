@@ -15,6 +15,6 @@ Each pull request that changes what owners see adds one Markdown file here, inst
   refactor, a test) adds no file and gets the `no changelog` label instead.
 
 `python scripts/changelog_d.py check` fails a pull request that changes the app, the integration or a script under
-`scripts/` without a file here or the label. An edit to `codex-cli-worker/CHANGELOG.md` counts only for a branch that
-starts before this folder existed. The release pull request runs `python scripts/changelog_d.py join <version>`: it adds every note to
+`scripts/` without a file here or the label. An edit to `codex-cli-worker/CHANGELOG.md` does not count, on a branch of
+any age. The release pull request runs `python scripts/changelog_d.py join <version>`: it adds every note to
 the `## <version> (unreleased)` entry of the changelog and deletes the files. Details: CONTRIBUTING.md, "Releases".

@@ -186,8 +186,8 @@ release that does not exist yet. A feature pull request adds its note for owners
 [`changelog.d/`](changelog.d/README.md), not in `codex-cli-worker/CHANGELOG.md`, so open pull requests do not edit the
 same lines; one that owners do not see (a refactor, a test) gets the `no changelog` label instead.
 `scripts/changelog_d.py check` fails a pull request that changes the app, the integration or a script under
-`scripts/` with neither (its workflow is staged as `ci/changelog_d.yml`); a direct changelog edit counts only for a
-branch that starts before `changelog.d/` existed. A feature pull request leaves both version lines as they are on `main`.
+`scripts/` with neither (its workflow is staged as `ci/changelog_d.yml`); a direct changelog edit does not count, on a
+branch of any age. A feature pull request leaves both version lines as they are on `main`.
 The release pull request is
 the one whose title starts with `Release <version>`, for example `Release 0.3.6`; the
 [Version rule workflow](.github/workflows/version-rule.yml) runs `scripts/check_version_bump.py` on every pull request

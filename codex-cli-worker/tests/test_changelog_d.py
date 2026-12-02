@@ -163,10 +163,17 @@ class CheckTests(RepoCase):
         self.commit("the notes folder")
         run(self.repo, "checkout", "-q", "feature")
 
-    def test_a_direct_changelog_edit_passes_with_a_hint_on_a_branch_from_before_the_notes_folder(self) -> None:
+    def test_a_direct_changelog_edit_is_refused_on_a_branch_from_before_the_notes_folder(self) -> None:
+        """A branch started before changelog.d/ and opened later gets the answer it gets after a rebase."""
         self.start_before_the_notes_folder()
         self.edit_code_and_changelog()
-        self.assertIn("starts before changelog.d/ existed; next time add one file under changelog.d/", self.check())
+        with self.assertRaisesRegex(cld.ChangelogRuleError, "An edit to codex-cli-worker/CHANGELOG.md does not count"):
+            self.check()
+        self.assertEqual(self.check(labels=("no changelog",)), "ok: labeled 'no changelog'")
+        run(self.repo, "rebase", "-q", "main")
+        with self.assertRaisesRegex(cld.ChangelogRuleError, "An edit to codex-cli-worker/CHANGELOG.md does not count"):
+            self.check()
+        self.assertEqual(self.check(labels=("no changelog",)), "ok: labeled 'no changelog'")
 
     def test_the_pull_request_that_adds_the_notes_folder_needs_a_file_or_the_label(self) -> None:
         self.start_before_the_notes_folder()

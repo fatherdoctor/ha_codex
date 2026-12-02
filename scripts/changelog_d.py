@@ -13,9 +13,9 @@ Usage:
 integration or a release script under `scripts/` and adds no file under changelog.d/. The release pull request and a
 pull request labeled `no changelog` pass.
 
-Cutoff for direct edits: an edit to CHANGELOG.md takes the place of a file under changelog.d/ only when the pull
-request's branch starts before changelog.d/ existed, that is, when its merge base with the base branch has no
-`changelog.d/README.md`. Such a pull request was opened under the old rule. A branch that starts later needs a file. `join` puts every file's text, in file-name order, at the end of the `## <version> (unreleased)`
+The check reads only the pull request's diff against its base. An edit to CHANGELOG.md never takes the place of a
+file under changelog.d/, however old the branch is: an open pull request from before changelog.d/ moves its note into
+a file, or carries the label. So the same change gets the same answer before and after a rebase. `join` puts every file's text, in file-name order, at the end of the `## <version> (unreleased)`
 entry of the changelog (it makes the heading when there is none) and deletes the files.
 
 Exit 0 when the rule is kept or the join is done, 1 when the rule is broken, 2 when git or a file cannot be read.
@@ -76,11 +76,6 @@ def is_code(path: str) -> bool:
     return in_code and not path.startswith(TESTS) and not path.endswith(".md")
 
 
-def before_notes(start: str, root: Path) -> bool:
-    """True when the branch starts before changelog.d/ existed: the docstring's cutoff for direct edits."""
-    return not git("ls-tree", "--name-only", start, "--", f"{FOLDER}/{README}", root=root).strip()
-
-
 def check(base: str, head: str, title: str, labels: list[str], root: Path = ROOT) -> str:
     """Return a one-line reason the pull request keeps the rule; raise ChangelogRuleError when it breaks it."""
     if release_version(title) is not None:
@@ -99,9 +94,6 @@ def check(base: str, head: str, title: str, labels: list[str], root: Path = ROOT
     if SKIP_LABEL in (label.strip().lower() for label in labels):
         return f"ok: labeled '{SKIP_LABEL}'"
     edits_changelog = any(c.path == CHANGELOG for c in changed)
-    if edits_changelog and before_notes(start, root):
-        return (f"ok: edits {CHANGELOG} directly on a branch that starts before {FOLDER}/ existed; next time add "
-                f"one file under {FOLDER}/ instead, so open pull requests do not conflict")
     direct = f" An edit to {CHANGELOG} does not count; move the note into that file." if edits_changelog else ""
     raise ChangelogRuleError(
         f"this pull request changes {code[0]} and adds no file under {FOLDER}/. Add one Markdown file there with "
