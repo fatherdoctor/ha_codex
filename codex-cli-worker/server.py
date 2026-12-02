@@ -932,6 +932,40 @@ def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = N
     return settings
 
 
+# The last model, level and Fast choice the owner made in the chat page's picker. A new chat starts on it, as in the
+# ChatGPT desktop app, while no model_pin and no Model option set the model.
+LAST_CHAT_SETTINGS_NAME = "last_chat_settings.json"
+
+
+def remember_chat_settings(settings: dict[str, Any]) -> None:
+    """Keep a picker choice (already checked by parse_chat_settings) for the next new chat; raises OSError."""
+    atomic_json_write(DATA_ROOT / LAST_CHAT_SETTINGS_NAME, {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS})
+
+
+def new_chat_settings(options: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the settings a new chat in the page starts with, or None when the add-on options set the model.
+
+    A remembered model that is no longer offered gives the add-on default. A remembered level is dropped when the
+    model no longer offers it, or when the Reasoning effort option sets the level.
+    """
+    if model_pin(options) or configured_model(options) not in {"default", "gpt-5.3-codex"}:
+        return None
+    try:
+        stored = json.loads((DATA_ROOT / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(DEFAULT_CHAT_SETTINGS)
+    if not isinstance(stored, dict):
+        return dict(DEFAULT_CHAT_SETTINGS)
+    settings = current_chat_settings({key: stored.get(key) for key in DEFAULT_CHAT_SETTINGS})
+    model, effort = settings["model"], settings["reasoning_effort"]
+    if model is not None and model_efforts(model) is None:
+        return dict(DEFAULT_CHAT_SETTINGS)
+    if configured_effort(options) or effort not in (model_efforts(model or default_model(options)) or ()):
+        effort = None
+    fast = settings["fast"] if isinstance(settings["fast"], bool) else None
+    return {"model": model, "reasoning_effort": effort, "fast": fast}
+
+
 def parse_permission_mode(payload: dict[str, Any], task: dict[str, Any] | None = None, choosing: bool = False) -> str:
     """Return the chat's permission mode: one of the four in protected_policy.MODES, never one a model supplies.
 
@@ -7729,7 +7763,26 @@ def chat_options() -> Response:
         # "codex" when the list is the account's own from Codex, "built-in" while the worker uses its fallback.
         "models_source": "codex" if live_models() is not None else "built-in",
         "backup_retention_days": backup_retention_days(options),
+        # The last picker choice for a new chat; None while model_pin or the Model option sets the model.
+        "new_chat_settings": new_chat_settings(options),
     })
+
+
+@app.post("/chat-options/new-chat")
+@require_auth
+def save_new_chat_settings() -> Response:
+    """Keep the picker choice of a chat not sent yet, so the next new chat starts on it."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "chat_settings" not in payload:
+        return jsonify({"ok": False, "error": "chat_settings is required"}), 400
+    try:
+        settings = parse_chat_settings(payload)
+        remember_chat_settings(settings)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except OSError:
+        return jsonify({"ok": False, "error": "Could not save the choice for new chats. Try again."}), 500
+    return jsonify({"ok": True, "chat_settings": settings})
 
 
 @app.post("/tasks/<task_id>/settings")
@@ -7764,6 +7817,12 @@ def save_chat_settings(task_id: str) -> Response:
             return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
         tasks[task_id] = updated
         save_task_index()
+    if "chat_settings" in payload:
+        try:
+            remember_chat_settings(settings)
+        except OSError as exc:
+            # The chat keeps its choice; only the next new chat starts on the add-on default.
+            print(f"Could not keep the model choice for new chats: {exc.strerror or exc}", flush=True)
     return jsonify({"ok": True, "chat_settings": settings, "permission_mode": permission_mode})
 
 

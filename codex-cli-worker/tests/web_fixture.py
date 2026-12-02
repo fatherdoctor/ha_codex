@@ -62,6 +62,8 @@ def main():
         server.TASK_STATE_FILE = root / "index.json"
         server.MESSAGE_QUEUE_FILE = root / "queue.json"
         server.AGENTS_PATH = root / "AGENTS.md"
+        # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
+        server.OPTIONS_PATH = root / "options.json"
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}
@@ -403,6 +405,17 @@ def main():
                     "id": "saved-answer", "type": "agent_message", "text": f" {summary}\n",
                 }})
                 server.finish_activity("preview-00")
+
+        @server.app.post("/fixture/options")
+        @server.require_auth
+        def fixture_options():
+            """Replace the add-on options, as Supervisor does after a save; only the preview has this route."""
+            payload = server.request.get_json(silent=True)
+            if not isinstance(payload, dict):
+                return server.jsonify({"ok": False, "error": "an object of options is required"}), 400
+            server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
+            return server.jsonify({"ok": True})
+
         # A prefix checks that every browser URL works under Home Assistant Ingress.
         mounted = DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
 

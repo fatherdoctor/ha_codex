@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **New chats start on your last choice.** As in the ChatGPT desktop app, a new chat in the page starts on the
+  model, reasoning level and Fast setting you chose last in the model picker. The choice is kept by the worker, so
+  every device that opens the page uses it. The `model_pin` and **Model** options still set the model when they
+  are set, and the **Reasoning effort** option still sets the level. The reset button returns new chats to the
+  defaults. Chats started by Home Assistant actions or the API do not change the choice.
+
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
   **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
@@ -68,8 +74,8 @@
   shows a small bolt while Fast is on. A chat that never chose follows the model's own default from the Codex model
   list, and each turn that names its model tells Codex the tier, so a choice never carries over by mistake. A turn
   that names no model (Codex's pick is not known yet, or is a model the app does not know) sends no tier for a chat
-  that chose nothing, and leaves the choice to Codex; a chat that turned Fast on or off keeps its choice. The button
-  is dimmed for a model without Fast.
+  that chose nothing, and leaves the choice to Codex; a chat that turned Fast on or off keeps its choice until you
+  press the reset button. The button is dimmed for a model without Fast.
 - A one-time wakeup that Codex proposes (a schedule with a single time) is now on when Codex saves it. It runs one
   time, as the next message in the chat it came from, and that run still asks for permission like any other. A
   repeating proposal still waits for an administrator's approval. A wakeup counts against the 100 approved
