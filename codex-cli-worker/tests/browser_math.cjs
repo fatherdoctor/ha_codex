@@ -2,7 +2,7 @@
 // Run with tests/web_fixture.py serving the page on port 9137. The messages are built by the page's own
 // renderMarkdown, the function that draws every chat message, and shown in a box the width of a message.
 // 1. The quadratic formula gives a math element, in a sentence (\( \)) and on its own line (\[ \] and $$ $$).
-// 2. A \left( around a fraction is at least as high as the fraction (the bundled font stretches it).
+// 2. A \left( around a fraction is at least as high as the fraction, and the bundled math font is loaded.
 // 3. \href and \includegraphics make no link and no image; their text has the color of the text around it.
 // 4. An unknown command, a 2,001-character formula and a browser with no MathML show the source as code.
 // 5. At phone width a wide matrix scrolls inside its message; the message itself does not get wider.
@@ -86,6 +86,13 @@ async function checkBracketHeight(page) {
     return {paren: paren.getBoundingClientRect().height, frac: math.querySelector('mfrac').getBoundingClientRect().height};
   });
   assert.ok(heights.paren >= heights.frac, `the bracket (${heights.paren}px) is as high as the fraction (${heights.frac}px)`);
+  // A system math font can also pass the height check, so the bundled face itself must load from the page's assets.
+  const font = await page.evaluate(() => ({
+    faces: [...document.fonts].filter(face => face.family.replace(/["']/g, '') === 'Codex Math').map(face => face.status),
+    fetched: performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/vendor/noto-sans-math.woff2')),
+  }));
+  assert.deepEqual(font.faces, ['loaded'], 'the bundled Codex Math face is declared and loaded');
+  assert.ok(font.fetched, 'the page fetched the bundled noto-sans-math.woff2');
 }
 
 async function checkUntrusted(page) {
