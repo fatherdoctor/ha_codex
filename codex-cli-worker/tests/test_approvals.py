@@ -1019,8 +1019,7 @@ class ApprovalRunTests(unittest.TestCase):
         for name in ["running_processes", "approval_sessions", "task_activity", "admin_cache"]:
             self.stack.enter_context(patch.object(server, name, {}))
         self.stack.enter_context(patch.object(server, "lookup_ha_users", return_value=HA_USERS))
-        self.options = {**server.DEFAULT_OPTIONS, "local_docs": False, "task_timeout_seconds": 30,
-                        "config_check": False, "auto_save_lovelace": False}
+        self.options = {**server.DEFAULT_OPTIONS, "local_docs": False, "task_timeout_seconds": 30}
         self.stack.enter_context(patch.object(server, "read_options", return_value=self.options))
         self.stack.enter_context(patch.object(server.store, "task_dir", return_value=self.root / "tasks" / "task"))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
@@ -1120,13 +1119,12 @@ class ApprovalRunTests(unittest.TestCase):
         return Process()
 
     def assert_failed_edit_reviewed(self, failure, *, stale_answer=False):
-        """Check real change detection, HA checks, and recovery from the saved copy after failure."""
+        """Check real change detection and the saved copy after a failure; the app runs no check of its own."""
         config_root = self.root / "config"
         config_root.mkdir()
         config_file = config_root / "configuration.yaml"
         original = "homeassistant:\n  name: Before\n"
         config_file.write_text(original, encoding="utf-8")
-        self.options["config_check"] = True
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", config_root))
         self.stack.enter_context(patch.object(server, "build_manifest", self.real_build_manifest))
 
@@ -1143,18 +1141,17 @@ class ApprovalRunTests(unittest.TestCase):
 
         proc = self.process(failure=failure, on_turn=edit)
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        config_check = self.stack.enter_context(patch.object(server, "check_home_assistant_config", return_value={
-            "result": "invalid", "errors": "Fixture validation failed", "warnings": ""}))
+        config_check = self.stack.enter_context(patch.object(server, "check_home_assistant_config"))
         server.run_task("task", "Edit the configuration")
         task = server.tasks["task"]
         self.assertEqual(task["status"], "failed")
         self.assertEqual(task["returncode"], 1)
         self.assertEqual(task["changes"], {"added": [], "changed": ["configuration.yaml"], "deleted": []})
         self.assertNotIn("backups", task)
-        config_check.assert_called_once()
-        self.assertEqual(task["config_check"]["result"], "invalid")
-        self.assertTrue(task["validation_errors"])
-        self.assertEqual(Path(task["recovery_files"][0]["copy"]).read_text(encoding="utf-8"), original)
+        config_check.assert_not_called()
+        self.assertEqual((task["validation_errors"], task["recovery_files"]), ([], []))
+        backup = server.get_run_dir("task") / server.BACKUP_DIR / "configuration.yaml"
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
         expected = {"failed": "Model stopped after editing", "eof": "closed the permission connection",
                     "no-final": "without a final answer"}[failure]
         self.assertIn(expected, task["details"])
@@ -1180,11 +1177,11 @@ class ApprovalRunTests(unittest.TestCase):
         """A failure before any turn begins reports a launch error with no invented edits."""
         proc = self.process(failure="initialize")
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        assessment = self.stack.enter_context(patch.object(server, "assess_changes"))
+        phases = self.stack.enter_context(patch.object(server, "start_phase", wraps=server.start_phase))
         server.run_task("task", "Read history")
         self.assertEqual(server.tasks["task"]["status"], "failed")
         self.assertIn("Initialization failed", server.tasks["task"]["details"])
-        assessment.assert_not_called()
+        self.assertNotIn("review", [call.args[1] for call in phases.call_args_list])
 
     def test_running_task_can_be_approved_then_finishes_and_reaps(self):
         """A real HTTP decision reaches the pending process and finishes the same exchange."""

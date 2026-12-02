@@ -8,6 +8,14 @@
   are set, and the **Reasoning effort** option still sets the level. The reset button returns new chats to the
   defaults. Chats started by Home Assistant actions or the API do not change the choice.
 
+- **The app no longer checks the configuration after a turn.** It used to parse every changed YAML and JSON file,
+  run Home Assistant's configuration check and save each changed dashboard when a turn ended. It could not tell who
+  changed a file, so a broken file from an automation or another editor marked a turn as failed when Codex changed
+  nothing. Codex now runs the configuration check after it changes a YAML file, and saves a dashboard it edited with
+  `save_pending`, as the app's instructions say. The options **Check configuration after edits** (`config_check`)
+  and **Save dashboards after edits** (`auto_save_lovelace`) are removed. The per-file copies stay. The task API and
+  the `codex_cli_task_result` event keep the check fields, empty.
+
 - **Choose the reasoning effort from a list.** The Configuration tab has a **Reasoning effort** drop-down next to
   **Model**: **Account default** (Codex's level for the account's model, as before), a level from `minimal` to `ultra`,
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
