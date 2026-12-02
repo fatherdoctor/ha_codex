@@ -12,7 +12,8 @@
   run Home Assistant's configuration check and save each changed dashboard when a turn ended. It could not tell who
   changed a file, so a broken file from an automation or another editor marked a turn as failed when Codex changed
   nothing. Codex now runs the configuration check after it changes a YAML file, and saves a dashboard it edited with
-  `save_pending`, as the app's instructions say. The options **Check configuration after edits** (`config_check`)
+  `save_pending`, as the app's instructions say. A new install's starter `AGENTS.md` holds both rules, where the owner
+  can change them; an existing `AGENTS.md` keeps its text. The options **Check configuration after edits** (`config_check`)
   and **Save dashboards after edits** (`auto_save_lovelace`) are removed. The per-file copies stay. The task API and
   the `codex_cli_task_result` event keep the check fields, empty.
 

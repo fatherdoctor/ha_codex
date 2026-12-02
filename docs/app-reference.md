@@ -774,7 +774,8 @@ app does not copy your file into the developer instructions.
 **Starter instructions.** On its first start, the app writes a short starter `AGENTS.md` in the app's own folder when the home has
 none. The text is `starter_agents.md` in the app's source. It says that its rules take priority over the built-in
 instructions, tells Codex how to keep a memory across chats (one fact per file in `/homeassistant/.codex/memory/`, with
-an index `MEMORY.md` it reads at the start of each chat, never a secret, never committed), and tells Codex to rename or
+an index `MEMORY.md` it reads at the start of each chat, never a secret, never committed), tells Codex to run the
+configuration check after it changes a YAML file and to save a storage dashboard it edited, and tells Codex to rename or
 delete a chat only with the app's tools or on the chat page, never by changing files under `/data`. The app never
 replaces a file that is already there, a link included. It writes the starter once: when you delete the file, it
 stays deleted while the app keeps its data, and an update of an app that has started before writes nothing. The rules

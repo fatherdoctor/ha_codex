@@ -6,7 +6,10 @@ file editor) can change files under /homeassistant while a turn runs; the answer
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -89,6 +92,22 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         self.assertIn("run the home_assistant verify config_check operation", instructions)
         self.assertIn("The worker saves no dashboard on its own", instructions)
         self.assertNotIn("auto_save_lovelace", instructions)
+
+    def test_a_new_install_gets_both_jobs_in_its_editable_starter_file(self):
+        """The first-start writer puts the check and the save rules in AGENTS.md, where the owner can change them."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            agents = root / "addon_config" / "AGENTS.md"
+            with patch.multiple(server, AGENTS_PATH=agents, CODEX_CONFIG_PATH=root / "codex-home" / "config.toml",
+                                LEGACY_AGENTS_PATH=root / "homeassistant" / "AGENTS.md"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(server.write_starter_agents_file())
+            written = " ".join(agents.read_text(encoding="utf-8").split())
+        self.assertIn("After you change a YAML file under `/homeassistant`, run the `home_assistant` verify "
+                      "`config_check` operation", written)
+        self.assertIn("After you edit a storage dashboard, save it with `dashboard_readback` and "
+                      "`\"save_pending\":true`", written)
+        self.assertIn("The app checks and saves nothing on its own.", written)
 
     def test_credential_copies_are_still_removed_from_the_backup_folder(self):
         """Dropping the verdicts keeps the one tidy-up that matters: no credential copy stays in the folder."""
