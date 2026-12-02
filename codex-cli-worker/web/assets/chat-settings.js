@@ -2,8 +2,8 @@
 // The Settings window and the account lines: usage, attention notes, the integration line, the sections,
 // text size, the ChatGPT sign-in, GitHub, remote control, the app configuration and pairing. Loads after chat-core.js.
 let usageLoading = false;
-// The last sign-in and status reads behind the ChatGPT details in Settings; see renderChatgptDetails.
-const chatgptAccount = { auth: null, status: null };
+// The last sign-in state and reads behind the ChatGPT details in Settings; see renderChatgptDetails.
+const chatgptAccount = { auth: null, status: null, signedIn: null };
 /**
  * Show the quota left for the five-hour and weekly limits as a figure and a
  * bar, with the reset time as a tooltip. A limit the account does not report
@@ -534,6 +534,18 @@ poll(
   (auth) => (auth?.pending ? 3000 : auth && !auth.codex_login?.status_ok ? 30000 : 300000),
   { whileHidden: true },
 );
+/*
+ * A sign-out or a new sign-in drops the plan and quota read for the account
+ * before it and reads them again, so Settings never shows one account's plan
+ * beside another's sign-in until the next 60-second usage read.
+ */
+function forgetAccountOnChange(signedIn) {
+  const before = chatgptAccount.signedIn;
+  chatgptAccount.signedIn = signedIn;
+  if (before === null || before === signedIn) return;
+  chatgptAccount.status = null;
+  loadUsage();
+}
 /** The ChatGPT account header in a few words. */
 function chatgptSectionStatus({ signedIn, pending, failed, lapsed }) {
   if (signedIn) return "Signed in";
@@ -595,6 +607,7 @@ function renderLogin(auth) {
   for (const id of ["login", "banner-login"]) $(id).hidden = pending || signedIn;
   $("logout").hidden = !signedIn && !auth.codex_login?.has_auth_file;
   chatgptAccount.auth = signedIn ? auth : null;
+  forgetAccountOnChange(signedIn);
   renderChatgptDetails();
   // While a sign-in waits, the section shows only the card and Cancel (CSS hides the rest).
   $("chatgpt-section").classList.toggle("signing-in", pending);
