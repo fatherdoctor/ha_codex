@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **Link suggests the git folders on this box.** In **Settings** > **GitHub** > **Repositories on this box**, the
+  **Link** path field now offers `/homeassistant` and the git folders directly under `/share` and `/homeassistant`,
+  each with its origin's GitHub repository and whether that repository is already connected. Picking a folder that
+  points at a connected repository picks that repository too. Typing a path still works. The page never receives an
+  origin URL, so a user name or token written into one stays on the box. (#375)
+
 - **New chats start on your last choice.** As in the ChatGPT desktop app, a new chat in the page starts on the
   model, reasoning level and Fast setting you chose last in the model picker. The choice is kept by the worker, so
   every device that opens the page uses it. The `model_pin` and **Model** options still set the model when they

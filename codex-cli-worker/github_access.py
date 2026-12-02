@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app_paths import CONFIG_ROOT
+import github_local
 
 # The Client ID of the public GitHub App "Codex for Home Assistant". It is public by design (GitHub's device
 # sign-in needs nothing else); the add-on option `github_client_id` overrides it for an owner's own App.
@@ -1277,6 +1278,14 @@ def register(worker, service: GitHubService) -> GitHubService:
         result = service.local(operation, {key: value.get(key) for key in keys})
         return jsonify(ok=result["ok"], text=result["text"], path=result.get("path"),
                        github=service.status()), 200 if result["ok"] else 400
+
+    @app.get("/github/repos/local", endpoint="github_repos_local")
+    @admin
+    def github_repos_local():
+        """The work trees Link can use, for the page's menu; it needs no sign-in, so it reads no token."""
+        runner = service.runner
+        listing = github_local.list_local(runner.roots(), service.connected_repositories(), runner.env(False))
+        return jsonify(ok=True, **listing)
 
     @app.post("/github/repos/clone", endpoint="github_repos_clone")
     @admin

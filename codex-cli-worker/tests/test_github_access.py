@@ -1109,7 +1109,7 @@ class GuardRowsTests(unittest.TestCase):
         self.assertIn("COPY github_askpass.py /usr/local/bin/codex-github-askpass", docker)
         self.assertIn("COPY push_guard.py /usr/share/ha_codex/push_guard.py", docker)
         self.assertIn("chmod 0444 /usr/share/ha_codex/push_guard.py", docker)
-        self.assertIn("COPY github_access.py github_mcp.py /", docker)
+        self.assertIn("COPY github_access.py github_local.py github_mcp.py /", docker)
 
 
 if __name__ == "__main__":
