@@ -142,12 +142,15 @@ CODEX_CONFIG_PATH = CODEX_HOME / "config.toml"
 CODEX_BINARY = "/usr/local/bin/codex"
 # The owner's workspace instructions live in the app's own addon_config folder (config.yaml maps it at
 # /addon_config; HA's config folder stays at /config). Codex loads them as its global instructions
-# through a link at CODEX_HOME/AGENTS.md. Versions before 0.4 kept the file at /config/AGENTS.md, where
-# Codex read it as the instructions of its working folder; it is moved out of /config once and never copied.
+# through a link at CODEX_HOME/AGENTS.md. Versions before 0.4 wrote their starter text to /config/AGENTS.md;
+# that file is moved out of /config once and never copied. Any other /config/AGENTS.md belongs to the owner or to
+# another tool and stays where it is.
 AGENTS_PATH = ADDON_CONFIG_ROOT / "AGENTS.md"
 LEGACY_AGENTS_PATH = CONFIG_ROOT / "AGENTS.md"
 CODEX_AGENTS_LINK = CODEX_HOME / "AGENTS.md"
 AGENTS_MOVE_BACKUP = DATA_ROOT / "agents_before_move.md"
+# Every starter text this app wrote to /config/AGENTS.md holds this sentence. A file without it is not the app's.
+LEGACY_STARTER_MARKER = b"The app wrote this starter text once"
 # The starter text for a home with no AGENTS.md; it ships beside this file in the app image.
 STARTER_AGENTS_PATH = Path(__file__).resolve().parent / "starter_agents.md"
 TASK_STATE_FILE = DATA_ROOT / "task_index.json"
@@ -1102,8 +1105,9 @@ def write_starter_agents_file() -> bool:
     if CODEX_CONFIG_PATH.exists():
         return False
     try:
-        # A file still in /config is moved by migrate_agents_file() first; never add a starter beside it.
-        if os.path.lexists(LEGACY_AGENTS_PATH):
+        # The app's own older file in /config is moved by migrate_agents_file() first; when that move failed, the
+        # owner's rules are still there, so no starter is added beside them. Another tool's file does not count.
+        if legacy_agents_file_is_ours():
             return False
         AGENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
         starter = STARTER_AGENTS_PATH.read_bytes()
@@ -1129,26 +1133,40 @@ def write_starter_agents_file() -> bool:
     return True
 
 
-def migrate_agents_file() -> bool:
-    """Move an AGENTS.md from HA's config folder into the app's own folder once; return True when moved.
+def legacy_agents_file_is_ours() -> bool:
+    """Return True when /config/AGENTS.md is a regular file with the starter marker of an older version of this app.
 
-    The file is MOVED after a backup copy in the app's data folder, never copied: when Codex works from
-    /config (older versions, or when its working folder is missing) it would read both. Only a regular file moves
-    (a link or folder is the owner's own arrangement), and nothing moves when the new place already has a file, so neither is
-    overwritten; that case is logged. A failure is logged and never stops the start.
+    A link or folder is the owner's own arrangement, and a file without the marker belongs to the owner or to
+    another tool, for example a tool that tracks AGENTS.md in git. A file that cannot be read counts as not the
+    app's, so it stays where it is.
     """
     try:
         info = LEGACY_AGENTS_PATH.lstat()
-    except FileNotFoundError:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > AGENTS_MAX_BYTES:
+            return False
+        return LEGACY_STARTER_MARKER in LEGACY_AGENTS_PATH.read_bytes()
+    except OSError:
         return False
-    except OSError as error:
-        print(f"Could not look at {LEGACY_AGENTS_PATH}: {error}", flush=True)
+
+
+def migrate_agents_file() -> bool:
+    """Move this app's older AGENTS.md from HA's config folder into the app's own folder once; True when moved.
+
+    Only a file that legacy_agents_file_is_ours() accepts moves. Any other file stays in /config, a line goes to
+    the log, and the chat page shows legacy_agents_notice(). The app's file is MOVED after a backup copy in the
+    app's data folder, never copied: when Codex works from /config it would read both. Nothing moves when the new
+    place already has a file, so neither is overwritten; that case is logged. A failure is logged and never stops
+    the start.
+    """
+    if not os.path.lexists(LEGACY_AGENTS_PATH):
         return False
-    if not stat.S_ISREG(info.st_mode):
+    if not legacy_agents_file_is_ours():
+        print(f"Left {LEGACY_AGENTS_PATH} in place: this app did not write it. "
+              f"The app's own instructions are {AGENTS_PATH}.", flush=True)
         return False
     if os.path.lexists(AGENTS_PATH):
         print(f"Both {LEGACY_AGENTS_PATH} and {AGENTS_PATH} exist; left {LEGACY_AGENTS_PATH} alone. "
-              "Delete or merge it by hand: Codex reads both.", flush=True)
+              f"Merge it into {AGENTS_PATH} by hand, then delete it.", flush=True)
         return False
     try:
         AGENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1168,6 +1186,28 @@ def migrate_agents_file() -> bool:
     print(f"Moved the workspace instructions from {LEGACY_AGENTS_PATH} to {AGENTS_PATH} "
           f"(a backup copy is at {AGENTS_MOVE_BACKUP}).", flush=True)
     return True
+
+
+def legacy_agents_notice() -> str:
+    """Return the chat page's notice about AGENTS.md in /config and the backup of a move; empty when neither exists.
+
+    The page shows the notice until the owner dismisses it. The backup part also tells an owner whose older version
+    moved another tool's file where that text went.
+    """
+    parts = []
+    if os.path.lexists(LEGACY_AGENTS_PATH):
+        if legacy_agents_file_is_ours():
+            parts.append(f"An older copy of this app's instructions is still at {LEGACY_AGENTS_PATH}, because "
+                         f"{AGENTS_PATH} also exists. Merge the two in Workspace instructions, then delete the "
+                         f"one in /config.")
+        else:
+            parts.append(f"This app did not write {LEGACY_AGENTS_PATH}, so it stays there. It is not this app's "
+                         "workspace instructions. To use its rules here, copy them into Workspace instructions.")
+    if AGENTS_MOVE_BACKUP.is_file():
+        parts.append(f"An earlier start moved {LEGACY_AGENTS_PATH} into this app's folder, and its text went to "
+                     f"Workspace instructions (a backup copy is at {AGENTS_MOVE_BACKUP}). If another tool used that "
+                     f"file, copy the text back to {LEGACY_AGENTS_PATH}.")
+    return " ".join(parts)
 
 
 def link_agents_file() -> bool:
@@ -7455,6 +7495,7 @@ def get_agents() -> Response:
             "path": str(AGENTS_PATH),
             "exists": AGENTS_PATH.exists(),
             "content": content,
+            "notice": legacy_agents_notice(),
         }
     )
 

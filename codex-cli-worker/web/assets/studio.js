@@ -265,10 +265,31 @@ function agentsHintDismissed() {
   try { return Boolean(localStorage.getItem(AGENTS_HINT_KEY)); } catch (_error) { return false; }
 }
 async function loadAgentsHint() {
-  if (agentsHintDismissed()) return;
-  try { $("agents-hint").hidden = (await api("agents")).exists !== false; }
-  catch (_error) { $("agents-hint").hidden = true; }
+  let data;
+  try { data = await api("agents"); }
+  catch (_error) { return; }
+  if (!agentsHintDismissed()) $("agents-hint").hidden = data.exists !== false;
+  showAgentsNotice(data.notice || "");
 }
+
+// An AGENTS.md left in /config, or the backup of one that an earlier start moved, is a notice above the chat.
+// Dismiss keeps that exact text away in this browser; a different notice shows again.
+const AGENTS_NOTICE_KEY = "codex-agents-notice-dismissed";
+function showAgentsNotice(text) {
+  let dismissed = "";
+  try { dismissed = localStorage.getItem(AGENTS_NOTICE_KEY) || ""; } catch (_error) { /* Show it. */ }
+  $("agents-notice-text").textContent = text;
+  $("agents-notice").hidden = !text || text === dismissed;
+}
+$("agents-notice-dismiss").onclick = () => {
+  $("agents-notice").hidden = true;
+  try { localStorage.setItem(AGENTS_NOTICE_KEY, $("agents-notice-text").textContent); }
+  catch (_error) { /* The notice returns on the next visit. */ }
+};
+$("agents-notice-open").onclick = () => {
+  $("agents-notice").hidden = true;
+  $("workspace-open").click();
+};
 $("agents-hint-dismiss").onclick = () => {
   $("agents-hint").hidden = true;
   try { localStorage.setItem(AGENTS_HINT_KEY, "1"); } catch (_error) { /* The hint returns on the next visit. */ }
