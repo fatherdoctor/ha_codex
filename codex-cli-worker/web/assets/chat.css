@@ -110,7 +110,8 @@ textarea:focus-visible,
   display: grid;
   grid-template-columns: var(--sidebar-width) 5px minmax(0, 1fr);
   height: 100vh;
-  height: 100dvh;
+  /* keyboard.js sets --visible-height while an on-screen keyboard covers the bottom of the page. */
+  height: var(--visible-height, 100dvh);
   overflow: hidden;
 }
 aside {
@@ -1565,6 +1566,11 @@ dialog {
 }
 dialog::backdrop {
   background: #0007;
+}
+/* While a keyboard is open, a dialog sits above it, so a text field in the dialog can scroll into view. */
+:root[data-keyboard="open"] dialog[open]:not(#permissions-dialog) {
+  margin-top: 8px;
+  max-height: calc(var(--visible-height) - 16px);
 }
 .small-dialog {
   width: min(420px, calc(100% - 28px));
