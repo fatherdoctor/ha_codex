@@ -54,7 +54,7 @@ If the card shows a warning, it says what happened and which button to press. Mo
 
 ## Permission modes
 
-Each chat uses one of four modes. Pick it with the **Permissions** button.
+Each chat uses one of the three modes of the ChatGPT desktop app, and Read only. Pick it with the **Permissions** button.
 
 | Mode | What happens |
 |---|---|

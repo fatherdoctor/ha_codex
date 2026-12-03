@@ -5,7 +5,7 @@
 [![License][license-badge]][license-url]
 
 Ask OpenAI's Codex, in plain words, to explain your Home Assistant or to change its configuration. You talk to it in a
-chat page inside Home Assistant. It reads your files and makes the change you ask for. In the default mode it edits
+chat page inside Home Assistant. It reads your files and makes the change you ask for. In Ask for approval, the default mode, it edits
 files in your configuration folder without a question, and it asks for your permission before a step that needs more
 access. It is for the household member who looks after Home Assistant and can read a configuration file, but does not
 want to write every automation by hand.
@@ -16,7 +16,7 @@ on a test Home Assistant first.
 ## What it does
 
 - A chat page in Home Assistant, with saved conversations and a task queue. Codex works in a sandbox.
-- In the default mode, Codex edits files in your configuration folder without a question. It asks before a command
+- In Ask for approval, the default mode, Codex edits files in your configuration folder without a question. It asks before a command
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
@@ -156,7 +156,8 @@ Screenshots of these screens are in [screenshots/SCREENSHOTS.md](screenshots/SCR
 
 ## Permission modes
 
-Each chat picks one of the four modes of the ChatGPT app: Ask for approval, Approve for me, Read only or Full access. Each mode is
+Each chat picks one of the three modes of the ChatGPT desktop app, and Read only: Ask for approval, Approve for me,
+Full access or Read only. Each mode is
 only Codex's own settings.
 
 | Mode | What Codex can do without asking |

@@ -2,6 +2,9 @@
 
 ## 0.6.0 (unreleased)
 
+- **Permission mode names.** The permission menu, error messages and documentation use the current mode names and
+  distinguish the three ChatGPT desktop app modes from Read only.
+
 - **New chats start on your last choice.** As in the ChatGPT desktop app, a new chat in the page starts on the
   model, reasoning level and Fast setting you chose last in the model picker. The choice is kept by the worker, so
   every device that opens the page uses it. The `model_pin` and **Model** options still set the model when they
