@@ -974,7 +974,7 @@ def parse_permission_mode(payload: dict[str, Any], task: dict[str, Any] | None =
     """
     mode = payload.get('permission_mode', (task or {}).get('permission_mode', protected_policy.DEFAULT_MODE))
     if not isinstance(mode, str) or mode not in protected_policy.MODES:
-        raise ValueError('Choose Default, Auto-review, Read only or Full access. Other modes are not available.')
+        raise ValueError('Choose Ask for approval, Approve for me, Read only or Full access. Other modes are not available.')
     if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
         if choosing:
             raise ValueError('Full access is off. A Home Assistant administrator can turn it on in Settings.')

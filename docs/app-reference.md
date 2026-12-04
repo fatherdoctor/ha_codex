@@ -1265,7 +1265,7 @@ Archived chats can restore it. Delete remains a separate action.
 
 ### Permission modes
 
-The Permissions button offers the four modes of the ChatGPT app, with the same names. Each mode is only
+The Permissions button offers the three modes of the ChatGPT desktop app, and Read only. Each mode is only
 Codex's own settings, passed when the app starts Codex for the chat's next turn. The app adds no rule of its
 own to any of them.
 
