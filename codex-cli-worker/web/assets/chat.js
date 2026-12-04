@@ -10,10 +10,15 @@ const NO_SELECTION = Object.freeze({
 /**
  * Return the model, reasoning level and Fast mode selected for the open chat.
  * A null value means the chat follows the add-on setting (for Fast mode, the
- * model's own default).
+ * model's own default). A new chat with no choice of its own starts on the
+ * last choice made in the picker, when the worker offers one.
  */
 function selectedSettings() {
-  return state.chatSettings.get(state.id) || NO_SELECTION;
+  return (
+    state.chatSettings.get(state.id) ||
+    (!state.id && state.catalog?.new_chat_settings) ||
+    NO_SELECTION
+  );
 }
 /** The models a chat can run on, with the add-on's own model when it is not one of the usual choices. */
 function chatModels() {
@@ -189,10 +194,13 @@ function renderPicker() {
 }
 /**
  * Store a model and reasoning selection for the open chat. A saved chat sends
- * it to the worker and keeps what the worker returns; a new chat only holds it
- * in state until its first message is sent. The open picker shows the choice
- * while it is sent, and the earlier one again if sending fails. Errors show
- * above the composer.
+ * it to the worker and keeps what the worker returns; a new chat sends it to
+ * the worker only as the choice for new chats, and holds it in state until
+ * its first message is sent. Either way the worker keeps it for new chats,
+ * and the page reloads what the next new chat starts on, since an add-on
+ * option can still set the model or the level. The open picker shows the
+ * choice while it is sent, and the earlier one again if sending fails.
+ * Errors show above the composer.
  */
 async function saveSelection(settings) {
   const id = state.id;
@@ -202,14 +210,17 @@ async function saveSelection(settings) {
   controls();
   showError(null);
   try {
-    if (id) {
-      const data = await api(`tasks/${encodeURIComponent(id)}/settings`, {
-        chat_settings: settings,
-      });
-      settings = data.chat_settings;
-      if (state.task) state.task.chat_settings = settings;
-    }
+    const data = await api(
+      id
+        ? `tasks/${encodeURIComponent(id)}/settings`
+        : "chat-options/new-chat",
+      { chat_settings: settings },
+    );
+    settings = data.chat_settings;
+    if (id && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
+    // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
+    await loadChatOptions(true);
   } catch (error) {
     if (previous) state.chatSettings.set(id, previous);
     else state.chatSettings.delete(id);
@@ -363,9 +374,9 @@ $("effort-fast").onclick = async () => {
   await toggleFast();
   if (!$("effort-popover").hidden) $("effort-fast").focus();
 };
-// Reset goes back to the default model and its level, whatever the chat had selected, as in the ChatGPT apps.
+// Reset returns to the default model, level and Fast setting, whatever the chat had selected, as in the ChatGPT apps.
 $("effort-reset").onclick = async () => {
-  await saveSelection({ ...selectedSettings(), model: null, reasoning_effort: null });
+  await saveSelection({ ...NO_SELECTION });
   if (!$("effort-popover").hidden) $("effort-reset").focus();
 };
 document.addEventListener("pointerdown", (event) => {
@@ -1261,14 +1272,18 @@ function approvalHeadline(approval) {
 }
 /**
  * Show a native permission request as text, with its precise action and
- * scope. While it waits for the owner it is a full card with the two answers.
- * Once answered (or expired) it shrinks to one closed line, such as
- * "Allowed once: ls /homeassistant", that opens to the same details.
+ * scope. While it waits for the owner it is a full card with its answers: Allow
+ * once and Deny, and the worker's chat-wide answer when it offers one (its label
+ * and meaning come from the worker). Once answered (or expired) it shrinks to
+ * one closed line, such as "Allowed once: ls /homeassistant", that opens to the
+ * same details.
  */
 function renderApproval(approval, taskId, turnId, active) {
   const pending = active && approval.status === "pending";
   const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired" };
-  const status = pending ? "Permission needed" : statuses[approval.status] || "Expired";
+  // The worker names a chat-wide answer, such as "Allowed for this chat".
+  const answered = (approval.status === "allowed" && approval.allowed_for) || statuses[approval.status];
+  const status = pending ? "Permission needed" : answered || "Expired";
   const card = textNode(pending ? "section" : "details", "", pending ? "permission-card" : "permission-card disclosure is-answered");
   card.setAttribute("aria-label", "Permission request");
   if (pending) card.append(textNode("strong", status));
@@ -1297,14 +1312,17 @@ function renderApproval(approval, taskId, turnId, active) {
     card.append(textNode("pre", change.diff || "No diff available", "permission-diff"));
   }
   if (approval.note) card.append(textNode("p", approval.note, "permission-note"));
+  if (pending && approval.can_allow_chat && approval.chat_scope) card.append(textNode("p", approval.chat_scope, "permission-note"));
   if (pending) {
     const actions = textNode("div", "", "choices");
     actions.setAttribute("role", "group");
     actions.setAttribute("aria-label", "Permission decision");
-    for (const [decision, label] of [["allow", "Allow once"], ["deny", "Deny"]]) {
+    const answers = [["allow", "Allow once"], ["deny", "Deny"]];
+    if (approval.can_allow_chat && approval.chat_label) answers.splice(1, 0, ["allow_chat", approval.chat_label]);
+    for (const [decision, label] of answers) {
       const button = textNode("button", label, "subtle permission-action");
       button.type = "button";
-      button.dataset.canAllow = String(decision !== "allow" || approval.can_allow);
+      button.dataset.canAllow = String(decision === "deny" || approval.can_allow);
       button.disabled = state.busy || button.dataset.canAllow === "false";
       button.onclick = () => sendApproval(taskId, turnId, approval.approval_id, decision);
       actions.append(button);

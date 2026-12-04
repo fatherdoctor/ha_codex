@@ -326,6 +326,71 @@ class ReasoningEffortOptionTests(ModelListStateMixin, unittest.TestCase):
         self.assertEqual(server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, options)["reasoning_effort"], "max")
 
 
+class ReasoningEffortChoiceTests(ModelListStateMixin, unittest.TestCase):
+    """The Reasoning effort drop-down (reasoning_effort_choice) and the free-text level it falls back to."""
+
+    def run_effort(self, options, settings=server.DEFAULT_CHAT_SETTINGS):
+        return server.resolve_chat_settings(settings, options)["reasoning_effort"]
+
+    def test_a_listed_level_applies_to_every_model_that_offers_it(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        for level in ("high", "xhigh", "max"):
+            with self.subTest(level=level):
+                options = {"reasoning_effort_choice": level}
+                self.assertEqual(self.run_effort(options), level)
+                self.assertEqual(self.run_effort(dict(options, codex_model="gpt-6-astra")), level)
+
+    def test_medium_chosen_in_the_list_is_the_owners_and_overrides_the_account_level(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "medium"}), "medium")
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "Account default"}), "low")
+
+    def test_custom_reads_the_free_text_level_even_at_medium(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        options = {"reasoning_effort_choice": "custom", "model_reasoning_effort": "ultra"}
+        self.assertEqual(self.run_effort(options), "ultra")
+        options["model_reasoning_effort"] = "medium"
+        self.assertEqual(self.run_effort(options), "medium")
+        options["model_reasoning_effort"] = "--flag"
+        self.assertEqual(self.run_effort(options), "medium")
+
+    def test_a_saved_free_text_level_still_applies_at_account_default(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        options = {"reasoning_effort_choice": "Account default", "model_reasoning_effort": "high"}
+        self.assertEqual(self.run_effort(options), "high")
+        self.assertEqual(self.run_effort({"model_reasoning_effort": "high"}), "high")
+
+    def test_a_level_the_model_lacks_runs_on_medium(self):
+        options = {"codex_model": "gpt-6-luna", "reasoning_effort_choice": "ultra"}
+        self.assertEqual(self.run_effort(options), "medium")
+
+    def test_the_chats_own_level_and_the_pin_still_win(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        settings = {"model": "gpt-6-astra", "reasoning_effort": "low"}
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "xhigh"}, settings), "low")
+        run = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS,
+                                           {"model_pin": "gpt-6-astra", "reasoning_effort_choice": "xhigh"})
+        self.assertEqual(run["model"], "gpt-6-astra")
+        self.assertEqual(run["reasoning_effort"], "xhigh")
+
+    def test_an_unknown_value_follows_the_account(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        for value in ("", None, "a b", "--model=x"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_effort({"reasoning_effort_choice": value}), "low")
+
+    def test_chat_options_show_the_chosen_level_as_each_models_default(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        with (
+            patch.object(server, "read_options", return_value={"reasoning_effort_choice": "high"}),
+            patch.object(server, "api_token", return_value="test-token"),
+        ):
+            options = server.app.test_client().get(
+                "/chat-options", headers={"Authorization": "Bearer test-token"}).json
+        self.assertEqual(options["defaults"]["reasoning_effort"], "high")
+        self.assertEqual({model["default_effort"] for model in options["models"]}, {"high"})
+
+
 # The live list of an account whose default is a Sol newer than the built-in list knows (invented ids).
 SOL_LIVE = (
     server.ChatModel("gpt-6.1-sol", "GPT-6.1 Sol", LEVELS),

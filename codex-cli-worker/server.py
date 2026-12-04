@@ -43,7 +43,7 @@ from flask import Flask, Response, jsonify, request, send_file
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verification import Verification, public_check
-from approvals import APPROVAL_GONE
+from approvals import APPROVAL_GONE, DECISIONS
 from safety_block import SafetyBlockSession as AppServerSession
 import codex_host
 import full_access
@@ -183,6 +183,7 @@ HA_DOCS_FOLDERS = (
 # Home Assistant Core writes its version here when it starts on a new one.
 HA_VERSION_FILE = CONFIG_ROOT / ".HA_VERSION"
 HA_DOCS_VERSION_CHECK_SECONDS = 5 * 60
+HA_DOCS_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 HA_DOCS_RETRY_INTERVAL_SECONDS = 60 * 60
 HA_DOCS_GIT_TIMEOUT_SECONDS = 300
 HA_DOCS_GIT_STALL_SECONDS = 60
@@ -190,14 +191,13 @@ HA_DOCS_GIT_STALL_SECONDS = 60
 DEFAULT_OPTIONS = {
     "model_choice": "Account default",
     "codex_model": "default",
+    "reasoning_effort_choice": "Account default",
     "model_reasoning_effort": "medium",
     "reasoning_summary": "concise",
     "codex_sandbox": "workspace-write",
     "notify_service": "",
     "task_timeout_seconds": 3600,
     "task_stall_seconds": 600,
-    "auto_save_lovelace": True,
-    "config_check": True,
     "full_snapshot": False,
     "backup_retention_days": 7,
     "chat_retention_days": retention.DEFAULT_DAYS,
@@ -718,6 +718,22 @@ def model_reasoning_effort(options: dict[str, Any]) -> str:
     return effort
 
 
+def configured_effort(options: dict[str, Any]) -> str | None:
+    """Return the level the owner set for a chat that chose none, or None to follow Codex's level for the account.
+
+    The Reasoning effort drop-down (reasoning_effort_choice) names a level, or Custom for the free-text
+    model_reasoning_effort. At Account default a free-text level other than the shipped medium still applies, as a
+    saved custom model does for Model, so a level typed there is not dropped.
+    """
+    choice = str(options.get("reasoning_effort_choice") or "Account default").strip().lower()
+    if choice == "custom":
+        return model_reasoning_effort(options)
+    if choice == "account default":
+        effort = model_reasoning_effort(options)
+        return None if effort == DEFAULT_OPTIONS["model_reasoning_effort"] else effort
+    return choice if EFFORT_RE.fullmatch(choice) else None
+
+
 def reasoning_summary(options: dict[str, Any]) -> str:
     """Return the add-on's reasoning summary level, falling back to the default."""
     value = str(options.get("reasoning_summary") or DEFAULT_OPTIONS["reasoning_summary"]).strip().lower()
@@ -874,18 +890,19 @@ def run_fast(choice: bool | None, offered: bool | None) -> bool | None:
 
 
 def default_effort(options: dict[str, Any], model: str, efforts: tuple[str, ...]) -> str:
-    """Return the level of a run whose chat chose none: the add-on's level, or Codex's own for the account's model.
+    """Return the level of a run whose chat chose none: the owner's level, or Codex's own for the account's model.
 
-    The model_reasoning_effort option ships as medium, so medium cannot tell an owner's choice from the shipped value.
-    At that value a run that follows Codex's model (default, no pin) takes the level Codex gives that model, as the
-    ChatGPT apps do; any other value is the owner's and applies to every model that offers it.
+    With no level set (configured_effort is None), a run that follows Codex's model (default, no pin) takes the level
+    Codex gives that model, as the ChatGPT apps do, and any other run takes medium. A level the owner set applies to
+    every model that offers it.
     """
-    effort = model_reasoning_effort(options)
-    default = live_default()
-    if (model == "default" and effort == DEFAULT_OPTIONS["model_reasoning_effort"] and default
-            and default.effort in efforts):
-        return default.effort
-    # The add-on level may not suit the model: none offered supports minimal, and
+    effort = configured_effort(options)
+    if effort is None:
+        default = live_default()
+        if model == "default" and default and default.effort in efforts:
+            return default.effort
+        effort = "medium"
+    # The level may not suit the model: none offered supports minimal, and
     # neither does the model the CLI picks for default, which gets it unchanged.
     return effort if effort in efforts else "medium"
 
@@ -911,6 +928,40 @@ def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = N
     settings = current_chat_settings(settings)
     resolve_chat_settings(settings, read_options())
     return settings
+
+
+# The last model, level and Fast choice the owner made in the chat page's picker. A new chat starts on it, as in the
+# ChatGPT desktop app, while no model_pin and no Model option set the model.
+LAST_CHAT_SETTINGS_NAME = "last_chat_settings.json"
+
+
+def remember_chat_settings(settings: dict[str, Any]) -> None:
+    """Keep a picker choice (already checked by parse_chat_settings) for the next new chat; raises OSError."""
+    atomic_json_write(DATA_ROOT / LAST_CHAT_SETTINGS_NAME, {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS})
+
+
+def new_chat_settings(options: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the settings a new chat in the page starts with, or None when the add-on options set the model.
+
+    A remembered model that is no longer offered gives the add-on default. A remembered level is dropped when the
+    model no longer offers it, or when the Reasoning effort option sets the level.
+    """
+    if model_pin(options) or configured_model(options) not in {"default", "gpt-5.3-codex"}:
+        return None
+    try:
+        stored = json.loads((DATA_ROOT / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(DEFAULT_CHAT_SETTINGS)
+    if not isinstance(stored, dict):
+        return dict(DEFAULT_CHAT_SETTINGS)
+    settings = current_chat_settings({key: stored.get(key) for key in DEFAULT_CHAT_SETTINGS})
+    model, effort = settings["model"], settings["reasoning_effort"]
+    if model is not None and model_efforts(model) is None:
+        return dict(DEFAULT_CHAT_SETTINGS)
+    if configured_effort(options) or effort not in (model_efforts(model or default_model(options)) or ()):
+        effort = None
+    fast = settings["fast"] if isinstance(settings["fast"], bool) else None
+    return {"model": model, "reasoning_effort": effort, "fast": fast}
 
 
 def parse_permission_mode(payload: dict[str, Any], task: dict[str, Any] | None = None, choosing: bool = False) -> str:
@@ -2570,6 +2621,15 @@ def load_stored_activity(task_id: str, turn_id: str) -> dict[str, Any] | None:
 TURN_RESULT_FIELDS = task_store.TURN_RESULT_FIELDS
 # The check result recorded when no check ran: launch failures, cancellations, and new turns.
 EMPTY_CONFIG_CHECK = {"result": "skipped", "errors": "", "warnings": ""}
+
+
+def no_turn_checks() -> dict[str, Any]:
+    """The check fields of a finished turn, all empty: the app runs no check of its own after a turn.
+
+    The task API and the task result event keep these fields, so a reader of either finds them as before.
+    """
+    return {"validation_errors": [], "config_check": dict(EMPTY_CONFIG_CHECK), "recovery_files": [], "lovelace_results": []}
+
 CONTINUABLE_STATUSES = frozenset({"completed", "waiting_for_input", "failed", "cancelled"})
 TASK_STATUSES = CONTINUABLE_STATUSES | {"queued", "running"}
 TASK_ORDERS = frozenset({"created_asc", "updated_desc", "pinned_first"})
@@ -3398,25 +3458,13 @@ def validate_changed_files(changes: dict[str, list[str]]) -> list[str]:
 
 
 CONFIG_CHECK_TIMEOUT = 180
-CONFIG_CHECK_SUFFIXES = {".yaml", ".yml"}
 CONFIG_CHECK_TEXT_MAX = 4000
 BASELINE_FILE = "manifest-before.json"
 SNAPSHOT_FILE = "snapshot-before.tar.gz"
-# Copies of files as they were before an exchange changed them: made by Codex
-# before each edit, or taken from the full snapshot when that option is on.
+# Copies Codex makes of files before it changes them.
 BACKUP_DIR = "backups"
 # Folder name used for recovery copies before 0.1.63; only cleaned up now.
 RECOVERY_DIR = "recovery"
-DASHBOARD_STORAGE_PREFIX = ".storage/lovelace"
-
-
-def yaml_config_changes(changes: dict[str, list[str]]) -> list[str]:
-    """YAML files outside .storage that this exchange added, changed, or deleted."""
-    paths = set(changes.get("added", [])) | set(changes.get("changed", [])) | set(changes.get("deleted", []))
-    return sorted(
-        rel for rel in paths
-        if not rel.startswith(".storage/") and Path(rel).suffix.lower() in CONFIG_CHECK_SUFFIXES
-    )
 
 
 def check_home_assistant_config() -> dict[str, str]:
@@ -3460,16 +3508,6 @@ def check_home_assistant_config() -> dict[str, str]:
             return {"result": "invalid", "errors": errors or "Home Assistant reported an invalid configuration.", "warnings": warnings}
         problems.append(f"{attempt_url}: unexpected result {result!r}")
     return {"result": "unavailable", "errors": redact("; ".join(problems)), "warnings": ""}
-
-
-def files_in_validation_errors(validation_errors: list[str]) -> list[str]:
-    """The relative paths named at the start of syntax validation messages."""
-    files = set()
-    for message in validation_errors:
-        rel, sep, _ = message.partition(": ")
-        if sep and not rel.startswith("Home Assistant"):
-            files.add(rel.strip())
-    return sorted(files)
 
 
 def codex_backup_dir(run_dir: Path, options: dict[str, Any]) -> Path | None:
@@ -3634,192 +3672,6 @@ def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
         for change in record.get("changes") or []:
             if secret_config_path(change.get("path")) or secret_config_path(change.get("move_path")):
                 change["diff"] = ""
-
-
-def saved_copy(run_dir: Path, rel: str, before: dict[str, Any]) -> dict[str, str]:
-    """Find the copy Codex made of a file before changing it.
-
-    A copy counts as saved only when it is identical to the file the worker saw
-    before the exchange started. `status` is `saved`, `missing`, `unverified`
-    for a copy that is not the earlier version, or `excluded` for credential
-    files, which are never copied.
-    """
-    entry = {"path": rel, "status": "missing", "copy": ""}
-    # Codex can write in this folder, so never follow a link it may have left there.
-    if not safe_relative_path(rel) or (run_dir / BACKUP_DIR).is_symlink():
-        return entry
-    if secret_file_path(rel):
-        return {**entry, "status": "excluded"}
-    root = (run_dir / BACKUP_DIR).resolve()
-    target = root / rel
-    expected = str((before.get(rel) or {}).get("sha256") or "")
-    try:
-        if not target.resolve().is_relative_to(root) or target.is_symlink() or not target.is_file():
-            return entry
-        if expected and file_hash(target) == expected:
-            return {**entry, "status": "saved", "copy": str(target)}
-    except OSError:
-        return entry
-    return {**entry, "status": "unverified", "copy": str(target)}
-
-
-def fill_from_snapshot(run_dir: Path, entries: list[dict[str, str]]) -> None:
-    """With a full snapshot, take every previous version Codex did not save out of the archive."""
-    wanted = {
-        entry["path"]: entry for entry in entries
-        if entry["status"] in {"missing", "unverified"} and safe_relative_path(entry["path"])
-    }
-    snapshot_path = run_dir / SNAPSHOT_FILE
-    if not wanted or not snapshot_path.is_file() or (run_dir / BACKUP_DIR).is_symlink():
-        return
-    root = (run_dir / BACKUP_DIR).resolve()
-    with tarfile.open(snapshot_path, "r:gz") as tar:
-        for member in tar:
-            entry = wanted.get(member.name)
-            target = root / member.name
-            if entry is None or not member.isfile() or not target.resolve().is_relative_to(root):
-                continue
-            source = tar.extractfile(member)
-            if source is None:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(source.read())
-            entry.update(status="saved", copy=str(target))
-
-
-def previous_versions(run_dir: Path, paths: list[str], before: dict[str, Any]) -> list[dict[str, str]]:
-    """Say for each changed file where its previous version is saved, if anywhere."""
-    entries = [saved_copy(run_dir, rel, before) for rel in paths]
-    try:
-        fill_from_snapshot(run_dir, entries)
-    except (OSError, tarfile.TarError) as exc:
-        print(f"Could not read {run_dir / SNAPSHOT_FILE}: {redact(str(exc))}", flush=True)
-    return entries
-
-
-def recovery_copies(run_dir: Path, changes: dict[str, list[str]], affected: list[str], before: dict[str, Any]) -> list[dict[str, str]]:
-    """Point to the pre-change version of each file that failed validation.
-
-    Returns one entry per affected file: `copy` is the saved previous version,
-    and empty for files the exchange added or that have no saved copy; `reason`
-    then says why.
-    """
-    added = set(changes.get("added", []))
-    wanted = [rel for rel in affected if safe_relative_path(rel)]
-    saved = {entry["path"]: entry for entry in previous_versions(run_dir, [rel for rel in wanted if rel not in added], before)}
-    results = []
-    for rel in wanted:
-        entry = {"path": rel, "copy": ""}
-        if rel in saved and saved[rel]["status"] == "saved":
-            entry["copy"] = saved[rel]["copy"]
-        elif rel in saved:
-            entry["reason"] = "excluded_credentials" if saved[rel]["status"] == "excluded" else "no_backup"
-        results.append(entry)
-    return results
-
-
-def assess_changes(
-    task_id: str, run_dir: Path, changes: dict[str, list[str]], before: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Validate what the exchange changed and prepare recovery copies when it failed.
-
-    Syntax validation runs first. When it passes and YAML files changed, Home
-    Assistant's own configuration check runs, unless the add-on option disables
-    it. Dashboard saves are skipped for storage files that failed validation.
-    """
-    options = task_options(task_id)
-    validation_errors = validate_changed_files(changes)
-    config_check = dict(EMPTY_CONFIG_CHECK)
-    yaml_changes = yaml_config_changes(changes)
-    if validation_errors:
-        config_check["result"] = "skipped"
-    elif not options.get("config_check", DEFAULT_OPTIONS["config_check"]):
-        config_check["result"] = "disabled"
-    elif yaml_changes:
-        write_task_log(task_id, "worker", "Asking Home Assistant to check the configuration: " + ", ".join(yaml_changes[:10]))
-        config_check = check_home_assistant_config()
-        write_task_log(task_id, "worker", f"Home Assistant configuration check: {config_check['result']}")
-        if config_check["result"] == "invalid":
-            validation_errors.append("Home Assistant configuration check failed: " + config_check["errors"])
-    affected = files_in_validation_errors(validation_errors)
-    if config_check["result"] == "invalid":
-        affected = sorted(set(affected) | set(yaml_changes))
-    recovery_files: list[dict[str, str]] = []
-    if affected:
-        try:
-            recovery_files = recovery_copies(run_dir, changes, affected, before or {})
-        except Exception as exc:
-            write_task_log(task_id, "worker", f"Could not find recovery copies: {exc}")
-    lovelace_results: list[dict[str, Any]] = []
-    failed_storage = {rel for rel in files_in_validation_errors(validation_errors) if rel.startswith(".storage/")}
-    for rel in sorted(failed_storage):
-        if rel == ".storage/lovelace" or rel.startswith(".storage/lovelace."):
-            lovelace_results.append({
-                "dashboard_id": Path(rel).name.removeprefix("lovelace."), "url_path": "", "storage_file": rel,
-                "success": False, "message": "Not saved: the file failed validation.",
-            })
-    if options.get("auto_save_lovelace") and options.get("codex_sandbox") != "read-only":
-        for ref in find_lovelace_dashboard_refs(changes):
-            if ref["storage_file"] in failed_storage:
-                continue
-            current_options = task_options(task_id)
-            if (task_cancellation_requested(task_id)
-                    or current_options.get("codex_sandbox") == "read-only"
-                    or not current_options.get("auto_save_lovelace")):
-                break
-            ok, detail = save_lovelace_dashboard(ref)
-            lovelace_results.append({**ref, "success": ok, "message": detail})
-    return {
-        "validation_errors": validation_errors, "config_check": config_check,
-        "recovery_files": recovery_files, "lovelace_results": lovelace_results,
-    }
-
-
-def code_span(text: str) -> str:
-    """Return text as Markdown inline code, so the chat shows a path with its underscores and asterisks."""
-    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
-    return f"{fence}{pad}{text}{pad}{fence}"
-
-
-def code_spans(paths: list[str]) -> str:
-    """Return paths as a comma-separated list of Markdown inline code."""
-    return ", ".join(code_span(path) for path in paths)
-
-
-def validation_message(message: str) -> str:
-    """Return a validation message with the file it starts with, if any, as Markdown inline code."""
-    rel, sep, rest = message.partition(": ")
-    return f"{code_span(rel)}: {rest}" if sep and not rel.startswith("Home Assistant") else message
-
-
-def unsaved_note(paths: list[str]) -> str:
-    """Tell the user which changed files have no copy of their previous version."""
-    shown = code_spans(paths[:10]) + (f", and {len(paths) - 10} more" if len(paths) > 10 else "")
-    return f"No copy of the previous version was saved for: {shown}. Use a Home Assistant backup to restore such a file."
-
-
-def validation_details(validation_errors: list[str], config_check: dict[str, str], recovery_files: list[dict[str, str]]) -> str:
-    """The details text for a failed validation, with how to recover."""
-    lines = ["Validation errors: " + "; ".join(validation_message(message) for message in validation_errors[:5])]
-    copies = [entry for entry in recovery_files if entry.get("copy")]
-    added = [entry["path"] for entry in recovery_files if not entry.get("copy") and not entry.get("reason")]
-    excluded = [entry["path"] for entry in recovery_files if entry.get("reason") == "excluded_credentials"]
-    unsaved = [entry["path"] for entry in recovery_files if entry.get("reason") == "no_backup"]
-    if copies:
-        lines.append(
-            f"Pre-change copies of the affected files are kept for {backup_retention_days()} days at: "
-            + code_spans([entry["copy"] for entry in copies])
-        )
-    if added:
-        lines.append("New files that did not exist before: " + code_spans(added))
-    if excluded:
-        lines.append("Secret files (secrets.yaml and .storage) have no recovery copies; use a Home Assistant backup: " + code_spans(excluded))
-    if unsaved:
-        lines.append(unsaved_note(unsaved))
-    if config_check.get("warnings"):
-        lines.append("Home Assistant warnings: " + config_check["warnings"])
-    return "\n".join(lines)
 
 
 def find_lovelace_dashboard_refs(changes: dict[str, list[str]]) -> list[dict[str, str]]:
@@ -4811,15 +4663,26 @@ def download_ha_docs(target: Path) -> dict[str, Any]:
     return info
 
 
+def ha_docs_copy_expired(info: dict[str, Any]) -> bool:
+    """Return whether a copy is a week old; a time that cannot be read counts as expired."""
+    try:
+        fetched = datetime.fromisoformat(info["fetched_at"])
+    except ValueError:
+        return True
+    if fetched.tzinfo is None:
+        fetched = fetched.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - fetched).total_seconds() >= HA_DOCS_MAX_AGE_SECONDS
+
+
 def ha_docs_refresh_due() -> bool:
-    """Return whether there is no copy or Home Assistant was updated since the newest one, unless a download failed recently."""
+    """Return whether there is no copy, it is a week old or Home Assistant was updated since, unless a download failed recently."""
     failed = float(ha_docs_state.get("_failed_monotonic") or 0.0)
     if failed and (time.monotonic() - failed) < HA_DOCS_RETRY_INTERVAL_SECONDS:
         return False
     info = ha_docs_info(ha_docs_sibling("staged")) or ha_docs_info(HA_DOCS_ROOT)
-    if info is None:
+    if info is None or ha_docs_copy_expired(info):
         return True
-    # A copy is kept until Home Assistant changes version. Without a readable version there is nothing to compare.
+    # Without a readable version there is nothing to compare.
     version = installed_ha_version()
     return bool(version) and version != info.get("ha_version")
 
@@ -4916,12 +4779,24 @@ def ha_docs_status() -> dict[str, Any]:
     }
 
 
+def ha_docs_version_sentence(info: dict[str, Any]) -> str:
+    """Tell Codex which Home Assistant Core version the house runs, next to the one the copy was downloaded under."""
+    installed = installed_ha_version()
+    downloaded = str(info.get("ha_version") or "")
+    if not installed:
+        return "The pages describe the newest release, which can be newer than the Home Assistant Core version of this house."
+    sentence = f"This house runs Home Assistant Core {installed}"
+    if downloaded and downloaded != installed:
+        sentence += f"; the copy was downloaded while it ran {downloaded}"
+    return sentence + ". The pages describe the newest release, which can be newer than that version."
+
+
 def ha_docs_note() -> str:
     """Point Codex at the local documentation when a complete copy is available."""
     info = ha_docs_info(HA_DOCS_ROOT) if ha_docs_enabled() else None
     if info is None:
         return ""
-    return f"""The official Home Assistant documentation is stored locally in {HA_DOCS_ROOT / "source"} (Markdown source of www.home-assistant.io, downloaded {info["fetched_at"][:10]}). Search and read these files with shell commands instead of searching the web for Home Assistant documentation:
+    return f"""The official Home Assistant documentation is stored locally in {HA_DOCS_ROOT / "source"} (Markdown source of www.home-assistant.io, downloaded {info["fetched_at"][:10]}). {ha_docs_version_sentence(info)} Search and read these files with shell commands instead of searching the web for Home Assistant documentation:
   _integrations/<domain>.markdown: setup and configuration of an integration
   _actions/<domain>.<action>.markdown, _triggers/<domain>.<trigger>.markdown, _conditions/<domain>.<condition>.markdown: one page per action, trigger, and condition
   _template_functions/<name>.markdown: template functions and filters
@@ -5107,7 +4982,7 @@ Home Assistant configuration: @@CONFIG_ROOT@@
 
 Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it. Codex has already loaded that file into this chat when the chat started, so never run a command to look for it or to read it. The owner can create, change or remove it at any time. When you call exchange_info, it says whether the file exists and when it last changed: read the file again only when its owner_instructions text says to.
 
-Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. After you finish, the worker asks Home Assistant to check its configuration whenever YAML files changed; if that check fails, the task is reported as failed, so prefer a change you are confident is valid over a speculative one.
+Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. The worker checks nothing after you finish: after you change a YAML file, run the home_assistant verify config_check operation, and report its result in your answer.
 
 A message that you can answer from what you know and from this chat, for example a greeting, a number or a short question, needs no tool call and no command: answer it directly. Any other message needs this message's details first: before your first command, file change or tool call in a message (ask_owner and report_failure excepted), and when the message can refer to a file, a document or something that you cannot see in this chat (only exchange_info names the documents the user attached), call the home_assistant_data exchange_info tool once. It gives this message's backup folder, the state of the owner's instruction file, the documents and images the user attached, and notes on direct Home Assistant API calls, the local documentation and GitHub. These change between messages, so never reuse an earlier answer. Follow its backups text before you change, move, or delete a file under @@CONFIG_ROOT@@. If exchange_info is not available, make no backup copy, and say in your answer that this change has no backup.
 
@@ -5130,7 +5005,7 @@ Use the home_assistant MCP verify tool for authenticated Home Assistant checks, 
 The MCP tool runs through the worker outside the shell network sandbox. Use it for supported verification instead of shell socket commands. If the user's task needs a different API or shell networking in a sandboxed mode, request approval for that specific command. Approval does not supply API credentials. Logs are limited to Core.
 Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token. Use the Home Assistant tools. For an action that answers with data (calendar.get_events, weather.get_forecasts, todo.get_items), use home_assistant_call.call: home_assistant_mcp's call_service_tool cannot return that data. If they cannot do it, say so and stop. An unauthenticated call counts as a failed login and gets the app banned. The only exception is an API call that exchange_info's home_assistant_api text allows, with HA_TOKEN.
 Use fresh entity readback after any user-authorized reload or change. These read tools do not perform reloads or device actions; the home_assistant_call call tool does, and only when the user asked for the change. A matching state does not prove automation behavior. Do not expose credentials or try to obtain the user's login. Verification results are attached to this exchange automatically.
-To change a dashboard, make the change, read its configuration back with dashboard_readback, and report what changed. After a storage-dashboard edit, add "save_pending":true to the dashboard_readback request to have the worker save that turn's pending edit first and compare the readback with it. This requires auto_save_lovelace to be enabled. Without save_pending, the readback reads the dashboard currently loaded in Home Assistant, and the worker saves the edit when the turn ends. No tool renders or screenshots a dashboard.
+To change a dashboard, make the change, read its configuration back with dashboard_readback, and report what changed. After a storage-dashboard edit, add "save_pending":true to the dashboard_readback request: the worker saves that turn's edit to Home Assistant first and compares the readback with it. The worker saves no dashboard on its own: save every storage dashboard you edit this way. Without save_pending, the readback reads the dashboard currently loaded in Home Assistant. No tool renders or screenshots a dashboard.
 
 For a device command such as "set the kitchen ceiling to 50%", make one home_assistant_call call with the service, the name the user gave and the data, for example {"service":"light.turn_on","name":"kitchen ceiling","data":{"brightness_pct":50}} (Codex asks the owner before each call). The worker sends it only when exactly one entity of the service's domain has that name, and its answer reads the new state back, so no find and no second read are needed. If the answer is not_sent with candidates, ask the owner which one and call again with that target.entity_id; if no entity fits, look with home_assistant.verify find (fewer words, another domain) once, then ask. Do not search files under @@CONFIG_ROOT@@ or .storage or run shell commands to find an entity, and read /addon_config/AGENTS.md first only when exchange_info says to.
 Before changing an entity whose entity_id you already have, look up its state with home_assistant.verify (operation entity, exact entity_id) instead of a sandboxed REST call.
@@ -6657,8 +6532,8 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
 
     safety_blocked = bool(approval_session.safety_blocked)
     if lifecycle_error is not None:
-        # A started turn may already have changed files. Keep the normal review,
-        # backup, validation, and recovery path even when its transport fails.
+        # A started turn may already have changed files. Keep the normal review
+        # and backup path even when its transport fails.
         returncode = 1
         if not safety_blocked:
             write_task_log(task_id, "worker", f"Codex permission connection failed: {lifecycle_error}")
@@ -6673,22 +6548,13 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     (task_dir / "changes.json").write_text(json.dumps(changes, indent=2), encoding="utf-8")
     if task_cancellation_requested(task_id):
         return
-    # The add-on does not judge the turn: it lists no changed files, keeps no verdict on saved copies and takes
-    # no screenshots after it (Codex checks its own work, as its AGENTS.md says). Only credential copies in the
-    # backup folder are removed, whoever wrote them.
+    # The add-on does not judge the turn: it parses no changed file, runs no configuration check, saves no
+    # dashboard and takes no screenshot after it. Codex checks and saves its own work with its tools, as the
+    # app's instructions say. Only credential copies in the backup folder are removed, whoever wrote them.
     try:
         drop_credential_backups(task_dir)
     except Exception as exc:
         write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
-    assessment = assess_changes(task_id, task_dir, changes, before_manifest)
-    if task_cancellation_requested(task_id):
-        return
-    validation_errors = assessment["validation_errors"]
-    config_check = assessment["config_check"]
-    recovery_files = assessment["recovery_files"]
-    lovelace_results = assessment["lovelace_results"]
-    if task_cancellation_requested(task_id):
-        return
     finish_phase(task_id, "review")
 
     # Why the task failed: the reason Codex gave with report_failure, replaced by the worker's own
@@ -6732,16 +6598,6 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
             task_id, reason, final.get("summary"), final.get("details"), lifecycle_error):
         final["summary"] = SIGN_IN_EXPIRED_SUMMARY
     status = str(final.get("status") or "failed")
-    # A configuration that fails its check wins over a question too: the owner must not answer it unaware.
-    if validation_errors and status in {"completed", "needs_input"}:
-        status = "failed"
-        final["status"] = "failed"
-        final["question"] = ""
-        final["details"] = validation_details(validation_errors, config_check, recovery_files)
-        reason = "Validation errors: " + "; ".join(validation_errors[:5])
-    elif config_check["result"] == "unavailable" and status == "completed":
-        note = "Home Assistant could not check the configuration, so the change is applied but unverified: " + config_check["errors"]
-        final["details"] = "\n\n".join(part for part in (str(final.get("details") or "").strip(), note) if part)
 
     task_status = "waiting_for_input" if status == "needs_input" else status
     completed_at = utc_now() if status != "needs_input" else ""
@@ -6772,10 +6628,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         details=final.get("details", ""),
         error=error,
         changes=changes,
-        validation_errors=validation_errors,
-        config_check=config_check,
-        recovery_files=recovery_files,
-        lovelace_results=lovelace_results,
+        **no_turn_checks(),
         attachments=attachments,
     ) is False:
         return
@@ -6798,10 +6651,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         "session_id": session_id,
         "completed_at": completed_at,
         "changes": changes,
-        "validation_errors": validation_errors,
-        "config_check": config_check,
-        "recovery_files": recovery_files,
-        "lovelace_results": lovelace_results,
+        **no_turn_checks(),
         "attachments": attachments,
         # Home Assistant events and its recorder get request labels, not exact blocked requests.
         "verification": [public_check(check) for check in copy.deepcopy(tasks.get(task_id, {}).get("verification") or [])],
@@ -7687,7 +7537,26 @@ def chat_options() -> Response:
         # "codex" when the list is the account's own from Codex, "built-in" while the worker uses its fallback.
         "models_source": "codex" if live_models() is not None else "built-in",
         "backup_retention_days": backup_retention_days(options),
+        # The last picker choice for a new chat; None while model_pin or the Model option sets the model.
+        "new_chat_settings": new_chat_settings(options),
     })
+
+
+@app.post("/chat-options/new-chat")
+@require_auth
+def save_new_chat_settings() -> Response:
+    """Keep the picker choice of a chat not sent yet, so the next new chat starts on it."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "chat_settings" not in payload:
+        return jsonify({"ok": False, "error": "chat_settings is required"}), 400
+    try:
+        settings = parse_chat_settings(payload)
+        remember_chat_settings(settings)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except OSError:
+        return jsonify({"ok": False, "error": "Could not save the choice for new chats. Try again."}), 500
+    return jsonify({"ok": True, "chat_settings": settings})
 
 
 @app.post("/tasks/<task_id>/settings")
@@ -7722,6 +7591,12 @@ def save_chat_settings(task_id: str) -> Response:
             return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
         tasks[task_id] = updated
         save_task_index()
+    if "chat_settings" in payload:
+        try:
+            remember_chat_settings(settings)
+        except OSError as exc:
+            # The chat keeps its choice; only the next new chat starts on the add-on default.
+            print(f"Could not keep the model choice for new chats: {exc.strerror or exc}", flush=True)
     return jsonify({"ok": True, "chat_settings": settings, "permission_mode": permission_mode})
 
 
@@ -8289,10 +8164,13 @@ def ingress_admin(action: str = "answer permission requests") -> tuple[dict[str,
 @app.post("/tasks/<task_id>/approvals/<approval_id>")
 @require_auth
 def decide_approval(task_id: str, approval_id: str) -> Response:
-    """Answer a native permission request for the current exchange, once only, as a Home Assistant administrator."""
+    """Answer a native permission request for the current exchange, once only, as a Home Assistant administrator.
+
+    The page sends a word (DECISIONS); the session maps it to Codex's decision, so the page never names a scope.
+    """
     payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("decision"), str) or payload["decision"] not in {"allow", "deny"}:
-        return jsonify({"ok": False, "error": "decision must be allow or deny"}), 400
+    if not isinstance(payload, dict) or not isinstance(payload.get("decision"), str) or payload["decision"] not in DECISIONS:
+        return jsonify({"ok": False, "error": "decision must be allow, allow_chat or deny"}), 400
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
