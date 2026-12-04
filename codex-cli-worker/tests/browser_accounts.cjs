@@ -10,6 +10,7 @@ const github = {
   state: 'ok', kind: 'app', account: {login: 'synthetic-owner'}, client_id_source: 'built_in',
   repositories: [{full_name: 'synthetic-owner/house', private: true, push: true}],
   expected_repositories: ['synthetic-owner/house'], missing: [], extra: [],
+  working: ['synthetic-owner/house'],
   permissions: {contents: 'write', metadata: 'read'}, permission_problem: null, expires_at: null,
   connected_at: '2026-11-16T12:00:00Z', last_check: {at: '2026-11-16T13:00:00Z', state: 'ok', reason: ''},
   last_test: null, revoke_url: 'https://github.com/settings/apps/authorizations',

@@ -9,10 +9,15 @@ const NO_SELECTION = Object.freeze({
 /**
  * Return the model, reasoning level and Fast mode selected for the open chat.
  * A null value means the chat follows the add-on setting (for Fast mode, the
- * model's own default).
+ * model's own default). A new chat with no choice of its own starts on the
+ * last choice made in the picker, when the worker offers one.
  */
 function selectedSettings() {
-  return state.chatSettings.get(state.id) || NO_SELECTION;
+  return (
+    state.chatSettings.get(state.id) ||
+    (!state.id && state.catalog?.new_chat_settings) ||
+    NO_SELECTION
+  );
 }
 /** The models a chat can run on, with the add-on's own model when it is not one of the usual choices. */
 function chatModels() {
@@ -188,10 +193,13 @@ function renderPicker() {
 }
 /**
  * Store a model and reasoning selection for the open chat. A saved chat sends
- * it to the worker and keeps what the worker returns; a new chat only holds it
- * in state until its first message is sent. The open picker shows the choice
- * while it is sent, and the earlier one again if sending fails. Errors show
- * above the composer.
+ * it to the worker and keeps what the worker returns; a new chat sends it to
+ * the worker only as the choice for new chats, and holds it in state until
+ * its first message is sent. Either way the worker keeps it for new chats,
+ * and the page reloads what the next new chat starts on, since an add-on
+ * option can still set the model or the level. The open picker shows the
+ * choice while it is sent, and the earlier one again if sending fails.
+ * Errors show above the composer.
  */
 async function saveSelection(settings) {
   const id = state.id;
@@ -201,14 +209,17 @@ async function saveSelection(settings) {
   controls();
   showError(null);
   try {
-    if (id) {
-      const data = await api(`tasks/${encodeURIComponent(id)}/settings`, {
-        chat_settings: settings,
-      });
-      settings = data.chat_settings;
-      if (state.task) state.task.chat_settings = settings;
-    }
+    const data = await api(
+      id
+        ? `tasks/${encodeURIComponent(id)}/settings`
+        : "chat-options/new-chat",
+      { chat_settings: settings },
+    );
+    settings = data.chat_settings;
+    if (id && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
+    // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
+    await loadChatOptions(true);
   } catch (error) {
     if (previous) state.chatSettings.set(id, previous);
     else state.chatSettings.delete(id);
@@ -362,9 +373,9 @@ $("effort-fast").onclick = async () => {
   await toggleFast();
   if (!$("effort-popover").hidden) $("effort-fast").focus();
 };
-// Reset goes back to the default model and its level, whatever the chat had selected, as in the ChatGPT apps.
+// Reset returns to the default model, level and Fast setting, whatever the chat had selected, as in the ChatGPT apps.
 $("effort-reset").onclick = async () => {
-  await saveSelection({ ...selectedSettings(), model: null, reasoning_effort: null });
+  await saveSelection({ ...NO_SELECTION });
   if (!$("effort-popover").hidden) $("effort-reset").focus();
 };
 document.addEventListener("pointerdown", (event) => {

@@ -179,9 +179,18 @@ class StarterAgentsText(unittest.TestCase):
 
     def test_it_tells_codex_how_to_keep_a_memory(self):
         section = self.section("Memory")
-        for words in ("`/homeassistant/.codex/memory/`:", "one fact per file", "an index `MEMORY.md` there",
-                      "Read the index when a chat starts", "update a file rather than add a second",
-                      "delete wrong facts", "No secrets or personal details there", "never commit `memory/`",
+        self.assertNotIn("one fact per file", section)   # CX-MEMORY-RULE: Mike's install wrote ~200 files
+        for words in ("`/homeassistant/.codex/memory/`:", "one topic per file",
+                      "a list, such as the devices you found, is one file",
+                      "Don't copy what Home Assistant already records", "an index `MEMORY.md` there",
+                      "Save what the owner asks you to remember", "save without being asked",
+                      "the owner's corrections and preferences", "house facts learned in chat",
+                      "the owner's decisions with the reason", "Don't save one-off task details",
+                      "say so in one line in the chat",
+                      "Read the index when a chat starts",
+                      "Update a file rather than add a second", "delete wrong facts",
+                      "No secrets or personal details there (PINs, tokens, passwords, phone numbers, addresses)",
+                      "never commit `memory/`",
                       "check the memory index"):
             with self.subTest(words=words):
                 self.assertIn(words, section)
