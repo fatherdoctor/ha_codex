@@ -5,6 +5,13 @@
 - **Permission mode names.** The permission menu, error messages and documentation use the current mode names and
   distinguish the three ChatGPT desktop app modes from Read only.
 
+- **Scheduled run history stays short.** Each schedule shows its latest five runs. The worker also clears older
+  chats that the schedule opened. A chat stays if a person wrote in it, a schedule continues it, it is pinned,
+  or it is in use. The daily run limits stay the same.
+
+- The yellow **Settings** icon lights as soon as a chat exchange ends with a schedule proposal waiting, and when you
+  come back to the page, instead of up to a minute later. The once-a-minute read stays as the backstop.
+
 - **Link suggests the git folders on this box.** In **Settings** > **GitHub** > **Repositories on this box**, the
   **Link** path field now offers `/homeassistant` and the git folders directly under `/share` and `/homeassistant`,
   each with its origin's GitHub repository and whether that repository is already connected. Picking a folder that
