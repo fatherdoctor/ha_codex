@@ -8,9 +8,12 @@ configuration:
   model_pin:
     name: Model pin
     description: Set a model to use it for every chat. Clear the field to turn the pin off.
-  model_reasoning_effort:
+  reasoning_effort_choice:
     name: Reasoning effort
-    description: How much the model thinks. Free text, such as low, medium, high, xhigh, max or ultra. Models that lack a level use medium.
+    description: Account default lets Codex choose for your account. Select a level, or custom to type one below. A level a model lacks uses medium.
+  model_reasoning_effort:
+    name: Custom reasoning effort (when Reasoning effort is Custom)
+    description: A level name in lowercase, for a level a new model adds. At Account default, a value other than medium still applies.
   reasoning_summary:
     name: Show reasoning summaries
     description: How much of its thinking Codex shows in the chat while it works. Choose concise, detailed or none.
@@ -35,12 +38,6 @@ configuration:
   task_stall_seconds:
     name: Stop a silent task after
     description: Stop a task that sends nothing for this many seconds. Use 0 to turn the check off.
-  auto_save_lovelace:
-    name: Save dashboards after edits
-    description: After Codex edits dashboard files, save the changed dashboards so the Home Assistant screen shows them at once.
-  config_check:
-    name: Check configuration after edits
-    description: After a task changes YAML files, ask Home Assistant to check the configuration. A failed check marks the task as failed.
   full_snapshot:
     name: Full backup before every message
     description: Archive the whole configuration folder before each message. This is off by default because it is slow and uses disk space.

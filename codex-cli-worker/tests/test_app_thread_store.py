@@ -613,13 +613,10 @@ class StatusRunTests(unittest.TestCase):
 
         return Process()
 
-    def run_exchange(self, items, final_text, *, validation_errors=(), message="Tidy up my automations"):
+    def run_exchange(self, items, final_text, *, message="Tidy up my automations"):
         """Run one page exchange and return the stored task."""
         proc = self.process(items, final_text)
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        self.stack.enter_context(patch.object(server, "assess_changes", return_value={
-            "validation_errors": list(validation_errors), "recovery_files": [], "lovelace_results": [],
-            "config_check": {"result": "invalid" if validation_errors else "skipped", "errors": "", "warnings": ""}}))
         server.run_task("task", message)
         return server.tasks["task"]
 
@@ -676,21 +673,6 @@ class StatusRunTests(unittest.TestCase):
         self.assertEqual((task["status"], task["summary"], task["question"], task["choices"]),
                          ("waiting_for_input", "Two automations match.", "Remove one?", ["Yes", "No"]))
 
-    def test_a_failed_configuration_check_wins_over_a_question(self):
-        """F3.3: the worker's own failure comes first, so the owner is not asked a question over a broken file.
-
-        The same holds for a question in an old JSON answer, which version 0.3.2 and earlier kept.
-        """
-        old_question = json.dumps({"status": "needs_input", "summary": "Edited.", "question": "Remove one?",
-                                   "details": "", "choices": ["Yes"]})
-        for items, text in (([self.mcp_item(ASK)], "Remove the duplicate automation?"), ([], old_question)):
-            with self.subTest(text=text):
-                server.tasks["task"].update(status="queued", question="", choices=[])
-                task = self.run_exchange(items, text, validation_errors=["automations.yaml: invalid YAML"])
-                self.assertEqual(task["status"], "failed")
-                self.assertEqual((task["question"], task["choices"]), ("", []))
-                self.assertIn("automations.yaml", task["error"])
-
     def test_a_failed_turn_wins_over_a_question_in_an_old_json_answer(self):
         """A turn that ends as failed fails the task, also when an old JSON answer asks a question."""
         old_question = {"status": "needs_input", "summary": "Edited.", "question": "Remove one?",
@@ -698,9 +680,6 @@ class StatusRunTests(unittest.TestCase):
         proc = attachments.StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", old_question,
                                          turn_error="Model connection lost")
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        self.stack.enter_context(patch.object(server, "assess_changes", return_value={
-            "validation_errors": [], "recovery_files": [], "lovelace_results": [],
-            "config_check": {"result": "skipped", "errors": "", "warnings": ""}}))
         server.run_task("task", "Tidy up my automations")
         task = server.tasks["task"]
         self.assertEqual(task["status"], "failed")
