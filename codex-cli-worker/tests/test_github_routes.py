@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_server import server
 from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers
 
-CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "missing",
+CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "working", "missing",
             "extra", "permissions", "permission_problem", "expires_at", "connected_at", "last_check", "last_test",
             "revoke_url", "add_repositories_url", "flow"}
 WRITES = ("/github/connect", "/github/cancel", "/github/token", "/github/test", "/github/check", "/github/accept",

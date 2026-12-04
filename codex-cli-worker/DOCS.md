@@ -33,8 +33,8 @@ about GitHub into the chat.
    the list, pick the repository on GitHub's page, then choose **Accept this access** when it appears.
 
 If your organization does not allow the App, choose **Use a token instead**. On github.com, make a fine-grained
-token (**Settings** > **Developer settings** > **Fine-grained tokens**) for **one** repository, with **Contents:
-Read and write** and an expiry of 90 days or less. Paste the token and the `owner/repository` name, then choose
+token (**Settings** > **Developer settings** > **Fine-grained tokens**) that includes the repository, with at least
+**Contents: Read and write** and an expiry of 90 days or less. One repository and nothing more is the safest choice. Paste the token and the `owner/repository` name, then choose
 **Use this token**.
 
 What to know:

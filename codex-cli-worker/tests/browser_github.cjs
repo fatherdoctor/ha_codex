@@ -17,6 +17,7 @@ function status(state, extra = {}) {
     client_id_source: 'built_in',
     repositories: connected ? [{full_name: 'synthetic-owner/house', private: true, push: true}] : [],
     expected_repositories: connected ? ['synthetic-owner/house'] : [], missing: [], extra: [],
+    working: connected ? ['synthetic-owner/house'] : [],
     permissions: connected ? {contents: 'write', metadata: 'read'} : null, permission_problem: null,
     expires_at: null, connected_at: connected ? '2026-11-16T12:00:00Z' : null,
     last_check: connected ? {at: '2026-11-16T13:00:00Z', state, reason: ''} : null, last_test: null,
@@ -137,7 +138,7 @@ function status(state, extra = {}) {
       const shown = await card.textContent();
       assert.match(shown, /synthetic-owner\/house/);
       assert.match(shown, /Does not expire; revoke it on GitHub/);
-      assert.match(shown, /Contents read and write, Metadata read/);
+      assert.match(shown, /At least Contents read and write, Metadata read/);
       assert.doesNotMatch(shown, /SYNTHETIC_PRIVATE_EMAIL|ghu_X/);
       // '1 repository' is the App installation's set: one line says so and links to GitHub's page that adds more.
       assert.equal(await page.locator('#github-add-repositories').isVisible(), true);
@@ -148,21 +149,40 @@ function status(state, extra = {}) {
       assert.equal(await page.locator('#github-connect').textContent(), 'Sign in');
       assert.equal(await page.locator('#github-disconnect').textContent(), 'Sign out');
       assert.equal(await card.getByRole('button', {name: /Read test|Check now|Connect again|Disconnect/}).count(), 0);
-      // A new repository set shows the banner and Accept.
-      github = status('access_changed', {extra: ['synthetic-owner/new'], missing: ['synthetic-owner/old'],
-        repositories: [{full_name: 'synthetic-owner/house', private: true, push: true}, {full_name: 'synthetic-owner/new', private: false, push: true}]});
+      // Added repositories are a note, not a problem: only the working one is listed, the rest are counted,
+      // there is no banner, and Accept lets Codex use the new one.
+      github = status('ok', {extra: ['synthetic-owner/new'], expected_repositories: ['synthetic-owner/house', 'synthetic-owner/shed'],
+        repositories: [{full_name: 'synthetic-owner/house', private: true, push: true}, {full_name: 'synthetic-owner/new', private: false, push: true},
+          {full_name: 'synthetic-owner/shed', private: true, push: true}]});
       await reread();
       await page.locator('#github-accept').waitFor({state: 'visible'});
-      assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/new .*new, not accepted/);
+      const listed = await page.locator('#github-repositories').textContent();
+      assert.match(listed, /synthetic-owner\/house · read and write/);
+      assert.doesNotMatch(listed, /synthetic-owner\/new|synthetic-owner\/shed/);
+      assert.match(listed, /The sign-in can also reach 2 other repositories\. 1 of them is new: choose Accept this access to let Codex use it\./);
+      assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner, 1 repository');
+      assert.equal(await page.locator('#github-banner').isHidden(), true);
+      // Clone and Link offer only accepted repositories, never the new one before Accept.
+      const offered = await page.locator('#github-clone-repository option').allTextContents();
+      assert.deepEqual(offered, ['synthetic-owner/house', 'synthetic-owner/shed']);
+      // With no repository in use yet, the list says so and the header names no number.
+      github = status('ok', {working: []});
+      await reread();
+      await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('No repository is in use'));
+      assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner');
+      // A working repository the sign-in no longer reaches shows the banner and Accept.
+      github = status('access_changed', {missing: ['synthetic-owner/old'], working: ['synthetic-owner/house', 'synthetic-owner/old']});
+      await reread();
+      await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('no longer reached'));
       assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/old · no longer reached/);
       assert.equal(await page.locator('#github-banner').isHidden(), false);
       await page.locator('#github-accept').click();
       await page.locator('#github-accept').waitFor({state: 'hidden'});
       assert.equal(await page.locator('#github-banner').isHidden(), true);
-      // A permission problem cannot be accepted from the page.
-      github = status('access_changed', {permission_problem: 'more than Contents read and write'});
+      // Less than the minimum cannot be accepted from the page.
+      github = status('access_changed', {permission_problem: 'read only'});
       await reread();
-      await page.waitForFunction(() => document.querySelector('#github-details').textContent.includes('more than Contents'));
+      await page.waitForFunction(() => document.querySelector('#github-details').textContent.includes('read only'));
       assert.equal(await page.locator('#github-accept').isHidden(), true);
 
       // A failed new sign-in shows its reason while the old sign-in stays (Astro F2).

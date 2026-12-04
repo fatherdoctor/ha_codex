@@ -86,14 +86,12 @@ def app_answers(repos=(REPO,), permissions=None, admin=True, push=True, user_sta
     }
 
 
-def token_answers(listed=(REPO,), hooks=403, push=True, expires="2026-12-20 12:00:00 UTC"):
+def token_answers(push=True, expires="2026-12-20 12:00:00 UTC"):
     return {
         gh.API + "/user": Response(200, {"login": "example-owner", "id": 1}),
         f"{gh.API}/repos/{REPO}": Response(200, {"full_name": REPO, "private": True,
                                                  "permissions": {"admin": True, "push": push, "pull": True}},
                                            {"GitHub-Authentication-Token-Expiration": expires}),
-        gh.API + "/user/repos": Response(200, [{"full_name": name} for name in listed]),
-        f"{gh.API}/repos/{REPO}/hooks": Response(hooks, {"message": "Resource not accessible"}),
     }
 
 
@@ -116,8 +114,11 @@ class ServiceCase(unittest.TestCase):
             find_task=lambda thread: "task-1" if thread == THREAD else None,
             log=self.logs.append)
 
-    def connect_app(self):
+    def connect_app(self, working=(REPO,)):
+        """Connect the App; git has used each repository in `working` through the add-on."""
         self.service._complete_app(APP_TOKEN)
+        for name in working:
+            self.service.remember_working(name)
         self.events.clear()
         self.notices.clear()
 
@@ -231,10 +232,8 @@ class CheckTests(ServiceCase):
     def test_each_bad_state_from_canned_answers(self):
         cases = [
             ("missing repository", app_answers(repos=()), "access_changed", "missing"),
-            ("extra repository", app_answers(repos=(REPO, OTHER)), "access_changed", "extra"),
-            ("administration permission", app_answers(permissions={"contents": "write", "metadata": "read",
-                                                                   "administration": "write"}), "access_changed", None),
             ("read only", app_answers(permissions={"contents": "read", "metadata": "read"}), "access_changed", None),
+            ("no metadata", app_answers(permissions={"contents": "write"}), "access_changed", None),
             ("user lost write", app_answers(push=False), "access_changed", None),
             ("revoked", app_answers(user_status=401), "revoked", None),
         ]
@@ -246,7 +245,7 @@ class CheckTests(ServiceCase):
                 status = self.check_with(answers)
                 self.assertEqual(status["state"], state)
                 if field:
-                    self.assertEqual(status[field], [REPO] if field == "missing" else [OTHER])
+                    self.assertEqual(status[field], [REPO])
                 self.assertEqual(len(self.events), 1)
                 self.assertEqual(self.events[0][0], "codex_cli_github_access")
                 self.assertEqual(self.events[0][1]["state"], state)
@@ -261,19 +260,21 @@ class CheckTests(ServiceCase):
                 self.assertEqual(len(self.events), 1)
                 self.assertEqual(len(self.notices), 1)
 
-    def test_more_or_less_is_named(self):
+    def test_only_less_than_the_minimum_is_named(self):
         self.connect_app()
         status = self.check_with(app_answers(permissions={"contents": "write", "metadata": "read", "issues": "write"}))
-        self.assertEqual(status["permission_problem"], "more than Contents read and write")
+        self.assertIsNone(status["permission_problem"])
         status = self.check_with(app_answers(permissions={"contents": "read", "metadata": "read"}))
         self.assertEqual(status["permission_problem"], "read only")
+        status = self.check_with(app_answers(permissions={"metadata": "read"}))
+        self.assertEqual(status["permission_problem"], "no Contents access")
 
     def test_expiry_near_and_past(self):
         now = datetime.now(timezone.utc)
         live = {"repositories": [{"full_name": REPO, "push": True}], "permission_problem": None}
-        near = gh.judge({**live, "expires_at": gh.iso(now + timedelta(days=3))}, {"repositories": [REPO]}, now)
-        past = gh.judge({**live, "expires_at": gh.iso(now - timedelta(minutes=1))}, {"repositories": [REPO]}, now)
-        far = gh.judge({**live, "expires_at": gh.iso(now + timedelta(days=60))}, {"repositories": [REPO]}, now)
+        near = gh.judge({**live, "expires_at": gh.iso(now + timedelta(days=3))}, {"repositories": [REPO]}, [REPO], now)
+        past = gh.judge({**live, "expires_at": gh.iso(now - timedelta(minutes=1))}, {"repositories": [REPO]}, [REPO], now)
+        far = gh.judge({**live, "expires_at": gh.iso(now + timedelta(days=60))}, {"repositories": [REPO]}, [REPO], now)
         self.assertEqual((near["state"], past["state"], far["state"]), ("near_expiry", "expired", "ok"))
 
     def test_an_unreachable_github_is_failed_only_after_three_tries(self):
@@ -284,14 +285,15 @@ class CheckTests(ServiceCase):
         self.assertEqual(self.check_with(broken)["state"], "failed")
         self.assertEqual(len(self.events), 1)
 
-    def test_accept_takes_the_new_set_only_when_the_permissions_are_exact(self):
+    def test_accept_takes_the_new_set_only_when_the_minimum_is_there(self):
         """F10."""
         self.connect_app()
         self.check_with(app_answers(repos=(REPO, OTHER)))
         status = self.service.accept()
         self.assertEqual(status["state"], "ok")
         self.assertEqual(status["expected_repositories"], [OTHER, REPO])
-        self.check_with(app_answers(permissions={"contents": "write", "metadata": "read", "administration": "read"}))
+        self.check_with(app_answers(repos=(REPO, OTHER, "example-owner/shed"),
+                                    permissions={"contents": "read", "metadata": "read"}))
         with self.assertRaises(gh.GitHubError):
             self.service.accept()
 
@@ -311,7 +313,7 @@ class CheckTests(ServiceCase):
 
 class TokenFallbackTests(ServiceCase):
     def test_an_owner_token_with_admin_role_but_contents_only_is_accepted(self):
-        """F2: accepted by /user/repos and the hooks probe, not by the admin flag."""
+        """F2: accepted by the repository's push flag alone, not by the admin flag."""
         self.http.gets = token_answers()
         status = self.service.paste_token(PAT, REPO)
         self.assertEqual(status["state"], "ok")
@@ -336,16 +338,12 @@ class TokenFallbackTests(ServiceCase):
         self.service.paste_token(PAT, REPO)
         self.assertIs(self.service.flow, waiting)
 
-    def test_a_wider_token_is_refused_and_never_echoed(self):
-        for name, answers in (("administration", token_answers(hooks=200)),
-                              ("two repositories", token_answers(listed=(REPO, OTHER))),
-                              ("read only", token_answers(push=False))):
-            with self.subTest(name=name):
-                self.http.gets = answers
-                with self.assertRaises(gh.GitHubError) as raised:
-                    self.service.paste_token(PAT, REPO)
-                self.assertNotIn(PAT, str(raised.exception))
-                self.assertIsNone(self.service.store.read_token())
+    def test_a_read_only_token_is_refused_and_never_echoed(self):
+        self.http.gets = token_answers(push=False)
+        with self.assertRaises(gh.GitHubError) as raised:
+            self.service.paste_token(PAT, REPO)
+        self.assertNotIn(PAT, str(raised.exception))
+        self.assertIsNone(self.service.store.read_token())
 
     def test_only_a_fine_grained_token_and_a_plain_repository_name(self):
         for token, repository in (("ghp_" + "a" * 36, REPO), (PAT, "../etc"), (PAT, "owner/repo/extra"), (PAT, "-x/y")):

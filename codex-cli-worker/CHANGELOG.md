@@ -19,6 +19,14 @@
   or `custom` for a level typed in the free-text field, now named **Custom reasoning effort**. A level saved in that
   field keeps working while the drop-down is **Account default**.
 
+- **The GitHub check asks for the minimum, not an exact match.** The check passes when each repository the app works
+  with (the token's repository, or one that a clone, link, fetch, pull or push used through the app) is reached and
+  writable, and the sign-in has at least Contents read and write and Metadata read. More permissions or more
+  repositories no longer raise a Home Assistant notice or repair, and no longer stop GitHub work; a token with more
+  than one repository or more permissions is accepted. A new repository is still usable by Codex only after
+  **Accept this access**: **Clone** and **Link** offer it only after that. **Settings** > **GitHub** lists only the
+  repositories the app works with, and one line counts the others the sign-in can reach.
+
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
   continue (the run starts a new chat, and later runs continue there), and that a run waits while a chat is working.
