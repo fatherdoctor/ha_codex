@@ -38,12 +38,6 @@ configuration:
   task_stall_seconds:
     name: Stop a silent task after
     description: Stop a task that sends nothing for this many seconds. Use 0 to turn the check off.
-  auto_save_lovelace:
-    name: Save dashboards after edits
-    description: After Codex edits dashboard files, save the changed dashboards so the Home Assistant screen shows them at once.
-  config_check:
-    name: Check configuration after edits
-    description: After a task changes YAML files, ask Home Assistant to check the configuration. A failed check marks the task as failed.
   full_snapshot:
     name: Full backup before every message
     description: Archive the whole configuration folder before each message. This is off by default because it is slow and uses disk space.
