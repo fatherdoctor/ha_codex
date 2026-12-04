@@ -2,6 +2,10 @@
 
 ## 0.6.0 (unreleased)
 
+- **The on-screen keyboard no longer covers the message box.** On an iPad, the Home Assistant app does not always
+  make the page shorter when the keyboard opens, so the keyboard could cover the message box or a text field in
+  Settings, such as the GitHub token. While a keyboard is open, the page and an open dialog now fit in the part of
+  the screen above it, and the field in use scrolls into that part. A pinch zoom does not change the page size.
 - **An `AGENTS.md` that another tool keeps in `/config` stays there.** On its first start, 0.4 to 0.5.1 moved any
   `/config/AGENTS.md` into the app's own folder when that folder had none, so another agent tool lost its
   instructions. Now the app moves a file only when it holds the sentence that this app's older starter text
