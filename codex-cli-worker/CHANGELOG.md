@@ -2,6 +2,9 @@
 
 ## 0.6.0 (unreleased)
 
+- The yellow **Settings** icon lights as soon as a chat exchange ends with a schedule proposal waiting, and when you
+  come back to the page, instead of up to a minute later. The once-a-minute read stays as the backstop.
+
 - **Link suggests the git folders on this box.** In **Settings** > **GitHub** > **Repositories on this box**, the
   **Link** path field now offers `/homeassistant` and the git folders directly under `/share` and `/homeassistant`,
   each with its origin's GitHub repository and whether that repository is already connected. Picking a folder that
