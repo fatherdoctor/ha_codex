@@ -921,13 +921,42 @@ $("github-clone-form").onsubmit = (event) => {
   event.preventDefault();
   githubAction($("github-clone"), "github/repos/clone",
     { repository: $("github-clone-repository").value, folder: $("github-clone-folder").value.trim() },
-    (data) => githubResult(data.path ? `Cloned into ${data.path}.` : data.text || "Cloned."));
+    (data) => { githubResult(data.path ? `Cloned into ${data.path}.` : data.text || "Cloned."); loadGithubLocal(); });
 };
+/**
+ * Offer the git folders on this box in the list of Link's path field. The
+ * worker reads them when the owner opens "Repositories on this box"; typing a
+ * path still works, and a failed read leaves the field as it was.
+ */
+let githubLocalRepositories = [];
+async function loadGithubLocal() {
+  try {
+    const data = await githubApi("github/repos/local");
+    githubLocalRepositories = Array.isArray(data.repositories) ? data.repositories : [];
+  } catch {
+    return;
+  }
+  $("github-link-paths").replaceChildren(...githubLocalRepositories.filter((repo) => typeof repo?.path === "string").map((repo) => {
+    const option = document.createElement("option");
+    option.value = repo.path;
+    const origin = repo.origin_repository ? ` · ${repo.origin_repository}` : " · no GitHub origin";
+    option.label = `${repo.name}${origin}${repo.linked ? " (linked)" : ""}`;
+    return option;
+  }));
+}
+$("github-local").addEventListener("toggle", () => { if ($("github-local").open) loadGithubLocal(); });
+/** A suggested folder whose origin is a connected repository picks that repository in Link's menu. */
+$("github-link-path").addEventListener("change", () => {
+  const path = $("github-link-path").value.trim();
+  const repo = githubLocalRepositories.find((item) => item?.path === path && item.linked);
+  const select = $("github-link-repository");
+  if (repo && [...select.options].some((option) => option.value === repo.origin_repository)) select.value = repo.origin_repository;
+});
 $("github-link-form").onsubmit = (event) => {
   event.preventDefault();
   githubAction($("github-link"), "github/repos/link",
     { repository: $("github-link-repository").value, path: $("github-link-path").value.trim() },
-    (data) => githubResult(data.text || "Linked."));
+    (data) => { githubResult(data.text || "Linked."); loadGithubLocal(); });
 };
 $("github-banner-open").onclick = () => openAccountItem("github-section");
 let remoteCardKey = "";

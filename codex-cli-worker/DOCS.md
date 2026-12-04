@@ -43,7 +43,8 @@ What to know:
   read the sign-in: it asks the app to run git for it. Full access runs Codex with no sandbox, so a command there
   can read the app's private storage, the sign-in included.
 - **Clone** in the card copies a connected repository to `/share/<repository>`. **Link** points a git folder you
-  already have under `/share` or `/homeassistant` at a connected repository. You can also ask Codex in the chat.
+  already have under `/share` or `/homeassistant` at a connected repository. Its path field suggests the git folders
+  it finds there. You can also ask Codex in the chat.
 - GitHub refuses a push that changes `.github/workflows/` with this access. Change workflow files on GitHub or on
   another computer.
 - **Sign out** only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.

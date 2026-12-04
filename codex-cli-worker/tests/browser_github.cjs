@@ -51,6 +51,14 @@ function status(state, extra = {}) {
         'repos/clone': (body) => [200, {ok: true, text: `Cloned ${body.repository}.`, path: `/share/${body.folder}`, github}],
         'repos/link': (body) => [200, {ok: true, text: `${body.path} now uses ${body.repository} as origin.`, path: body.path, github}],
       };
+      let localReads = 0;
+      await page.route('**/github/repos/local', route => {
+        assert.equal(route.request().method(), 'GET');
+        localReads += 1;
+        return reply(route, 200, {ok: true, more: false, repositories: [
+          {name: 'existing', path: '/share/existing', origin_host: 'github.com', origin_repository: 'synthetic-owner/house', linked: true},
+          {name: 'homeassistant', path: '/homeassistant', origin_host: null, origin_repository: null, linked: false}]});
+      });
       await page.route(/\/github\/(connect|cancel|token|accept|disconnect|repos\/clone|repos\/link)$/, route => {
         const name = new URL(route.request().url()).pathname.replace(/^.*\/github\//, '');
         assert.equal(route.request().method(), 'POST');
@@ -188,6 +196,13 @@ function status(state, extra = {}) {
       // Clone into /share/<repository> (the default folder name) and link existing folders, by buttons.
       await page.locator('#github-local summary').click();
       assert.equal(await page.locator('#github-clone-folder').inputValue(), 'house');
+      // Opening the section reads the git folders on the box into Link's path suggestions.
+      await page.waitForFunction(() => document.querySelectorAll('#github-link-paths option').length === 2);
+      assert.equal(await page.locator('#github-link-path').getAttribute('list'), 'github-link-paths');
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#github-link-paths option')]
+        .map(option => [option.value, option.label])),
+        [['/share/existing', 'existing · synthetic-owner/house (linked)'], ['/homeassistant', 'homeassistant · no GitHub origin']]);
+      const readsBeforeLink = localReads;
       await page.locator('#github-clone').click();
       await page.waitForFunction(() => document.querySelector('#github-result').textContent === 'Cloned into /share/house.');
       assert.deepEqual(posts.at(-1), {name: 'repos/clone', body: {repository: 'synthetic-owner/house', folder: 'house'}});
@@ -198,6 +213,9 @@ function status(state, extra = {}) {
           `${path} now uses synthetic-owner/house as origin.`);
         assert.deepEqual(posts.at(-1), {name: 'repos/link', body: {repository: 'synthetic-owner/house', path}});
       }
+      // Clone and each Link read the list again, so a new or relinked folder shows at once.
+      for (let wait = 0; wait < 50 && localReads < readsBeforeLink + 3; wait++) await page.waitForTimeout(20);
+      assert.equal(localReads, readsBeforeLink + 3, 'the local list is read again after Clone and after each Link');
 
       // Sign out: 409 while a task runs, then the honest revoke link.
       await page.locator('#github-disconnect').click();
