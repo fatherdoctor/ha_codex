@@ -39,8 +39,9 @@ the version.
 | `codex-cli-worker/web/` | the chat page (plain JavaScript and CSS, no build step) |
 | `codex-cli-worker/tests/` | every test: `test_*.py`, the Home Assistant tests in `ha/`, browser checks `browser_*.cjs` |
 | `custom_components/codex_cli/` | the integration; `manifest.json` holds its version |
-| `scripts/` | `build_hacs_release.py`, `fork_release.py` (tag after a lab pass, rollback), `check_unreferenced_images.py`, `code_checks.py` (file size, globals by name) |
+| `scripts/` | `build_hacs_release.py`, `fork_release.py` (tag after a lab pass, rollback), `check_unreferenced_images.py`, `code_checks.py` (file size, globals by name), `changelog_d.py` (the `changelog.d/` check and join) |
 | `docs/` | `app-reference.md`, `updates-and-rollback.md`, design notes under `design/` |
+| `changelog.d/` | one changelog note per change, joined into `codex-cli-worker/CHANGELOG.md` at release |
 | `ci/` | workflow files staged for the maintainer to copy into `.github/workflows/` |
 | `examples/`, `screenshots/` | the example script; the screenshots, which `screenshots/SCREENSHOTS.md` says how to retake |
 
@@ -72,9 +73,10 @@ lands a clean module adds one line here; code that misses the standard is never 
 - Keep the pins: the base image by digest, the packaged Codex CLI by version and checksum, no self-update
   (`codex-cli-worker/tests/test_fork_pins.py` checks them). Moving a pin is its own pull request.
 - The app and the integration carry one version: `codex-cli-worker/config.yaml` and `manifest.json` change
-  together. Version bumps happen only in the release pull request, never in a feature merge: a feature adds its notes
-  under the `## <version> (unreleased)` entry in `codex-cli-worker/CHANGELOG.md` and leaves both version lines alone
-  (`scripts/check_version_bump.py` fails it otherwise).
+  together. Version bumps happen only in the release pull request, never in a feature merge: a feature leaves both
+  version lines alone (`scripts/check_version_bump.py` fails it otherwise) and adds its note as one file under
+  `changelog.d/`, never in `codex-cli-worker/CHANGELOG.md`; the release pull request joins the files with
+  `scripts/changelog_d.py join` (`changelog.d/README.md`).
 - Update the documentation a behavior change touches, in the same pull request (the list is in CONTRIBUTING.md).
 - Screenshots are never faked or mocked up; a missing one is listed under "Not taken yet" in
   `screenshots/SCREENSHOTS.md`.

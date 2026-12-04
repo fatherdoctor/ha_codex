@@ -182,8 +182,13 @@ only does not need a new version.
 
 Version bumps happen only in the release pull request, never in a feature merge. The add-on store offers an update
 as soon as `config.yaml` on `main` names a newer version, so a version raised in a feature pull request offers a
-release that does not exist yet. A feature pull request adds its notes under the `## <version> (unreleased)` heading
-in `codex-cli-worker/CHANGELOG.md` and leaves both version lines as they are on `main`. The release pull request is
+release that does not exist yet. A feature pull request adds its note for owners as one Markdown file under
+[`changelog.d/`](changelog.d/README.md), not in `codex-cli-worker/CHANGELOG.md`, so open pull requests do not edit the
+same lines; one that owners do not see (a refactor, a test) gets the `no changelog` label instead.
+`scripts/changelog_d.py check` fails a pull request that changes the app, the integration or a script under
+`scripts/` with neither (its workflow is staged as `ci/changelog_d.yml`); a direct changelog edit does not count, on a
+branch of any age. A feature pull request leaves both version lines as they are on `main`.
+The release pull request is
 the one whose title starts with `Release <version>`, for example `Release 0.3.6`; the
 [Version rule workflow](.github/workflows/version-rule.yml) runs `scripts/check_version_bump.py` on every pull request
 to `main` and fails any other pull request that changes either version line. If a wrong version reaches `main`, the
@@ -197,8 +202,10 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
 
 1. Open a pull request titled `Release <version>`. In it, set the same version in `codex-cli-worker/config.yaml` and
    `custom_components/codex_cli/manifest.json`.
-2. Add the notes under `## <version> (unreleased)` in `codex-cli-worker/CHANGELOG.md`. Validation of branches and
-   pull requests accepts that heading. Tagging and the release build refuse it.
+2. Run `python scripts/changelog_d.py join <version>`. It adds every note in `changelog.d/` to the
+   `## <version> (unreleased)` entry of `codex-cli-worker/CHANGELOG.md` (it makes the heading when there is none)
+   and deletes the files; `--dry-run` prints the result first. Validation of branches and pull requests accepts that
+   heading. Tagging and the release build refuse it.
 3. Remove ` (unreleased)` from the heading. Merge to `main` and wait for green CI.
 4. Install that commit on a Home Assistant OS test machine and test it. Then add the test record
    `release/lab-passes/v<version>.json` on `main`.
