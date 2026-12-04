@@ -254,6 +254,8 @@ def main():
                             "threadId": session_id, "turnId": "preview-native", "itemId": "preview-command",
                             "command": command,
                             "cwd": "/homeassistant", "reason": "Read historical sensor states from Home Assistant", "startedAtMs": 1,
+                            # Codex lists no session answer for a plain command; the page still offers one.
+                            **({} if file_permission else {"availableDecisions": ["accept", "cancel"]}),
                         }})
                     answered.wait(120)
                     session.close()
