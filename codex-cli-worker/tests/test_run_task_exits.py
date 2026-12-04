@@ -202,13 +202,13 @@ class RunTaskExitTests(unittest.TestCase):
         self.assert_left_no_process()
 
     def test_a_cancel_during_the_review_leaves_the_cancelled_state_and_no_result(self):
-        real_assess = server.assess_changes
+        real_diff = server.diff_manifests
 
-        def cancel_then_assess(*args, **kwargs):
+        def cancel_then_diff(*args, **kwargs):
             self.assertTrue(server.request_task_cancellation(self.task_id)[0])
-            return real_assess(*args, **kwargs)
+            return real_diff(*args, **kwargs)
 
-        with patch.object(server, "assess_changes", side_effect=cancel_then_assess):
+        with patch.object(server, "diff_manifests", side_effect=cancel_then_diff):
             self.run_exchange(StubAppServer(SESSION, ANSWER))
         task = self.task()
         self.assertEqual(task["status"], "cancelled")

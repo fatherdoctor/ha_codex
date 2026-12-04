@@ -147,8 +147,8 @@ flowchart LR
 2. Codex edits the automation file. In the default `workspace-write` mode, an edit inside your configuration folder
    needs no permission. Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
 3. Codex asks to reload automations. A permission card shows the action, and you choose **Allow once** or **Deny**.
-4. When Codex ends its turn, the app asks Home Assistant to check the configuration, unless the `config_check`
-   option is off or Home Assistant cannot run the check. The chat shows the result.
+4. Codex runs Home Assistant's configuration check after a YAML change, and the chat shows the result. The app
+   runs no check of its own when the turn ends.
 5. You read the summary. If you do not like it, ask Codex to undo it, or restore the saved earlier copy if the chat
    lists one.
 

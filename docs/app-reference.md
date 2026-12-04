@@ -324,16 +324,20 @@ A change to the option takes effect when the app restarts.
 
 ## Validation
 
-After every task the worker compares the `/homeassistant` tree with the list of files it recorded before the run, then validates what changed in two passes. This comparison also includes files written by Home Assistant or another editor during the task.
+The app runs no check of its own after a turn. It does not parse the changed files, it does not run Home Assistant's
+configuration check, and it does not save a changed dashboard. The app cannot tell who changed a file: an automation,
+another app or a person in the file editor can change files under `/homeassistant` while a turn runs. Before 0.6.0 the
+app did all three after each turn, and a broken file from another writer could mark a turn as failed.
 
-1. **Syntax.** Added and changed YAML files are parsed with Home Assistant's YAML loader, and JSON and `.storage` files are parsed as JSON. Cookie jars that integrations keep under `.storage` in the LWP text format are checked as cookie jars instead, without rewriting them: Home Assistant's iCloud jars, which are the files under `.storage/icloud/` ending in `.cookiejar`, and any other `.storage` file that starts with the `#LWP-Cookies-` header, as the jars of custom integrations such as iCloud3 do. Malformed cookie jars are reported without including their contents in errors. Any parse error fails the task.
-2. **Home Assistant's configuration check.** From **0.1.56**, when YAML files outside `.storage` were added, changed, or deleted and the syntax pass succeeded, the worker calls `POST /api/config/core/check_config`, the same check as Tools. An `invalid` result fails the task with Home Assistant's error text. The check needs the Supervisor's Core API access the app already has, and can take some seconds on large configurations; the worker waits up to three minutes. If the check cannot run, because Core is restarting or the API is unreachable, the task still completes and its details say the change is applied but unverified. Set `config_check` to `false` to skip this pass.
+Codex does this work with its own tools, as the app's instructions tell it. After it changes a YAML file, it runs the
+`config_check` operation of the `verify` tool (see `codex-cli-worker/VERIFICATION.md`). After it edits a storage
+dashboard, it saves the dashboard with `dashboard_readback` and `save_pending`. Your own `AGENTS.md` can change these
+rules. A configuration check does not prove that an automation behaves as intended; it only confirms that Home
+Assistant would load the configuration.
 
-When validation fails, the task details list the saved previous version of each affected file under `/data/codex_tasks/<task_id>/turns/<turn_id>/backups/`, so a broken edit can be restored by copying the file back. Files the task created have no previous version and are listed separately, and so are affected files that have no saved copy. See [Backups](#backups) for where the copies come from and how long they are kept.
-
-Dashboard auto-save skips storage files that failed validation and reports the skip in `lovelace_results`. A YAML failure does not block saving an unrelated, valid dashboard file.
-
-The chat shows the outcome under the answer: a passing check as a short confirmation, a failing check with Home Assistant's error, and an unavailable check as a note. `GET /tasks/<task_id>`, `codex_cli.get_task`, and the `codex_cli_task_result` event carry `config_check` with `result` (`valid`, `invalid`, `unavailable`, `skipped` when no YAML changed or syntax already failed, or `disabled`), `errors`, and `warnings`, and `recovery_files` with `path` and `copy` per affected file. An entry without a copy has a `reason` of `no_backup` or `excluded_credentials`, unless the task created the file. A configuration check does not prove that an automation behaves as intended; it only confirms Home Assistant would load the configuration.
+`GET /tasks/<task_id>`, `codex_cli.get_task` and the `codex_cli_task_result` event still carry `validation_errors`,
+`config_check`, `recovery_files` and `lovelace_results`. For a turn from 0.6.0 on they are empty, and `config_check`
+has the `result` `skipped`.
 
 ## What a chat thread holds
 
@@ -357,15 +361,14 @@ From **0.1.63**, the worker no longer archives the whole configuration folder be
 
 **Per-file copies (default).** The `exchange_info` tool tells Codex to copy each existing file to `/data/codex_tasks/<task_id>/turns/<turn_id>/backups/<path under /homeassistant>` before it changes, moves, or deletes it. Only the files Codex is about to change are copied. The copies are a safety net, not a check: the answer does not list them and gives no verdict on them, because other writers (an automation, another app, a person in the file editor) can change files under `/homeassistant` while a turn runs, and the app cannot tell their changes from Codex's.
 
-- When a change fails validation (below), the task details point to the saved copy of each affected file, or say that it has none.
 - Secret files are never copied: every `secrets.yaml` and every file under `.storage`, where Home Assistant keeps sign-ins, tokens and integration credentials beside dashboards. The full snapshot leaves them out, Codex is told not to copy them, and the worker deletes such a copy when the message ends, in every permission mode. A message that you stop loses the copies at once; a message that a restart cuts off loses them at the next backup cleanup, when the app starts or within the hour. A permission card for a change to one of these files shows the change while it waits for your answer; after the answer, or when the request expires, the chat's record keeps the file's path but not the changed lines. To undo a change to one of them, use a Home Assistant backup.
 - In a sandbox (Ask for approval, Approve for me and Read only), secret files are not hidden, as in the Claude add-on: Codex can read `secrets.yaml` and every file under `.storage`, the sign-in files `auth` and `auth_provider.homeassistant` included, and in `workspace-write` change them without a request. What Codex reads goes into the chat and to the model provider. The starter `AGENTS.md` keeps the rules instead: rule 2 says to open secret files only when the owner asks and never to paste them into the chat, and rule 5 says not to edit `.storage` files while Home Assistant runs, because Home Assistant keeps them in memory and writes over a changed file, and to use the API or the settings pages instead. To keep these files back, say so in your own `AGENTS.md`.
 
 Codex needs to be able to write to the backup folder. In `workspace-write` mode the app adds that one exchange's backup folder to the sandbox's writable places, beside `/homeassistant`, `/share`, `/media`, the app's own folder `/addon_config` and the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)); the rest of `/data` stays read-only to Codex, and the private files the sandbox hides stay hidden. In `read-only` mode Codex is given no backup folder; any explicitly approved writes still need a separate recovery plan. A per-file copy depends on Codex following the instruction; if a file was changed without one, restore it from a Home Assistant backup.
 
-**Full snapshot (optional).** Turn on **Full snapshot before every message** (`full_snapshot`) to archive tracked files, excluding secret files (every `secrets.yaml` and every file under `.storage`), to `snapshot-before.tar.gz` in the exchange's folder before Codex starts. When a change fails validation, the worker can then take a missing per-file copy from that archive when a matching file is available. The exclusions below still apply, so this is not a complete Home Assistant backup. Creating the archive adds a wait before every message that grows with the amount of tracked data.
+**Full snapshot (optional).** Turn on **Full snapshot before every message** (`full_snapshot`) to archive tracked files, excluding secret files (every `secrets.yaml` and every file under `.storage`), to `snapshot-before.tar.gz` in the exchange's folder before Codex starts. To restore a file from it, take the file out of the archive by hand. The exclusions below still apply, so this is not a complete Home Assistant backup. Creating the archive adds a wait before every message that grows with the amount of tracked data.
 
-**Cleanup.** **Keep backups for (days)** (`backup_retention_days`, default 7, range 1 to 365) sets how long backups are kept after an exchange ends. This covers per-file copies, full snapshots, and recovery copies made by earlier versions. Cleanup runs when the app starts, after every exchange, and once an hour; it skips the exchange that is running and leaves messages, logs, and generated images in place. Files you attach to a message follow their own 7-day rule (see Attachments). Archives left by earlier versions are removed the same way once they are older than the setting.
+**Cleanup.** **Keep backups for (days)** (`backup_retention_days`, default 7, range 1 to 365) sets how long backups are kept after an exchange ends. This covers per-file copies, full snapshots, and recovery copies that versions before 0.6.0 made. Cleanup runs when the app starts, after every exchange, and once an hour; it skips the exchange that is running and leaves messages, logs, and generated images in place. Files you attach to a message follow their own 7-day rule (see Attachments). Archives left by earlier versions are removed the same way once they are older than the setting.
 
 **Old chats.** A chat with no message for **Delete chats after (days without a message)** (`chat_retention_days`, default 14, range 1 to 365) is deleted with all its files, its prompts, logs, backups and attachments. Pinned chats are never deleted. A scheduled run counts as a message: a chat that an approved, enabled schedule was saved from is kept while the schedule is on, and the time of its last run counts as its last message. A chat that is running or waiting is never deleted, and a message waiting in the queue counts as a message. In its last 3 days the chat shows a line with the day it will be deleted; sending a message or pinning the chat clears it. The check runs when the app starts and once an hour. A deleted chat cannot be restored.
 
@@ -413,7 +416,7 @@ A command allowed once runs outside the sandbox. The card does not refuse any co
 
 **Prompt counts.** Each conversation keeps a count of the permission requests it raised, by kind (`command`, `command_input`, `file_change`, `other`). The integration's **Permission prompts** sensor shows the latest conversation's total, with the counts by kind as attributes.
 
-The app still provides safeguards: instructions to save per-file backups, optional full snapshots, checks of changed YAML and JSON, Home Assistant configuration checks, and built-in verification of states and dashboards. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
+The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and verification tools that Codex uses to check states, the configuration and dashboards. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
 
 The worker exposes the Codex version and a structured sandbox preflight in its authenticated `/health` response. Sandboxed tasks fail with an actionable error before launch if namespace isolation is unavailable.
 
@@ -773,7 +776,8 @@ app does not copy your file into the developer instructions.
 **Starter instructions.** On its first start, the app writes a short starter `AGENTS.md` in the app's own folder when the home has
 none. The text is `starter_agents.md` in the app's source. It says that its rules take priority over the built-in
 instructions, tells Codex how to keep a memory across chats (one fact per file in `/homeassistant/.codex/memory/`, with
-an index `MEMORY.md` it reads at the start of each chat, never a secret, never committed), and tells Codex to rename or
+an index `MEMORY.md` it reads at the start of each chat, never a secret, never committed), tells Codex to run the
+configuration check after it changes a YAML file and to save a storage dashboard it edited, and tells Codex to rename or
 delete a chat only with the app's tools or on the chat page, never by changing files under `/data`. The app never
 replaces a file that is already there, a link included. It writes the starter once: when you delete the file, it
 stays deleted while the app keeps its data, and an update of an app that has started before writes nothing. The rules
@@ -925,7 +929,7 @@ The task fails, and you get one notice with the task id: through the notify serv
 persistent notification otherwise. Its id is `codex_safety_block_<task_id>`, and it stays until you dismiss it.
 Rephrase the request or retry it yourself. Normal use needs no special access.
 The worker does not retry this block automatically or change any permission.
-Any file changes made before the block still receive the usual backup and configuration checks.
+Any file changes made before the block keep their per-file copies.
 
 The worker also fires `codex_cli_safety_blocked`, with `task_id` and `turn_id` only.
 These are the worker's ids, as in `codex_cli_task_result`.

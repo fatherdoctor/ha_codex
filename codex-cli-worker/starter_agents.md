@@ -14,6 +14,12 @@ you save, say so in one line in the chat ("Saved: the garage sensor is on the sh
 add a second; delete wrong facts. No secrets or personal details there (PINs, tokens, passwords, phone numbers,
 addresses); never commit `memory/`. Before you say you don't know something about this home, check the memory index.
 
+## Checks after a change
+
+After you change a YAML file under `/homeassistant`, run the `home_assistant` verify `config_check` operation and give
+its result in your answer. After you edit a storage dashboard, save it with `dashboard_readback` and
+`"save_pending":true`, and report what the readback shows. The app checks and saves nothing on its own.
+
 ## Chats
 
 Rename or delete a chat only with this app's tools or on its chat page. Never delete or change files under `/data`

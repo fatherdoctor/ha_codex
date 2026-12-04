@@ -75,7 +75,7 @@ class SnapshotAndBackupTests(unittest.TestCase):
             self.assertEqual(archive.getnames(), ["automations.yaml"])
         self.assertEqual(snapshot["file_count"], 1)
 
-    def test_copies_of_secret_files_are_deleted_and_never_offered_as_saved(self):
+    def test_copies_of_secret_files_are_deleted(self):
         for rel in ("secrets.yaml", "packages/secrets.yaml", ".storage/lovelace.kitchen", ".storage/icloud/a.cookiejar"):
             self.write(self.config, rel)
             self.write(self.backups, rel)
@@ -84,10 +84,6 @@ class SnapshotAndBackupTests(unittest.TestCase):
         self.assertEqual([path.relative_to(self.backups).as_posix() for path in self.backups.rglob("*") if path.is_file()],
                          ["automations.yaml"])
         self.assertTrue(kept.exists())
-        before = {".storage/lovelace.kitchen": {"sha256": server.file_hash(self.config / ".storage/lovelace.kitchen")}}
-        self.write(self.backups, ".storage/lovelace.kitchen")
-        self.assertEqual(server.previous_versions(self.run_dir, [".storage/lovelace.kitchen"], before),
-                         [{"path": ".storage/lovelace.kitchen", "status": "excluded", "copy": ""}])
 
     def test_codex_is_told_never_to_copy_secret_files(self):
         text = server.backup_instructions(self.backups)

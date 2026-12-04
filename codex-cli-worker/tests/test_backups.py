@@ -1,7 +1,6 @@
 """Per-file backups, the optional full snapshot, change detection, and backup cleanup."""
 from __future__ import annotations
 
-import io
 import json
 import os
 import tarfile
@@ -56,28 +55,16 @@ class SSHBackupExclusionTests(unittest.TestCase):
                     self.assertFalse(any(name == "data/.ssh" or name.startswith("data/.ssh/") for name in names), names)
 
 
-class SavedCopyTests(unittest.TestCase):
-    """Which copies count as the previous version of a changed file."""
+class CredentialCopyTests(unittest.TestCase):
+    """Copies of credential files in the backup folder are removed, whoever wrote them."""
 
     def setUp(self):
-        """Use a temporary config tree and the folder of one exchange."""
+        """Use the folder of one exchange."""
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.config = root / "config"
-        self.config.mkdir()
-        self.run_dir = root / "run"
+        self.run_dir = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "run"
         self.backups = self.run_dir / server.BACKUP_DIR
         self.backups.mkdir(parents=True)
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
-        self.before = {}
-
-    def original(self, rel, content):
-        """Create a config file and record it as the worker saw it before the exchange."""
-        path = self.config / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        self.before[rel] = {"sha256": sha(path)}
 
     def copy(self, rel, content):
         """Write a copy into the backup folder as Codex would."""
@@ -86,38 +73,8 @@ class SavedCopyTests(unittest.TestCase):
         path.write_text(content, encoding="utf-8")
         return path
 
-    def version(self, rel):
-        """Where the worker finds the previous version of one changed file."""
-        return server.previous_versions(self.run_dir, [rel], self.before)[0]
-
-    def archive(self, files):
-        """Create the full snapshot of the exchange with the given files."""
-        with tarfile.open(self.run_dir / server.SNAPSHOT_FILE, "w:gz") as tar:
-            for rel, content in files.items():
-                data = content.encode("utf-8")
-                info = tarfile.TarInfo(rel)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-
-    def test_identical_copy_is_saved_and_others_are_not(self):
-        """Only a copy identical to the earlier file counts; a late or absent copy does not."""
-        self.original("automations.yaml", "- alias: old\n")
-        self.original("scripts.yaml", "a: 1\n")
-        self.original("scenes.yaml", "[]\n")
-        saved = self.copy("automations.yaml", "- alias: old\n")
-        late = self.copy("scripts.yaml", "a: 2\n")
-        self.assertEqual(self.version("automations.yaml"),
-                         {"path": "automations.yaml", "status": "saved", "copy": str(saved.resolve())})
-        self.assertEqual(self.version("scripts.yaml"),
-                         {"path": "scripts.yaml", "status": "unverified", "copy": str(late.resolve())})
-        self.assertEqual(self.version("scenes.yaml"),
-                         {"path": "scenes.yaml", "status": "missing", "copy": ""})
-        self.assertEqual(self.version("../outside.yaml")["status"], "missing")
-
-    def test_credential_copies_are_removed_and_reported_as_excluded(self):
-        """Copies of credential files are deleted, and never listed as saved when a failed check names them."""
-        self.original("secrets.yaml", "token: old\n")
-        self.original(".storage/auth", "{}")
+    def test_credential_copies_are_removed_and_other_copies_stay(self):
+        """Copies of secrets.yaml and of files under .storage are deleted; a copy of another file stays."""
         self.copy("secrets.yaml", "token: old\n")
         self.copy(".storage/auth", "{}")
         kept = self.copy("automations.yaml", "x")
@@ -125,63 +82,6 @@ class SavedCopyTests(unittest.TestCase):
         self.assertFalse((self.backups / "secrets.yaml").exists())
         self.assertFalse((self.backups / ".storage" / "auth").exists())
         self.assertTrue(kept.exists())
-        self.assertEqual(server.previous_versions(self.run_dir, ["secrets.yaml"], self.before),
-                         [{"path": "secrets.yaml", "status": "excluded", "copy": ""}])
-
-    def test_full_snapshot_supplies_missing_and_wrong_copies(self):
-        """With a full snapshot every file asked for gets its previous version."""
-        self.original("automations.yaml", "- alias: old\n")
-        self.original("scripts.yaml", "a: 1\n")
-        self.copy("scripts.yaml", "a: 2\n")
-        self.archive({"automations.yaml": "- alias: old\n", "scripts.yaml": "a: 1\n"})
-        result = server.previous_versions(self.run_dir, ["automations.yaml", "scripts.yaml"], self.before)
-        self.assertEqual([entry["status"] for entry in result], ["saved", "saved"])
-        self.assertEqual((self.backups / "automations.yaml").read_text(encoding="utf-8"), "- alias: old\n")
-        self.assertEqual((self.backups / "scripts.yaml").read_text(encoding="utf-8"), "a: 1\n")
-
-    def test_links_left_in_the_backup_folder_are_not_followed(self):
-        """Links in the backup folder are neither read, written through, nor searched."""
-        self.original("automations.yaml", "- alias: old\n")
-        self.archive({"automations.yaml": "- alias: old\n"})
-        outside = self.run_dir.parent / "outside"
-        outside.mkdir()
-        (self.backups / "automations.yaml").symlink_to(outside / "automations.yaml")
-        self.assertEqual(self.version("automations.yaml")["status"], "missing")
-        self.backups.joinpath("automations.yaml").unlink()
-        # A linked folder is not searched for copies, so files under it are not taken for Codex's.
-        self.original("notes.txt", "old\n")
-        (self.backups / "linked").symlink_to(self.config, target_is_directory=True)
-        self.assertEqual(server.copied_files(self.run_dir), {})
-        (self.backups / "linked").unlink()
-        self.backups.rmdir()
-        self.backups.symlink_to(outside, target_is_directory=True)
-        self.assertEqual(self.version("automations.yaml")["status"], "missing")
-        self.assertEqual(server.previous_versions(self.run_dir, ["automations.yaml"], self.before)[0]["status"], "missing")
-        self.assertEqual(list(outside.iterdir()), [])
-
-    def test_recovery_copies_explain_files_without_a_saved_version(self):
-        """A failed validation names the saved copies and says why a file has none."""
-        self.original("automations.yaml", "- alias: old\n")
-        self.original("scripts.yaml", "a: 1\n")
-        self.original("secrets.yaml", "token: old\n")
-        saved = self.copy("automations.yaml", "- alias: old\n")
-        changes = {"added": ["packages/new.yaml"], "changed": ["automations.yaml", "scripts.yaml", "secrets.yaml"], "deleted": []}
-        result = server.recovery_copies(self.run_dir, changes,
-                                        ["automations.yaml", "packages/new.yaml", "scripts.yaml", "secrets.yaml", "/etc/passwd"], self.before)
-        self.assertEqual(result, [
-            {"path": "automations.yaml", "copy": str(saved.resolve())},
-            {"path": "packages/new.yaml", "copy": ""},
-            {"path": "scripts.yaml", "copy": "", "reason": "no_backup"},
-            {"path": "secrets.yaml", "copy": "", "reason": "excluded_credentials"},
-        ])
-        with patch.object(server, "read_options", return_value={"backup_retention_days": 3}):
-            details = server.validation_details(["scripts.yaml: bad"], {}, result)
-        # Each path is inline code, so the chat's Markdown leaves its underscores alone.
-        self.assertIn("Validation errors: `scripts.yaml`: bad", details)
-        self.assertIn(f"are kept for 3 days at: `{saved.resolve()}`", details)
-        self.assertIn("New files that did not exist before: `packages/new.yaml`", details)
-        self.assertIn("No copy of the previous version was saved for: `scripts.yaml`.", details)
-        self.assertIn("have no recovery copies", details)
 
 
 class BackupFolderTests(unittest.TestCase):

@@ -358,8 +358,6 @@ class Verification:
         options = self.worker.task_options(task_id)
         if options.get("codex_sandbox") == "read-only":
             raise ValueError("Dashboard saves are disabled in read-only mode")
-        if not options.get("auto_save_lovelace", True):
-            raise ValueError("Dashboard auto-save is disabled; read the loaded dashboard back without save_pending")
 
     def save_pending_dashboard(self, task_id: str, path: str) -> None:
         """Save only a dashboard edited in this turn, so the readback that follows reads the edit."""
