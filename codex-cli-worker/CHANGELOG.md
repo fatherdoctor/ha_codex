@@ -2,6 +2,8 @@
 
 ## 0.6.0 (unreleased)
 
+- **GitHub connected sensor.** The integration shows the GitHub access state, account login, and number of accessible
+  repositories. Use the sensor in Home Assistant automations that need to know when GitHub access changes.
 - **The on-screen keyboard no longer covers the message box.** On an iPad, the Home Assistant app does not always
   make the page shorter when the keyboard opens, so the keyboard could cover the message box or a text field in
   Settings, such as the GitHub token. While a keyboard is open, the page and an open dialog now fit in the part of
