@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,13 +21,15 @@ class ScanTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.agents = self.root / "AGENTS.md"
+        self.notes = self.root / "workdir"
+        self.notes.mkdir()
         self.notices = []
         self.schedules = []
 
     def scan(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            result = old_path_scan.scan_once(self.root, self.agents, lambda: self.schedules,
+            result = old_path_scan.scan_once(self.root, self.agents, self.notes, lambda: self.schedules,
                                              self.notify)
         return result, out.getvalue()
 
@@ -92,10 +95,72 @@ class ScanTests(unittest.TestCase):
             raise OSError("database is locked")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            findings = old_path_scan.scan_once(self.root, self.agents, broken, self.notify)
+            findings = old_path_scan.scan_once(self.root, self.agents, self.notes, broken, self.notify)
         self.assertEqual(findings, [])
         self.assertIn("could not read the schedules (OSError)", out.getvalue())
         self.assertNotIn("database is locked", out.getvalue())
+
+
+
+class NotesTests(unittest.TestCase):
+    """The working folder's notes: Markdown and text files under it, read without following a link."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.notes = self.root / "media" / ".agents" / "codex"
+        self.notes.mkdir(parents=True)
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        (self.outside / "elsewhere.md").write_text("/config/elsewhere.yaml\n")
+
+    def scan(self, notes_root=None):
+        self.notices = []
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            findings = old_path_scan.scan_once(self.root, self.root / "AGENTS.md", notes_root or self.notes,
+                                               list, lambda *notice: self.notices.append(notice) or True)
+        return findings, out.getvalue()
+
+    def test_an_old_path_in_a_note_is_counted_without_its_text_or_file_name(self):
+        (self.notes / "projects").mkdir()
+        (self.notes / "projects" / f"{PLANTED}.md").write_text(f"Edit /config/scripts.yaml {PLANTED}\nok\n")
+        (self.notes / "todo.txt").write_text("Check /config/www/x.png\nRead /homeassistant/x\n")
+        findings, log = self.scan()
+        self.assertEqual([(f.place, f.lines) for f in findings], [(f"working folder's notes ({self.notes})", 2)])
+        self.assertIn(f"working folder's notes ({self.notes}): 2 line(s) with /config/", log)
+        self.assertIn("working folder's notes", self.notices[0][1])
+        self.assertNotIn(PLANTED, log + json.dumps(self.notices))
+        self.assertNotIn("scripts.yaml", log + json.dumps(self.notices))
+
+    def test_links_hidden_folders_other_files_and_large_files_are_not_read(self):
+        (self.notes / "link.md").symlink_to(self.outside / "elsewhere.md")
+        (self.notes / "linked").symlink_to(self.outside, target_is_directory=True)
+        (self.notes / ".git").mkdir()
+        (self.notes / ".git" / "notes.md").write_text("/config/a\n")
+        (self.notes / "settings.yaml").write_text("/config/a\n")
+        (self.notes / "big.md").write_text("/config/a\n" + "x" * old_path_scan.MAX_NOTE_BYTES)
+        (self.notes / "binary.md").write_bytes(b"\xff\xfe/config/a\n")
+        findings, log = self.scan()
+        self.assertEqual(findings, [])
+        self.assertIn("the working folder's notes", log)
+
+    def test_a_working_folder_that_is_a_link_or_missing_gives_none(self):
+        link = self.root / "media" / "link"
+        link.symlink_to(self.outside, target_is_directory=True)
+        self.assertEqual(old_path_scan.note_files(link), [])
+        self.assertEqual(old_path_scan.note_files(link / "."), [])
+        self.assertEqual(old_path_scan.note_files(self.root / "missing"), [])
+        findings, _ = self.scan(link)
+        self.assertEqual(findings, [])
+
+    def test_the_scan_stops_at_the_file_limit(self):
+        for number in range(5):
+            (self.notes / f"n{number}.md").write_text("/config/a\n")
+        with unittest.mock.patch.object(old_path_scan, "MAX_NOTE_FILES", 3):
+            findings, _ = self.scan()
+        self.assertEqual(findings[0].lines, 3)
 
 
 class StartTests(unittest.TestCase):
@@ -103,6 +168,10 @@ class StartTests(unittest.TestCase):
         source = (Path(old_path_scan.__file__).parent / "server.py").read_text(encoding="utf-8")
         main = source[source.index("\ndef main("):]
         self.assertLess(main.index("schedule_service.engine()"), main.index("old_path_scan.scan_once("))
+
+    def test_the_start_scans_the_working_folder(self):
+        source = (Path(old_path_scan.__file__).parent / "server.py").read_text(encoding="utf-8")
+        self.assertIn("old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, CODEX_WORKDIR,", source)
 
 
 if __name__ == "__main__":

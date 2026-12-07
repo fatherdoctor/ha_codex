@@ -8708,8 +8708,8 @@ def main() -> None:
     schedule_service.engine()  # Materialize the private database/journal before any task or relay starts.
     schedule_service.log_held_schedules()
     # One time, after the move of the configuration folder in 0.6 (remove after 0.7, see old_path_scan).
-    old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, lambda: schedule_service.engine().store.schedules(),
-                            create_persistent_notification)
+    old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, CODEX_WORKDIR,
+                            lambda: schedule_service.engine().store.schedules(), create_persistent_notification)
     verification.cleanup()
     ha_data.cleanup()
     threading.Thread(target=backup_cleanup_loop, daemon=True).start()
