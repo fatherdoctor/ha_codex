@@ -33,8 +33,8 @@ about GitHub into the chat.
    the list, pick the repository on GitHub's page, then choose **Accept this access** when it appears.
 
 If your organization does not allow the App, choose **Use a token instead**. On github.com, make a fine-grained
-token (**Settings** > **Developer settings** > **Fine-grained tokens**) for **one** repository, with **Contents:
-Read and write** and an expiry of 90 days or less. Paste the token and the `owner/repository` name, then choose
+token (**Settings** > **Developer settings** > **Fine-grained tokens**) that includes the repository, with at least
+**Contents: Read and write** and an expiry of 90 days or less. One repository and nothing more is the safest choice. Paste the token and the `owner/repository` name, then choose
 **Use this token**.
 
 What to know:
@@ -43,7 +43,8 @@ What to know:
   read the sign-in: it asks the app to run git for it. Full access runs Codex with no sandbox, so a command there
   can read the app's private storage, the sign-in included.
 - **Clone** in the card copies a connected repository to `/share/<repository>`. **Link** points a git folder you
-  already have under `/share` or `/homeassistant` at a connected repository. You can also ask Codex in the chat.
+  already have under `/share` or `/homeassistant` at a connected repository. Its path field suggests the git folders
+  it finds there. You can also ask Codex in the chat.
 - GitHub refuses a push that changes `.github/workflows/` with this access. Change workflow files on GitHub or on
   another computer.
 - **Sign out** only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
@@ -54,7 +55,7 @@ If the card shows a warning, it says what happened and which button to press. Mo
 
 ## Permission modes
 
-Each chat uses one of four modes. Pick it with the **Permissions** button.
+Each chat uses one of the three modes of the ChatGPT desktop app, and Read only. Pick it with the **Permissions** button.
 
 | Mode | What happens |
 |---|---|
@@ -67,6 +68,13 @@ You can change the mode in the middle of a chat. The next message runs in the ne
 
 A request shows a card with the full command or change and two buttons, **Allow once** and **Deny**. Only a Home
 Assistant administrator can answer. Read each card before you allow it.
+
+A command or a file change also has **Allow for this chat**. Codex then runs the same command in the same folder, or
+changes the same files, without a new question. A different command or file still asks. The answer lasts until the
+chat is paused or the app restarts; Codex then asks again. The app pauses an idle chat when you use three others. If
+the app runs a message in its own Codex process (warm start off, or the live process could not take it), the button
+reads **Allow for this message** and lasts for that message only. A change of mode does not end the answer: to end
+it, pause the chat or start a new one. A tool request has no such button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
 ## Your files

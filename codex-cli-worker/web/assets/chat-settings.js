@@ -716,6 +716,8 @@ function githubSectionStatus({ waiting, connected, bad, state, kind, login, repo
   if (connected) {
     const condition = bad ? githubStateText(state, kind).replace(/\.$/, "") : "Connected";
     const account = login ? ` as ${login}` : "";
+    // The count is of the repositories in use here; with none yet, the header names no number.
+    if (!repositoryCount) return `${condition}${account}`;
     const repositories = repositoryCount === 1 ? "1 repository" : `${repositoryCount} repositories`;
     return `${condition}${account}, ${repositories}`;
   }
@@ -735,6 +737,29 @@ function githubFootRow({ waiting, connected, bad, retry }) {
   if (waiting) return ["needs-owner", "Enter the code"];
   if (retry) return ["error", "Sign-in did not finish"];
   return ["off", "Not connected"];
+}
+/**
+ * The repository list: only the repositories the add-on works with, each one it no longer reaches, and one line
+ * that counts the others the sign-in can reach, without naming them.
+ */
+function githubRepositoryItems(github) {
+  const working = new Set(Array.isArray(github.working) ? github.working : []);
+  const items = [];
+  for (const repo of github.repositories || []) {
+    if (!repo || typeof repo.full_name !== "string" || !working.has(repo.full_name)) continue;
+    items.push(textNode("li", `${repo.private ? "🔒 " : ""}${repo.full_name} · ${repo.push ? "read and write" : "read only"}`));
+  }
+  for (const name of github.missing || [])
+    if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`, "github-missing"));
+  if (!items.length) items.push(textNode("li", "No repository is in use on this box yet. Clone or link one under Repositories on this box.", "muted"));
+  const others = (github.repositories || []).filter((repo) => repo && !working.has(repo.full_name)).length;
+  const added = (github.extra || []).length;
+  if (others) {
+    const count = others === 1 ? "1 other repository" : `${others} other repositories`;
+    const fresh = added ? ` ${added} of them ${added === 1 ? "is" : "are"} new: choose Accept this access to let Codex use ${added === 1 ? "it" : "them"}.` : "";
+    items.push(textNode("li", `The sign-in can also reach ${count}.${fresh}`, "muted github-others"));
+  }
+  return items;
 }
 /** Put the GitHub status on the card and the banner. Only the contract's fields are read. */
 function renderGithub(github) {
@@ -757,25 +782,14 @@ function renderGithub(github) {
     rows.push(["Expiry", githubExpiry(github)]);
     rows.push(["Access", github.permission_problem
       ? String(github.permission_problem)
-      : github.permissions ? "Contents read and write, Metadata read" : "Unknown"]);
+      : github.permissions ? "At least Contents read and write, Metadata read" : "Unknown"]);
     if (github.last_check?.at)
       rows.push(["Last check", `${githubDate(github.last_check.at)}${github.last_check.reason ? `: ${github.last_check.reason}` : ""}`]);
   }
   details.replaceChildren(...rows.flatMap(([term, value]) => [textNode("dt", term), textNode("dd", value)]));
   details.hidden = !rows.length;
   const list = $("github-repositories");
-  const items = [];
-  if (connected) {
-    for (const repo of github.repositories || []) {
-      if (!repo || typeof repo.full_name !== "string") continue;
-      const extra = (github.extra || []).includes(repo.full_name);
-      const item = textNode("li", `${repo.private ? "🔒 " : ""}${repo.full_name} · ${repo.push ? "read and write" : "read only"}${extra ? " · new, not accepted" : ""}`);
-      if (extra) item.className = "github-extra";
-      items.push(item);
-    }
-    for (const name of github.missing || [])
-      if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`, "github-missing"));
-  }
+  const items = connected ? githubRepositoryItems(github) : [];
   list.replaceChildren(...items);
   list.hidden = !items.length;
   // The App's Configure page on GitHub, where the owner adds repositories; a token reaches one repository by design.
@@ -811,9 +825,13 @@ function renderGithub(github) {
   $("github-section").classList.toggle("signing-in", waiting);
   $("github-cancel").hidden = !waiting;
   $("github-disconnect").hidden = !connected;
-  $("github-accept").hidden = !(state === "access_changed" && !github.permission_problem);
+  const added = (github.extra || []).length > 0;
+  $("github-accept").hidden = !((state === "access_changed" || added) && !github.permission_problem);
   const usable = ["ok", "near_expiry"].includes(state);
-  const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string").map((repo) => repo.full_name) : [];
+  // Clone and Link offer only accepted repositories: the worker refuses one added on GitHub until Accept.
+  const accepted = new Set((github.expected_repositories || []).map((name) => String(name).toLowerCase()));
+  const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string"
+    && accepted.has(repo.full_name.toLowerCase())).map((repo) => repo.full_name) : [];
   for (const id of ["github-clone-repository", "github-link-repository"]) {
     const select = $(id);
     const chosen = select.value;
@@ -823,7 +841,7 @@ function renderGithub(github) {
   $("github-local").hidden = !names.length;
   githubDefaultFolder();
   const bad = GITHUB_BAD_STATES.includes(state);
-  const repositoryCount = (github.repositories || []).length;
+  const repositoryCount = (github.working || []).length;
   setSectionStatus(
     "github-section",
     githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, retry }),
@@ -921,13 +939,42 @@ $("github-clone-form").onsubmit = (event) => {
   event.preventDefault();
   githubAction($("github-clone"), "github/repos/clone",
     { repository: $("github-clone-repository").value, folder: $("github-clone-folder").value.trim() },
-    (data) => githubResult(data.path ? `Cloned into ${data.path}.` : data.text || "Cloned."));
+    (data) => { githubResult(data.path ? `Cloned into ${data.path}.` : data.text || "Cloned."); loadGithubLocal(); });
 };
+/**
+ * Offer the git folders on this box in the list of Link's path field. The
+ * worker reads them when the owner opens "Repositories on this box"; typing a
+ * path still works, and a failed read leaves the field as it was.
+ */
+let githubLocalRepositories = [];
+async function loadGithubLocal() {
+  try {
+    const data = await githubApi("github/repos/local");
+    githubLocalRepositories = Array.isArray(data.repositories) ? data.repositories : [];
+  } catch {
+    return;
+  }
+  $("github-link-paths").replaceChildren(...githubLocalRepositories.filter((repo) => typeof repo?.path === "string").map((repo) => {
+    const option = document.createElement("option");
+    option.value = repo.path;
+    const origin = repo.origin_repository ? ` · ${repo.origin_repository}` : " · no GitHub origin";
+    option.label = `${repo.name}${origin}${repo.linked ? " (linked)" : ""}`;
+    return option;
+  }));
+}
+$("github-local").addEventListener("toggle", () => { if ($("github-local").open) loadGithubLocal(); });
+/** A suggested folder whose origin is a connected repository picks that repository in Link's menu. */
+$("github-link-path").addEventListener("change", () => {
+  const path = $("github-link-path").value.trim();
+  const repo = githubLocalRepositories.find((item) => item?.path === path && item.linked);
+  const select = $("github-link-repository");
+  if (repo && [...select.options].some((option) => option.value === repo.origin_repository)) select.value = repo.origin_repository;
+});
 $("github-link-form").onsubmit = (event) => {
   event.preventDefault();
   githubAction($("github-link"), "github/repos/link",
     { repository: $("github-link-repository").value, path: $("github-link-path").value.trim() },
-    (data) => githubResult(data.text || "Linked."));
+    (data) => { githubResult(data.text || "Linked."); loadGithubLocal(); });
 };
 $("github-banner-open").onclick = () => openAccountItem("github-section");
 let remoteCardKey = "";

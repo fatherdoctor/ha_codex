@@ -1,4 +1,4 @@
-"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, run against the pinned Codex CLI.
+"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11, run against the pinned Codex CLI.
 
 The design (CX-SPEED, version 4) keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
@@ -19,6 +19,8 @@ it. Before any of that is built, these tests check what the design assumes about
   new thread is known before its first tool call. A sub-agent's call carries the sub-agent's own thread id.
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
   own tool programs, and `turn/interrupt` of one does not stop the other.
+- P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
+  network request: the same command does not ask again in that thread, and a different command does.
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
@@ -453,7 +455,7 @@ def accept_everything(method: str, _params: dict[str, Any]) -> dict[str, Any]:
     """Accept every request from Codex, in the form the worker's own session answers it (approvals.py)."""
     from approvals import TOOL_APPROVAL, decision_result
 
-    return decision_result("tool" if method == TOOL_APPROVAL else "command", True)
+    return decision_result("tool" if method == TOOL_APPROVAL else "command", "allow")
 
 
 class AppServer:
@@ -1078,6 +1080,42 @@ class LiveProofs(unittest.TestCase):
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
               "notice names its thread; each thread has its own tool programs (2 of each); turn/interrupt of one "
               "left the other to complete.")
+
+    # P11 ------------------------------------------------------------------------------------------------------
+    def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:
+        """The page's "Allow for this chat" on a plain command (approvals.py, _chat_offer).
+
+        Codex lists acceptForSession for a network request only, and the worker sends it for a plain command too.
+        This proves that the pinned Codex takes it there: the same command, run again in the same thread, does not
+        ask again, and a different command still asks.
+        """
+        app = self.start(tools=False)
+        asked: list[dict[str, Any]] = []
+
+        def allow_for_the_chat(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            from approvals import COMMAND_APPROVAL, decision_result
+
+            asked.append(params)
+            return decision_result("command" if method == COMMAND_APPROVAL else "tool",
+                                   "allow_chat" if method == COMMAND_APPROVAL else "deny")
+
+        app.approve = allow_for_the_chat
+        thread_id = self.thread(app)
+        target = self.root / "workspace" / "p11.txt"
+        escalate = {"sandbox_permissions": "require_escalated", "justification": "Append one letter"}
+        same, other = f"printf x >> {target}", f"printf y >> {target}"
+        self.model.scripts["p11"] = [{"shell": same, **escalate}, {"shell": same, **escalate},
+                                     {"shell": other, **escalate}, {"final": "P11"}]
+        done = app.turn(thread_id, "[script:p11] run the command twice, then another")
+        self.assertEqual(done["params"]["turn"]["status"], "completed", done)
+        self.assertEqual(target.read_text(), "xxy", "a command did not run")
+        # One question for each command: the second run of the same command took the session answer.
+        self.assertEqual(len(asked), 2, asked)
+        self.assertIn("printf x", str(asked[0].get("command")), asked)
+        self.assertIn("printf y", str(asked[1].get("command")), asked)
+        print("\nP11 holds: after acceptForSession on a plain command, the same command ran again without a "
+              "question and a different command asked. Codex listed for it: "
+              f"{json.dumps(asked[0].get('availableDecisions'))}.")
 
 
 if __name__ == "__main__":

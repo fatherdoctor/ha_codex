@@ -105,6 +105,12 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
                 self.fail(f"timed out waiting for {what}")
             time.sleep(0.02)
 
+    def saved_approvals(self, task_id: str) -> bool:
+        """Return True when both task.json and index.json hold the chat's pending approval."""
+        index = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
+        saved = json.loads((self.root / "tasks" / task_id / "task.json").read_text(encoding="utf-8"))
+        return bool(index[task_id].get("approvals")) and bool(saved.get("approvals"))
+
     def record(self, task_id: str) -> dict:
         """Return the event, the payloads and the saved files of a chat, with placeholders for what varies."""
         task = server.tasks[task_id]
@@ -213,12 +219,15 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         process.on_turn = lambda: process.emit(id=0, method=COMMAND_APPROVAL, params={
             "threadId": SESSION_ID, "turnId": process.turn_id, "itemId": "item", "startedAtMs": 1,
             "command": "ls /homeassistant", "cwd": "/homeassistant", "reason": "List the configuration folder",
+            "availableDecisions": ["accept", "cancel"],  # what Codex lists for a plain command
         })
         runner = threading.Thread(target=self.run_codex, args=(task_id, None), kwargs={"process": process})
         runner.start()
         try:
             self.wait_for(lambda: server.task_payload(server.tasks[task_id])["permission_required"],
                           "the permission request")
+            # The request reaches memory before task.json and index.json; a slow runner can read the files between.
+            self.wait_for(lambda: self.saved_approvals(task_id), "the saved permission request")
             record = self.record(task_id)
         finally:
             server.request_task_cancellation(task_id)
