@@ -83,6 +83,33 @@ check. Choose **Accept this access** only when you meant to change the repositor
 not a way to dismiss a warning. For phone alerts, see the app reference. More:
 [GitHub sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#github-sign-in).
 
+### GitHub connected sensor
+
+The **GitHub connected** binary sensor is on when the worker reports `ok`. It is off when the connection needs
+attention or is disconnected. The `state`, `account`, and `repository_count` attributes show the worker's access
+state, the account login, and the number of accessible repositories. If an older worker does not report GitHub
+status, the sensor is off and its `state` is `unknown`. The sensor is unavailable when the integration cannot poll
+the worker.
+
+This example adds a notice in Home Assistant when the sensor changes from on to off. Replace the example entity ID
+with the sensor's ID from your Codex device. Dismiss the notice in Home Assistant when you finish.
+
+```yaml
+alias: GitHub connection needs attention
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.codex_github_connected
+    from: "on"
+    to: "off"
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: codex_github_connection
+      title: GitHub connection needs attention
+      message: Open the GitHub card in Codex settings to check the sign-in.
+mode: single
+```
+
 ## Permission modes
 
 Each chat uses one of four modes. Pick it with the **Permissions** button.
