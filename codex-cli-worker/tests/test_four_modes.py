@@ -5,6 +5,7 @@ worker keeps no check of its own on those settings. These tests hold the exact s
 access switch, the managed requirements written for it, and what the chat shows of each Auto-review decision.
 """
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -59,6 +60,20 @@ class ModeTableTests(unittest.TestCase):
         for mode in ("", "never", "danger-full-access", "Full access"):
             with self.subTest(mode=mode):
                 self.assertEqual(policy.mode_settings(mode), EXPECTED_MODES["default"])
+
+    def test_unknown_mode_error_names_the_current_choices(self):
+        with self.assertRaisesRegex(ValueError, "Ask for approval, Approve for me, Read only or Full access"):
+            server.parse_permission_mode({"permission_mode": "not-a-mode"})
+
+    def test_shipped_files_do_not_use_old_mode_descriptions(self):
+        repo = ROOT.parent
+        result = subprocess.run(
+            ["git", "grep", "-n", "-i", "-e", "four modes of the ChatGPT app",
+             "-e", "Choose Default, Auto-review", "--", ":!**/CHANGELOG.md",
+             ":!**/tests/**", ":!**/test_*.py"],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout or result.stderr)
 
     def test_the_removed_checks_are_gone(self):
         """No add-on check of its own on the mode settings is left (plan section 3, David 18:42)."""

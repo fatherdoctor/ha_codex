@@ -243,6 +243,90 @@ class ConversationTests(unittest.TestCase):
                 catalog = self.client.get("/chat-options", headers=self.headers).json
                 self.assertEqual(catalog["defaults"]["reasoning_effort"], "medium")
 
+    def new_chat_settings(self):
+        """Return the settings the catalog offers a new chat in the page."""
+        return self.client.get("/chat-options", headers=self.headers).json["new_chat_settings"]
+
+    def test_new_chats_start_on_the_last_picker_choice(self):
+        """A choice made in the picker, for a new chat or a saved one, is what the next new chat starts on."""
+        (self.root / "data").mkdir()
+        nothing = {"model": None, "reasoning_effort": None, "fast": None}
+        self.assertEqual(self.new_chat_settings(), nothing)
+        self.assertEqual(self.client.post("/chat-options/new-chat", json={"chat_settings": {}}).status_code, 401)
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        response = self.post("/chat-options/new-chat", {"chat_settings": luna})
+        self.assertEqual((response.status_code, response.json["chat_settings"]), (200, luna))
+        self.assertEqual(self.new_chat_settings(), luna)
+        # Choosing for a chat that is not sent yet starts nothing.
+        self.assertFalse(server.tasks)
+        self.runner.assert_not_called()
+        # A chat made by Home Assistant or the API with its own settings is not a picker choice.
+        response = self.post("/tasks", {"prompt": "Review", "chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "low"}})
+        self.assertEqual(self.new_chat_settings(), luna)
+        task_id = response.json["task_id"]
+        self.finish(task_id)
+        terra = {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": None}
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": terra}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), terra)
+        # Changing only the permission mode is not a model choice.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"permission_mode": "default"}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), terra)
+        # The reset button saves no selection, so new chats follow the add-on default again.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": nothing}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), nothing)
+
+    def test_model_pin_and_model_option_win_over_the_last_choice(self):
+        """While model_pin or the Model option sets the model, the catalog offers new chats no remembered choice."""
+        (self.root / "data").mkdir()
+        self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-6-luna", "reasoning_effort": "max"}})
+        for options in ({"model_pin": "gpt-6.1-sol"}, {"codex_model": "gpt-6-astra"},
+                        {"model_choice": "gpt-6-astra"}):
+            with self.subTest(options=options), patch.object(server, "read_options", return_value=options):
+                self.assertIsNone(self.new_chat_settings())
+        for options in ({"model_pin": "off"}, {"codex_model": "default"}, {"model_choice": "Account default"}):
+            with self.subTest(options=options), patch.object(server, "read_options", return_value=options):
+                self.assertEqual(self.new_chat_settings()["model"], "gpt-6-luna")
+                self.assertEqual(self.new_chat_settings()["reasoning_effort"], "max")
+        # The Reasoning effort option sets the level; the remembered model still applies.
+        with patch.object(server, "read_options", return_value={"reasoning_effort_choice": "low"}):
+            self.assertEqual(self.new_chat_settings(), {"model": "gpt-6-luna", "reasoning_effort": None, "fast": None})
+
+    def test_last_choice_that_is_no_longer_offered(self):
+        """A remembered model that is retired moves up, one that is gone or unreadable gives the default."""
+        (self.root / "data").mkdir()
+        path = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        nothing = {"model": None, "reasoning_effort": None, "fast": None}
+        cases = (
+            ('{"model": "gpt-5.5", "reasoning_effort": "high"}', {"model": "gpt-5.6-sol", "reasoning_effort": "high", "fast": None}),
+            ('{"model": "gpt-0-gone", "reasoning_effort": "high"}', nothing),
+            # The model stays; a level it does not offer is dropped.
+            ('{"model": "gpt-6-luna", "reasoning_effort": "ultra"}', {"model": "gpt-6-luna", "reasoning_effort": None, "fast": None}),
+            ('{"model": null, "reasoning_effort": "turbo"}', nothing),
+            ('{"model": null, "reasoning_effort": null, "fast": true}', {**nothing, "fast": True}),
+            ('{"model": null, "reasoning_effort": null, "fast": "yes"}', nothing),
+            ('["gpt-6-luna"]', nothing),
+            ("{not json", nothing),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(self.new_chat_settings(), expected)
+
+    def test_a_choice_that_cannot_be_kept(self):
+        """A bad choice is refused; when the file cannot be written, a saved chat still keeps its choice."""
+        self.assertEqual(self.post("/chat-options/new-chat", {}).status_code, 400)
+        response = self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-0-gone"}})
+        self.assertEqual(response.status_code, 400)
+        # No data folder: the choice for new chats cannot be written.
+        response = self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-6-luna"}})
+        self.assertEqual(response.status_code, 500)
+        task_id = self.create()
+        self.finish(task_id)
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna})
+        self.assertEqual((response.status_code, server.tasks[task_id]["chat_settings"]), (200, luna))
+        self.assertEqual(self.new_chat_settings(), {"model": None, "reasoning_effort": None, "fast": None})
+
     def test_chats_without_a_model_are_named_after_the_one_they_run_on(self):
         """The catalog names the model that chats without a selection run on, and they get that model's levels."""
         levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
@@ -580,10 +664,10 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/assets/index.html").status_code, 404)
         response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/test"}, environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b'assets/chat.js', response.data)
+        self.assertNotIn(b'assets/chat.js', response.data)
         # The Markdown parser is bundled, so the chat never loads a script from another server.
         scripts = re.findall(rb'<script src="([^"]+)"', response.data)
-        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/markdown.js", b"assets/chat-core.js", b"assets/chat-settings.js", b"assets/chat.js", b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js"])
+        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js"])
         for name in ("text-size.js", *CHAT_SCRIPTS, "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md"):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
@@ -599,6 +683,7 @@ class ConversationTests(unittest.TestCase):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
                 self.assertTrue(asset.data.startswith(b'"use strict";\n'), name)
+                self.assertLess(len(asset.data.splitlines()), 1500, name)
 
 
 if __name__ == "__main__":

@@ -109,7 +109,7 @@ RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/
 
 # The GitHub sign-in (CX-GITHUB): the worker side, the stdio tool Codex calls, git's askpass helper, and the
 # kit's push guard, read-only in /usr/share/ha_codex. Every push the worker makes for Codex runs that guard first.
-COPY github_access.py github_mcp.py /
+COPY github_access.py github_local.py github_mcp.py /
 COPY github_askpass.py /usr/local/bin/codex-github-askpass
 COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \

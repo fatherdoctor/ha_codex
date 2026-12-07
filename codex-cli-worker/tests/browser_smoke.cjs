@@ -1048,14 +1048,14 @@ async function effortSaved(page, label) {
       })
       .click();
     await effortSaved(page, "Medium");
-    // Reset goes back to the default model too, not only its level. It leaves the Fast choice alone, and the chat
-    // turned Fast on earlier in this flow, so the saved settings keep fast: true.
+    // Reset goes back to the default model too, not only its level, and clears the Fast choice the chat made
+    // earlier in this flow, so the chat follows the model's own Fast setting again.
     assert.deepEqual(
       await page.evaluate(
         async () =>
           (await (await fetch("tasks/preview-00")).json()).task.chat_settings,
       ),
-      { model: null, reasoning_effort: null, fast: true },
+      { model: null, reasoning_effort: null, fast: null },
     );
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#effort-popover").isHidden(), true);

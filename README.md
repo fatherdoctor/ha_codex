@@ -5,7 +5,7 @@
 [![License][license-badge]][license-url]
 
 Ask OpenAI's Codex, in plain words, to explain your Home Assistant or to change its configuration. You talk to it in a
-chat page inside Home Assistant. It reads your files and makes the change you ask for. In the default mode it edits
+chat page inside Home Assistant. It reads your files and makes the change you ask for. In Ask for approval, the default mode, it edits
 files in your configuration folder without a question, and it asks for your permission before a step that needs more
 access. It is for the household member who looks after Home Assistant and can read a configuration file, but does not
 want to write every automation by hand.
@@ -16,7 +16,7 @@ on a test Home Assistant first.
 ## What it does
 
 - A chat page in Home Assistant, with saved conversations and a task queue. Codex works in a sandbox.
-- In the default mode, Codex edits files in your configuration folder without a question. It asks before a command
+- In Ask for approval, the default mode, Codex edits files in your configuration folder without a question. It asks before a command
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
@@ -147,8 +147,8 @@ flowchart LR
 2. Codex edits the automation file. In the default `workspace-write` mode, an edit inside your configuration folder
    needs no permission. Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
 3. Codex asks to reload automations. A permission card shows the action, and you choose **Allow once** or **Deny**.
-4. When Codex ends its turn, the app asks Home Assistant to check the configuration, unless the `config_check`
-   option is off or Home Assistant cannot run the check. The chat shows the result.
+4. Codex runs Home Assistant's configuration check after a YAML change, and the chat shows the result. The app
+   runs no check of its own when the turn ends.
 5. You read the summary. If you do not like it, ask Codex to undo it, or restore the saved earlier copy if the chat
    lists one.
 
@@ -156,18 +156,21 @@ Screenshots of these screens are in [screenshots/SCREENSHOTS.md](screenshots/SCR
 
 ## Permission modes
 
-Each chat picks one of the four modes of the ChatGPT app: Ask for approval, Approve for me, Read only or Full access. Each mode is
+Each chat picks one of the three modes of the ChatGPT desktop app, and Read only: Ask for approval, Approve for me,
+Full access or Read only. Each mode is
 only Codex's own settings.
 
 | Mode | What Codex can do without asking |
 |---|---|
 | Ask for approval | Edit files in your configuration folder. Shell networking and a write outside your configuration folder, `/share`, `/media` and the app's own folder need your permission. |
 | Approve for me | As Ask for approval, but Codex's own reviewer answers each request instead of you. |
-| Read only | Read files. A write, a device change or shell networking needs your permission for that one action. |
+| Read only | Read files. A write, a device change or shell networking needs your permission. |
 | Full access | Everything, without a sandbox and without asking. Off until an administrator turns it on in Settings. |
 
 A request shows a **Permission needed** card with the full command or file change, and the buttons **Allow once**
-and **Deny**. Only a Home Assistant administrator can answer it.
+and **Deny**. Only a Home Assistant administrator can answer it. A command or file change also has **Allow for this
+chat**: Codex then repeats that same command, or changes those same files, without asking again until the chat is
+paused or the app restarts.
 
 ## Safety
 
@@ -268,6 +271,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.5.1 | Codex works from `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex does not call Home Assistant's own address itself, except for the API call that the Home Assistant access token option allows; settings polish. |
 | 0.3.6 | The app's own command checks are removed: Codex's permission modes and the sandbox are the protection. Four permission modes, with Full access off until an administrator turns it on. A notification shows only while a chat waits for you. |
 | 0.3.0 (unreleased) | GitHub sign-in on the page (device sign-in, clone and link under /share or /config, every push through the push guard, a Repairs issue when access changes). The app installs and updates its own integration (one install and one restart); setup from discovery asks for confirmation. |
 | 0.1.81.2 (unreleased) | No full-access mode (changed in 0.3.6); a protected permission policy in the image, no bundled house rules and owner workspace instructions; permission answers and the integration's actions only from Home Assistant administrators; a permission-prompt sensor. |

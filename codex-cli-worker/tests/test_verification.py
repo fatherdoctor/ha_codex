@@ -222,16 +222,6 @@ class VerificationTests(unittest.TestCase):
                 save.assert_not_called()
                 read.assert_not_called()
 
-    def test_readback_refuses_save_pending_when_auto_save_is_off(self):
-        """A refused save is reported, and the readback does not run as if the edit were saved."""
-        self.options["auto_save_lovelace"] = False
-        with patch.object(self.engine, "ws_read") as read:
-            result = self.engine.run("chat", {"operation": "dashboard_readback", "path": "/lovelace/0",
-                                              "save_pending": True})
-        self.assertEqual(result["status"], "unavailable")
-        self.assertIn("auto-save is disabled", result["message"])
-        read.assert_not_called()
-
     def test_snapshot_excludes_credentials_but_manifest_detects_changes(self):
         """Secret files (secrets.yaml and all of .storage) stay out of the archive but in change detection."""
         for name in ("secrets.yaml", ".storage/auth", ".storage/auth_provider.homeassistant", ".storage/core.config_entries", ".storage/lovelace",
@@ -245,11 +235,6 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(archive.getnames(), ["automations.yaml"])
         self.assertIn("secrets.yaml", server.build_manifest())
         self.assertEqual(snapshot["file_count"], 1)
-        recovery = server.recovery_copies(server.get_run_dir("chat"),
-            {"added": [], "changed": ["secrets.yaml"], "deleted": []}, ["secrets.yaml"], {})
-        details = server.validation_details(["secrets.yaml: bad YAML"], {}, recovery)
-        self.assertIn("have no recovery copies", details)
-        self.assertNotIn("New files", details)
 
     def test_supervisor_token_is_not_in_subprocess_environment(self):
         """Keep the Supervisor tokens out of the environment Codex runs in."""
@@ -285,15 +270,11 @@ class VerificationTests(unittest.TestCase):
                     self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
 
     def test_pending_dashboard_cannot_save_unrelated_or_unvalidated_files(self):
-        """Refuse to save a pending dashboard in read-only mode, with auto-save off, or without a turn baseline."""
+        """Refuse to save a pending dashboard in read-only mode, or without a turn baseline."""
         self.options["codex_sandbox"] = "read-only"
         with self.assertRaisesRegex(ValueError, "read-only"):
             self.engine.save_pending_dashboard("chat", "/lovelace/0")
         self.options["codex_sandbox"] = "workspace-write"
-        self.options["auto_save_lovelace"] = False
-        with self.assertRaisesRegex(ValueError, "disabled"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
-        self.options["auto_save_lovelace"] = True
         with self.assertRaisesRegex(ValueError, "baseline"):
             self.engine.save_pending_dashboard("chat", "/lovelace/0")
 

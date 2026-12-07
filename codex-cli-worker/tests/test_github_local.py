@@ -1,0 +1,169 @@
+"""The git work trees the GitHub Link form offers (github_local.py).
+
+Every repository is made here with `git init` in a temporary folder; every owner, name and credential is invented.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import github_local  # noqa: E402
+from github_local import list_local, parse_origin  # noqa: E402
+
+ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
+# Built from parts at run time, so no file holds a value of a token's shape.
+FAKE_SECRET = "synthetic" + "-secret-" + "0" * 8
+
+
+def git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(folder), *args], env=ENV, check=True, capture_output=True)
+
+
+def work_tree(folder: Path, origin: str | None = None) -> Path:
+    folder.mkdir(parents=True)
+    git(folder, "init", "-q")
+    if origin is not None:
+        git(folder, "remote", "add", "origin", origin)
+    return folder
+
+
+class ParseOriginTests(unittest.TestCase):
+    def test_the_forms_git_accepts(self):
+        cases = {
+            "https://github.com/example-owner/house.git": ("github.com", "example-owner/house"),
+            "https://github.com/example-owner/house": ("github.com", "example-owner/house"),
+            "https://github.com/example-owner/house/": ("github.com", "example-owner/house"),
+            "https://GitHub.com/example-owner/house.git": ("github.com", "example-owner/house"),
+            "git@github.com:example-owner/house.git": ("github.com", "example-owner/house"),
+            "ssh://git@github.com/example-owner/house.git": ("github.com", "example-owner/house"),
+            "ssh://git@github.com:22/example-owner/house.git": ("github.com", "example-owner/house"),
+            "https://git.example.net/team/tools.git": ("git.example.net", "team/tools"),
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(parse_origin(url), expected)
+
+    def test_a_credential_in_the_url_is_dropped(self):
+        for url in (f"https://example-user:{FAKE_SECRET}@github.com/example-owner/house.git",
+                    f"https://{FAKE_SECRET}@github.com/example-owner/house.git"):
+            with self.subTest(url=url):
+                host, repository = parse_origin(url)
+                self.assertEqual((host, repository), ("github.com", "example-owner/house"))
+                self.assertNotIn(FAKE_SECRET, f"{host}{repository}")
+
+    def test_other_shapes_give_no_repository(self):
+        for url in ("", "   ", "/share/other-copy", "file:///share/other-copy", "https://github.com/only-owner",
+                    "https://github.com/a/b/c", "https://github.com/example-owner/house?x=1#y", "not a url",
+                    "https://github.com/../etc"):
+            with self.subTest(url=url):
+                self.assertIsNone(parse_origin(url)[1])
+
+
+class ListLocalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.share = base / "share"
+        self.config = base / "homeassistant"
+        self.share.mkdir()
+        self.config.mkdir()
+
+    def listing(self, connected=("example-owner/house",)):
+        roots = [(self.share, ("HomeAssistant",)), (self.config, (".storage", ".git/hooks"))]
+        return list_local(roots, connected, ENV)
+
+    def test_lists_work_trees_directly_under_each_root_with_their_origin(self):
+        work_tree(self.share / "house", "https://github.com/example-owner/house.git")
+        work_tree(self.share / "tools", "git@github.com:example-owner/tools.git")
+        work_tree(self.share / "plain")
+        (self.share / "not-git").mkdir()
+        (self.share / "file.txt").write_text("synthetic")
+        work_tree(self.share / "outer" / "nested", "https://github.com/example-owner/house.git")
+        listing = self.listing()
+        self.assertFalse(listing["more"])
+        self.assertEqual(listing["repositories"], [
+            {"name": "house", "path": f"{self.share}/house", "origin_host": "github.com",
+             "origin_repository": "example-owner/house", "linked": True},
+            {"name": "plain", "path": f"{self.share}/plain", "origin_host": None, "origin_repository": None,
+             "linked": False},
+            {"name": "tools", "path": f"{self.share}/tools", "origin_host": "github.com",
+             "origin_repository": "example-owner/tools", "linked": False},
+        ])
+
+    def test_the_configuration_folder_itself_is_offered(self):
+        git(self.config, "init", "-q")
+        names = [item["path"] for item in self.listing()["repositories"]]
+        self.assertEqual(names, [str(self.config)])
+
+    def test_protected_folders_and_links_are_left_out(self):
+        work_tree(self.share / "HomeAssistant", "https://github.com/example-owner/house.git")
+        work_tree(self.config / ".storage")
+        work_tree(self.share / "real")
+        (self.share / "alias").symlink_to(self.share / "real")
+        linked_git = self.share / "linked-git"
+        linked_git.mkdir()
+        (linked_git / ".git").symlink_to(self.share / "real" / ".git")
+        paths = [item["path"] for item in self.listing()["repositories"]]
+        self.assertEqual(paths, [f"{self.share}/real"])
+
+    def test_no_credential_or_url_reaches_the_listing(self):
+        work_tree(self.share / "house", f"https://example-user:{FAKE_SECRET}@github.com/example-owner/house.git")
+        text = repr(self.listing())
+        self.assertNotIn(FAKE_SECRET, text)
+        self.assertNotIn("example-user", text)
+        self.assertNotIn("https://", text)
+
+    def test_connected_names_match_without_case_and_keep_the_connected_spelling(self):
+        work_tree(self.share / "house", "https://github.com/Example-Owner/House.git")
+        item = self.listing()["repositories"][0]
+        self.assertTrue(item["linked"])
+        self.assertEqual(item["origin_repository"], "example-owner/house")
+
+    def test_linked_needs_github_and_a_connected_repository(self):
+        work_tree(self.share / "mirror", "https://git.example.net/example-owner/house.git")
+        work_tree(self.share / "house", "https://github.com/example-owner/house.git")
+        for connected, expected in (((), [False, False]), (("example-owner/house",), [True, False])):
+            with self.subTest(connected=connected):
+                self.assertEqual([item["linked"] for item in self.listing(connected)["repositories"]], expected)
+
+    def test_two_origin_urls_give_no_origin(self):
+        folder = work_tree(self.share / "house", "https://github.com/example-owner/house.git")
+        git(folder, "config", "--add", "remote.origin.url", "https://github.com/example-owner/other.git")
+        item = self.listing()["repositories"][0]
+        self.assertEqual((item["origin_host"], item["origin_repository"], item["linked"]), (None, None, False))
+
+    def test_an_include_is_not_followed(self):
+        """The listing reads the folder's own settings file only, as Link's settings check does."""
+        folder = work_tree(self.share / "house")
+        extra = self.share / "extra.cfg"
+        extra.write_text('[remote "origin"]\n\turl = https://github.com/example-owner/house.git\n')
+        git(folder, "config", "include.path", str(extra))
+        self.assertIsNone(self.listing()["repositories"][0]["origin_repository"])
+
+    def test_the_result_and_the_scan_are_capped(self):
+        for index in range(4):
+            work_tree(self.share / f"repo{index}")
+        original = (github_local.MAX_RESULTS, github_local.MAX_ENTRIES)
+        self.addCleanup(lambda: (setattr(github_local, "MAX_RESULTS", original[0]),
+                                 setattr(github_local, "MAX_ENTRIES", original[1])))
+        github_local.MAX_RESULTS = 2
+        listing = self.listing()
+        self.assertEqual(len(listing["repositories"]), 2)
+        self.assertTrue(listing["more"])
+        github_local.MAX_RESULTS, github_local.MAX_ENTRIES = 100, 3
+        self.assertEqual(len(self.listing()["repositories"]), 3)
+
+    def test_a_missing_root_gives_an_empty_list(self):
+        roots = [(self.share / "absent", ())]
+        self.assertEqual(list_local(roots, (), ENV), {"repositories": [], "more": False})
+
+
+if __name__ == "__main__":
+    unittest.main()
