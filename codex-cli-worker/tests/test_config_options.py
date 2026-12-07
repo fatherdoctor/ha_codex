@@ -22,8 +22,6 @@ OPTIONS = {
     "github_client_id": ("GitHub sign-in", "server.py", "test_github_routes.py"),
     "task_timeout_seconds": ("run time limit for a task", "server.py", "test_server.py"),
     "task_stall_seconds": ("stop a task that goes silent", "server.py", "test_sign_in_watchdog.py"),
-    "auto_save_lovelace": ("save dashboards after an edit", "verification.py", "test_verification.py"),
-    "config_check": ("Home Assistant configuration check after a task", "server.py", "test_config_check.py"),
     "full_snapshot": ("archive of the config folder before a message", "server.py", "test_backups.py"),
     "backup_retention_days": ("how long backups are kept", "server.py", "test_backups.py"),
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),

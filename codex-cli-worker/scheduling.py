@@ -26,6 +26,7 @@ MAX_PROPOSALS = 20
 MAX_DAILY_RUNS = 64
 MAX_SCHEDULE_DAILY_RUNS = 24
 MAX_RUNS = 500
+RUNS_PER_SCHEDULE = 5
 # Fields only the owner's editor may set: the chat a schedule was made in, and its model.
 OWNER_FIELDS = frozenset({'chat_id', 'model'})
 CHAT_ID = re.compile(r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?')
@@ -43,6 +44,7 @@ class Placed(NamedTuple):
 
 
 ACTIVE = ('reserved', 'queued', 'running', 'waiting_for_approval', 'waiting_for_input')
+ACTIVE_VALUES = '(' + ','.join('?' for _ in ACTIVE) + ')'
 
 
 class TaskRunner(Protocol):
@@ -252,6 +254,30 @@ RUNS_COLUMNS = """
                     due REAL NOT NULL, created REAL NOT NULL, status TEXT NOT NULL,
                     error TEXT NOT NULL DEFAULT '', turn_id TEXT NOT NULL DEFAULT ''"""
 
+RANKED_RUNS = f"""
+    SELECT id, status, created, ROW_NUMBER() OVER (
+        PARTITION BY schedule_id ORDER BY status IN {ACTIVE_VALUES} DESC, created DESC, id DESC
+    ) AS position FROM runs
+"""
+RECENT_FINISHED_RUNS = f"""
+    SELECT id FROM ({RANKED_RUNS}) WHERE position<=? AND status NOT IN {ACTIVE_VALUES}
+    ORDER BY created DESC, id DESC LIMIT ?
+"""
+
+
+def utc_day_start(now: float) -> float:
+    """Return the UTC day boundary used for reservation limits."""
+    return datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def prune_run_history(db: sqlite3.Connection, now: float) -> None:
+    """Remove surplus old rows once their day can no longer supply reservation counts."""
+    # Keep the previous UTC day too. A clock correction across midnight must not reset either limit.
+    cutoff = utc_day_start(now) - 86400
+    db.execute(f"""DELETE FROM runs WHERE created<? AND status NOT IN {ACTIVE_VALUES}
+        AND id NOT IN ({RECENT_FINISHED_RUNS})""",
+               (cutoff, *ACTIVE, *ACTIVE, RUNS_PER_SCHEDULE, *ACTIVE, MAX_RUNS))
+
 
 def upgrade_runs(db: sqlite3.Connection) -> None:
     """Upgrade a run log of schema version 3 or earlier (0.4 and before) to version 4.
@@ -318,6 +344,7 @@ class Store:
             # lead_threads) and the lead token's hash in settings. Nothing reads them any more. They are
             # left in place, so an older version still finds its messages after a rollback.
             upgrade_runs(db)
+            prune_run_history(db, time.time())
             db.execute('PRAGMA user_version=4')
         if zone is not None:
             self.set_timezone(zone, time.time())
@@ -433,9 +460,9 @@ class Store:
                              (schedule_id, now)).fetchone()
             if row is None:
                 return None
-            if db.execute('SELECT 1 FROM runs WHERE schedule_id=? AND status IN (?,?,?,?,?)', (schedule_id, *ACTIVE)).fetchone():
+            if db.execute(f'SELECT 1 FROM runs WHERE schedule_id=? AND status IN {ACTIVE_VALUES}', (schedule_id, *ACTIVE)).fetchone():
                 return None
-            day = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            day = utc_day_start(now)
             if db.execute("SELECT count(*) FROM runs WHERE status!='deferred' AND created>=? AND created<?", (day, day + 86400)).fetchone()[0] >= MAX_DAILY_RUNS:
                 return None
             if db.execute("SELECT count(*) FROM runs WHERE schedule_id=? AND status!='deferred' AND created>=? AND created<?", (schedule_id, day, day + 86400)).fetchone()[0] >= MAX_SCHEDULE_DAILY_RUNS:
@@ -444,6 +471,7 @@ class Store:
             task_id = datetime.fromtimestamp(now, timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
             db.execute('INSERT INTO runs(id,schedule_id,task_id,due,created,status) VALUES(?,?,?,?,?,?)',
                        (run_id, schedule_id, task_id, row['next_due'], now, 'reserved'))
+            prune_run_history(db, now)
             try:
                 following = next_due(json.loads(row['spec']), now, self.timezone)
             except ValueError:
@@ -471,17 +499,29 @@ class Store:
             db.execute('UPDATE schedules SET chat_id=? WHERE id=? AND chat_id=?', (new_chat, schedule_id, old_chat))
 
     def finish(self, run_id: str, status: str, error: str = '') -> None:
-        """Record a run's status and error, and keep only the newest MAX_RUNS finished runs."""
+        """Record a run's status and error."""
         with self.connect() as db:
             db.execute('UPDATE runs SET status=?,error=? WHERE id=?', (status, error[:500], run_id))
-            db.execute('''DELETE FROM runs WHERE id IN (
-                SELECT id FROM runs WHERE status NOT IN ('reserved','queued','running','waiting_for_approval','waiting_for_input')
-                ORDER BY created DESC, id DESC LIMIT -1 OFFSET ?)''', (MAX_RUNS,))
 
     def runs(self) -> list[dict[str, Any]]:
-        """Return the run log, newest first."""
+        """Show at most five recent runs for each schedule, with unfinished runs kept first."""
         with self.connect() as db:
-            return [dict(row) for row in db.execute('SELECT * FROM runs ORDER BY created DESC,id DESC LIMIT 600')]
+            rows = db.execute(f"""SELECT * FROM runs WHERE status IN {ACTIVE_VALUES}
+                OR id IN ({RECENT_FINISHED_RUNS}) ORDER BY created DESC, id DESC""",
+                              (*ACTIVE, *ACTIVE, RUNS_PER_SCHEDULE, *ACTIVE, MAX_RUNS))
+            return [dict(row) for row in rows]
+
+    def active_runs(self) -> list[dict[str, Any]]:
+        """Read every unfinished run for reconciliation, independent of the history limits."""
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(f'SELECT * FROM runs WHERE status IN {ACTIVE_VALUES}', ACTIVE)]
+
+    def protected_chat_ids(self) -> set[str]:
+        """Read chats that schedules still target or that an unfinished run uses."""
+        with self.connect() as db:
+            rows = db.execute(f"""SELECT chat_id FROM schedules WHERE chat_id!=''
+                UNION SELECT task_id FROM runs WHERE status IN {ACTIVE_VALUES}""", ACTIVE)
+            return {row[0] for row in rows}
 
 
 class Engine:
@@ -493,13 +533,12 @@ class Engine:
 
     def reconcile(self) -> None:
         """Copy each unfinished run's task status into the run log; a run whose task is gone becomes interrupted."""
-        for run in self.store.runs():
-            if run['status'] in ACTIVE:
-                task = self.worker.snapshot(run['task_id'])
-                if task is None:
-                    self.store.finish(run['id'], 'interrupted', 'Worker restarted before this task was saved; not retried.')
-                else:
-                    self.store.finish(run['id'], run_status(task, run.get('turn_id', '')))
+        for run in self.store.active_runs():
+            task = self.worker.snapshot(run['task_id'])
+            if task is None:
+                self.store.finish(run['id'], 'interrupted', 'Worker restarted before this task was saved; not retried.')
+            else:
+                self.store.finish(run['id'], run_status(task, run.get('turn_id', '')))
 
     def submit(self, run: dict[str, Any], prompt: str, mode: str, name: str) -> str:
         """Start a reserved run; return the chat it runs in.

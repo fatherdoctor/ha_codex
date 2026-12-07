@@ -54,7 +54,7 @@ class ConfigRootTests(unittest.TestCase):
     def test_the_check_reads_the_files_that_reach_the_container(self):
         names = {path.relative_to(WORKER).as_posix() for path in checked_files()}
         for name in ("server.py", "codex-bwrap", "apparmor.txt", "Dockerfile", "config.yaml", "run.sh",
-                     "web/index.html", "web/assets/chat.js", "translations/en.yaml", "gate/requirements.toml",
+                     "web/index.html", "web/assets/chat-shell.js", "translations/en.yaml", "gate/requirements.toml",
                      "starter_agents.md"):
             self.assertIn(name, names)
 
