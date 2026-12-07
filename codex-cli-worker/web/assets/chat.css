@@ -2267,7 +2267,6 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   font-size: calc(12px * var(--text-scale));
   overflow-wrap: anywhere;
 }
-.github-repositories .github-extra,
 .github-repositories .github-missing {
   font-weight: 600;
 }

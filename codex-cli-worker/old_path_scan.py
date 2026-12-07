@@ -2,18 +2,16 @@
 
 Version 0.6 maps Home Assistant's configuration folder at CONFIG_ROOT instead of OLD_CONFIG_ROOT. The app never rewrites the owner's text:
 a wrong rewrite inside a prompt is worse than a path that fails with "No such file". At the first start of 0.6 it
-counts the lines that name a path under OLD_CONFIG_ROOT in the owner's workspace instructions and scheduled prompts, logs
-the counts and shows one notification. The log and the notification hold counts, places and schedule names only,
-never the text. A marker in /data stops a second scan.
-
-The working folder's own notes (/media/.agents/codex) join the places when release/0.4's working folder reaches
-release/0.6: one more entry in places().
+counts the lines that name a path under OLD_CONFIG_ROOT in the owner's workspace instructions, the notes in Codex's
+working folder and the scheduled prompts, logs the counts and shows one notification. The log and the notification
+hold counts, places and schedule names only, never the text or a file name. A marker in /data stops a second scan.
 
 Remove this module, its marker and its call in server.main() in the first release after 0.7.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +26,11 @@ NOTIFICATION_TITLE = f"Codex: Home Assistant's configuration is now at {CONFIG_R
 # A path under the old mount point, but not Home Assistant's address of an app's pages (OLD_CONFIG_ROOT/app/...),
 # and not a name that ends in config (api/config, lovelace/config, .git/config).
 OLD_PATH = re.compile(r"(?<![\w}>.\-/])" + re.escape(OLD_CONFIG_ROOT) + r"/(?!app/)")
+# The working folder's notes: Markdown and text files, read up to a limit so a large folder cannot slow the start.
+# Hidden folders (.git, .codex) hold tools' files, not the owner's notes.
+NOTE_SUFFIXES = (".md", ".txt")
+MAX_NOTE_FILES = 500
+MAX_NOTE_BYTES = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -44,15 +47,49 @@ def count_old_paths(text: str) -> int:
     return sum(1 for line in text.splitlines() if OLD_PATH.search(line))
 
 
-def find_old_paths(agents_path: Path, schedules: list[dict]) -> list[Finding]:
-    """Count the old paths in the workspace instructions file and in each scheduled prompt."""
-    findings = []
+def count_in_file(path: Path) -> int:
+    """Return the number of old-path lines in one file; a file that cannot be read as text counts none."""
     try:
-        lines = count_old_paths(agents_path.read_text(encoding="utf-8"))
+        return count_old_paths(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
-        lines = 0
+        return 0
+
+
+def note_files(notes_root: Path) -> list[Path]:
+    """The notes under the working folder, in a fixed order, at most MAX_NOTE_FILES.
+
+    A working folder that is a link, or has a link in its path, gives none, as codex_workdir() refuses it. Links
+    inside the folder are not followed, so a note cannot point the scan at a file elsewhere.
+    """
+    if not notes_root.is_dir() or notes_root.resolve() != notes_root:
+        return []
+    found = []
+    for folder, subfolders, names in os.walk(notes_root):
+        subfolders[:] = sorted(name for name in subfolders if not name.startswith("."))
+        for name in sorted(names):
+            path = Path(folder) / name
+            if path.suffix.lower() not in NOTE_SUFFIXES or path.is_symlink():
+                continue
+            try:
+                if path.stat().st_size > MAX_NOTE_BYTES:
+                    continue
+            except OSError:
+                continue
+            found.append(path)
+            if len(found) == MAX_NOTE_FILES:
+                return found
+    return found
+
+
+def find_old_paths(agents_path: Path, notes_root: Path, schedules: list[dict]) -> list[Finding]:
+    """Count the old paths in the workspace instructions, the working folder's notes and each scheduled prompt."""
+    findings = []
+    lines = count_in_file(agents_path)
     if lines:
         findings.append(Finding(f"workspace instructions ({agents_path})", lines))
+    lines = sum(count_in_file(path) for path in note_files(notes_root))
+    if lines:
+        findings.append(Finding(f"working folder's notes ({notes_root})", lines))
     counted = [(str(item.get("name") or ""), count_old_paths(str(item.get("prompt") or ""))) for item in schedules]
     named = [(name, lines) for name, lines in counted if lines]
     if named:
@@ -78,7 +115,7 @@ def notification_message(findings: list[Finding]) -> str:
     )
 
 
-def scan_once(data_root: Path, agents_path: Path, read_schedules: Callable[[], list[dict]],
+def scan_once(data_root: Path, agents_path: Path, notes_root: Path, read_schedules: Callable[[], list[dict]],
               notify: Callable[[str, str, str], bool]) -> list[Finding] | None:
     """Scan at the first start of this version only; return the findings, or None when the marker says it ran.
 
@@ -94,7 +131,7 @@ def scan_once(data_root: Path, agents_path: Path, read_schedules: Callable[[], l
     except Exception as exc:  # noqa: BLE001 - the start goes on; the scan only reports.
         print(f"Config path scan: could not read the schedules ({type(exc).__name__}).", flush=True)
         schedules = []
-    findings = find_old_paths(agents_path, schedules)
+    findings = find_old_paths(agents_path, notes_root, schedules)
     for finding in findings:
         print(f"Config path scan: {describe(finding)}.", flush=True)
     if findings:
@@ -102,6 +139,7 @@ def scan_once(data_root: Path, agents_path: Path, read_schedules: Callable[[], l
             print("Config path scan: the notification was not sent; the scan runs again at the next start.", flush=True)
             return findings
     else:
-        print(f"Config path scan: no {OLD_CONFIG_ROOT}/ path in the workspace instructions or schedules.", flush=True)
+        print(f"Config path scan: no {OLD_CONFIG_ROOT}/ path in the workspace instructions, the working folder's notes "
+              "or schedules.", flush=True)
     marker.write_text(json.dumps({"version": SCAN_VERSION, "found": len(findings)}) + "\n", encoding="utf-8")
     return findings

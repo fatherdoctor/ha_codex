@@ -12,7 +12,8 @@ version](#upgrading-from-an-earlier-version)).
 
 ## Checks and results
 
-- YAML changes retain the existing syntax and Home Assistant configuration checks.
+- The configuration check runs Home Assistant's own check, the same as **Developer tools**. Codex runs it after it
+  changes a YAML file; the app runs no check of its own after the turn.
 - Entity checks fetch fresh state and up to ten explicitly named attributes. An
   expected state can be compared exactly. Run checks after any authorized reload;
   matching state does not prove automation triggers, conditions, or actions work.
@@ -21,8 +22,8 @@ version](#upgrading-from-an-earlier-version)).
   Logs can still contain personal information or unrecognized secrets. Other apps'
   logs are not accessible through this tool.
 - A dashboard readback compares Home Assistant's loaded configuration with the edited one, or reports it when
-  there is nothing to compare. A storage dashboard that Codex edited is saved when the turn ends (with
-  `auto_save_lovelace`), and its backup and undo line stay as before.
+  there is nothing to compare. The app saves no dashboard on its own: Codex saves a storage dashboard it edited
+  with `save_pending` (below).
 
 API results are `observed`, `passed` or `failed`; a check that could not run is `unavailable`. Problems stay
 visible even when the edit itself completes. Each turn retains `verification` in the task API,
@@ -56,8 +57,8 @@ out. It is a read: it changes nothing and counts toward the message's check limi
 
 `dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
 `save_pending: true` the worker first saves a storage dashboard edited since this turn's baseline and compares the
-readback with the edited file; this needs `auto_save_lovelace` and a writable permission mode. Without it, the
-readback reads the dashboard Home Assistant has loaded, and the worker saves the edit when the turn ends. Omit
+readback with the edited file; this needs a writable permission mode. Without it, the readback reads the dashboard
+Home Assistant has loaded, and the edit stays unsaved. Omit
 `save_pending` for a dashboard this turn did not edit. Perform reloads/device actions only with the user's authorization,
 then use a fresh readback. Do not equate an accepted command with a verified outcome.
 

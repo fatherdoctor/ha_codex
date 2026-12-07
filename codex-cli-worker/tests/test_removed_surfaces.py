@@ -220,10 +220,7 @@ class HouseRulesTests(unittest.TestCase):
         text = server.PAGE_INSTRUCTIONS
         self.assertIn("Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it.", text)
         self.assertIn("Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, "
-                      "and validate changed YAML/JSON when practical. After you finish, the worker asks Home "
-                      "Assistant to check its configuration whenever YAML files changed; if that check fails, the "
-                      "task is reported as failed, so prefer a change you are confident is valid over a "
-                      "speculative one.", text)
+                      "and validate changed YAML/JSON when practical.", text)
 
     def test_page_rules_are_the_same_with_and_without_the_owner_file(self):
         # Codex reads the page's rules once for each thread, and the owner can add or remove

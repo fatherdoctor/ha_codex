@@ -1,11 +1,15 @@
-"""The add-on does not judge a turn after it ends: no changed-file verdicts, no screenshots, no review notes.
+"""The add-on does not judge a turn after it ends: no file parse, no configuration check, no dashboard save, no
+changed-file verdicts, no screenshots, no review notes.
 
-Codex checks its own work, as its AGENTS.md says. Other writers (an automation, another app, a person in the
+Codex checks and saves its own work with its tools, as the app's instructions say. Other writers (an automation, another app, a person in the
 file editor) can change files under /homeassistant while a turn runs; the answer must not blame those changes on the turn.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -40,8 +44,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         return patch.object(server.subprocess, "Popen", return_value=process)
 
     def test_a_config_file_changed_outside_the_turn_gives_no_warning(self):
-        """Files another writer changed get no 'previous version' line, no review note and no screenshot."""
-        self.options["auto_save_lovelace"] = True
+        """Files another writer changed get no 'previous version' line, no review note, no screenshot and no save."""
         dashboard = {"data": {"config": {"views": [{"path": "home"}]}}}
         outside = {
             "automations.yaml": "- alias: written by something else\n",
@@ -49,10 +52,12 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
             ".storage/lovelace.kitchen": json.dumps(dashboard),
         }
         with self.codex_that_edits_nothing(outside_writes=outside), \
-             patch.object(server, "save_lovelace_dashboard", return_value=(True, "Saved")), \
+             patch.object(server, "save_lovelace_dashboard") as save, \
              patch.object(server.verification, "run", side_effect=AssertionError("no check may run after the turn")):
             server.run_task(self.task_id, "What does the kitchen dashboard show?")
         task = server.tasks[self.task_id]
+        save.assert_not_called()
+        self.assertEqual(task["lovelace_results"], [])
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["summary"], "Here is the answer")
         self.assertEqual(task["details"], "Notes")
@@ -61,6 +66,48 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         self.assertEqual(task.get("verification") or [], [])
         self.assertEqual(self.events[-1]["verification"], [])
         self.assertEqual(self.events[-1]["verification_attachments"], [])
+
+    def test_a_broken_file_from_another_writer_does_not_fail_the_turn(self):
+        """A turn in which Codex edits nothing ends as completed, also when another writer leaves broken YAML."""
+        outside = {"automations.yaml": "- alias: [broken\n", "configuration.yaml": "homeassistant: {\n"}
+        with self.codex_that_edits_nothing(outside_writes=outside), \
+             patch.object(server, "check_home_assistant_config") as config_check:
+            server.run_task(self.task_id, "How many automations do I have?")
+        task = server.tasks[self.task_id]
+        config_check.assert_not_called()
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["error"], "")
+        self.assertEqual(task["details"], "Notes")
+        self.assertEqual((task["validation_errors"], task["recovery_files"]), ([], []))
+        self.assertEqual(task["config_check"], server.EMPTY_CONFIG_CHECK)
+        self.assertEqual(self.events[-1]["validation_errors"], [])
+
+    def test_codex_is_told_to_check_and_save_its_own_work(self):
+        """The options for the app's own check and save are gone; the instructions give both jobs to Codex."""
+        for option in ("config_check", "auto_save_lovelace"):
+            self.assertNotIn(option, server.DEFAULT_OPTIONS)
+            self.assertNotIn(f"  {option}:", (WORKER / "config.yaml").read_text(encoding="utf-8"))
+        instructions = server.build_page_instructions()
+        self.assertIn("The worker checks nothing after you finish", instructions)
+        self.assertIn("run the home_assistant verify config_check operation", instructions)
+        self.assertIn("The worker saves no dashboard on its own", instructions)
+        self.assertNotIn("auto_save_lovelace", instructions)
+
+    def test_a_new_install_gets_both_jobs_in_its_editable_starter_file(self):
+        """The first-start writer puts the check and the save rules in AGENTS.md, where the owner can change them."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            agents = root / "addon_config" / "AGENTS.md"
+            with patch.multiple(server, AGENTS_PATH=agents, CODEX_CONFIG_PATH=root / "codex-home" / "config.toml",
+                                LEGACY_AGENTS_PATH=root / "homeassistant" / "AGENTS.md"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(server.write_starter_agents_file())
+            written = " ".join(agents.read_text(encoding="utf-8").split())
+        self.assertIn("After you change a YAML file under `/homeassistant`, run the `home_assistant` verify "
+                      "`config_check` operation", written)
+        self.assertIn("After you edit a storage dashboard, save it with `dashboard_readback` and "
+                      "`\"save_pending\":true`", written)
+        self.assertIn("The app checks and saves nothing on its own.", written)
 
     def test_credential_copies_are_still_removed_from_the_backup_folder(self):
         """Dropping the verdicts keeps the one tidy-up that matters: no credential copy stays in the folder."""

@@ -7,6 +7,7 @@ import os
 import socketserver
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from functools import partial, update_wrapper, wraps
@@ -17,7 +18,10 @@ from flask import Flask, jsonify, request
 from flask.typing import ResponseReturnValue
 from werkzeug.wrappers import Response
 
+import retention
 import scheduling
+
+CHATS_PER_SCHEDULE = 5
 
 
 class PolicyCheck(Protocol):
@@ -55,6 +59,7 @@ class ScheduleWorker(Protocol):
     tasks: dict[str, dict[str, Any]]
 
     def _active_task_ids_locked(self) -> set[str]: ...
+    def delete_chat(self, task_id: str, still_due: Callable[[str], bool] | None = None) -> tuple[str, str]: ...
     def ingress_admin(self, action: str = "answer permission requests") -> tuple[dict[str, str] | None, str]: ...
     def new_turn(self, message: str) -> dict[str, Any]: ...
     def open_task(self, task_id: str, title: str, prompt: str, settings: dict[str, Any],
@@ -97,6 +102,40 @@ class Worker:
         """Return a copy of the task's record, or None when there is no such task."""
         with self.worker.lock:
             return copy.deepcopy(self.worker.tasks.get(task_id))
+
+    def old_schedule_chats(self) -> set[str]:
+        """Find chats older than the five most recent openings per schedule. Call under the worker lock."""
+        by_schedule = defaultdict(list)
+        for task_id, task in self.worker.tasks.items():
+            schedule_id = task.get('schedule_id')
+            if task.get('task_source') != 'schedule' or not schedule_id:
+                continue
+            created = retention.seconds_of(task.get('created_at'))
+            if created is not None:
+                by_schedule[schedule_id].append((created, task_id))
+        return {task_id for chats in by_schedule.values()
+                for _, task_id in sorted(chats, reverse=True)[CHATS_PER_SCHEDULE:]}
+
+    def trim_schedule_chats(self, store: scheduling.Store) -> None:
+        """Remove older schedule-only chats through the normal chat deletion path."""
+        with self.worker.lock:
+            candidates = self.old_schedule_chats()
+
+        def still_due(task_id: str) -> bool:
+            # delete_chat calls this with the worker lock. A concurrent reply can save a turn or queue one.
+            task = self.worker.tasks[task_id]
+            turns = task.get('turns') or []
+            if (task.get('pinned') or task.get('history_incomplete') or task.get('reply_history')
+                    or task.get('status') not in {'completed', 'failed', 'cancelled', 'interrupted'}
+                    or len(turns) != 1 or turns[0].get('task_source') != 'schedule'):
+                return False
+            if any(entry['task_id'] == task_id for entry in self.worker.message_queue):
+                return False
+            return task_id in self.old_schedule_chats() and task_id not in store.protected_chat_ids()
+
+        for task_id in candidates:
+            if task_id and scheduling.CHAT_ID.fullmatch(task_id):
+                self.worker.delete_chat(task_id, still_due)
 
     def submit(self, task_id: str, prompt: str, mode: str, name: str, schedule_id: str,
                model: str | None = None, chat_id: str = '') -> scheduling.Placed:
@@ -209,6 +248,7 @@ class Service:
 
     def __init__(self, worker: ScheduleWorker) -> None:
         self.worker = worker
+        self.runner = Worker(worker)
         self._engine: scheduling.Engine | None = None
         self._path: Path | None = None
         self._lock = threading.Lock()
@@ -221,7 +261,7 @@ class Service:
         zone = self.worker.schedule_timezone()
         with self._lock:
             if path != self._path or self._engine is None:  # The second test is for the type checker only.
-                self._engine = scheduling.Engine(scheduling.Store(path, zone=zone), Worker(self.worker))
+                self._engine = scheduling.Engine(scheduling.Store(path, zone=zone), self.runner)
                 self._path = path
             elif self._engine.store.timezone != zone:
                 if zone is not None:
@@ -336,7 +376,10 @@ class Service:
         """Run a scheduler pass every 5 seconds until `stop` is set."""
         while not self.stop.is_set():
             try:
-                self.engine().tick()
+                engine = self.engine()
+                engine.tick()
+                if scheduling.SCHEDULED_RUNS:
+                    self.runner.trim_schedule_chats(engine.store)
             except Exception:
                 # Task/prompt/credential text must not enter runtime logs here.
                 print('Scheduled-run tick failed; check the saved run log.', flush=True)
