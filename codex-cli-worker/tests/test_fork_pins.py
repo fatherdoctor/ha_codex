@@ -1,6 +1,7 @@
 """Pins the fatherdoctor fork keeps (CG-6): base image by digest, packaged Codex CLI by version and checksum,
-no self-update, and one version for the app and the integration."""
+no self-update, the vendored math files by version and checksum, and one version for the app and the integration."""
 
+import hashlib
 import json
 import re
 import unittest
@@ -11,6 +12,18 @@ WORKER = ROOT / "codex-cli-worker"
 DOCKERFILE = (WORKER / "Dockerfile").read_text(encoding="utf-8")
 
 CODEX_VERSION = "0.166.0"
+
+VENDOR = WORKER / "web" / "assets" / "vendor"
+# KaTeX 0.19.1 from npm (dist/katex.min.js, MIT) and Noto Sans Math from @fontsource/noto-sans-math 5.3.0
+# (files/noto-sans-math-latin-400-normal.woff2, OFL 1.1; the whole font, MATH table included). Check a KaTeX
+# version against its security advisories before moving it; moving a pin is its own pull request.
+KATEX_VERSION = "0.19.1"
+VENDORED_SHA256 = {
+    "katex.min.js": "fa140498b8cfc8302cbe5e7cb1bdbc1f952bc38b3fa258ede09e73edbf9a74bc",
+    "katex.LICENSE.txt": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
+    "noto-sans-math.woff2": "c39a9444f95747345dcbde1032ec0ea2af1db63dccf53a31b38a957bdcf4a01f",
+    "noto-sans-math.LICENSE.txt": "14526a1947ee905c1d4e9d8f4bbd1356d2c19362e62e1387ae35a8c797efe5e0",
+}
 
 
 def arg(name: str) -> str:
@@ -53,6 +66,17 @@ class ForkPinTests(unittest.TestCase):
 
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
         self.assertIn('ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"', DOCKERFILE)
+
+    def test_vendored_math_files_are_the_pinned_ones(self) -> None:
+        for name, digest in VENDORED_SHA256.items():
+            self.assertEqual(hashlib.sha256((VENDOR / name).read_bytes()).hexdigest(), digest, name)
+        self.assertIn(f'version:"{KATEX_VERSION}"', (VENDOR / "katex.min.js").read_text(encoding="utf-8"))
+
+    def test_math_typesetting_builds_elements_not_markup(self) -> None:
+        # The page never turns message text into markup; KaTeX's render must build DOM nodes only.
+        katex = (VENDOR / "katex.min.js").read_text(encoding="utf-8")
+        for call in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            self.assertNotIn(call, katex)
 
     def test_app_and_integration_carry_one_version_and_point_at_the_fork(self) -> None:
         config = (WORKER / "config.yaml").read_text(encoding="utf-8")

@@ -124,6 +124,12 @@ tab.
 
 More: [Local Home Assistant documentation](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
 
+## Math in answers
+
+When Codex writes an equation in LaTeX (between `\( \)`, `\[ \]` or `$$ $$`), the chat shows it as typeset math.
+A formula the page cannot typeset shows as code, as before.
+More: [Math](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#math).
+
 ## Backups and old chats
 
 - Before Codex changes, moves or deletes a file under `/homeassistant`, it copies the file. These copies are a safety net,

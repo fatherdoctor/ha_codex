@@ -665,10 +665,10 @@ class ConversationTests(unittest.TestCase):
         response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/test"}, environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b'assets/chat.js', response.data)
-        # The Markdown parser is bundled, so the chat never loads a script from another server.
+        # The Markdown parser and the math typesetter are bundled, so the chat never loads a script from another server.
         scripts = re.findall(rb'<script src="([^"]+)"', response.data)
-        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js"])
-        for name in ("text-size.js", *CHAT_SCRIPTS, "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md"):
+        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/vendor/katex.min.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js"])
+        for name in ("text-size.js", *CHAT_SCRIPTS, "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md", "vendor/katex.min.js", "vendor/katex.LICENSE.txt", "vendor/noto-sans-math.woff2", "vendor/noto-sans-math.LICENSE.txt"):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
 

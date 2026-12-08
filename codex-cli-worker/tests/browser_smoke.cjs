@@ -486,7 +486,7 @@ async function effortSaved(page, label) {
       animations: "disabled",
     });
     await page.setViewportSize({ width: 1440, height: 950 });
-    // Laundry schedule: preserve the equations and the Markdown around them.
+    // Laundry schedule: typeset the equations and keep the Markdown around them.
     const inlineMath = String.raw`\(30 + 45 + 20 = 95\)`;
     const displayMath = String.raw`\[
 15 + 95 = 110
@@ -500,16 +500,19 @@ async function effortSaved(page, label) {
         dollarMath,
         "The supply budget is $15.",
       ].join("\n\n"), "message");
+      const source = selector => [...answer.querySelectorAll(selector)].map(node => node.textContent.trim());
       return {
-        inline: [...answer.querySelectorAll("p > code")].map(node => node.textContent),
-        blocks: [...answer.querySelectorAll("pre > code")].map(node => node.textContent),
+        inline: source(".md-math:not(.md-math-display) annotation"),
+        blocks: source(".md-math-display annotation"),
+        code: answer.querySelectorAll("code").length,
         label: answer.querySelector("strong")?.textContent,
         lastLine: answer.lastElementChild.textContent,
       };
     }, { inlineMath, displayMath, dollarMath });
     assert.deepEqual(laundry, {
-      inline: [inlineMath],
-      blocks: [displayMath, dollarMath],
+      inline: ["30 + 45 + 20 = 95"],
+      blocks: ["15 + 95 = 110", "15 + 95 = 110"],
+      code: 0,
       label: "Earliest finish:",
       lastLine: "The supply budget is $15.",
     });
