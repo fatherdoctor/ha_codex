@@ -2,8 +2,9 @@
 // The Settings window and the account lines: usage, attention notes, the integration line, the sections,
 // text size, the ChatGPT sign-in, GitHub, remote control, the app configuration and pairing. Loads after chat-core.js.
 let usageLoading = false;
-// The last sign-in and status reads behind the ChatGPT details in Settings; see renderChatgptDetails.
-const chatgptAccount = { auth: null, status: null };
+// The last sign-in state and reads behind the ChatGPT details in Settings; see renderChatgptDetails.
+// changes counts the sign-in changes, so that a usage read can tell it was asked for an earlier account.
+const chatgptAccount = { auth: null, status: null, signedIn: null, changes: 0 };
 /**
  * Show the quota left for the five-hour and weekly limits as a figure and a
  * bar, with the reset time as a tooltip. A limit the account does not report
@@ -213,13 +214,16 @@ function renderIntegration(integration) {
  * Fetch the worker status, show its quota and the state of the Codex
  * integration, and reload the chat options. polls.usage runs it every minute
  * while the page is shown. A failed check shows the quota as unavailable and
- * leaves the integration line as it is.
+ * leaves the integration line as it is. A reply to a read that started before a
+ * change of ChatGPT sign-in is dropped, and the status is read again.
  */
 async function loadUsage() {
   if (usageLoading) return;
   usageLoading = true;
+  const changes = chatgptAccount.changes;
   try {
     const data = await api("status");
+    if (changes !== chatgptAccount.changes) return;
     document.dispatchEvent(new CustomEvent("worker-status", { detail: data }));
     renderUsage(data.codex_usage, data.account_access?.plan_type);
     renderIntegration(data.integration);
@@ -230,6 +234,7 @@ async function loadUsage() {
     // Not awaited: the quota shown must not depend on it.
     if (state.catalog) loadChatOptions(true);
   } catch (_) {
+    if (changes !== chatgptAccount.changes) return;
     renderUsage();
     renderCodexAccess({ message: "Codex access could not be checked." });
     // A failed read drops the plan and quota rows rather than keep stale ones.
@@ -237,6 +242,8 @@ async function loadUsage() {
     renderChatgptDetails();
   } finally {
     usageLoading = false;
+    // The read was for the account before the change: read again for the account now signed in.
+    if (changes !== chatgptAccount.changes) loadUsage();
   }
 }
 poll("usage", loadUsage, () => 60000);
@@ -534,6 +541,21 @@ poll(
   (auth) => (auth?.pending ? 3000 : auth && !auth.codex_login?.status_ok ? 30000 : 300000),
   { whileHidden: true },
 );
+/*
+ * A sign-out or a new sign-in clears the plan and quota of the account before
+ * it, in Settings and in the side bar, and reads them again. A read already
+ * running for the earlier account is dropped when it returns (see loadUsage), so
+ * the page never shows one account's plan beside another's sign-in.
+ */
+function forgetAccountOnChange(signedIn) {
+  const before = chatgptAccount.signedIn;
+  chatgptAccount.signedIn = signedIn;
+  if (before === null || before === signedIn) return;
+  chatgptAccount.changes += 1;
+  chatgptAccount.status = null;
+  renderUsage();
+  loadUsage();
+}
 /** The ChatGPT account header in a few words. */
 function chatgptSectionStatus({ signedIn, pending, failed, lapsed }) {
   if (signedIn) return "Signed in";
@@ -595,6 +617,7 @@ function renderLogin(auth) {
   for (const id of ["login", "banner-login"]) $(id).hidden = pending || signedIn;
   $("logout").hidden = !signedIn && !auth.codex_login?.has_auth_file;
   chatgptAccount.auth = signedIn ? auth : null;
+  forgetAccountOnChange(signedIn);
   renderChatgptDetails();
   // While a sign-in waits, the section shows only the card and Cancel (CSS hides the rest).
   $("chatgpt-section").classList.toggle("signing-in", pending);

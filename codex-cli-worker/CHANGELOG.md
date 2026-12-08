@@ -181,6 +181,9 @@
   the integration, and one table lists every action with its data schema. The fallback for Home Assistant versions
   that had no action responses is removed, because the oldest supported version has them. Imports are in Home
   Assistant's order, and a `raise` of an HTTP error with no arguments has no empty parentheses.
+- After a sign-out and a sign-in with another ChatGPT account, Settings no longer shows the first account's plan and
+  weekly quota for up to a minute. A change of sign-in clears those rows, and the plan and quota in the side bar, at
+  once and reads them again. A quota read that started before the change is dropped when it returns.
 
 ## 0.5.1 (unreleased)
 
