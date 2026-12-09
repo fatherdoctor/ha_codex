@@ -10,9 +10,13 @@ A wrong match changes the wrong device, so this rule is stricter than the find t
    request must equal a word of the entity's friendly name or object id: "lamp" does not fit "lamppost".
 3. Exact name. A friendly name with the same words in the same order is exact. One exact name in the domain is
    the match, also when longer names fit too. Two exact names are two candidates, not a match.
-4. With no exact name, every entity that fits is counted, not only the rows shown. One in all is the match;
+4. The domain word. People name the kind of device: "office overhead light" for the light "Office Overhead".
+   A word that only names the service's domain ("light" or "lights" for a light action) is not needed for a
+   match, unless the name is that word alone. A name that equals a friendly name without that word is exact too,
+   but a friendly name exact with the word comes first: "hall light" picks "Hall Light" before "Hall".
+5. With no exact name, every entity that fits is counted, not only the rows shown. One in all is the match;
    two or more are candidates, and nothing is sent.
-5. Credential-like and password-mode entities never match and never show as candidates.
+6. Credential-like and password-mode entities never match and never show as candidates.
 
 The hostile cases for this rule are in tests/test_name_match.py (CORPUS); add a case there.
 """
@@ -54,6 +58,17 @@ def name_words(text):
     return words
 
 
+def without_domain_word(words, domain):
+    """Return the words without those that only name the domain (light, lights), or all words if none would stay.
+
+    A domain of two words (media_player) is never dropped: its words can be part of a real name.
+    """
+    if "_" in domain:
+        return words
+    kept = [word for word in words if word not in (domain, domain + "s", domain + "es")]
+    return kept or words
+
+
 def entity_row(row, domain):
     """Return (entity_id, friendly name, state) for a state row of the domain that may match, or None."""
     entity_id = row.get("entity_id")
@@ -82,7 +97,8 @@ def resolve(states, name, service):
     domain = service.split(".", 1)[0]
     if domain in NO_OWN_ENTITIES:
         raise ValueError(f"{service} acts on other domains: give target.entity_id, not a name")
-    exact, fitting = [], []
+    core = without_domain_word(words, domain)
+    exact, exact_core, fitting = [], [], []
     for row in states:
         found = entity_row(row, domain) if isinstance(row, dict) else None
         if found is None:
@@ -90,14 +106,16 @@ def resolve(states, name, service):
         entity_id, friendly, state = found
         friendly_words = name_words(friendly)
         searched = set(friendly_words) | set(name_words(entity_id.split(".", 1)[1]))
-        if not all(word in searched for word in words):
+        if not all(word in searched for word in core):
             continue
         candidate = {"entity_id": entity_id, "name": friendly[:120], "state": state[:120],
                      "other_words": len(searched - set(words))}
         fitting.append(candidate)
         if friendly_words == words:
             exact.append(candidate)
-    chosen = exact or fitting
+        elif friendly_words == core:
+            exact_core.append(candidate)
+    chosen = exact or exact_core or fitting
     if len(chosen) == 1:
         return {"entity_id": chosen[0]["entity_id"]}
     # The closest name first, as the find tool orders them: the device before its extra sensors and buttons.

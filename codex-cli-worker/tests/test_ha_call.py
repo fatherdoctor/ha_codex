@@ -417,6 +417,18 @@ class ByNameTests(CallTestCase):
         self.call({"service": "switch.turn_off", "name": "kitchen ceiling"})
         self.assertEqual(self.sent(), [("/api/services/switch/turn_off", {"entity_id": "switch.kitchen_ceiling"})])
 
+    def test_the_device_type_word_in_the_name_still_sends_the_one_light(self):
+        # The person says "turn on the kitchen ceiling light": "light" is in neither the name nor the entity id
+        # of light.kitchen_ceiling. The call goes out at once, with no find and no question in between.
+        result = self.call({"service": "light.turn_on", "name": "kitchen ceiling light"})
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.sent(), [("/api/services/light/turn_on", {"entity_id": "light.kitchen_ceiling"})])
+
+    def test_the_device_type_word_with_two_lights_of_that_name_still_asks(self):
+        result = self.call({"service": "light.turn_on", "name": "porch light"})
+        self.assertEqual((result["status"], result["total_matches"]), ("not_sent", 2))
+        self.assertEqual(self.fake.requests, [])
+
     def test_several_or_no_match_sends_nothing_and_lists_the_candidates(self):
         several = self.call({"service": "light.turn_on", "name": "porch"})
         self.assertEqual((several["status"], several["total_matches"]), ("not_sent", 2))

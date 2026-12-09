@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **A device named with its type is found.** "Turn on the office overhead light" now sends `light.turn_on` to the
+  light named "Office Overhead": a word that only names the kind of device ("light" for a light action) is not
+  needed for a match. Before, the call sent nothing, or picked a longer name such as "Office Overhead Fan" whose
+  entity id holds the word "light". When Codex has to look a name up with find and finds exactly one entity, it
+  calls again without a separate question; it asks only when there are none or several. (#389)
+
 - **Permission mode names.** The permission menu, error messages and documentation use the current mode names and
   distinguish the three ChatGPT desktop app modes from Read only.
 
