@@ -179,8 +179,7 @@ class TurnLatencyTests(unittest.TestCase):
             patch.object(server.ha_data, "set_exchange_info",
                          side_effect=lambda tid, info: (recorded_sets.append(dict(info)), keep_set(tid, info))),
             patch.object(server.subprocess, "Popen",
-                         side_effect=[StubAppServer(SESSION_ID, {"status": "completed", "summary": "Turn 1"}),
-                                      StubAppServer(SESSION_ID, {"status": "completed", "summary": "Turn 2"})]),
+                         side_effect=[self._reading_stub("Turn 1"), self._reading_stub("Turn 2")]),
         ):
             server.run_task(task_id, "Turn on the office overhead light")
             turn1_dir = server.get_run_dir(task_id)
@@ -209,54 +208,103 @@ class TurnLatencyTests(unittest.TestCase):
             self._finish_exchange(other_id)
         self.assertEqual(other_spy.call_count, 1)
 
-    def test_exchange_info_cache_invalidates_when_owner_instructions_change(self):
-        """Editing AGENTS.md invalidates the session cache and prepends EXCHANGE_INFO_CHANGED once."""
+    def _reading_stub(self, summary: str, *, turn_error: str | None = None) -> StubAppServer:
+        """A turn in which Codex calls exchange_info, as the page rules ask before it acts."""
+        return StubAppServer(
+            SESSION_ID, {"status": "completed", "summary": summary}, turn_error=turn_error,
+            on_turn=lambda: server.ha_data.dispatch({"operation": "exchange_info", "thread_id": SESSION_ID}),
+        )
+
+    def _silent_stub(self, summary: str, *, turn_error: str | None = None) -> StubAppServer:
+        """A turn that ends without an exchange_info call: a direct answer, or a failure before any tool call."""
+        return StubAppServer(SESSION_ID, {"status": "completed", "summary": summary}, turn_error=turn_error)
+
+    def _resume(self, task_id: str, reply: str, stub: StubAppServer) -> str:
+        """Run one resumed message on the session and return the prompt text Codex received."""
+        self._queue_reply(task_id, reply)
+        with patch.object(server.subprocess, "Popen", return_value=stub):
+            server.run_task(task_id, "Turn on the office overhead light", SESSION_ID, reply)
+        prompt = (server.get_run_dir(task_id) / "prompt-resume.txt").read_text(encoding="utf-8")
+        self._finish_exchange(task_id)
+        return prompt
+
+    def _first_turn(self, stub: StubAppServer) -> str:
         task_id = self._create_chat("Turn on the office overhead light")
-        with (
-            patch.object(server, "exchange_info", wraps=server.exchange_info) as info_spy,
-            patch.object(server.subprocess, "Popen", side_effect=[
-                StubAppServer(SESSION_ID, {"status": "completed", "summary": "Turn 1"}),
-                StubAppServer(SESSION_ID, {"status": "completed", "summary": "Turn 2"}),
-                StubAppServer(SESSION_ID, {"status": "completed", "summary": "Turn 3"}),
-            ]),
-        ):
+        with patch.object(server.subprocess, "Popen", return_value=stub):
             server.run_task(task_id, "Turn on the office overhead light")
-            self._finish_exchange(task_id)
-            self.assertEqual(info_spy.call_count, 1)
+        self._finish_exchange(task_id)
+        return task_id
 
-            self.agents_path.write_text("# Updated workspace instructions\nAlways verify.\n", encoding="utf-8")
-            future = time.time() + 10
-            os.utime(self.agents_path, (future, future))
+    def _edit_owner_file_in_the_same_instant(self, text: str) -> None:
+        """Change AGENTS.md to text of the same length and give it back its old time stamp."""
+        before = self.agents_path.stat()
+        self.assertEqual(len(text.encode("utf-8")), before.st_size)
+        self.agents_path.write_text(text, encoding="utf-8")
+        os.utime(self.agents_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(self.agents_path.stat().st_mtime_ns, before.st_mtime_ns)
 
-            self._queue_reply(task_id, "Turn it off")
-            server.run_task(task_id, "Turn on the office overhead light", SESSION_ID, "Turn it off")
-            turn2_prompt = (server.get_run_dir(task_id) / "prompt-resume.txt").read_text(encoding="utf-8")
-            self._finish_exchange(task_id)
+    def test_owner_edit_in_the_same_second_tells_the_chat_once(self):
+        """An edit that keeps the file's size and time is still a change: the next message carries the notice."""
+        task_id = self._first_turn(self._reading_stub("Turn 1"))
+        first_note = server.exchange_info(task_id, None)["owner_instructions"]
 
-            self.assertEqual(info_spy.call_count, 2)
-            self.assertTrue(turn2_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
+        self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
+        self.assertNotEqual(server.exchange_info(task_id, None)["owner_instructions"], first_note)
 
-            self._queue_reply(task_id, "Turn it back on")
-            server.run_task(task_id, "Turn on the office overhead light", SESSION_ID, "Turn it back on")
-            turn3_prompt = (server.get_run_dir(task_id) / "prompt-resume.txt").read_text(encoding="utf-8")
-            self._finish_exchange(task_id)
+        turn2_prompt = self._resume(task_id, "Turn it off", self._reading_stub("Turn 2"))
+        self.assertTrue(turn2_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
+        turn3_prompt = self._resume(task_id, "Turn it back on", self._reading_stub("Turn 3"))
+        self.assertEqual(turn3_prompt, "Turn it back on")
 
-            self.assertEqual(info_spy.call_count, 2)
-            self.assertEqual(turn3_prompt, "Turn it back on")
+    def test_a_restart_keeps_what_the_chat_was_told(self):
+        """After a restart the worker compares with the saved record, not with its empty memory."""
+        task_id = self._first_turn(self._reading_stub("Turn 1"))
+        self.assertTrue(server.tasks[task_id].get("told_exchange_info"))
+
+        server.clear_exchange_info_cache()  # a restart: the in-memory cache is gone, task.json stays
+        self.assertEqual(self._resume(task_id, "Nothing changed", self._reading_stub("Turn 2")), "Nothing changed")
+
+        server.clear_exchange_info_cache()
+        self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
+        turn3_prompt = self._resume(task_id, "Turn it off", self._reading_stub("Turn 3"))
+        self.assertTrue(turn3_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
+
+    def test_a_turn_that_fails_before_reading_the_details_tells_the_next_message_again(self):
+        """A failed turn is not a delivery: the notice repeats until Codex calls exchange_info."""
+        task_id = self._first_turn(self._reading_stub("Turn 1"))
+        told = server.tasks[task_id]["told_exchange_info"]
+        self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
+
+        failed_prompt = self._resume(task_id, "Turn it off", self._silent_stub("Turn 2", turn_error="model failed"))
+        self.assertTrue(failed_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
+        self.assertEqual(server.tasks[task_id]["told_exchange_info"], told)
+
+        retry_prompt = self._resume(task_id, "Turn it off", self._reading_stub("Turn 3"))
+        self.assertTrue(retry_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
+        self.assertNotEqual(server.tasks[task_id]["told_exchange_info"], told)
+        self.assertEqual(self._resume(task_id, "Thanks", self._silent_stub("Turn 4")), "Thanks")
+
+    def test_a_thread_that_never_read_the_details_gets_no_notice(self):
+        """Direct answers add no notice: a thread with no record calls exchange_info before it acts, by the rules."""
+        task_id = self._first_turn(self._silent_stub("Hello"))
+        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
+        self.assertEqual(self._resume(task_id, "Hi again", self._silent_stub("Hi")), "Hi again")
+        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self.assertEqual(self._resume(task_id, "Turn it on", self._reading_stub("Turn 3")), "Turn it on")
+        self.assertTrue(server.tasks[task_id]["told_exchange_info"])
 
     def test_exchange_info_cache_cleared_on_delete_chat(self):
-        """Deleting a chat removes both its task_id and session_id cache entries."""
+        """Deleting a chat removes its cache entry."""
         task_id = self._create_chat("Turn on the office overhead light")
         with patch.object(server.subprocess, "Popen",
                           return_value=StubAppServer(SESSION_ID, {"status": "completed", "summary": "Done"})):
             server.run_task(task_id, "Turn on the office overhead light")
             self._finish_exchange(task_id)
         self.assertIn(task_id, server.exchange_info_cache)
-        self.assertIn(SESSION_ID, server.exchange_info_cache)
         outcome, _ = server.delete_chat(task_id)
         self.assertEqual(outcome, "deleted")
         self.assertNotIn(task_id, server.exchange_info_cache)
-        self.assertNotIn(SESSION_ID, server.exchange_info_cache)
 
     def test_replay_turn_records_step_timings_and_stays_under_five_seconds(self):
         """Replay the two-turn light request with real tool dispatch, approval, and manifest check."""

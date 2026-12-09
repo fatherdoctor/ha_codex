@@ -5047,16 +5047,26 @@ RULES_POINTER = ("[Home Assistant page] Call the home_assistant_data exchange_in
                  "Its rules entry holds the rules for messages from this page, and they replace older copies.")
 
 
-def owner_instructions_note() -> str:
-    """Say whether the workspace instructions file exists and when it last changed, so Codex reads it again only after a change."""
+def owner_instructions_revision() -> str | None:
+    """A short hash of the workspace instructions file's content, or None when there is no readable file.
+
+    The content, not the file's time: an edit within the same second, or a copy that keeps the old time, is still a
+    new revision, and a restart of the worker computes the same revision for the same text.
+    """
     try:
-        changed = AGENTS_PATH.stat().st_mtime
+        return file_hash(AGENTS_PATH)[:16]
     except OSError:
+        return None
+
+
+def owner_instructions_note() -> str:
+    """Say whether the workspace instructions file exists and which revision it is, so Codex reads it again only after a change."""
+    revision = owner_instructions_revision()
+    if revision is None:
         return (f"There is no {AGENTS_PATH} now. Do not look for it. If this chat holds a copy of it, "
                 "the owner removed the file: stop following that copy.")
-    stamp = datetime.fromtimestamp(changed, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return (f"{AGENTS_PATH} exists and last changed at {stamp}. Read it now only if this chat does not hold "
-            "its text, or if exchange_info gave a different time earlier in this chat. Otherwise do not read it again.")
+    return (f"{AGENTS_PATH} exists, revision {revision}. Read it now only if this chat does not hold its text, "
+            "or if exchange_info gave a different revision earlier in this chat. Otherwise do not read it again.")
 
 
 def chat_files_note(task_id: str) -> str:
@@ -5117,13 +5127,27 @@ def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = F
 
 
 EXCHANGE_INFO_CHANGED = (
-    "[Home Assistant page] Session details changed since your last exchange_info call. "
+    "[Home Assistant page] Session details changed, or this chat has not read them yet. "
     "Call the home_assistant_data exchange_info tool once before acting."
 )
 SESSION_EXCHANGE_KEYS = ("owner_instructions", "files", "home_assistant_api", "documentation", "github")
 EXCHANGE_INFO_CACHE_MAX = 256
-# Cached session-level exchange_info entries keyed by session_id or task_id.
+# Cached session-level exchange_info entries keyed by task_id. Only a speed-up: what a thread was told is the
+# task's told_exchange_info, which survives a restart.
 exchange_info_cache: dict[str, dict[str, Any]] = {}
+
+
+class SessionDetails(NamedTuple):
+    """What exchange_info returns for one message, and the revision of its session-level part."""
+
+    info: dict[str, str]
+    revision: str
+
+
+def session_details_revision(base: dict[str, Any]) -> str:
+    """A content hash of the session-level exchange_info entries, kept as a task's told_exchange_info."""
+    session_part = {key: base.get(key) for key in SESSION_EXCHANGE_KEYS}
+    return hashlib.sha256(json.dumps(session_part, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 def _stat_sig(path: Path) -> tuple[int, int] | None:
@@ -5149,7 +5173,7 @@ def _exchange_info_env_signature(task_id: str, options: dict[str, Any], permissi
         str(CONFIG_ROOT),
         str(DATA_ROOT),
         str(AGENTS_PATH),
-        _stat_sig(AGENTS_PATH),
+        owner_instructions_revision(),
         created_at,
         permissions,
         str(options.get("HA_TOKEN") or "").strip(),
@@ -5163,17 +5187,14 @@ def cached_exchange_info(
     task_id: str,
     backup_dir: Path | None,
     *,
-    session_id: str | None = None,
     include_rules: bool = False,
     permissions: str = "",
     options: dict[str, Any] | None = None,
-) -> tuple[dict[str, str], bool]:
-    """Return (exchange_info dict, session_details_changed), caching session-level data across turns."""
+) -> SessionDetails:
+    """Return this message's exchange_info, building its session-level part again only when its inputs changed."""
     sig = _exchange_info_env_signature(task_id, read_options() if options is None else options, permissions)
-    identity = (task_id, sig[0], sig[1], sig[2], sig[4])
     with lock:
-        candidate = (exchange_info_cache.get(session_id) if session_id else None) or exchange_info_cache.get(task_id)
-        entry = candidate if candidate is not None and candidate.get("identity") == identity else None
+        entry = exchange_info_cache.get(task_id)
     if entry is not None and entry["sig"] == sig and not include_rules:
         info = dict(entry["base"])
         info["backups"] = (
@@ -5183,46 +5204,35 @@ def cached_exchange_info(
         attachments = attached_image_note(task_id).strip()
         if attachments:
             info["attachments"] = attachments
-        return info, False
+        return SessionDetails(info, entry["revision"])
     fresh = exchange_info(task_id, backup_dir, include_rules=include_rules, permissions=permissions)
     base = {key: value for key, value in fresh.items() if key not in {"rules", "backups", "attachments"}}
-    told_base = entry.get("told_base") if entry is not None else None
-    changed = bool(
-        session_id
-        and told_base is not None
-        and any(base.get(key) != told_base.get(key) for key in SESSION_EXCHANGE_KEYS)
-    )
-    stored = {"identity": identity, "sig": sig, "base": base, "told_base": told_base}
+    revision = session_details_revision(base)
     with lock:
-        exchange_info_cache[task_id] = stored
-        if session_id:
-            exchange_info_cache[session_id] = stored
+        exchange_info_cache[task_id] = {"sig": sig, "base": base, "revision": revision}
         while len(exchange_info_cache) > EXCHANGE_INFO_CACHE_MAX:
             exchange_info_cache.pop(next(iter(exchange_info_cache)))
-    return fresh, changed
+    return SessionDetails(fresh, revision)
 
 
-def mark_exchange_info_told(task_id: str, session_id: str | None = None) -> None:
-    """Record that the session's current exchange_info was delivered to a started turn and bind its session id."""
+def record_exchange_info_read(task_id: str) -> None:
+    """Keep the revision of the session details that Codex read in this turn as the task's told_exchange_info.
+
+    Only a read counts. A turn that failed, timed out or was cancelled before Codex called exchange_info keeps the
+    older record, so the next message tells Codex again that the details changed.
+    """
+    read = ha_data.exchange_info_read(task_id)
+    if read is not None:
+        update_task(task_id, told_exchange_info=session_details_revision(read))
+
+
+def clear_exchange_info_cache(task_id: str | None = None) -> None:
+    """Drop the cached exchange_info of a deleted chat, or the entire cache when called with no id."""
     with lock:
-        entry = (exchange_info_cache.get(session_id) if session_id else None) or exchange_info_cache.get(task_id)
-        if entry is None:
-            return
-        entry["told_base"] = dict(entry["base"])
-        if session_id:
-            exchange_info_cache[session_id] = entry
-
-
-def clear_exchange_info_cache(task_id: str | None = None, session_id: str | None = None) -> None:
-    """Drop cached exchange_info entries for a deleted chat or clear the entire cache when called with no ids."""
-    with lock:
-        if task_id is None and session_id is None:
+        if task_id is None:
             exchange_info_cache.clear()
-            return
-        if task_id:
+        else:
             exchange_info_cache.pop(task_id, None)
-        if session_id:
-            exchange_info_cache.pop(session_id, None)
 
 
 def page_message(user_prompt: str, reply: str | None = None, point_to_rules: bool = False,
@@ -6408,13 +6418,16 @@ def write_exchange_message(task_id: str, prepared: PreparedExchange, prompt: str
         task = tasks.get(task_id, {})
         told_rules = task.get("told_rules")
         told_permissions = task.get("told_permissions")
+        told_exchange_info = task.get("told_exchange_info")
     point_to_rules = bool(session_id) and told_rules != prepared.rules
     changed_permissions = permissions if session_id and told_permissions != permissions else ""
-    info, session_changed = cached_exchange_info(
-        task_id, backup_dir, session_id=session_id, include_rules=point_to_rules,
-        permissions=permissions, options=prepared.options,
-    )
-    ha_data.set_exchange_info(task_id, info)
+    details = cached_exchange_info(task_id, backup_dir, include_rules=point_to_rules,
+                                   permissions=permissions, options=prepared.options)
+    ha_data.set_exchange_info(task_id, details.info)
+    # The record is the revision Codex last read (record_exchange_info_read), kept in task.json across restarts. A
+    # thread with no record has read no details: the rules already make it call exchange_info before it acts, and a
+    # thread of an earlier build differs in told_rules, so it gets the rules pointer, which asks for the same call.
+    session_changed = bool(session_id) and told_exchange_info is not None and told_exchange_info != details.revision
     if not session_id:
         # Deprecated, written only so that 0.5 after a rollback still sees a page thread; this build reads told_rules.
         update_task(task_id, page_instructions=True)
@@ -6624,7 +6637,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     # changes nothing after a cancel.)
     if approval_session.turn_id:
         update_task(task_id, told_permissions=permissions, told_rules=prepared.rules)
-        mark_exchange_info_told(task_id, session_holder.get("session_id") or session_id)
+    record_exchange_info_read(task_id)
     if task_cancellation_requested(task_id):
         return
     if lifecycle_error is not None and not approval_session.turn_id:
@@ -7803,7 +7816,7 @@ def delete_chat(task_id: str, still_due: Callable[[str], bool] | None = None) ->
             message_queue[:] = [entry for entry in message_queue if entry["task_id"] != task_id]
             sync_message_queue()
         session_id = str(task.get("session_id") or "")
-        clear_exchange_info_cache(task_id, session_id or None)
+        clear_exchange_info_cache(task_id)
     remove_session_files(session_id)
     return "deleted", ""
 
