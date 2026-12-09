@@ -481,12 +481,16 @@ list and sends the call only when exactly one entity of the service's domain fit
   tone mark (as in Thai or Hindi) is part of its word, so two names that differ only in a mark do not fit.
 - An entity whose name is exactly the words given wins over longer names: "office overhead" picks "Office
   Overhead", not "Office Overhead Fan". Two entities with the same exact name are two candidates.
+- A word that only names the kind of device is not needed: with `light.turn_on`, "office overhead light" picks
+  "Office Overhead", the same as "office overhead". An entity whose name holds that word comes first: "hall light"
+  picks "Hall Light" before "Hall". The word alone ("light") is still needed.
 - The service picks the domain: `light.turn_on` with a name never changes a switch. `homeassistant` services
   act on many domains, so they need the entity id.
 - Credential-like and password-mode entities never match.
 
 When no entity fits, or more than one, nothing is sent: the answer lists up to 10 candidates and the full count,
-and Codex asks you which one. After a call whose target is entity ids, the answer also holds the state right after
+and Codex asks you which one. When no entity fits, Codex first looks once with find; if that shows exactly one
+entity, Codex calls again with it, and its own question before the call is the only one you see. After a call whose target is entity ids, the answer also holds the state right after
 the call of up to 5 of them, so Codex does not need a second step to read it back. A light that fades or a cover
 that moves can still show its old state there. The answer names the entity that changed. If Home Assistant does
 not answer these reads, the answer can come up to 40 seconds late; the call itself is sent once.

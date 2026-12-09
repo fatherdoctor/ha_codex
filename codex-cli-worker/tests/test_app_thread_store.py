@@ -131,6 +131,14 @@ class FixedTextTests(unittest.TestCase):
         self.assertIn("call the home_assistant_data exchange_info tool once.", text)
         self.assertIn("Follow its backups text before you change, move, or delete a file under /homeassistant.", text)
 
+    def test_a_name_that_find_resolves_to_one_entity_is_called_without_a_question(self):
+        """Codex asks the owner which device only when find shows none or several; the call's own approval stays."""
+        text = server.PAGE_INSTRUCTIONS
+        self.assertNotIn("(fewer words, another domain) once, then ask.", text)
+        self.assertIn("when it shows exactly one entity, call again with its target.entity_id and no ask_owner "
+                      "question (Codex still asks before the call); ask the owner only when it shows none or "
+                      "several.", text)
+
     def test_a_message_about_a_document_calls_exchange_info_without_the_word_attached(self):
         """Only exchange_info names an attached document (images go in the turn input), so "Summarize this" with a
         document must call it: the rule follows what the message can refer to, not the word "attached"."""
