@@ -2,6 +2,13 @@
 
 ## 0.6.0 (unreleased)
 
+- **Faster follow-up messages.** Codex reads the chat's details from `exchange_info` once and reuses them on later
+  messages of the same chat. It reads them again before it changes a file, when a message can refer to an attached
+  document, and when a note says the details changed. The worker keeps which revision each chat last read in the
+  chat's `task.json`, so a restart, or a turn that failed before Codex read the details, still leads to the note.
+  `AGENTS.md` is identified by a hash of its content, so an edit within the same second counts. Each turn's log
+  also has one line with the time spent in `exchange_info`, verify, the service call and the change check.
+
 - **Permission mode names.** The permission menu, error messages and documentation use the current mode names and
   distinguish the three ChatGPT desktop app modes from Read only.
 

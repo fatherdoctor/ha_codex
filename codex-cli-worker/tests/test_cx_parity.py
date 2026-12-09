@@ -65,7 +65,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
         self.assertIn('Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it.', rules)
         self.assertIn('read the file again only when its owner_instructions text says to', rules)
 
-    def test_exchange_info_says_when_the_owner_file_changed_or_that_it_is_gone(self):
+    def test_exchange_info_names_the_owner_file_revision_or_that_it_is_gone(self):
         import os
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / 'AGENTS.md'
@@ -74,8 +74,12 @@ class DeviceCommandSpeedTests(unittest.TestCase):
                 target.write_text('Synthetic owner rules')
                 os.utime(target, (1_800_000_000, 1_800_000_000))
                 first = server.exchange_info('chat', None)['owner_instructions']
-                self.assertIn('last changed at 2027-01-15T08:00:00Z', first)
+                self.assertIn(f'exists, revision {server.owner_instructions_revision()}.', first)
                 self.assertEqual(first, server.exchange_info('chat', None)['owner_instructions'])
+                # A new time alone is not a new revision; new text in the same second is.
+                os.utime(target, (1_800_000_060, 1_800_000_060))
+                self.assertEqual(first, server.exchange_info('chat', None)['owner_instructions'])
+                target.write_text('Synthetic owner RULES')
                 os.utime(target, (1_800_000_060, 1_800_000_060))
                 self.assertNotEqual(first, server.exchange_info('chat', None)['owner_instructions'])
 

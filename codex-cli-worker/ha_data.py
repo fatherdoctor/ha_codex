@@ -79,6 +79,8 @@ class HomeAssistantData:
         self.export_dirs = {}
         self.export_bytes = {}
         self.exchange_notes = {}
+        # The notes Codex read in each exchange (read_exchange_info), so the worker can record what a thread knows.
+        self.exchange_reads = {}
         self.diagnostic_failures = 0
 
     def begin(self, task_id: str) -> str:
@@ -100,7 +102,8 @@ class HomeAssistantData:
     def end(self, task_id: str) -> None:
         """Revoke access and remove the exchange's temporary files, including on cancellation."""
         with self.lock:
-            for records in (self.capabilities, self.turns, self.queries, self.export_bytes, self.exchange_notes):
+            for records in (self.capabilities, self.turns, self.queries, self.export_bytes, self.exchange_notes,
+                            self.exchange_reads):
                 records.pop(task_id, None)
             directory = self.export_dirs.pop(task_id, None)
             if directory is not None:
@@ -110,6 +113,13 @@ class HomeAssistantData:
         """Keep what exchange_info returns for the task's running exchange; end() removes it."""
         with self.lock:
             self.exchange_notes[task_id] = dict(info)
+            self.exchange_reads.pop(task_id, None)
+
+    def exchange_info_read(self, task_id: str) -> dict[str, Any] | None:
+        """The notes Codex read in the running exchange, or None when it did not call exchange_info."""
+        with self.lock:
+            read = self.exchange_reads.get(task_id)
+        return None if read is None else dict(read)
 
     def remove_exports(self, directory: Path) -> None:
         """Delete only a direct export directory; never follow a replacement symlink."""
@@ -267,6 +277,8 @@ class HomeAssistantData:
             raise DataError("exchange_info takes no arguments")
         with self.lock:
             info = self.exchange_notes.get(task_id)
+            if info is not None:
+                self.exchange_reads[task_id] = dict(info)
         if info is None:
             return {"status": "unavailable", "message": "No details are recorded for this exchange"}
         return {"status": "observed", "operation": "exchange_info", **info}

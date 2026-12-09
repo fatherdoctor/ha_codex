@@ -121,14 +121,16 @@ class FixedTextTests(unittest.TestCase):
                       "command to look for it or to read it.", text)
 
     def test_any_command_file_change_or_tool_call_still_gets_this_message_details_first(self):
-        """A message that acts (a Home Assistant call, a file edit, a command) still calls exchange_info first.
+        """A session that acts (a Home Assistant call, a file edit, a command) still calls exchange_info once first.
 
-        Only the two status tools are exempt.
+        Only the two status tools are exempt; later messages in the same session reuse that answer unless changing
+        configuration files, referencing an attachment, or notified of changed session details.
         """
         text = server.PAGE_INSTRUCTIONS
-        self.assertIn("before your first command, file change or tool call in a message (ask_owner and "
-                      "report_failure excepted), and when the message can refer to a file", text)
+        self.assertIn("before your first command, file change or tool call in a session (ask_owner and "
+                      "report_failure excepted), and when a message can refer to a file", text)
         self.assertIn("call the home_assistant_data exchange_info tool once.", text)
+        self.assertIn("Reuse that answer on later messages in the same session;", text)
         self.assertIn("Follow its backups text before you change, move, or delete a file under /homeassistant.", text)
 
     def test_a_message_about_a_document_calls_exchange_info_without_the_word_attached(self):
@@ -136,7 +138,7 @@ class FixedTextTests(unittest.TestCase):
         document must call it: the rule follows what the message can refer to, not the word "attached"."""
         text = server.PAGE_INSTRUCTIONS
         self.assertNotIn("when the user says they attached or uploaded a file", text)
-        self.assertIn("when the message can refer to a file, a document or something that you cannot see in this "
+        self.assertIn("when a message can refer to a file, a document or something that you cannot see in this "
                       "chat (only exchange_info names the documents the user attached), call the home_assistant_data "
                       "exchange_info tool once.", text)
 
