@@ -1,4 +1,4 @@
-// CX-FB2-LIST: "Your chats" as one list card with flat one-line rows, and the visible, resizable side bar divider.
+// "Your chats" as one list card with flat one-line rows, and the visible, resizable side bar divider.
 // Run with tests/web_fixture.py serving the page. Every title is synthetic. Screenshots go to FB2_LIST_SHOTS
 // (default /tmp/codex-fb2-list-qa). The page runs standalone here: no parent window, so every Home Assistant
 // variable falls back to the page's own palette.

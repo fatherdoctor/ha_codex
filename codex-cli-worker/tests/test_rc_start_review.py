@@ -1,4 +1,4 @@
-"""CX-RC-START.f review regressions in disposable configuration only."""
+"""Remote-control start review regressions in disposable configuration only."""
 import json
 from pathlib import Path
 import tempfile

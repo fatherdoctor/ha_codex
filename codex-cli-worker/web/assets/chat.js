@@ -2212,7 +2212,7 @@ function groupWorkLog(nodes, open, redraw, running = false) {
   flush();
   return out;
 }
-// What a group heading says for each kind of step, for one and for several (CX-WORKLOG-GROUPS).
+// What a group heading says for each kind of step, for one and for several.
 const STEP_GROUP_WORDS = {
   command: ["ran a command", n => `ran ${n} commands`],
   file_change: ["edited a file", n => `made ${n} file edits`],

@@ -5372,14 +5372,14 @@ def call_mcp_args(relay: bool = False) -> list[str]:
 
 
 # Remote control's keys reach its bridges through their env_vars; a shell command of the relay must not see
-# them (plan CX-SIMPLE, review F1). A chat holds no key: its tool requests name the chat by thread id.
+# them. A chat holds no key: its tool requests name the chat by thread id.
 SHELL_EXCLUDED_ENV = (remote_control.TOOL_KEY_EXCLUDE,)
 
 
 def shell_exclude_args() -> list[str]:
     """Keep every HA_*_CAPABILITY name out of the environment of the commands the relay's Codex runs.
 
-    The tools hold no key since D-CX-KEYS; the one such name left is HA_MCP_CAPABILITY, the Supervisor token
+    The tools hold no key since 0.4.0; the one such name left is HA_MCP_CAPABILITY, the Supervisor token
     that relay_env gives the bundled hass-mcp server.
     """
     return ["--config", "shell_environment_policy.exclude=" + json.dumps(list(SHELL_EXCLUDED_ENV))]
@@ -5494,7 +5494,7 @@ def count_new_prompts(counts: Any, records: list[dict[str, Any]], previous: dict
     """Add each newly announced permission request to the conversation's prompt counts by kind.
 
     The counts belong to the whole conversation (every exchange of the task),
-    so CX-TEST can read how many prompts one scripted session raised.
+    so the end-to-end test can read how many prompts one scripted session raised.
     """
     totals = {kind: 0 for kind in PROMPT_KINDS}
     if isinstance(counts, dict):
@@ -5649,7 +5649,7 @@ def create_approval_session(
         if found:
             bind_chat_thread(task_id, found)
         if event.get("type") == "agent.threads" and event.get("parent") == session_holder.get("session_id"):
-            # A sub-agent of this chat: its tool calls name its own thread (design CX-SPEED cut 3, review F2).
+            # A sub-agent of this chat: its tool calls name its own thread.
             for child in event.get("threads") or []:
                 bind_chat_thread(task_id, child)
 
@@ -6179,7 +6179,7 @@ def launch_policy_diagnostic_rule(problem):
     return 'other'
 
 
-# The live Codex process (design CX-SPEED cut 3, step 5): one `codex app-server` stays up between messages and each
+# The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
 # (start_background_task), so here the cap of live chats only pauses idle chats. The owner's warm_start option turns
@@ -8308,7 +8308,7 @@ def relay_env() -> dict[str, str]:
     """Return the environment of one relay launch; a read of the earlier launch can no longer finish.
 
     Only Supervisor._loop calls it, just before the process starts (launch_env_factory); the probes use
-    relay_probe_env. The call bridge gets the app's own socket here; no tool gets a key (D-CX-KEYS).
+    relay_probe_env. The call bridge gets the app's own socket here; no tool gets a key.
     """
     refresh_core_address()
     relay_reads.new_launch()

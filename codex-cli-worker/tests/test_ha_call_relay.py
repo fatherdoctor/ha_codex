@@ -1,9 +1,9 @@
 """The home_assistant_call tool in the ChatGPT app: how the relay starts it, its own socket, and the exact request.
 
 The relay (remote control) is one long Codex process. Its call tool talks to the app's own socket, which
-holds no key (D-CX-KEYS) and answers only while the relay runs, and the tool is not approved ahead, so Codex asks the person in the app before each
+holds no key and answers only while the relay runs, and the tool is not approved ahead, so Codex asks the person in the app before each
 call. The tests run the tool as the relay's command line starts it, against a fake Home Assistant
-that records each request (plan CX-SIMPLE, step C, and CX-TEST-E2E.f). The fake stands in for
+that records each request (the end-to-end test of the relay). The fake stands in for
 requests.post, so no test opens a network socket.
 """
 from __future__ import annotations
@@ -228,7 +228,7 @@ class RelayInstructionTests(unittest.TestCase):
 
 
 class RelayToolEndToEndTests(unittest.TestCase):
-    """CX-TEST-E2E.f: start the tool exactly as the relay's command line says, and check what reaches Home Assistant."""
+    """Start the tool exactly as the relay's command line says, and check what reaches Home Assistant."""
 
     def setUp(self):
         allow_unix_sockets()

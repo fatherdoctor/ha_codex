@@ -121,7 +121,7 @@ def remote_env(base: dict[str, str]) -> dict[str, str]:
     return env
 
 
-# The names a command must never see (since D-CX-KEYS only HA_MCP_CAPABILITY, the token of the bundled hass-mcp);
+# The names a command must never see (since 0.4.0 only HA_MCP_CAPABILITY, the token of the bundled hass-mcp);
 # server.SHELL_EXCLUDED_ENV sets the same pattern on each launch, and the managed config (/etc/codex/managed_config.toml) sets it above every client setting.
 TOOL_KEY_EXCLUDE = "HA_*_CAPABILITY"
 

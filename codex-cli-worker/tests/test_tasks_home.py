@@ -354,7 +354,7 @@ class NothingInTheConfigurationFolder(Sandbox):
 
 class BackupFolder(Sandbox):
     """Codex still keeps its per-turn copies. Its writable roots in /data are the exchange's own backup folder and the
-    chat's files folder (CX-FILE-LINK), nothing else."""
+    chat's files folder, nothing else."""
 
     def test_the_backup_folder_is_offered_in_workspace_write(self):
         run_dir = self.data / "codex_tasks" / "chat" / "turns" / "t1"

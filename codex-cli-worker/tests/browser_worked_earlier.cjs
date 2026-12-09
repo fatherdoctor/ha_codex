@@ -1,5 +1,5 @@
-// Every earlier answer's "Worked for" line opens that exchange's steps, as the latest answer's line does
-// (CX-WORKED-EARLIER). Run with tests/web_fixture.py serving the page on port 9137.
+// Every earlier answer's "Worked for" line opens that exchange's steps, as the latest answer's line does.
+// Run with tests/web_fixture.py serving the page on port 9137.
 // At phone and desktop width:
 // 1. Two exchanges in one chat: the first answer becomes an earlier answer with a closed "Worked for" toggle.
 // 2. Opening it loads that exchange's saved steps once, from the worker, by its turn id.
@@ -49,7 +49,7 @@ async function checkWidth(browser, width, height) {
   assert.equal(turnFetches.length, 0, `${label}: nothing is fetched before the line opens`);
 
   await toggle.click();
-  // A group of several steps opens from its own heading (CX-WORKLOG-GROUPS); a single step shows as a row.
+  // A group of several steps opens from its own heading; a single step shows as a row.
   await first.locator('.activity-steps .step-group-head, .activity-steps .step-group > .step').first().waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true', `${label}: the line opens`);
   const heads = first.locator('.activity-steps .step-group-head');

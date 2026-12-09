@@ -77,7 +77,7 @@ SHARE_MASK_CORPUS = [
     ("T1", "time", "a-" * 50_000 + "done", "done", "kept"),
     ("T2", "time", "-".join(f"id{n:04d}" for n in range(16_000)), "id15999", "kept"),
     ("T3", "time", "x." * 50_000 + "y", "x.x.x.y", "kept"),
-    # P cases: the corpus card after 0.3 (CX-FB6.cp). P1 to P3: a value whose first word another rule already
+    # P cases: the corpus card after 0.3. P1 to P3: a value whose first word another rule already
     # masked keeps no tail. P4 and P5: a quoted value over two lines. P6 and P7: a run of the secret word itself,
     # which took more than 1 s at 100,000 characters. P8 to P10 look close to these and must stay as they are.
     ("P1", "masked start", "password: [redacted] tailZ7", "tailZ7", "masked"),

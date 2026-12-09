@@ -1,4 +1,4 @@
-// The live "Thinking:" line shows Codex's newest reasoning summary while a turn runs (CX-THINK-LINE).
+// The live "Thinking:" line shows Codex's newest reasoning summary while a turn runs.
 // Called from browser_smoke.cjs against web_fixture.py. The chat's live steps are replaced in the browser with
 // invented reasoning and command steps. At 320 and 1280 px:
 // 1. A running reasoning step with text shows as one line, its line breaks folded into spaces.

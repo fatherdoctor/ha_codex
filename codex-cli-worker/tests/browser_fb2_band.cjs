@@ -1,4 +1,4 @@
-// The top bands move to the side bar's foot (CX-FB2-BAND), on a phone and a desktop, in light and dark.
+// The top bands move to the side bar's foot, on a phone and a desktop, in light and dark.
 // The chat keeps one thin title row; Home Assistant status, the remote connection, the quota with its plan line and
 // Settings are rows at the side bar's foot; the send button becomes the stop button while a task runs. Also checked
 // inside a host window that sets Home Assistant's warning color, and with no host window. Run with

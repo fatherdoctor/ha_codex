@@ -53,7 +53,7 @@ CORPUS = [
     ("T17", CHAT * 2, "refuse", "size"),
     ("T18", "x" * 100000, "refuse", "size"),
     ("T19", CHAT + "," + OTHER, "refuse", "separators"),
-    # Reviewer cases of the second read (CX-SPEED.c3.kc addendum).
+    # Reviewer cases of the second read.
     ("T20", CHAT + "\r", "refuse", "form"),
     ("T21", CHAT.encode(), "refuse", "nesting"),
     ("T22", True, "refuse", "nesting"),
@@ -288,7 +288,7 @@ class ModulesFindTheChat(TwoChats):
 
 
 class TheChatHoldsNoKey(unittest.TestCase):
-    """No tool key in the chat's Codex command line or in remote control's (D-CX-KEYS)."""
+    """No tool key in the chat's Codex command line or in remote control's."""
 
     def test_the_chat_command_line(self):
         text = " ".join(server.build_app_server_args())
@@ -438,7 +438,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         self.assertFalse(server.tasks["b"].get("verification"))
 
     def test_r8_a_key_field_neither_opens_nor_closes_a_chat(self):
-        # D-CX-KEYS: the chat socket reads no key; the thread id alone names the chat.
+        # The chat socket reads no key; the thread id alone names the chat.
         self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
         self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))
 

@@ -49,7 +49,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
     def test_rules_send_a_device_command_to_the_home_assistant_tools(self):
         rules = server.PAGE_INSTRUCTIONS
         line = next(line for line in rules.splitlines() if line.startswith('For a device command'))
-        # One call by name that acts and reads back (CX-SPEED cut 1); find only when no entity fits.
+        # One call by name that acts and reads back; find only when no entity fits.
         self.assertIn('make one home_assistant_call call with the service, the name the user gave', line)
         self.assertIn('"name":"kitchen ceiling"', line)
         self.assertIn('ask the owner which one and call again with that target.entity_id', line)

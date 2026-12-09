@@ -1,4 +1,4 @@
-// No "Codex" label above a reply (CX-04-FB-LABEL). Run with tests/web_fixture.py serving the page on port 9137.
+// No "Codex" label above a reply. Run with tests/web_fixture.py serving the page on port 9137.
 // 1. A chat with replies shows no .answer-heading and no command symbol above any reply.
 // 2. Each reply keeps an accessible name ("Codex reply") and its time/status line.
 const {chromium} = require('playwright');

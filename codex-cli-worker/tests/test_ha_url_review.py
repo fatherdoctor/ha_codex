@@ -1,4 +1,4 @@
-"""CX-HA-URL.f: manifest, transport, attribution, privacy and relay locking."""
+"""The Home Assistant URL change, after review: manifest, transport, attribution, privacy and relay locking."""
 import io
 import os
 import hashlib
@@ -58,7 +58,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((paragraph + '\n\n' + next(
             x for x in docs.split('\n\n') if x.startswith('From **0.1.81.2**')
         )).encode()).hexdigest(), 'a6806005f34bc7047dd7e3de83c8cab174483221c814554a074120183f55dcc5')
-        # The long option description moved to DOCS.md above (CX-04-FB-CONFIG.f); the label stays as upstream had it.
+        # The long option description moved to DOCS.md above; the label stays as upstream had it.
         self.assertEqual(yaml.safe_load((ROOT/'translations/en.yaml').read_text())['configuration']['ha_url']['name'],'Home Assistant API URL')
 
     def test_f4_credential_substrings_and_password_mode_are_never_returned(self):
@@ -93,7 +93,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIn('certificate hostname',docs);self.assertIn('Never disable TLS verification',docs)
 
     def test_f8_design_note_has_no_private_mail_filename(self):
-        design=(ROOT.parent/'docs/design/CX-HA-URL.md').read_text()
+        design=(ROOT.parent/'docs/design/core-address.md').read_text()
         self.assertNotRegex(design,r'\b\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9-]+\.md\b')
 
 

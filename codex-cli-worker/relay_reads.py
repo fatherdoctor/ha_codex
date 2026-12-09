@@ -1,6 +1,6 @@
 """Bounded Core state reads for the active relay; credentials stay in the worker.
 
-The read socket serves only the ChatGPT app's remote control, and holds no key (D-CX-KEYS): a command in a
+The read socket serves only the ChatGPT app's remote control, and holds no key: a command in a
 Codex sandbox cannot connect to it (tests/test_sandbox_sockets.py), and a request answers only while the relay
 that started the read runs. Each launch starts a new session, so a read that began under one launch never
 finishes under the next.
