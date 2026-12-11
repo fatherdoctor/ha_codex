@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    APP_TOKEN, OTHER, PAT, REPO, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
+    APP_TOKEN, OTHER, PAT, REPO, THREAD, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
 )
 
 import github_access as gh  # noqa: E402
@@ -187,6 +187,70 @@ class WorkingRepositoriesTests(ServiceCase):
         status = self.service.check()
         self.assertEqual(status["state"], "ok")
         self.assertEqual(self.events, [])
+
+
+class FollowUpTests(ServiceCase):
+    """Accept, a new sign-in and the github_git list keep to the repositories the add-on can really use."""
+
+    def check_with(self, answers):
+        self.http.gets = answers
+        return self.service.check()
+
+    def test_accept_drops_a_working_repository_that_became_read_only(self):
+        self.connect_app(working=(REPO, OTHER))
+        answers = app_answers(repos=(REPO, OTHER))
+        answers[gh.API + "/user/installations/7/repositories"] = Response(200, {"repositories": [
+            {"full_name": REPO, "private": True, "permissions": {"push": True}},
+            {"full_name": OTHER, "private": True, "permissions": {"push": False}}]})
+        self.assertEqual(self.check_with(answers)["last_check"]["reason"], "read only")
+        status = self.service.accept()
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(self.service.store.read_state()["working"], [REPO])
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+
+    def test_accept_still_refuses_an_app_below_the_minimum(self):
+        self.connect_app()
+        self.check_with(app_answers(permissions={"contents": "read", "metadata": "read"}))
+        with self.assertRaisesRegex(gh.GitHubError, "less than Contents read and write"):
+            self.service.accept()
+        self.assertEqual(self.service.store.read_state()["working"], [REPO])
+
+    def test_accept_still_refuses_a_read_only_pasted_token(self):
+        self.http.gets = token_answers()
+        self.service.paste_token(PAT, REPO)
+        self.assertEqual(self.check_with(token_answers(push=False))["state"], "access_changed")
+        with self.assertRaisesRegex(gh.GitHubError, "less than Contents read and write"):
+            self.service.accept()
+
+    def test_a_new_sign_in_keeps_only_the_working_repositories_it_reaches(self):
+        self.connect_app(working=(REPO, OTHER))
+        self.http.gets = app_answers(repos=(REPO,))
+        self.service._complete_app(APP_TOKEN)
+        status = self.service.status()
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(status["missing"], [])
+        self.assertEqual(self.service.store.read_state()["working"], [REPO])
+        self.assertEqual(self.notices, [])
+
+    def test_a_working_repository_is_judged_by_its_own_installation(self):
+        answers = two_installations({"contents": "read", "metadata": "read"})
+        answers[gh.API + "/user/installations/8/repositories"] = Response(200, {"repositories": [
+            {"full_name": OTHER, "private": True, "permissions": {"push": True, "pull": True}}]})
+        self.http.gets = answers
+        self.service._complete_app(APP_TOKEN)
+        self.service.remember_working(OTHER)
+        status = self.check_with(answers)
+        self.assertEqual(status["state"], "access_changed")
+        self.assertEqual(status["last_check"]["reason"], "read only")
+        self.assertNotIn(OTHER, self.service.connected_repositories())
+
+    def test_the_repos_operation_lists_only_accepted_repositories(self):
+        self.connect_app()
+        self.check_with(app_answers(repos=(REPO, OTHER)))
+        answer = self.service.dispatch({"operation": "repos", "arguments": {}, "thread_id": THREAD})
+        self.assertTrue(answer["ok"], answer)
+        listed = json.loads(answer["text"])["repositories"]
+        self.assertEqual([repo["full_name"] for repo in listed], [REPO])
 
 
 class RunnerReportsUseTests(GitRunnerCase):

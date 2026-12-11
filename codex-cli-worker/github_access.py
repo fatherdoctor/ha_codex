@@ -378,9 +378,14 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
                     # The highest level any installation grants, so a narrower second installation hides nothing.
                     if PERMISSION_LEVELS.get(str(level), 0) >= PERMISSION_LEVELS.get(permissions.get(str(name)), 0):
                         permissions[str(name)] = str(level)
+                # A repository belongs to one installation, so that installation alone says whether the App can
+                # push to it; the highest level above would pass one whose installation kept Contents read.
+                can_write = PERMISSION_LEVELS.get(str(inst_permissions.get("contents")), 0) \
+                    >= PERMISSION_LEVELS[MINIMUM_PERMISSIONS["contents"]]
                 for item in _paged(http, f"{API}/user/installations/{inst_id}/repositories", token, key="repositories"):
                     entry = _repo_entry(item)
                     if entry:
+                        entry["push"] = entry["push"] and can_write
                         repositories[entry["full_name"].lower()] = entry
             live["permissions"] = permissions or None
             live["repositories"] = sorted(repositories.values(), key=lambda r: r["full_name"].lower())
@@ -417,6 +422,13 @@ def permission_problem(permissions: dict[str, str] | None) -> str | None:
     if contents < PERMISSION_LEVELS[MINIMUM_PERMISSIONS["contents"]]:
         return "read only" if contents else "no Contents access"
     return None
+
+
+def sign_in_problem(state: dict[str, Any], kind: str | None) -> str | None:
+    """The stored problem of the sign-in itself, apart from a read-only working repository that Accept can drop."""
+    if kind == "app":
+        return permission_problem(state.get("permissions") if state.get("installations") else None)
+    return state.get("permission_problem")
 
 
 def working_repositories(state: dict[str, Any]) -> list[str]:
@@ -921,8 +933,10 @@ class GitHubService:
     def _save_connection(self, kind: str, token: str, live: dict[str, Any], token_repository: str | None) -> None:
         names = [repo["full_name"] for repo in live.get("repositories") or []]
         with self.store.lock:
-            # A new sign-in keeps the repositories git already works with here.
-            kept = list(self.store.read_state().get("working") or []) if self.store.read_credential() else []
+            # A new sign-in keeps the repositories git already works with here, when it still reaches them.
+            reached = {name.lower() for name in names}
+            kept = [name for name in self.store.read_state().get("working") or [] if isinstance(name, str)
+                    and name.lower() in reached] if self.store.read_credential() else []
         working = working_repositories({"token_repository": token_repository, "working": kept})
         result = judge(live, {"repositories": names}, working)
         now = iso(utc_now())
@@ -1014,17 +1028,18 @@ class GitHubService:
     def accept(self) -> dict[str, Any]:
         """F10: take the live repository set as the new baseline, only when the minimum access is there.
 
-        Added repositories become usable; a removed working repository is no longer watched.
+        Added repositories become usable; a removed or read-only working repository is no longer watched.
         """
         with self.store.lock:
             state = self.store.read_state()
+            credential = self.store.read_credential()
             changed = state.get("last_check", {}).get("state") == "access_changed" or state.get("extra")
-            if not self.store.read_credential() or not changed:
+            if not credential or not changed:
                 raise GitHubError("There is no access change to accept.")
-            if state.get("permission_problem"):
+            if sign_in_problem(state, credential.get("kind")):
                 raise GitHubError("The access is less than Contents read and write; change it on GitHub instead.")
-            live = {r["full_name"].lower() for r in state.get("repositories") or []}
-            state["working"] = [name for name in state.get("working") or [] if name.lower() in live]
+            writable = {r["full_name"].lower() for r in state.get("repositories") or [] if r.get("push")}
+            state["working"] = [name for name in state.get("working") or [] if name.lower() in writable]
             state["expected"] = {"repositories": [r["full_name"] for r in state.get("repositories") or []],
                                  "permissions": state.get("permissions")}
             self.store.write_state(state)
@@ -1166,9 +1181,9 @@ class GitHubService:
         if self.current_state() not in ("ok", "near_expiry"):
             return reply(False, "GitHub is not connected on this box; the owner connects it on the add-on page.")
         if operation == "repos":
-            status = self.status()
-            return reply(True, json.dumps({"account": (status["account"] or {}).get("login"),
-                                           "repositories": status["repositories"]}))
+            status, usable = self.status(), {name.lower() for name in self.connected_repositories()}
+            return reply(True, json.dumps({"account": (status["account"] or {}).get("login"), "repositories": [
+                repo for repo in status["repositories"] if repo["full_name"].lower() in usable]}))
         if operation in ("clone", "link"):
             return self.local(operation, args)
         if not self.git_lock.acquire(blocking=False):
