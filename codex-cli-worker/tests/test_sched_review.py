@@ -1,4 +1,4 @@
-"""CX-SCHED.f regression checks for the lead's F1–F9 review."""
+"""Regression checks for the review findings F1–F9 of scheduled runs."""
 from datetime import datetime
 import importlib.util
 import json

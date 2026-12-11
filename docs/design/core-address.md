@@ -1,6 +1,6 @@
 # Core address discovery and first-run remote reads
 
-CX-HA-URL implementation plan, recorded before code changes. No live Core, account or lab acceptance is performed by the outside lane.
+Implementation plan, recorded before code changes. It claims no test against a live Core, account or lab.
 
 ## Address and credentials
 
@@ -18,7 +18,7 @@ Relay instructions prefer this read tool. For a read outside its supported opera
 
 ## Review nits and acceptance
 
-- N8: correct the ABI explanation: domain/stack and network_v8 become mediated; ptrace was already mediated. Document the tool-label socket-family restriction. The ordinary chat-path HAOS acceptance remains the lead's.
+- N8: correct the ABI explanation: domain/stack and network_v8 become mediated; ptrace was already mediated. Document the tool-label socket-family restriction. The ordinary chat-path HAOS acceptance remains the maintainer's.
 - N9: document that the plain relay route still requires a user namespace and fails closed if creation is denied; it is not a promise to work without user namespaces.
 - N10: the maintainer’s exception authorizes the two-line direct-row assertion in tests/apparmor_317_check.py for this card only. Direct proc-denial rows require errno 13; pinned command/exec rows retain 1, 2 or 13 because the relay pid can be hidden there. No other CI, workflow, hook, profile, launcher, mask, policy or approval change is authorized. The ordinary merge of current main preserves its upstream scheduler protections without changing their bytes.
 

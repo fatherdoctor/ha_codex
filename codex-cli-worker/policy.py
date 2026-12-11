@@ -40,8 +40,8 @@ NEEDS_SUPPORT = "needs_support"
 
 # The four permission modes of the ChatGPT app, with the same names. Each one is
 # only the Codex settings below, passed when the worker starts Codex for a chat
-# turn. The worker adds no check of its own to any of them (David 2026-11-17:
-# "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
+# turn. The worker adds no check of its own to any of them (the
+# owner's decision: "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
 # Default and Auto-review to read-only (mode_settings).
 MODES: dict[str, dict[str, str]] = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},

@@ -1,6 +1,6 @@
 """Proofs P1 to P7, P9 and P10 of the long-lived Codex design, run against the pinned Codex CLI.
 
-The design (CX-SPEED, version 4) keeps one `codex app-server` process alive and runs each chat as a thread in
+The design keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
 
 - P1: after `thread/start` or `thread/resume`, every required tool program runs, and Codex sends a ready notice
@@ -702,7 +702,7 @@ class SandboxWorkbook(unittest.TestCase):
 
 
 class CloseWaitsForChildren(unittest.TestCase):
-    """AppServer.close ends what the app-server started, so tearDown can remove the folder (CX-PROOFS-RMTREE).
+    """AppServer.close ends what the app-server started, so tearDown can remove the folder.
 
     A stand-in for the codex binary starts two writers and exits when its input closes; no Codex is needed.
     """

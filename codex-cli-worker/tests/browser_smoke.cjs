@@ -43,7 +43,7 @@ function pngBuffer(width = 8, height = 6) {
   ]);
 }
 
-/** Open the model and reasoning panel from the chip (CX-PICKER-PARITY). */
+/** Open the model and reasoning panel from the chip. */
 async function openPicker(page) {
   await page.locator("#picker-button").click();
   await page.locator("#effort-popover").waitFor();
@@ -528,7 +528,7 @@ async function effortSaved(page, label) {
       }),
       ["message", 0, 48000, "message", 0],
     );
-    // CX-REPLY-ALIGN: at phone and desktop widths a finished reply (its "Worked for" line, its text and its
+    // At phone and desktop widths a finished reply (its "Worked for" line, its text and its
     // "Completed" line) starts at the left edge of the message column, with no indent, and no part of it is cut off.
     await page.locator('[data-task-id="preview-01"]').click();
     await page.locator("#activity.worked .activity-toggle").waitFor();
@@ -661,7 +661,7 @@ async function effortSaved(page, label) {
     // The numbered suggestions of this answer are a list.
     assert.equal(await page.locator("#messages .details ol > li").count(), 2);
     // A finished exchange keeps its steps behind a collapsed toggle. This saved chat has no start time,
-    // so the line counts the steps instead of reading "Worked for" (CX-FB2-FLOW).
+    // so the line counts the steps instead of reading "Worked for".
     const storedToggle = page.locator("#activity .activity-toggle");
     await storedToggle.waitFor();
     assert.equal(await storedToggle.textContent(), "Activity (3 steps)");
@@ -680,7 +680,7 @@ async function effortSaved(page, label) {
     });
     await storedToggle.click();
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
-    // CX-PICKER-PARITY: one chip, the model name and then the level. It opens one panel above it:
+    // One chip, the model name and then the level. It opens one panel above it:
     // the level in bold, the model name with a ">" under it, and a slider with one stop per level.
     assert.equal(await page.locator("#model-button, #effort-button").count(), 0);
     assert.equal(await page.locator("#chat-picker button.picker-pill").count(), 1);
@@ -704,7 +704,7 @@ async function effortSaved(page, label) {
     );
     assert.equal(await page.locator("#effort-model svg.effort-model-chevron").count(), 1);
     // No lightning (fast mode) toggle anywhere on the page, in the composer or the panel, until it
-    // works: the Codex CLI has no setting for it (returns in 0.6, CX-04-FB-MODEL).
+    // works: the Codex CLI has no setting for it (returns in 0.6).
     assert.equal(
       await page.evaluate(() =>
         [...document.querySelectorAll(".effort-bolt, [class*='bolt'], [id*='bolt'], [id*='fast'], .mdi-lightning-bolt, .mdi-flash, path")]
@@ -844,7 +844,7 @@ async function effortSaved(page, label) {
       await page.locator("#messages .check-invalid .check-detail").textContent(),
       /required key 'trigger'/,
     );
-    // The answer gives no verdict on saved copies (CX-04-NO-CHECKS).
+    // The answer gives no verdict on saved copies.
     assert.equal(await page.locator("#messages .backups-saved, #messages .backups-missing").count(), 0);
     await page.screenshot({
       path: path.join(output, "config-check-failed.png"),
@@ -907,8 +907,7 @@ async function effortSaved(page, label) {
       }),
       ["activity-pulse", "activity-pulse"],
     );
-    // Steps appear one by one while the simulated run works, closed under the working line until it is tapped
-    // (CX-04-FB-THINK).
+    // Steps appear one by one while the simulated run works, closed under the working line until it is tapped.
     await page
       .locator("#activity.running .step-command.is-running")
       .waitFor({ timeout: 15000, state: "attached" });
@@ -945,7 +944,7 @@ async function effortSaved(page, label) {
       })
       .waitFor();
     // Three steps from Codex and four from the worker (its text messages show outside the list); the timer stops with the run,
-    // and the closed line reads the exchange's total time (CX-FB2-FLOW).
+    // and the closed line reads the exchange's total time.
     await page.waitForFunction(() =>
       /^Worked for \d+s$/.test(
         document.querySelector("#activity .activity-toggle")?.textContent || "",
@@ -961,9 +960,9 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .step.is-running").count(), 0);
     assert.equal(await page.locator(".message.user").count(), 2);
     assert.equal(await page.locator(".answer").count(), 2);
-    // CX-REPLY-ALIGN: the text messages Codex wrote along the way ("I'll look for …", "I found …") are blocks of
+    // The text messages Codex wrote along the way ("I'll look for …", "I found …") are blocks of
     // their own, spaced apart from each other and from the answer, and start where it starts. Once the exchange is
-    // over they sit inside the open list, between its step groups (CX-BLEED-FIX).
+    // over they sit inside the open list, between its step groups.
     const narration = await page.evaluate(() => {
       const exchange = [...document.querySelectorAll("#messages .exchange")].at(-1);
       const blocks = [...exchange.querySelectorAll("#activity-steps > .message.interim"), exchange.querySelector(".answer > .message")];
@@ -983,7 +982,7 @@ async function effortSaved(page, label) {
         return { top: rect.top, bottom: rect.bottom, left: firstCharacter(node), margin: parseFloat(getComputedStyle(node).marginBottom) };
       });
     });
-    // The upper bound (N1 of CX-REPLY-ALIGNc): step groups sit between these blocks, so the gap itself varies; what
+    // The upper bound (a review note): step groups sit between these blocks, so the gap itself varies; what
     // is compared with a paragraph gap is the space each narration block leaves below itself. The answer is last.
     const paragraphGap = await require("./browser_reply_layout.cjs").paragraphGap(page);
     assert.ok(paragraphGap > 0, "no paragraph gap to compare with");
@@ -1767,7 +1766,7 @@ async function effortSaved(page, label) {
     // preview-00 was reset to the default model above, so it shows that model.
     assert.equal(await page.locator("#picker-model").textContent(), "GPT-6.2 Sol");
     assert.equal(await page.locator("#effort-label").textContent(), "Medium");
-    // A tap on a chat keeps the side bar open (CX-04-PHONE-LIST); the scrim closes it.
+    // A tap on a chat keeps the side bar open; the scrim closes it.
     assert.equal(await page.locator("#scrim").isHidden(), false);
     await page.locator("#scrim").click({ position: { x: 380, y: 600 } });
     assert.equal(await page.locator("#scrim").isHidden(), true);
@@ -1874,7 +1873,7 @@ async function effortSaved(page, label) {
     phone.on("pageerror", (error) => errors.push(error.message));
     await phone.goto("http://127.0.0.1:9137/preview/");
     await phone.locator(".chat-row").first().waitFor({ state: "attached" });
-    // CX-PICKER-PARITY on a phone, by touch only: the chip opens the panel, the model name opens the
+    // The model picker on a phone, by touch only: the chip opens the panel, the model name opens the
     // list, a model returns to the panel, the slider sets the level, and a tap outside closes it.
     // This page opened on a new chat, so the choices stay in the page and the fixture's chats keep theirs.
     await phone.waitForFunction(
@@ -1950,11 +1949,11 @@ async function effortSaved(page, label) {
       .locator("#messages")
       .getByText("The dashboard configuration is valid.", { exact: true })
       .waitFor();
-    // The tap kept the side bar open (CX-04-PHONE-LIST); close it to reach the chat area.
+    // The tap kept the side bar open; close it to reach the chat area.
     await phone.locator("#scrim").click({ position: { x: 380, y: 600 } });
     // The screenshot the user attached shows with their message.
     // No bold Verification box under the answer: the checks sit in one closed block, readback and note inside.
-    // CX-FB2-FLOW: that block is inside the answer's closed "Worked for" line, and a failed check keeps one
+    // That block is inside the answer's closed "Worked for" line, and a failed check keeps one
     // short line under the answer, in the error color.
     const errorColor = await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
       document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });

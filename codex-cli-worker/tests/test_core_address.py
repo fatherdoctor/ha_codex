@@ -206,7 +206,7 @@ class RelayReadTests(unittest.TestCase):
         self.assertTrue(result['entities'][0]['state_truncated']); self.assertIsNone(result['next_offset'])
 
     def test_no_launch_a_key_stop_and_exit_are_refused(self):
-        # D-CX-KEYS: the socket takes no key; a request with one, or before any launch, is refused.
+        # The socket takes no key; a request with one, or before any launch, is refused.
         for request in ({'capability': 'invented', 'arguments': {'operation': 'states'}}, {'operation': 'states'}):
             with self.assertRaises(ValueError):
                 self.broker.dispatch(request)

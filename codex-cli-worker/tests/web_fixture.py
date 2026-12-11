@@ -123,7 +123,7 @@ def main():
         release = threading.Event()
 
         def spreadsheet_answer(task_id):
-            """Save an invented workbook and a hidden file in the chat's files folder; answer with links (CX-FILE-LINK)."""
+            """Save an invented workbook and a hidden file in the chat's files folder; answer with links."""
             folder = server.chat_files_dir(task_id)
             (folder / "2025").mkdir(parents=True, exist_ok=True)
             (folder / "2025" / "park visits.xlsx").write_bytes(b"PK\x03\x04 invented workbook")
@@ -221,8 +221,8 @@ def main():
                     else:
                         command = "curl '$HA_URL/api/history/period' -H 'Authorization: Bearer $HA_TOKEN'\n# <img src=x onerror=alert(1)>"
                     if (reply or prompt).startswith("Request permission to use a ChatGPT app"):
-                        # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it
-                        # (CX-TOOL-CARD-ANY); the repository is invented.
+                        # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it;
+                        # the repository is invented.
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
                             "threadId": session_id, "turnId": "preview-native", "serverName": "codex_apps",
                             "mode": "form", "message": 'Allow GitHub to run tool "create_pull_request"?',
@@ -232,7 +232,7 @@ def main():
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
                     elif (reply or prompt).startswith("Request permission to call"):
-                        # Codex's own request before a tool call, as Codex 0.166.0 sends it (CX-SIMPLE.B). A clipped
+                        # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
                         text = "x" * 40000 if "clipped" in (reply or prompt) else "Dinner is ready.\n<img src=x onerror=alert(1)>"
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {

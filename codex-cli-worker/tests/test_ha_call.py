@@ -1,7 +1,7 @@
 """The home_assistant_call tool: what reaches Home Assistant, what never does, and who must ask first.
 
 A fake Home Assistant records each request. The tests assert the exact request it received,
-not only the tool's answer (plan CX-SIMPLE, section 6).
+not only the tool's answer.
 """
 from __future__ import annotations
 
@@ -352,7 +352,7 @@ class BridgeTests(CallTestCase):
         self.assertEqual(self.fake.requests, [])
 
     def test_a_request_with_an_old_relay_key_meets_the_same_checks(self):
-        """The chat socket reads no key (D-CX-KEYS): a key of an older version neither opens nor names a chat."""
+        """The chat socket reads no key: a key of an older version neither opens nor names a chat."""
         with patch.dict("os.environ", {"HA_CALL_CAPABILITY": "guessed"}):
             _, result = self.tool_call({"service": "light.turn_off"}, thread="")
         self.assertEqual(result["status"], "unavailable")
@@ -373,7 +373,7 @@ class BridgeTests(CallTestCase):
 
 
 class ByNameTests(CallTestCase):
-    """A request that gives the person's words in place of a target (CX-SPEED cut 1)."""
+    """A request that gives the person's words in place of a target."""
 
     answer: ClassVar[object] = [{"entity_id": "light.kitchen_ceiling", "state": "on"}]
     house: ClassVar[list] = [

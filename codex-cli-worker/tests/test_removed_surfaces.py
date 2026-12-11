@@ -3,7 +3,7 @@
 - 0.3.5 removed the add-on's own grant layer: the action groups, the permission overrides and the
   ``act`` tool (``home_assistant_actions``). No launch approves a house action ahead of Codex's own
   permissions.
-- 0.3.6 (CX-SIMPLE.G) removed the add-on's own guards: the command check (hook) and its rules, the
+- 0.3.6 removed the add-on's own guards: the command check (hook) and its rules, the
   managed command-prefix rules, the refusal of named paths on the approval card, the check after
   each exchange, and the gate in front of remote control. Codex's modes and the sandbox are the
   protection. The GitHub read-only limit is covered in test_github_access.py

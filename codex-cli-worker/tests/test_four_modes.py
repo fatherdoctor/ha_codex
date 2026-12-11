@@ -61,7 +61,7 @@ class ModeTableTests(unittest.TestCase):
                 self.assertEqual(policy.mode_settings(mode), EXPECTED_MODES["default"])
 
     def test_the_removed_checks_are_gone(self):
-        """No add-on check of its own on the mode settings is left (plan section 3, David 18:42)."""
+        """No add-on check of its own on the mode settings is left (plan section 3)."""
         self.assertFalse(hasattr(approvals, "require_supported_policy"))
         self.assertFalse(hasattr(rc, "requirements_problem"))
         self.assertFalse(hasattr(policy, "effective_policy"))
@@ -494,7 +494,7 @@ class StandInCodex:
     """What Codex 0.166.0 does before it runs the call tool, for the device-call contract tests.
 
     A test double, not Codex. It follows the pinned source, codex-rs/core/src/mcp_tool_call.rs at rust-v0.166.0
-    (plan CX-SIMPLE, step 0): with approval policy "never" and the danger-full-access sandbox, a tool runs with
+    (the step-0 check of the plan): with approval policy "never" and the danger-full-access sandbox, a tool runs with
     no question (mcp_permission_prompt_is_auto_approved). With the reviewer auto_review, the reviewer answers and
     the client sees only its two events. Otherwise Codex sends mcpServer/elicitation/request and runs the tool once
     only when the answer is "accept" (request_mcp_tool_user_approval, parse_mcp_tool_approval_elicitation_response).

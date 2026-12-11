@@ -16,15 +16,15 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.locator("#message").fill("Request permission to read sensor history");
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
-  // CX-04-FB-THINK: the step list starts closed, and the waiting request stays visible outside it.
+  // The step list starts closed, and the waiting request stays visible outside it.
   assert.equal(await approvalPage.locator("#activity-steps").isHidden(), true);
-  // CX-FB4-APPROVE: the waiting request is the last child of the latest exchange, below the working lines.
+  // The waiting request is the last child of the latest exchange, below the working lines.
   assert.equal(await approvalPage.locator(".exchange:last-child > :last-child").evaluate(el => el.classList.contains("permission-card")), true);
   const pendingBox = await approvalPage.locator(".permission-card").boundingBox();
   const messagesBox = await approvalPage.locator("#messages").boundingBox();
   assert.ok(pendingBox.y + pendingBox.height <= messagesBox.y + messagesBox.height + 1, "pending request is in view");
   assert.equal(await approvalPage.evaluate(() => document.querySelectorAll(".permission-card").length), 1);
-  // CX-FB4-APPROVE: the chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
+  // The chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
   await approvalPage.setViewportSize({width: 1440, height: 420});
   const overflow = await approvalPage.evaluate(() => {
     const area = document.getElementById("messages");
@@ -104,7 +104,7 @@ async function testApprovals(browser, output, errors) {
   assert.match(await approvalPage.locator(".permission-card").textContent(), /Move to: \/other\/renamed.yaml/);
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
-  // CX-SIMPLE.B: Codex's own request before a tool call shows the tool and every argument, as text.
+  // Codex's own request before a tool call shows the tool and every argument, as text.
   await approvalPage.locator("#new-chat").click();
   await approvalPage.locator("#message").fill("Request permission to call a tool");
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
@@ -127,7 +127,7 @@ async function testApprovals(browser, output, errors) {
   assert.match(await approvalPage.locator(".permission-card").textContent(), /cannot be allowed here/);
   await approvalPage.getByRole("button", {name: "Deny", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Denied$/}).waitFor();
-  // CX-TOOL-CARD-ANY: a tool of a ChatGPT app gets the same card, on a desktop and on a phone.
+  // A tool of a ChatGPT app gets the same card, on a desktop and on a phone.
   for (const viewport of [{width: 1440, height: 950}, {width: 390, height: 844}]) {
     // The chat starts at desktop width, where the side bar and its New chat button show; then the screen narrows.
     await approvalPage.setViewportSize({width: 1440, height: 950});

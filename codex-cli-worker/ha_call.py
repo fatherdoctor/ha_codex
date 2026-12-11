@@ -333,7 +333,7 @@ class HomeAssistantCall:
 class RelayCall(HomeAssistantCall):
     """Answer the ChatGPT app's own socket: a request on it is remote control's, and holds while the relay runs.
 
-    The socket, not a key, says that the request is the app's (D-CX-KEYS): only the relay's bridge gets this
+    The socket, not a key, says that the request is the app's: only the relay's bridge gets this
     socket's path (server.relay_env), and a page chat's bridge uses the chat socket. The app has no chat on the
     page; Codex in the relay asks the person in the app before each call.
     """

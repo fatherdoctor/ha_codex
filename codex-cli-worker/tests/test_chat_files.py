@@ -1,4 +1,4 @@
-"""The chat's files folder: what Codex saves there for the person to download, and nothing else (CX-FILE-LINK)."""
+"""The chat's files folder: what Codex saves there for the person to download, and nothing else."""
 from __future__ import annotations
 
 import io

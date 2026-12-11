@@ -1,4 +1,4 @@
-// Check that a link to a file Codex saved in the chat's files folder downloads it (CX-FILE-LINK), against
+// Check that a link to a file Codex saved in the chat's files folder downloads it, against
 // web_fixture.py. The fixture answers "Make a spreadsheet ..." with such a link and links that must stay text.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

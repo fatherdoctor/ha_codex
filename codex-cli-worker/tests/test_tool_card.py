@@ -1,4 +1,4 @@
-"""Codex's own request before a tool call becomes a page card that shows the request in full (CX-SIMPLE.B)."""
+"""Codex's own request before a tool call becomes a page card that shows the request in full."""
 
 from __future__ import annotations
 
@@ -207,7 +207,7 @@ if __name__ == "__main__":
 
 
 class HassMcpWriteCardTests(unittest.TestCase):
-    """The write tools of the bundled Home Assistant MCP server get the same card as home_assistant_call (CX-05-MCP)."""
+    """The write tools of the bundled Home Assistant MCP server get the same card as home_assistant_call."""
 
     setUp = ToolCardTests.setUp
     record = ToolCardTests.record
@@ -292,7 +292,7 @@ class HassMcpWriteCardTests(unittest.TestCase):
 
 
 class AppToolCardTests(unittest.TestCase):
-    """A tool of a ChatGPT app (GitHub through the ChatGPT sign-in, say) gets the same card in Default (CX-TOOL-CARD-ANY).
+    """A tool of a ChatGPT app (GitHub through the ChatGPT sign-in, say) gets the same card in Default.
 
     Before, every such question was declined, so a draft pull request that Codex opened through the GitHub app
     failed in Default while it worked in Full access and Auto-review, where Codex does not ask the owner.

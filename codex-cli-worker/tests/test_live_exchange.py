@@ -1,4 +1,4 @@
-"""run_task on the live Codex process (design CX-SPEED cut 3, step 5): option on, option off, crash, restart, cancel.
+"""run_task on the live Codex process: option on, option off, crash, restart, cancel.
 
 The live process is a fake app-server that answers many exchanges on one connection, as `codex app-server` does.
 The host is the worker's own (server.make_live_codex) with short time limits, so a failure ends in seconds.

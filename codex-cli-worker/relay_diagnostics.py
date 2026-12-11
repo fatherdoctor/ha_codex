@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Account-free command/exec and loaded-label probe; never enables remote control.
 
-Run inside the installed worker using the lead's SSH add-on/docker exec. This
+Run inside the installed worker using an SSH add-on/docker exec. This
 uses synthetic state, not CODEX_HOME, options, auth.json or a pairing session.
 """
 import argparse
