@@ -1,4 +1,4 @@
-# Upstream watch for a patch fork (fatherdoctor; David 2026-10-15: "one we should implement for all forks").
+# Upstream watch for a patch fork (the same file serves every fork).
 # Daily, and from the Actions tab: when the upstream repo publishes a release newer than the version our patches are
 # built on, open ONE issue (deduplicated by title) with the release notes, the compare link, each patch branch's
 # rebase result and the test result with the patches applied. It never pushes, tags, releases or opens a PR: the
