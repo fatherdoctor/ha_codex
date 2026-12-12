@@ -1,6 +1,4 @@
 """Verification boundaries, result ownership, and credential protection."""
-import ast
-import inspect
 import json
 import os
 import tarfile
@@ -10,9 +8,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_server import server
+from chat_stores import fresh_verification
 import tool_threads
 import verification
-from verification import Verification
 import verification_mcp
 
 
@@ -45,13 +43,13 @@ class VerificationTests(unittest.TestCase):
         turn = server.new_turn("Check my dashboard")
         server.tasks["chat"] = {"task_id": "chat", "status": "running",
                                 "current_turn_id": turn["turn_id"], "turns": [turn]}
-        self.engine = Verification(server)
+        self.engine = fresh_verification(server, self.config)
         tool_threads.CHATS.bind("chat", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
         self.capability = self.engine.begin("chat")
 
     def test_diagnostic_read_limits(self):
-        with patch.object(server, "ha_token", return_value="test-token"), \
+        with patch.object(self.engine, "ha_token", return_value="test-token"), \
                 patch("ha_client.read_limited", return_value=(200, b"{}")) as read:
             self.engine.core("GET", "config")
         read.assert_called_once_with("test-token", "GET", "config", max_bytes=256 * 1024, timeout=20)
@@ -92,7 +90,7 @@ class VerificationTests(unittest.TestCase):
     def test_find_runs_as_a_check_and_is_recorded_in_this_turn(self):
         """Look an entity up by name through the same capability, limits and record as every other check."""
         states = [{"entity_id": "light.kitchen_ceiling", "state": "on", "attributes": {"friendly_name": "Kitchen Ceiling"}}]
-        with patch("verification.fetch_states", return_value=states), patch.object(server, "ha_token", return_value="synthetic"):
+        with patch("verification.fetch_states", return_value=states), patch.object(self.engine, "ha_token", return_value="synthetic"):
             result = self.engine.dispatch({"thread_id": THREAD, "operation": "find", "name": "kitchen ceiling"})
         self.assertEqual(result["matches"], [{"entity_id": "light.kitchen_ceiling", "name": "Kitchen Ceiling", "state": "on"}])
         recorded = server.tasks["chat"]["turns"][0]["verification"]
@@ -145,7 +143,7 @@ class VerificationTests(unittest.TestCase):
             '{"type":"auth_required"}', '{"type":"auth_ok"}',
             '{"id":1,"type":"result","success":true,"result":{"views":[]}}',
         ]
-        with patch("ha_client.websocket.create_connection", return_value=ws), patch.object(server, "ha_token", return_value="supervisor-secret"):
+        with patch("ha_client.websocket.create_connection", return_value=ws), patch.object(self.engine, "ha_token", return_value="supervisor-secret"):
             self.assertEqual(self.engine.ws_read({"type": "lovelace/config"}), {"views": []})
         self.assertEqual(json.loads(ws.send.call_args_list[0].args[0]), {"type": "auth", "access_token": "supervisor-secret"})
         ws.close.assert_called_once()
@@ -155,7 +153,7 @@ class VerificationTests(unittest.TestCase):
         ws = Mock(spec=["recv", "send", "close", "settimeout"])
         ws.recv.side_effect = [reply if isinstance(reply, str) else json.dumps(reply) for reply in replies]
         with patch("ha_client.websocket.create_connection", return_value=ws), \
-                patch.object(server, "ha_token", return_value="supervisor-secret"), \
+                patch.object(self.engine, "ha_token", return_value="supervisor-secret"), \
                 self.assertRaises(ValueError) as caught:
             self.engine.ws_read({"type": "lovelace/config"})
         return str(caught.exception)
@@ -178,7 +176,7 @@ class VerificationTests(unittest.TestCase):
         ws = Mock(spec=["recv", "send", "close", "settimeout"])
         ws.recv.side_effect = [*map(json.dumps, login), reply % ("x" * (1024 * 1024 - envelope))]
         with patch("ha_client.websocket.create_connection", return_value=ws), \
-                patch.object(server, "ha_token", return_value="supervisor-secret"):
+                patch.object(self.engine, "ha_token", return_value="supervisor-secret"):
             self.assertEqual(len(self.engine.ws_read({"type": "lovelace/config"})["pad"]), 1024 * 1024 - envelope)
 
     def test_websocket_read_refuses_a_login_without_auth_required(self):
@@ -306,44 +304,18 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue((root / "user.png").exists())
 
 
-class WorkerInterfaceTests(unittest.TestCase):
-    """VerificationWorker lists exactly what verification.py reads from the worker, and server.py has each name."""
+class WiringTests(unittest.TestCase):
+    """The worker builds its check tool from its own store and functions, each passed by name."""
 
-    def setUp(self):
-        """Collect the names of the interface and the names that the module reads from `self.worker`."""
-        tree = ast.parse(Path(verification.__file__).read_text(encoding="utf-8"))
-        interface = next(node for node in tree.body
-                         if isinstance(node, ast.ClassDef) and node.name == "VerificationWorker")
-        self.methods = {node.name for node in interface.body if isinstance(node, ast.FunctionDef)}
-        self.values = {node.target.id for node in interface.body if isinstance(node, ast.AnnAssign)}
-        self.used = {node.attr for node in ast.walk(tree)
-                     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
-                     and node.value.attr == "worker" and isinstance(node.value.value, ast.Name)
-                     and node.value.value.id == "self"}
+    def test_the_tool_holds_the_worker_store_and_functions(self):
+        tool = server.verification
+        self.assertIs(tool.store, server.store)
+        for name, function in {"ha_token": server.ha_token, "api_token": server.api_token, "redact": server.redact,
+                               "check_config": server.check_home_assistant_config,
+                               "task_options": server.task_options}.items():
+            self.assertIs(getattr(tool, name), function, name)
+        self.assertEqual(tool.dashboards, verification.DashboardFiles(
+            config_root=server.CONFIG_ROOT, build_manifest=server.build_manifest,
+            diff_manifests=server.diff_manifests, find_refs=server.find_lovelace_dashboard_refs,
+            validate=server.validate_changed_files, save=server.save_lovelace_dashboard))
 
-    def test_the_interface_lists_each_name_that_the_module_reads_and_no_other(self):
-        """A new use of the worker must be added to the interface; a name no longer used must leave it."""
-        self.assertEqual(self.used, self.methods | self.values)
-
-    def test_the_worker_has_each_listed_name(self):
-        """server.py defines each method as a function and each value as a module global."""
-        for name in self.methods:
-            self.assertTrue(inspect.isfunction(getattr(server, name, None)), name)
-        for name in self.values:
-            self.assertTrue(hasattr(server, name), name)
-
-    def test_each_listed_method_takes_the_arguments_that_the_worker_takes(self):
-        """A method of the interface and the function in server.py have the same parameters and return type.
-
-        The worker function may take more keyword-only parameters with defaults; the module does not pass them.
-        """
-        for name in sorted(self.methods):
-            declared = inspect.signature(getattr(verification.VerificationWorker, name))
-            actual = inspect.signature(getattr(server, name))
-            wanted = [str(parameter) for key, parameter in declared.parameters.items() if key != "self"]
-            extra = [parameter for key, parameter in actual.parameters.items() if key not in declared.parameters]
-            kept = [str(parameter) for key, parameter in actual.parameters.items() if key in declared.parameters]
-            self.assertEqual(wanted, kept, name)
-            self.assertTrue(all(parameter.kind is parameter.KEYWORD_ONLY and parameter.default is not parameter.empty
-                                for parameter in extra), name)
-            self.assertEqual(str(declared.return_annotation), str(actual.return_annotation), name)

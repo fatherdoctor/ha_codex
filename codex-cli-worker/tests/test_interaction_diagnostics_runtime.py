@@ -201,11 +201,9 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.assertNotIn('CANARY', json.dumps(row))
 
     def test_history_read_metadata_follows_authorization_and_cannot_break_the_read(self):
-        from test_ha_data import data_worker, START, END
-        from ha_data import HomeAssistantData, MAX_QUERIES
-        worker = data_worker()
-        worker.diagnostics = self.recorder
-        engine = HomeAssistantData(worker, self.store.path.parent / 'exports')
+        from test_ha_data import data_engine, START, END
+        from ha_data import MAX_QUERIES
+        engine = data_engine(self.store.path.parent / 'exports', diagnostics=self.recorder)
         engine.begin('chat')
         self.addCleanup(engine.end, 'chat')
         tool_threads.CHATS.bind('chat', THREAD)
@@ -228,9 +226,9 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             self.assertEqual(engine.dispatch(payload)['status'], 'unavailable')
             self.assertEqual(history.call_count, 1)
             engine.queries['chat'] = 0
-            worker.diagnostics = Mock()
+            engine.diagnostics = Mock()
             # A private observer exception must not change an authorized history read.
-            worker.diagnostics.event.side_effect = OSError('PRIVATE_CANARY')
+            engine.diagnostics.event.side_effect = OSError('PRIVATE_CANARY')
             self.assertEqual(engine.dispatch(payload), {'status': 'observed'})
         self.recorder.finish('chat', 'done')
         reads = [e for e in self.store.export()['interactions'][0]['events'] if e['kind'] == 'ha_read']

@@ -30,7 +30,7 @@ class FollowupTests(unittest.TestCase):
         def dispatch():
             try:outcomes.append(self.service.dispatch(payload))
             except Exception as exc:outcomes.append(exc)
-        with patch.object(server,'schedule_timezone',side_effect=REAL_TIMEZONE), \
+        with patch.object(server.schedule_service.worker,'schedule_timezone',side_effect=REAL_TIMEZONE), \
              patch.dict(server._schedule_timezone_cache,{'name':None,'until':0}), \
              patch.object(server,'ha_token',return_value='synthetic-supervisor'), \
              patch.object(server.requests,'Session') as session:
@@ -59,7 +59,7 @@ class FollowupTests(unittest.TestCase):
         def dispatch():
             try:outcomes.append(self.service.dispatch(payload))
             except Exception as exc:outcomes.append(exc)
-        with patch.object(server,'schedule_timezone',side_effect=refresh):
+        with patch.object(server.schedule_service.worker,'schedule_timezone',side_effect=refresh):
             thread=threading.Thread(target=dispatch);thread.start()
             try:
                 self.assertTrue(entered.wait(1))

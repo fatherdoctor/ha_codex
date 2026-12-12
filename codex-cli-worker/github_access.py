@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -1244,12 +1245,29 @@ class GitHubService:
         return server
 
 
-def register(worker, service: GitHubService) -> GitHubService:
+@dataclass
+class WorkerPage:
+    """What the page routes use of the worker: its Flask app, its sign-in checks, and two reads.
+
+    require_auth and require_ingress wrap a route with those two checks. ingress_admin returns the Home Assistant
+    administrator who asks, or None and the refusal. login_qr_svg draws a sign-in link as a QR code, and
+    active_task_id returns the chat that runs now, if any.
+    """
+
+    app: Any
+    require_auth: Callable[[Callable[..., Any]], Callable[..., Any]]
+    require_ingress: Callable[[Callable[..., Any]], Callable[..., Any]]
+    ingress_admin: Callable[..., tuple[dict[str, str] | None, str]]
+    login_qr_svg: Callable[[str], bytes]
+    active_task_id: Callable[[], str | None]
+
+
+def register(page: WorkerPage, service: GitHubService) -> GitHubService:
     """The page routes (section 2.5 of the design). Reads need the worker token or Ingress; every change also
     needs Ingress and a Home Assistant administrator."""
     from flask import Response, jsonify, request
 
-    app = worker.app
+    app = page.app
 
     @app.after_request
     def no_cached_github(response):
@@ -1264,11 +1282,11 @@ def register(worker, service: GitHubService) -> GitHubService:
         return value if isinstance(value, dict) else {}
 
     def admin(func):
-        @worker.require_auth
-        @worker.require_ingress
+        @page.require_auth
+        @page.require_ingress
         @wraps(func)
         def run(*args, **kwargs):
-            person, refusal = worker.ingress_admin("manage GitHub")
+            person, refusal = page.ingress_admin("manage GitHub")
             if person is None:
                 return jsonify(ok=False, error=refusal), 403
             try:
@@ -1280,19 +1298,19 @@ def register(worker, service: GitHubService) -> GitHubService:
         return run
 
     @app.get("/github")
-    @worker.require_auth
+    @page.require_auth
     def github_status():
         return jsonify(ok=True, github=service.status())
 
     @app.get("/github/qr.svg")
-    @worker.require_auth
+    @page.require_auth
     def github_qr():
         """The QR code of GitHub's sign-in page while a device sign-in waits; 404 otherwise."""
         flow = service.status()["flow"]
         url = str(flow.get("verification_uri") or "")
         if flow.get("status") != "waiting_for_user" or not url.startswith("https://github.com/"):
             return jsonify(ok=False, error="no GitHub sign-in is waiting"), 404
-        response = Response(worker.login_qr_svg(url), mimetype="image/svg+xml")
+        response = Response(page.login_qr_svg(url), mimetype="image/svg+xml")
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -1354,7 +1372,7 @@ def register(worker, service: GitHubService) -> GitHubService:
     @app.post("/github/disconnect", endpoint="github_disconnect")
     @admin
     def github_disconnect():
-        if worker.active_task_id():
+        if page.active_task_id():
             return jsonify(ok=False, error="Wait for the running task to end, then disconnect.",
                            github=service.status()), 409
         return jsonify(ok=True, github=service.disconnect())

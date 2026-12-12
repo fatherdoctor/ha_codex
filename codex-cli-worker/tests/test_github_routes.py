@@ -112,7 +112,7 @@ class GitHubRouteTests(unittest.TestCase):
                                           "expires_in": 900, "interval": 5})]
         self.assertEqual(self.ingress("POST", "/github/connect").status_code, 200)
         # The qrcode package is in the app image only; the ChatGPT sign-in's tests cover the drawing itself.
-        with patch.object(server, "login_qr_svg", return_value=b"<svg>synthetic</svg>") as make_qr:
+        with patch.object(server.github_page, "login_qr_svg", return_value=b"<svg>synthetic</svg>") as make_qr:
             response = self.client.get("/github/qr.svg?flow=synthetic", headers=self.worker)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/svg+xml")
@@ -143,7 +143,7 @@ class GitHubRouteTests(unittest.TestCase):
 
     def test_disconnect_waits_for_a_running_task(self):
         self.service._complete_app(APP_TOKEN)
-        with patch.object(server, "active_task_id", return_value="task-running"):
+        with patch.object(server.github_page, "active_task_id", return_value="task-running"):
             self.assertEqual(self.ingress("POST", "/github/disconnect").status_code, 409)
         self.assertIsNotNone(self.service.store.read_token())
         response = self.ingress("POST", "/github/disconnect")

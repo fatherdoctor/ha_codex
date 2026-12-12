@@ -52,10 +52,7 @@ SIZE_EXEMPT = {
 }
 
 # (file, function) pairs allowed to read module globals by a computed name, with the reason.
-GLOBALS_EXEMPT = {
-    ("codex-cli-worker/server.py", "_ToolWorker.__getattr__"): "the tool worker's view of server.py; "
-    "the 0.6 refactor replaces it with an explicit object",
-}
+GLOBALS_EXEMPT: dict[tuple[str, str], str] = {}
 
 NAMESPACE_CALLS = {"globals", "vars", "locals"}
 LOOKUP_METHODS = {"get", "__getitem__", "__setitem__", "__delitem__", "setdefault", "pop", "update"}

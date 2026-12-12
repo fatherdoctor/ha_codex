@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import threading
 import unittest
 from contextlib import ExitStack
 from itertools import pairwise
@@ -18,6 +17,7 @@ from typing import ClassVar
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+from chat_stores import chat_store
 
 # isort: split
 import ha_call
@@ -48,10 +48,14 @@ class FakeHomeAssistant:
         return SimpleNamespace(status_code=self.status, json=lambda: self.answer, text=json.dumps(self.answer))
 
 
-def call_worker(status="running"):
-    """A worker with one chat, t1, in the given status."""
-    return SimpleNamespace(lock=threading.RLock(), tasks={"t1": {"task_id": "t1", "status": status}},
-                           task_cancellation_requested=lambda task_id: False, ha_token=lambda: WORKER_TOKEN)
+def call_store(status="running"):
+    """A chat store with one chat, t1, in the given status."""
+    return chat_store({"t1": {"task_id": "t1", "status": status}})
+
+
+def chat_calls(status="running"):
+    """The chat's call tool over call_store, with the worker's token."""
+    return HomeAssistantCall(call_store(status), lambda: WORKER_TOKEN)
 
 
 class CallTestCase(unittest.TestCase):
@@ -70,8 +74,8 @@ class CallTestCase(unittest.TestCase):
                               lambda path, token: {"entity_id": path[8:], "state": "off", "attributes": {}})
         reader.start()
         self.addCleanup(reader.stop)
-        self.worker = call_worker()
-        self.calls = HomeAssistantCall(self.worker)
+        self.calls = chat_calls()
+        self.store = self.calls.store
         tool_threads.CHATS.bind("t1", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "t1")
         self.calls.begin("t1")
@@ -162,17 +166,17 @@ class NothingSentTests(CallTestCase):
         """begin runs when run_task starts an exchange: a bound thread without it sends nothing."""
         tool_threads.CHATS.bind("t2", "22222222-2222-4333-8444-555555555555")
         self.addCleanup(tool_threads.CHATS.release, "t2")
-        self.worker.tasks["t2"] = {"status": "running"}
+        self.store.tasks["t2"] = {"status": "running"}
         self.assert_nothing_sent(self.call({"service": "light.turn_off"}, thread="22222222-2222-4333-8444-555555555555"))
 
     def test_a_chat_that_is_not_running_sends_nothing(self):
         for status in ("completed", "failed", "queued"):
             with self.subTest(status=status):
-                self.worker.tasks["t1"]["status"] = status
+                self.store.tasks["t1"]["status"] = status
                 self.assert_nothing_sent(self.call({"service": "light.turn_off"}))
 
     def test_a_cancelled_chat_sends_nothing(self):
-        self.worker.task_cancellation_requested = lambda task_id: True
+        self.store.tasks["t1"]["cancellation_requested"] = True
         self.assert_nothing_sent(self.call({"service": "light.turn_off"}))
 
     def test_malformed_requests_send_nothing(self):
@@ -569,7 +573,7 @@ class RunTaskLaunchTests(unittest.TestCase):
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (temp / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         replaced = {
-            "tasks": {"t": task}, "ha_call": HomeAssistantCall(call_worker()), "get_run_dir": temp,
+            "tasks": {"t": task}, "ha_call": chat_calls(), "get_run_dir": temp,
             "read_options": {}, "task_options": {}, "codex_backup_dir": None, "model_pin_error": "",
             "sandbox_readiness": {"required": False, "ready": True},
         }
@@ -605,7 +609,7 @@ class RunTaskLaunchTests(unittest.TestCase):
                 self.assertTrue(started["begun"])
 
     def test_the_calls_end_when_the_exchange_ends(self):
-        calls = HomeAssistantCall(call_worker())
+        calls = chat_calls()
 
         def run_task(task_id, *_):
             calls.begin(task_id)

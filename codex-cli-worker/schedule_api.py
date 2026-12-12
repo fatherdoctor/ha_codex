@@ -10,6 +10,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from functools import partial, update_wrapper, wraps
 from pathlib import Path
 from typing import Any, Protocol
@@ -20,6 +21,7 @@ from werkzeug.wrappers import Response
 
 import retention
 import scheduling
+from task_store import TaskStore
 
 CHATS_PER_SCHEDULE = 5
 
@@ -36,51 +38,49 @@ class ExchangeLookup(Protocol):
     def exchange_for(self, thread_id: str) -> tuple[str | None, str | None]: ...
 
 
-class ScheduleWorker(Protocol):
-    """What this module uses of the worker: its Flask app, tasks, sign-in checks and task start.
+@dataclass
+class ScheduleWorker:
+    """What this module uses of the worker: its Flask app, the chat store, sign-in checks and task start.
 
-    server.py passes an object that returns its own module globals by name, and the tests pass the server module.
-    Each name that the code below reads from the worker (`self.worker`, or the `worker` argument of a route) is
-    listed here, with the type that server.py gives it, so that a reader and a type checker see the whole
-    dependency. tests/test_scheduling.py fails when the code reads a name that is not in this list, or when server.py
-    does not have a listed name.
+    server.py builds one with its own objects and functions, each passed by name, so a search finds every use.
+    tests/test_scheduling.py fails when the code below reads a name that is not a field here.
     """
 
-    CONTINUABLE_STATUSES: frozenset[str]
-    DATA_ROOT: Path
-    DEFAULT_CHAT_SETTINGS: dict[str, Any]
-    active_task_runners: set[str]
     app: Flask
-    ha_data: ExchangeLookup
-    # threading.RLock; the worker's one lock for `tasks`, `active_task_runners` and `message_queue`.
-    lock: AbstractContextManager[Any]
+    # The chats and their lock, which also guards `message_queue`.
+    store: TaskStore
     message_queue: list[dict[str, Any]]
+    ha_data: ExchangeLookup
     protected_policy: PolicyCheck
-    tasks: dict[str, dict[str, Any]]
-
-    def _active_task_ids_locked(self) -> set[str]: ...
-    def delete_chat(self, task_id: str, still_due: Callable[[str], bool] | None = None) -> tuple[str, str]: ...
-    def ingress_admin(self, action: str = "answer permission requests") -> tuple[dict[str, str] | None, str]: ...
-    def new_turn(self, message: str) -> dict[str, Any]: ...
-    def open_task(self, task_id: str, title: str, prompt: str, settings: dict[str, Any],
-                  turn: dict[str, Any]) -> None: ...
-    def open_turn(self, task_id: str, task: dict[str, Any], turn: dict[str, Any],
-                  settings: dict[str, Any]) -> None: ...
-    def parse_chat_settings(self, payload: dict[str, Any],
-                            task: dict[str, Any] | None = None) -> dict[str, Any]: ...
-    def read_options(self) -> dict[str, Any]: ...
-    def record_background_start_failure(self, task_id: str, exc: Exception) -> None: ...
-    def redact(self, text: str) -> str: ...
-    def session_available(self, session_id: str) -> bool: ...
-    # Wraps a route so that it runs only for an Ingress request or one with the worker API token (no hints in
-    # server.py).
-    def require_auth(self, func: Callable[..., ResponseReturnValue]) -> Callable[..., ResponseReturnValue]: ...
-    def resolve_chat_settings(self, settings: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]: ...
-    # The Home Assistant IANA time zone name, or None while Home Assistant gives none (no hints in server.py).
-    def schedule_timezone(self) -> str | None: ...
-    def start_background_task(self, task_id: str, prompt: str, session_id: str | None = None,
-                              reply: str | None = None) -> threading.Thread: ...
-    def update_task(self, task_id: str, **updates: Any) -> bool: ...
+    CONTINUABLE_STATUSES: frozenset[str]
+    DEFAULT_CHAT_SETTINGS: dict[str, Any]
+    # The app's data folder, read at each use as the chat store reads its folders.
+    data_root: Callable[[], Path]
+    # The chats that are queued or running, or still hold a runner or a process. Call under the store's lock.
+    _active_task_ids_locked: Callable[[], set[str]]
+    # (task_id, still_due) -> (outcome, message).
+    delete_chat: Callable[..., tuple[str, str]]
+    # (action) -> (the Home Assistant administrator who asks, or None with the refusal).
+    ingress_admin: Callable[..., tuple[dict[str, str] | None, str]]
+    new_turn: Callable[[str], dict[str, Any]]
+    # (task_id, title, prompt, settings, turn).
+    open_task: Callable[[str, str, str, dict[str, Any], dict[str, Any]], None]
+    # (task_id, task, turn, settings).
+    open_turn: Callable[[str, dict[str, Any], dict[str, Any], dict[str, Any]], None]
+    # (payload, task) -> the chat settings, or ValueError.
+    parse_chat_settings: Callable[..., dict[str, Any]]
+    read_options: Callable[[], dict[str, Any]]
+    record_background_start_failure: Callable[[str, Exception], None]
+    redact: Callable[[str], str]
+    session_available: Callable[[str], bool]
+    # Wraps a route so that it runs only for an Ingress request or one with the worker API token.
+    require_auth: Callable[[Callable[..., ResponseReturnValue]], Callable[..., ResponseReturnValue]]
+    resolve_chat_settings: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+    # The Home Assistant IANA time zone name, or None while Home Assistant gives none.
+    schedule_timezone: Callable[[], str | None]
+    # (task_id, prompt, session_id, reply) -> the runner thread.
+    start_background_task: Callable[..., threading.Thread]
+    update_task: Callable[..., bool]
 
 
 class Worker:
@@ -91,22 +91,22 @@ class Worker:
 
     def dispatch_slot(self) -> AbstractContextManager[Any]:
         """Return the worker lock, which the Engine holds while it picks and starts a due run."""
-        return self.worker.lock
+        return self.worker.store.lock
 
     def busy(self) -> bool:
         """Say whether a task runs or a message waits."""
-        with self.worker.lock:
+        with self.worker.store.lock:
             return bool(self.worker._active_task_ids_locked()) or bool(self.worker.message_queue)
 
     def snapshot(self, task_id: str) -> dict[str, Any] | None:
         """Return a copy of the task's record, or None when there is no such task."""
-        with self.worker.lock:
-            return copy.deepcopy(self.worker.tasks.get(task_id))
+        with self.worker.store.lock:
+            return copy.deepcopy(self.worker.store.tasks.get(task_id))
 
     def old_schedule_chats(self) -> set[str]:
         """Find chats older than the five most recent openings per schedule. Call under the worker lock."""
         by_schedule = defaultdict(list)
-        for task_id, task in self.worker.tasks.items():
+        for task_id, task in self.worker.store.tasks.items():
             schedule_id = task.get('schedule_id')
             if task.get('task_source') != 'schedule' or not schedule_id:
                 continue
@@ -118,12 +118,12 @@ class Worker:
 
     def trim_schedule_chats(self, store: scheduling.Store) -> None:
         """Remove older schedule-only chats through the normal chat deletion path."""
-        with self.worker.lock:
+        with self.worker.store.lock:
             candidates = self.old_schedule_chats()
 
         def still_due(task_id: str) -> bool:
             # delete_chat calls this with the worker lock. A concurrent reply can save a turn or queue one.
-            task = self.worker.tasks[task_id]
+            task = self.worker.store.tasks[task_id]
             turns = task.get('turns') or []
             if (task.get('pinned') or task.get('history_incomplete') or task.get('reply_history')
                     or task.get('status') not in {'completed', 'failed', 'cancelled', 'interrupted'}
@@ -152,7 +152,7 @@ class Worker:
         problem = self.worker.protected_policy.policy_problem(options)
         if problem:
             raise ValueError('The configured sandbox policy refuses this task.')
-        with self.worker.lock:
+        with self.worker.store.lock:
             if self.busy():
                 raise scheduling.Busy('The assistant is busy.')
             settings = dict(self.worker.DEFAULT_CHAT_SETTINGS)
@@ -167,7 +167,7 @@ class Worker:
             if source is not None:
                 self.continue_chat(chat_id, source, turn)
                 return scheduling.Placed(chat_id, turn['turn_id'])
-            self.worker.active_task_runners.add(task_id)
+            self.worker.store.active_runners.add(task_id)
             try:
                 self.worker.open_task(task_id, name, prompt, settings, turn)
                 self.worker.update_task(task_id, background_mode=mode, schedule_id=schedule_id, task_source='schedule',
@@ -184,7 +184,7 @@ class Worker:
         None when no chat is named, or the chat is deleted, archived, still has an
         exchange that has not ended, or has no Codex session to resume.
         """
-        task = self.worker.tasks.get(chat_id) if chat_id else None
+        task = self.worker.store.tasks.get(chat_id) if chat_id else None
         if task is None or task.get('archived') or task.get('status') not in self.worker.CONTINUABLE_STATUSES:
             return None
         session_id = str(task.get('session_id') or '')
@@ -192,7 +192,7 @@ class Worker:
 
     def continue_chat(self, chat_id: str, task: dict[str, Any], turn: dict[str, Any]) -> None:
         """Add the run to the chat as its next exchange, mark the chat unread and start it; call with the lock held."""
-        self.worker.active_task_runners.add(chat_id)
+        self.worker.store.active_runners.add(chat_id)
         try:
             self.worker.open_turn(chat_id, task, turn,
                                   task.get('chat_settings') or dict(self.worker.DEFAULT_CHAT_SETTINGS))
@@ -257,7 +257,7 @@ class Service:
 
     def engine(self) -> scheduling.Engine:
         """Return the engine for the current data folder, and keep its time zone equal to Home Assistant's."""
-        path = Path(self.worker.DATA_ROOT) / 'schedules.sqlite3'
+        path = Path(self.worker.data_root()) / 'schedules.sqlite3'
         zone = self.worker.schedule_timezone()
         with self._lock:
             if path != self._path or self._engine is None:  # The second test is for the type checker only.
@@ -288,7 +288,7 @@ class Service:
         # Refresh cached HA metadata before taking the worker lock. Validate the
         # turn afterward, since it may expire while a slow HA request completes.
         store = self.engine().store
-        with self.worker.lock:
+        with self.worker.store.lock:
             task_id, _exchange = self.worker.ha_data.exchange_for(payload['thread_id'])
             if task_id is None:
                 raise ValueError('This exchange has ended.')
@@ -466,8 +466,8 @@ def owner_schedule(worker: ScheduleWorker, service: Service, data: dict[str, Any
     if chat_id and isinstance(chat_id, str):
         store = service.engine().store
         saved = next((row['chat_id'] for row in store.schedules() if row['id'] == schedule_id), '')
-        with worker.lock:
-            known = chat_id in worker.tasks
+        with worker.store.lock:
+            known = chat_id in worker.store.tasks
         if chat_id != saved and not known:
             raise ValueError('That chat no longer exists. Open the schedule from another chat or from Settings.')
     return data

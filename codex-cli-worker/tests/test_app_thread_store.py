@@ -18,11 +18,11 @@ from unittest.mock import patch
 
 from test_server import server
 import tool_threads
+from ha_data import DataError
 import test_approvals as approvals
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
-from ha_data import DataError, HomeAssistantData
 
 OWNER_TEXT = "Turn the porch light on at sunset"
 
@@ -320,10 +320,9 @@ class ExchangeInfoToolTests(unittest.TestCase):
 
     def setUp(self):
         """Begin an isolated exchange with its own data capability and recorded details."""
-        self.worker = data.data_worker()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.engine = HomeAssistantData(self.worker, Path(temporary.name) / "exports")
+        self.engine = data.data_engine(Path(temporary.name) / "exports")
         self.addCleanup(self.engine.end, "chat")
         tool_threads.CHATS.bind("chat", data.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
@@ -339,7 +338,7 @@ class ExchangeInfoToolTests(unittest.TestCase):
         result = self.call()
         self.assertEqual(result, {"status": "observed", "operation": "exchange_info", "task_id": "chat",
                                   "backups": "Copy files to /homeassistant/backup-a."})
-        self.worker.ha_token.assert_not_called()
+        self.engine.ha_token.assert_not_called()
         self.assertEqual(self.engine.queries["chat"], 0)
 
     def test_arguments_and_a_wrong_thread_or_ended_exchange_are_refused(self):

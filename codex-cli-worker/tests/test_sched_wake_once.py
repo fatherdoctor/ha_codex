@@ -127,7 +127,7 @@ class WakeupAnswerTests(unittest.TestCase):
 
     def setUp(self):
         self.setUp_base()
-        zone = patch.object(server, 'schedule_timezone', return_value=ZONE)
+        zone = patch.object(server.schedule_service.worker, 'schedule_timezone', return_value=ZONE)
         zone.start(); self.addCleanup(zone.stop)
 
     def test_a_wakeup_answer_says_it_is_on_and_gives_the_local_time(self):

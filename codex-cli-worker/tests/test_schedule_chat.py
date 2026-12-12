@@ -134,7 +134,7 @@ class OwnerFieldApiTests(unittest.TestCase):
     def test_a_run_says_why_when_a_later_model_pin_refuses_the_model_of_its_schedule(self):
         self.request_owner('POST', '/schedules', proposal(model=MODEL))
         pinned = {**server.read_options(), 'model_pin': OTHER_MODEL}
-        with patch.object(server, 'read_options', return_value=pinned), self.assertRaises(ValueError):
+        with patch.object(self.service.worker, 'read_options', return_value=pinned), self.assertRaises(ValueError):
             self.service.engine().tick(NOW + 10 ** 9)
         run = self.service.engine().store.runs()[0]
         self.assertEqual(run['status'], 'failed')

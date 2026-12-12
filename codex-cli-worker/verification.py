@@ -8,14 +8,15 @@ import secrets
 import socketserver
 import threading
 import time
-from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable
 
 
 import ha_client
 from relay_reads import PRIVATE, ReadError, fetch_states, password_state
 import tool_threads
+from task_store import TaskStore, task_turns
 
 MAX_CHECKS = 24
 MAX_FIND_MATCHES = 10
@@ -34,36 +35,21 @@ DASHBOARD_ERRORS = {
 }
 
 
-class VerificationWorker(Protocol):
-    """What this module uses of the worker: the tasks, the options, and the worker's access to Home Assistant.
+@dataclass
+class DashboardFiles:
+    """What a pending dashboard save needs of the worker: the configuration folder and the functions that read it.
 
-    server.py passes an object that returns its own module globals by name, and the tests pass the server module.
-    Each name that the code below reads from `self.worker` is listed here, with the type that server.py gives it,
-    so that a reader and a type checker see the whole dependency. tests/test_verification.py fails when the code
-    reads a name that is not in this list, or when server.py does not have a listed name.
+    build_manifest and diff_manifests say which files the turn changed, find_refs names the dashboards among
+    them, validate returns the errors of changed files, and save sends one dashboard to Home Assistant and
+    returns (accepted, message).
     """
 
-    CONFIG_ROOT: Path
-    # threading.RLock; the worker's one lock for `tasks`.
-    lock: AbstractContextManager[Any]
-    tasks: dict[str, dict[str, Any]]
-
-    def api_token(self) -> str: ...
-    def build_manifest(self) -> dict[str, dict[str, Any]]: ...
-    def check_home_assistant_config(self) -> dict[str, str]: ...
-    def diff_manifests(self, before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]: ...
-    def find_lovelace_dashboard_refs(self, changes: dict[str, list[str]]) -> list[dict[str, str]]: ...
-    def get_run_dir(self, task_id: str) -> Path: ...
-    def get_task_dir(self, task_id: str) -> Path: ...
-    def ha_token(self) -> str: ...
-    def redact(self, text: str) -> str: ...
-    def save_lovelace_dashboard(self, ref: dict[str, str]) -> tuple[bool, str]: ...
-    def task_cancellation_requested(self, task_id: str) -> bool: ...
-    def task_options(self, task_id: str) -> dict[str, Any]: ...
-    def task_turns(self, task: dict[str, Any]) -> list[dict[str, Any]]: ...
-    def update_task(self, task_id: str, **updates: Any) -> bool: ...
-    def utc_now(self) -> str: ...
-    def validate_changed_files(self, changes: dict[str, list[str]]) -> list[str]: ...
+    config_root: Path
+    build_manifest: Callable[[], dict[str, dict[str, Any]]]
+    diff_manifests: Callable[[dict[str, Any], dict[str, Any]], dict[str, list[str]]]
+    find_refs: Callable[[dict[str, list[str]]], list[dict[str, str]]]
+    validate: Callable[[dict[str, list[str]]], list[str]]
+    save: Callable[[dict[str, str]], tuple[bool, str]]
 
 
 def public_check(entry: Any) -> Any:
@@ -132,9 +118,22 @@ def find_row(row: dict[str, Any], words: list[str], domain: str | None) -> tuple
 class Verification:
     """Run the bounded checks a running task may request with its capability, and record them on its current turn."""
 
-    def __init__(self, worker: VerificationWorker) -> None:
-        """Keep the worker that provides tasks, options and Home Assistant access; no capability is issued yet."""
-        self.worker = worker
+    def __init__(self, store: TaskStore, *, ha_token: Callable[[], str], api_token: Callable[[], str],
+                 redact: Callable[[str], str], check_config: Callable[[], dict[str, str]],
+                 task_options: Callable[[str], dict[str, Any]], dashboards: DashboardFiles) -> None:
+        """Keep the chat store and the worker's access to Home Assistant; no capability is issued yet.
+
+        ha_token and api_token return the worker's Home Assistant token and its own API token. redact removes
+        secrets from text, check_config runs Home Assistant's configuration check, and task_options returns the
+        app options for a chat's turn. dashboards is what a pending dashboard save needs.
+        """
+        self.store = store
+        self.ha_token = ha_token
+        self.api_token = api_token
+        self.redact = redact
+        self.check_config = check_config
+        self.task_options = task_options
+        self.dashboards = dashboards
         # One private exchange id per running task; the manual check from the page still sends one. A chat's tool
         # request names its thread instead (tool_threads.py); the name and the "capability expired" answer are
         # kept from earlier versions.
@@ -153,7 +152,7 @@ class Verification:
         with self.lock:
             capability = secrets.token_urlsafe(32)
             self.capabilities[task_id] = capability
-        self.worker.update_task(task_id, verification=[], verification_attachments=[])
+        self.store.update(task_id, {"verification": [], "verification_attachments": []}, touch=True)
         return capability
 
     def end(self, task_id: str) -> None:
@@ -168,10 +167,10 @@ class Verification:
         task_id = tool_threads.CHATS.task_for(payload.get("thread_id"))
         with self.lock:
             supplied = self.capabilities.get(task_id) if task_id else None
-        if not supplied or self.worker.task_cancellation_requested(task_id):
+        if not supplied or self.store.cancellation_requested(task_id):
             raise ValueError("No running exchange for this chat")
-        with self.worker.lock:
-            if self.worker.tasks.get(task_id, {}).get("status") != "running":
+        with self.store.lock:
+            if self.store.tasks.get(task_id, {}).get("status") != "running":
                 raise ValueError("No running exchange for this chat")
         return self.run(task_id, {k: v for k, v in payload.items() if k != "thread_id"}, supplied)
 
@@ -179,11 +178,11 @@ class Verification:
         """Reject checks that outlive cancellation, completion, or a replaced turn."""
         with self.lock:
             current = self.capabilities.get(task_id)
-        with self.worker.lock:
-            task = self.worker.tasks.get(task_id, {})
+        with self.store.lock:
+            task = self.store.tasks.get(task_id, {})
             authorized = current == capability and task.get("status") == "running"
             return bool(capability and task and authorized and task.get("current_turn_id") == turn_id
-                        and not self.worker.task_cancellation_requested(task_id))
+                        and not self.store.cancellation_requested(task_id))
 
     def core(self, method: str, path: str, **kwargs: Any) -> Any:
         """Call a Core API path through the Supervisor proxy and return the JSON of its answer.
@@ -191,11 +190,11 @@ class Verification:
         Requests to the integration's own codex_cli/ paths also carry the worker token in their JSON body.
         Raises ValueError when no token is available, the answer is not HTTP 200, or its body exceeds 256 KiB.
         """
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise ValueError("Home Assistant authentication is unavailable")
         if path.startswith("codex_cli/"):
-            kwargs["json"] = {**kwargs.get("json", {}), "worker_token": self.worker.api_token()}
+            kwargs["json"] = {**kwargs.get("json", {}), "worker_token": self.api_token()}
         # The automatic token belongs to the Supervisor proxy, never a supplied URL: ha_client sends it there only.
         try:
             status, content = ha_client.read_limited(token, method, path, max_bytes=256 * 1024, timeout=20, **kwargs)
@@ -211,7 +210,7 @@ class Verification:
         Raises ValueError when authentication fails, a reply exceeds 1 MiB, or no successful result arrives.
         """
         try:
-            return ha_client.ws(self.worker.ha_token(), [message], DASHBOARD_LIMITS)[0]
+            return ha_client.ws(self.ha_token(), [message], DASHBOARD_LIMITS)[0]
         except ha_client.WsError as exc:
             raise ValueError(DASHBOARD_ERRORS[exc.kind]) from None
 
@@ -227,8 +226,8 @@ class Verification:
         try:
             with self.lock:
                 capability = capability or self.capabilities.get(task_id)
-            with self.worker.lock:
-                task = self.worker.tasks.get(task_id, {})
+            with self.store.lock:
+                task = self.store.tasks.get(task_id, {})
                 turn_id = task.get("current_turn_id")
                 entries = list(task.get("verification") or [])
             if not self.active(task_id, turn_id, capability):
@@ -236,14 +235,14 @@ class Verification:
             if len(entries) >= MAX_CHECKS:
                 return {"status": "unavailable", "message": "Verification limit reached for this turn"}
             operation = payload.get("operation")
-            entry = {"operation": str(operation)[:40], "checked_at": self.worker.utc_now()}
+            entry = {"operation": str(operation)[:40], "checked_at": self.store.now()}
             try:
                 if operation == "entity":
                     entry.update(self.entity(payload))
                 elif operation == "find":
                     entry.update(self.find(payload))
                 elif operation == "config_check":
-                    entry.update(self.worker.check_home_assistant_config())
+                    entry.update(self.check_config())
                     entry["status"] = {"valid": "passed", "invalid": "failed"}.get(entry["result"], "unavailable")
                 elif operation == "logs":
                     target = payload.get("target", "core")
@@ -263,10 +262,10 @@ class Verification:
                 # Do not persist network exception URLs, tokens, or response bodies.
                 detail = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__
                 entry.update(status="unavailable", message=f"Verification could not finish: {detail[:200]}")
-            entry = json.loads(self.worker.redact(json.dumps(entry)))
-            with self.worker.lock:
+            entry = json.loads(self.redact(json.dumps(entry)))
+            with self.store.lock:
                 if self.active(task_id, turn_id, capability):
-                    self.worker.update_task(task_id, verification=[*entries, entry])
+                    self.store.update(task_id, {"verification": [*entries, entry]}, touch=True)
                 else:
                     return {"status": "unavailable", "message": "Verification capability expired"}
             return entry
@@ -310,7 +309,7 @@ class Verification:
         domain = payload.get("domain")
         if domain is not None and (not isinstance(domain, str) or len(domain) > 64 or not DOMAIN_RE.fullmatch(domain)):
             raise ValueError("Invalid domain")
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise ValueError("Home Assistant authentication is unavailable")
         try:
@@ -344,31 +343,31 @@ class Verification:
 
     def require_dashboard_save_permission(self, task_id: str) -> None:
         """Worker writes obey the same narrowed mode as the current chat turn."""
-        options = self.worker.task_options(task_id)
+        options = self.task_options(task_id)
         if options.get("codex_sandbox") == "read-only":
             raise ValueError("Dashboard saves are disabled in read-only mode")
 
     def save_pending_dashboard(self, task_id: str, path: str) -> None:
         """Save only a dashboard edited in this turn, so the readback that follows reads the edit."""
         self.require_dashboard_save_permission(task_id)
-        manifest = self.worker.get_run_dir(task_id) / "manifest-before.json"
+        manifest = self.store.run_dir(task_id) / "manifest-before.json"
         if not manifest.is_file():
             raise ValueError("The turn has no baseline for a dashboard save")
-        changes = self.worker.diff_manifests(json.loads(manifest.read_text()), self.worker.build_manifest())
+        changes = self.dashboards.diff_manifests(json.loads(manifest.read_text()), self.dashboards.build_manifest())
         dashboard = path.strip("/").split("/")[0]
-        refs = [ref for ref in self.worker.find_lovelace_dashboard_refs(changes)
+        refs = [ref for ref in self.dashboards.find_refs(changes)
                 if (ref.get("url_path") or "lovelace") == dashboard]
         if not refs:
             return  # No pending edit for this dashboard; read the current Core state.
         for ref in refs:
-            errors = self.worker.validate_changed_files({"added": [], "changed": [ref["storage_file"]], "deleted": []})
+            errors = self.dashboards.validate({"added": [], "changed": [ref["storage_file"]], "deleted": []})
             if errors:
                 raise ValueError("The edited dashboard failed JSON validation")
             self.require_dashboard_save_permission(task_id)
-            ok, _ = self.worker.save_lovelace_dashboard(ref)
+            ok, _ = self.dashboards.save(ref)
             if not ok:
                 raise ValueError("Home Assistant did not accept the pending dashboard")
-            config = json.loads((self.worker.CONFIG_ROOT / ref["storage_file"]).read_text())["data"]["config"]
+            config = json.loads((self.dashboards.config_root / ref["storage_file"]).read_text())["data"]["config"]
             check = self.dashboard_readback(path, config)
             if check["status"] != "passed":
                 raise ValueError("The pending dashboard was accepted but API readback differs")
@@ -379,11 +378,11 @@ class Verification:
         Version 0.4.0 takes no screenshots, and the last ones expire seven days after the update.
         Remove this method after version 0.5.
         """
-        with self.worker.lock:
-            tasks = list(self.worker.tasks.values())
+        with self.store.lock:
+            tasks = list(self.store.tasks.values())
         for task in tasks:
-            root = self.worker.get_task_dir(task["task_id"]).resolve()
-            for turn in self.worker.task_turns(task):
+            root = self.store.task_dir(task["task_id"]).resolve()
+            for turn in task_turns(task):
                 for item in (turn.get("verification_attachments") or []):
                     if item.get("origin") != "verification" or item.get("expires_at", 0) > time.time():
                         continue

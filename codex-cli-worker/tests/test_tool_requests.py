@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+from chat_stores import fresh_data, fresh_verification
 import approvals
 import github_access
 import ha_call_mcp
@@ -25,8 +26,7 @@ import ha_data_mcp
 import tool_threads
 import verification_mcp
 from ha_call import RELAY_TASK, HomeAssistantCall, RelayCall
-from ha_data import DataError, HomeAssistantData
-from verification import Verification
+from ha_data import DataError
 
 CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
 OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
@@ -186,9 +186,9 @@ class TwoChats(unittest.TestCase):
                                                                        "task_root": str(self.root / "tasks")})
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.data = HomeAssistantData(server, self.root / "ha-data")
-        self.checks = Verification(server)
-        self.calls = HomeAssistantCall(server)
+        self.data = fresh_data(server, self.root / "ha-data")
+        self.checks = fresh_verification(server)
+        self.calls = HomeAssistantCall(server.store, server.ha_token)
         for task_id, thread_id in (("a", CHAT), ("b", OTHER)):
             server.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
             tool_threads.CHATS.bind(task_id, thread_id)
@@ -275,13 +275,13 @@ class ModulesFindTheChat(TwoChats):
         self.assertEqual(self.calls.task_for({"capability": "invented-key", "thread_id": CHAT, "arguments": {}}), "a")
         # The app's socket answers while the relay runs, and never names a chat, even with a chat's thread id.
         running = [True]
-        relay = RelayCall(server, relay_running=lambda: running[0])
+        relay = RelayCall(server.store, server.ha_token, relay_running=lambda: running[0])
         self.assertEqual(relay.task_for({"thread_id": CHAT, "arguments": {}}), RELAY_TASK)
         running[0] = False
         self.assertIsNone(relay.task_for({"thread_id": CHAT, "arguments": {}}))
 
     def test_a_scheduling_request_needs_the_thread_id(self):
-        with patch.object(server, "ha_data", self.data):
+        with patch.object(server.schedule_service.worker, "ha_data", self.data):
             with self.assertRaises(ValueError):
                 server.schedule_service.dispatch({"operation": "list_schedules", "arguments": {},
                                                   "capability": self.data.capabilities["a"]})
