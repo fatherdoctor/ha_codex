@@ -15,8 +15,13 @@ the version.
   (the newest pair in `.github/workflows/verification.yaml`; that plugin pins Home Assistant Core). The workflow
   also runs `python codex-cli-worker/tests/install_frontend_test_deps.py` (requirements of the Home Assistant
   components the tests load); run it if a test fails on a missing module.
-- Test, worker only: `python -m unittest discover -s codex-cli-worker/tests -v` - green ends `OK`. Python 3.12 or
-  later with `pip install aiohttp flask pyyaml requests websocket-client`; no Home Assistant needed.
+- Test, worker only: `pytest codex-cli-worker/tests --ignore=codex-cli-worker/tests/ha --ignore=codex-cli-worker/tests/test_sensor.py` -
+  green is `N passed` with a few skipped, exit 0 (2009 passed, 38 skipped on Python 3.13 when this was written). Python 3.12 or
+  later with `pip install pytest pytest-socket aiohttp flask pyyaml requests websocket-client`; no Home Assistant needed.
+  Do not use `python -m unittest discover` here: it stops at import errors. The two `--ignore` paths are the tests that
+  import `homeassistant` (the folder `codex-cli-worker/tests/ha/`, which also needs `voluptuous`, and `test_sensor.py`);
+  they run only in the full run above. `pytest-socket` is the plugin that the `*_socket_test.py` files and
+  `test_tool_socket_char.py` import; without it, 3 files fail at collection and 19 tests fail.
 - Check versions and build the HACS ZIP: `python scripts/build_hacs_release.py v<version> <output folder>`, with
   `<version>` from `custom_components/codex_cli/manifest.json` - green prints the path of `codex_cli.zip`, exit 0.
 - Check whether a version may be tagged: `python scripts/fork_release.py check-tag <version>` - changes nothing;
