@@ -50,6 +50,12 @@ class VerificationTests(unittest.TestCase):
         self.addCleanup(tool_threads.CHATS.release, "chat")
         self.capability = self.engine.begin("chat")
 
+    def test_diagnostic_read_limits(self):
+        with patch.object(server, "ha_token", return_value="test-token"), \
+                patch("ha_client.read_limited", return_value=(200, b"{}")) as read:
+            self.engine.core("GET", "config")
+        read.assert_called_once_with("test-token", "GET", "config", max_bytes=256 * 1024, timeout=20)
+
     def test_an_ended_exchange_is_refused_and_unsupported_operations_are_not_run(self):
         """Reject an unbound thread and an ended exchange, and refuse operations outside the supported set."""
         with self.assertRaises(ValueError):

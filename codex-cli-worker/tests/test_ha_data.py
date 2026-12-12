@@ -226,6 +226,16 @@ class HistoricalDataTests(unittest.TestCase):
             self.assertEqual(self.engine.dispatch(self.payload())["status"], "observed")
         self.assertEqual(MAX_QUERIES, 64)
 
+    def test_history_read_limits_and_http_error(self):
+        with patch("ha_client.read_limited", return_value=(503, b"[]")) as read:
+            with self.assertRaisesRegex(DataError, "^Home Assistant history returned HTTP 503; check Recorder and API access$"):
+                self.engine.history(self.payload(entity_ids=["sensor.kitchen"], max_points=100))
+        read.assert_called_once()
+        limits = read.call_args.kwargs
+        self.assertEqual(limits["max_bytes"], 1024 * 1024)
+        self.assertEqual(limits["timeout"], (5, 20))
+        self.assertEqual(limits["deadline"], 45)
+
     def test_history_uses_only_supervisor_get_with_all_state_changes(self):
         """Normalize minimal REST history, retaining initial/unknown states and excluding attributes and other IDs."""
         raw = [[
