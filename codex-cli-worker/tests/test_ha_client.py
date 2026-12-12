@@ -69,6 +69,21 @@ class WebSocketTests(unittest.TestCase):
         self.assertEqual((caught.exception.kind, caught.exception.reply), ("failed", failure))
         self.assertEqual(len(sent(connection)), 2)
 
+    def test_malformed_json_is_an_invalid_reply(self):
+        connection = fake_socket(*LOGIN, "{")
+        with self.assertRaises(ha_client.WsError) as caught:
+            self.run_ws(connection, [{"type": "one"}])
+        self.assertEqual(caught.exception.kind, "invalid")
+        connection.close.assert_called_once()
+
+    def test_success_requires_a_result_but_accepts_null(self):
+        success = {"id": 1, "type": "result", "success": True}
+        with self.assertRaises(ha_client.WsError) as caught:
+            self.run_ws(fake_socket(*LOGIN, success), [{"type": "one"}])
+        self.assertEqual(caught.exception.kind, "no_result")
+        _, results = self.run_ws(fake_socket(*LOGIN, {**success, "result": None}), [{"type": "one"}])
+        self.assertEqual(results, [None])
+
     def test_limits(self):
         """Frame count, frame size in UTF-8 bytes, and a frame that is not an object each end the session."""
         cases = (
