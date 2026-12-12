@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
+from chat_stores import own_runners
 
 
 def item(kind, item_id, **fields):
@@ -36,8 +37,8 @@ class ActivityStepTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("task_activity", {}), ("active_task_runners", set())):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.object(server, "task_activity", {}))
+        self.stack.enter_context(own_runners(server))
         server.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
         server.start_activity("t", "turn-1")
 
@@ -179,8 +180,9 @@ class ActivityApiTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("task_activity", {}), ("active_task_runners", set()), ("running_processes", {})):
+        for name, value in (("task_activity", {}), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))

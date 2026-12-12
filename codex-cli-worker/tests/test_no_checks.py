@@ -129,8 +129,8 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         """No code path is left that takes screenshots after a turn or words a verdict on it."""
         self.assertFalse(hasattr(server.verification, "after_changes"))
         self.assertFalse(hasattr(server, "review_backups"))
-        source = (WORKER / "server.py").read_text(encoding="utf-8")
-        self.assertNotIn("Verification needs review", source)
+        for module in sorted(WORKER.glob("*.py")):
+            self.assertNotIn("Verification needs review", module.read_text(encoding="utf-8"), module.name)
         chat = chat_source()
         self.assertNotIn("No previous version saved", chat)
         self.assertNotIn("renderBackups", chat)

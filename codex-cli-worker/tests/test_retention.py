@@ -112,6 +112,7 @@ class ServerTests(unittest.TestCase):
 
     def setUp(self):
         from app_folders import isolated_app_folders
+        from chat_stores import own_runners
         from test_server import server
         self.server = server
         stack = ExitStack()
@@ -120,8 +121,9 @@ class ServerTests(unittest.TestCase):
         stack.enter_context(isolated_app_folders(server, root / "app"))
         self.root = root / "tasks"
         stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("task_activity", {}), ("active_task_runners", set()), ("message_queue", [])):
+        for name, value in (("task_activity", {}), ("message_queue", [])):
             stack.enter_context(patch.object(server, name, value))
+        stack.enter_context(own_runners(server))
         stack.enter_context(patch.object(server, "task_root", return_value=self.root))
         stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
         stack.enter_context(patch.object(server, "read_options", return_value={}))

@@ -15,6 +15,7 @@ from unittest.mock import patch
 import yaml
 
 from app_server_fixture import StubAppServer
+from chat_stores import own_runners
 
 SERVER_PATH = Path(__file__).resolve().parents[1] / "server.py"
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -42,9 +43,10 @@ class _Worker(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {}),
+        for name, value in (("running_processes", {}),
                             ("message_queue", []), ("auth_state", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "auth_process", None))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))

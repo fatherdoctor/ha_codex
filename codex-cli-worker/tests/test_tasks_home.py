@@ -352,7 +352,7 @@ class NothingInTheConfigurationFolder(Sandbox):
         self.assertTrue((self.data / "codex_tasks" / "auth" / "codex.log").is_file())
 
     def test_the_worker_names_no_public_folder(self):
-        source = (WORKER / "server.py").read_text(encoding="utf-8")
+        source = "\n".join(module.read_text(encoding="utf-8") for module in sorted(WORKER.glob("*.py")))
         self.assertNotIn("/local/codex_cli_auth", source)
         www = [line for line in source.splitlines() if '"www"' in line and "CONFIG_ROOT" in line]
         self.assertEqual(www, ['OLD_AUTH_QR_DIR = CONFIG_ROOT / "www" / "codex_cli_auth"'])

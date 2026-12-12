@@ -17,6 +17,7 @@ from typing import ClassVar
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+from app_folders import isolated_app_folders
 from chat_stores import chat_store
 
 # isort: split
@@ -580,6 +581,8 @@ class RunTaskLaunchTests(unittest.TestCase):
         quiet = ("record_diagnostic", "write_task_log", "update_task", "note_task_sign_in", "start_activity",
                  "refresh_core_address", "start_phase", "prepare_ha_docs")
         with ExitStack() as stack:
+            # Beginning an exchange saves the chat through the store, so the store's folders are the test's own.
+            stack.enter_context(isolated_app_folders(server, temp))
             for name, value in replaced.items():
                 if name == "tasks":
                     stack.enter_context(patch.dict(server.tasks, value, clear=True))

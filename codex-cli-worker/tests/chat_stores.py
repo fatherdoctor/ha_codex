@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -64,3 +66,20 @@ def fresh_data(server: Any, export_root: Path) -> Any:
     own = server.ha_data
     return HomeAssistantData(server.store, export_root, ha_token=own.ha_token, api_token=own.api_token,
                              read_options=own.read_options, redact=own.redact, diagnostics=own.diagnostics)
+
+
+@contextmanager
+def own_runners(server: Any, running: Iterable[str] = ()) -> Iterator[None]:
+    """Give a test its own running chats, in the one set that the worker and its chat store share.
+
+    Replacing server.active_task_runners with a new set would leave the store reading the old one.
+    """
+    runners = server.store.active_runners
+    saved = set(runners)
+    runners.clear()
+    runners.update(running)
+    try:
+        yield
+    finally:
+        runners.clear()
+        runners.update(saved)

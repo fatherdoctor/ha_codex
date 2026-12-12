@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import dismiss_wait_notice_async, server
+from chat_stores import own_runners
 import ha_client
 
 TASK_ID = "20261117T180000Z-1a2b3c4d"
@@ -32,9 +33,10 @@ class WaitNoticeTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {}),
+        for name, value in (("running_processes", {}),
                             ("approval_sessions", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
         self.stack.enter_context(patch.object(server, "read_options", return_value={}))

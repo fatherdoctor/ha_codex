@@ -20,17 +20,32 @@ REAL_DATA_ROOT = server.DATA_ROOT
 
 # Every module whose tests list chats through the API or open the chat page.
 CHAT_MODULES = ("test_attachments", "test_conversations", "test_cx_ui", "test_integration_notice")
+# Every test class that runs run_task up to the start of Codex: beginning the exchange saves the chat through the
+# store, whatever the test does with server.update_task.
+LAUNCH_TESTS = ("test_ha_call.RunTaskLaunchTests", "test_sched_parity.LaunchParityTests",
+                "test_server.TaskLaunchFailureTests")
 
 
 class RealDataRootTests(unittest.TestCase):
-    def test_chat_tests_write_nothing_under_the_real_data_root(self):
+    def changes_after(self, names):
+        """Run the named tests here and return what changed under the real data folder, with the run's result."""
         self.assertEqual(str(REAL_DATA_ROOT), "/data")
         before = snapshot((REAL_DATA_ROOT,))
-        suite = unittest.defaultTestLoader.loadTestsFromNames(CHAT_MODULES)
+        suite = unittest.defaultTestLoader.loadTestsFromNames(names)
         result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
         self.assertTrue(result.testsRun > 0)
-        self.assertEqual(changes(before, snapshot((REAL_DATA_ROOT,))), [],
+        return changes(before, snapshot((REAL_DATA_ROOT,))), result
+
+    def test_chat_tests_write_nothing_under_the_real_data_root(self):
+        changed, _ = self.changes_after(CHAT_MODULES)
+        self.assertEqual(changed, [],
                          f"a chat test wrote under the real {REAL_DATA_ROOT}; patch server.DATA_ROOT in its setUp")
+
+    def test_launch_tests_write_nothing_under_the_real_data_root(self):
+        """Where /data cannot be made, a launch test that writes there fails instead, so the run must also pass."""
+        changed, result = self.changes_after(LAUNCH_TESTS)
+        self.assertEqual(changed, [], f"a launch test wrote under the real {REAL_DATA_ROOT}; isolate its folders")
+        self.assertTrue(result.wasSuccessful(), [str(test) for test, _ in result.errors + result.failures])
 
 
 if __name__ == "__main__":
