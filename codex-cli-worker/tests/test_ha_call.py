@@ -443,7 +443,12 @@ class ByNameTests(CallTestCase):
         self.assertEqual(self.reads, [])
 
     def test_read_back_leaves_out_credential_like_entities(self):
-        self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
+        def fetch_locked(path, token):
+            self.reads.append((path, token))
+            return {"entity_id": path[8:], "state": "locked", "attributes": {"friendly_name": "Front Door"}}
+
+        with patch.object(ha_call, "fetch_states", fetch_locked):
+            self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
         self.assertEqual([path for path, _ in self.reads], ["/states/lock.front_door"])
 
     def test_read_back_leaves_out_password_mode_text(self):
