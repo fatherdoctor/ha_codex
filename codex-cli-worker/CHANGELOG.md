@@ -57,7 +57,14 @@
   repositories no longer raise a Home Assistant notice or repair, and no longer stop GitHub work; a token with more
   than one repository or more permissions is accepted. A new repository is still usable by Codex only after
   **Accept this access**: **Clone** and **Link** offer it only after that. **Settings** > **GitHub** lists only the
-  repositories the app works with, and one line counts the others the sign-in can reach.
+  repositories the app works with, and one line counts the others the sign-in can reach. After this update an App
+  sign-in watches no repository until git uses one through the app.
+- **GitHub access follow-ups.** **Accept this access** now also stops watching a repository the app works with that
+  became read only (for example, archived), so GitHub work goes on for the others; before, only **Disconnect** helped.
+  A new sign-in keeps only the repositories it still reaches, so a change from the App to a one-repository token no
+  longer raises a notice at once. Each repository is judged by the permissions of its own App installation, so one
+  installation that kept Contents read no longer passes the check and then fails the push. The `github_git` tool's
+  `repos` list shows only the accepted, writable repositories that Codex can use.
 
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
