@@ -16,7 +16,11 @@ the version.
   also runs `python codex-cli-worker/tests/install_frontend_test_deps.py` (requirements of the Home Assistant
   components the tests load); run it if a test fails on a missing module.
 - Test, worker only: `python -m unittest discover -s codex-cli-worker/tests -v` - green ends `OK`. Python 3.12 or
-  later with `pip install aiohttp flask pyyaml requests websocket-client`; no Home Assistant needed.
+  later with `pip install pytest aiohttp flask pyyaml requests websocket-client`; no Home Assistant needed. In this
+  environment `pytest codex-cli-worker/tests` expects import errors, so skip them rather than chase them: the files
+  under `codex-cli-worker/tests/ha/` and `test_sensor.py` import `homeassistant`, and the tests that use the
+  `pytest_socket` plugin (the `*_socket_test.py` files, `test_tool_socket_char.py` and a few others) import it. Both
+  come with `pytest-homeassistant-custom-component`.
 - Check versions and build the HACS ZIP: `python scripts/build_hacs_release.py v<version> <output folder>`, with
   `<version>` from `custom_components/codex_cli/manifest.json` - green prints the path of `codex_cli.zip`, exit 0.
 - Check whether a version may be tagged: `python scripts/fork_release.py check-tag <version>` - changes nothing;
