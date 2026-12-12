@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server
 import scheduling
@@ -47,14 +47,17 @@ class RemovedRouteTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
+        # One mock for the worker's own name and for the copy the schedule service holds.
+        start = Mock()
         patches = [
-            patch.object(server, 'schedule_timezone', return_value='UTC'),
+            patch.object(server.schedule_service.worker, 'schedule_timezone', return_value='UTC'),
             patch.object(server, 'DATA_ROOT', root),
             patch.object(server, 'TASK_STATE_FILE', root / 'tasks.json'),
             patch.object(server, 'api_token', return_value='synthetic-worker-credential'),
             patch.object(server, 'lookup_ha_users', return_value=[
                 {'id': 'synthetic-admin', 'is_active': True, 'group_ids': ['system-admin']}]),
-            patch.object(server, 'start_background_task'),
+            patch.object(server, 'start_background_task', start),
+            patch.object(server.schedule_service.worker, 'start_background_task', start),
         ]
         for item in patches:
             item.start()
@@ -98,7 +101,7 @@ class CodexToolTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         task_id = 'synthetic-task'
         with patch.object(server, 'DATA_ROOT', Path(temp.name)), \
-                patch.object(server, 'schedule_timezone', return_value='UTC'), \
+                patch.object(server.schedule_service.worker, 'schedule_timezone', return_value='UTC'), \
                 patch.dict(server.tasks, {task_id: {'status': 'running', 'current_turn_id': 'synthetic-turn'}}):
             thread = test_scheduling.open_exchange(self, task_id)
             for operation, arguments in (('read_mailbox', {}), ('post_mailbox', {'body': 'A sample message.'})):

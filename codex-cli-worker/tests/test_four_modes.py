@@ -572,7 +572,7 @@ class DeviceCallContractTests(unittest.TestCase):
         self.stack.enter_context(patch.object(ha_call.requests, "post", self.fake.post))
         self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token: {
             "entity_id": path[8:], "state": "off", "attributes": {}}))
-        self.calls = ha_call.HomeAssistantCall(ha_calls.call_worker())
+        self.calls = ha_calls.chat_calls()
         tool_threads.CHATS.bind("t1", ha_calls.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "t1")
         self.key = self.calls.begin("t1")

@@ -41,7 +41,7 @@ from flask import Flask, Response, jsonify, request, send_file
 
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verification import Verification, public_check
+from verification import DashboardFiles, Verification, public_check
 from approvals import APPROVAL_GONE, DECISIONS
 from safety_block import SafetyBlockSession as AppServerSession
 import codex_host
@@ -70,17 +70,6 @@ import safety_block
 import old_path_scan
 from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
 from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT, from_old_config_path
-
-class _ToolWorker:
-    """Let worker-owned tools reach this module's functions and state by name."""
-
-    def __getattr__(self, name):
-        """Return the module global with that name, as it is at the time of the call."""
-        return globals()[name]
-
-
-verification = Verification(_ToolWorker())
-
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -133,12 +122,6 @@ def record_diagnostic(method, *args, **kwargs):
         return None
 
 
-ha_data = HomeAssistantData(_ToolWorker(), DATA_ROOT / "ha-data")
-# The one tool that changes the house; the worker sends each call with its own access and keeps no log of it.
-# A chat's calls and the ChatGPT app's calls come in on two sockets; the app's hold while its relay process runs
-# (relay_running is defined below).
-ha_call = HomeAssistantCall(_ToolWorker())
-relay_call = RelayCall(_ToolWorker(), relay_running=lambda: relay_running())
 RELAY_CALL_SOCKET = DATA_ROOT / "ha-call-relay.sock"
 CODEX_HOME = DATA_ROOT / "codex-home"
 OPTIONS_PATH = DATA_ROOT / "options.json"
@@ -8875,10 +8858,41 @@ def schedule_timezone():
     return name
 
 
-schedule_service = schedule_api.register(_ToolWorker())
+# The worker's tools. Each takes the chat store and the functions it uses, by name, and is built here because
+# those functions are defined above.
+verification = Verification(
+    store, ha_token=ha_token, api_token=api_token, redact=redact, check_config=check_home_assistant_config,
+    task_options=task_options,
+    dashboards=DashboardFiles(
+        config_root=CONFIG_ROOT, build_manifest=build_manifest, diff_manifests=diff_manifests,
+        find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files, save=save_lovelace_dashboard,
+    ),
+)
+ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,
+                            read_options=read_options, redact=redact, diagnostics=diagnostics)
+# The one tool that changes the house; the worker sends each call with its own access and keeps no log of it.
+# A chat's calls and the ChatGPT app's calls come in on two sockets; the app's hold while its relay process runs.
+ha_call = HomeAssistantCall(store, ha_token)
+relay_call = RelayCall(store, ha_token, relay_running=relay_running)
 
 
-github_service = github_access.register(_ToolWorker(), github_access.GitHubService(
+schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
+    app=app, store=store, message_queue=message_queue, ha_data=ha_data, protected_policy=protected_policy,
+    CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: DATA_ROOT,
+    _active_task_ids_locked=_active_task_ids_locked, delete_chat=delete_chat, ingress_admin=ingress_admin,
+    new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
+    read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
+    session_available=session_available, require_auth=require_auth, resolve_chat_settings=resolve_chat_settings,
+    schedule_timezone=schedule_timezone, start_background_task=start_background_task, update_task=update_task,
+))
+
+
+# What the GitHub routes use of the worker, by name.
+github_page = github_access.WorkerPage(
+    app=app, require_auth=require_auth, require_ingress=require_ingress, ingress_admin=ingress_admin,
+    login_qr_svg=login_qr_svg, active_task_id=active_task_id,
+)
+github_service = github_access.register(github_page, github_access.GitHubService(
     lambda: DATA_ROOT / "github",
     client_id=lambda: str(read_options().get("github_client_id") or ""),
     fire_event=lambda event, data: fire_ha_event(event, data),

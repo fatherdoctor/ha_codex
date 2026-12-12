@@ -1,14 +1,14 @@
 """Check recorder requests against the actual supported Home Assistant command schemas."""
 from pathlib import Path
 import sys
-import threading
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from homeassistant.components.recorder import websocket_api
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_stores import chat_store
 from ha_data import HomeAssistantData
 import tool_threads
 from ha_data_mcp import STATISTIC_TYPES
@@ -21,10 +21,9 @@ THREAD = "11111111-2222-4333-8444-555555555555"
 @pytest.mark.parametrize("period", ["5minute", "hour", "day", "week", "month"])
 def test_generated_recorder_requests_match_core_schemas(period, tmp_path):
     """Validate the exact generated requests against both Core versions in the CI matrix."""
-    worker = SimpleNamespace(lock=threading.RLock(), tasks={"chat": {"status": "running", "current_turn_id": "turn"}},
-                             ha_token=lambda: "private-token", api_token=lambda: "", read_options=lambda: {},
-                             redact=lambda text: text)
-    engine = HomeAssistantData(worker, tmp_path / "exports")
+    engine = HomeAssistantData(
+        chat_store({"chat": {"status": "running", "current_turn_id": "turn"}}), tmp_path / "exports",
+        ha_token=lambda: "private-token", api_token=lambda: "", read_options=lambda: {}, redact=lambda text: text)
     engine.begin("chat")
     tool_threads.CHATS.bind("chat", THREAD)
     captured = []

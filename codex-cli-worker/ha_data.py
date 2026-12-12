@@ -14,12 +14,13 @@ import socketserver
 import sys
 import tempfile
 import threading
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 
 import ha_client
 import tool_threads
+from task_store import TaskStore
 from ha_data_mcp import DEFAULT_POINTS, MAX_IDS, MAX_POINTS, MAX_RESPONSE_BYTES, PERIODS, STATISTIC_TYPES, TOOLS
 
 MAX_QUERIES = 64
@@ -65,9 +66,21 @@ def iso_milliseconds(value: Any) -> str:
 class HomeAssistantData:
     """Read only history/statistics for an active turn, without exposing Supervisor credentials."""
 
-    def __init__(self, worker: Any, export_root: str | Path) -> None:
-        """Bind worker services to an explicit private storage root outside the configuration workspace."""
-        self.worker = worker
+    def __init__(self, store: TaskStore, export_root: str | Path, *, ha_token: Callable[[], str],
+                 api_token: Callable[[], str], read_options: Callable[[], dict[str, Any]],
+                 redact: Callable[[str], str], diagnostics: Any = None) -> None:
+        """Bind the chat store and the worker's services to a private storage root outside the configuration folder.
+
+        ha_token and api_token return the worker's Home Assistant token and its own API token, and read_options
+        the app options; a result never shows those tokens or the option HA_TOKEN. redact removes labelled
+        secrets from text. diagnostics, when given, records which domains a query read.
+        """
+        self.store = store
+        self.ha_token = ha_token
+        self.api_token = api_token
+        self.read_options = read_options
+        self.redact = redact
+        self.diagnostics = diagnostics
         self.lock = threading.RLock()
         self.execution_lock = threading.Lock()
         # One private exchange id per running task. A chat's tool request no longer carries it (it names its
@@ -88,8 +101,8 @@ class HomeAssistantData:
 
         The exchange id stays in the worker. A request names its chat by thread id (tool_threads).
         """
-        with self.worker.lock:
-            turn = self.worker.tasks.get(task_id, {}).get("current_turn_id")
+        with self.store.lock:
+            turn = self.store.tasks.get(task_id, {}).get("current_turn_id")
             with self.lock:
                 self.end(task_id)
                 capability = secrets.token_urlsafe(32)
@@ -169,10 +182,10 @@ class HomeAssistantData:
 
     def active(self, task_id: str, capability: str | None) -> bool:
         """Require the original running turn and refuse cancellation or a replaced credential."""
-        with self.worker.lock:
+        with self.store.lock:
             with self.lock:
                 current, turn = self.capabilities.get(task_id), self.turns.get(task_id)
-                task = self.worker.tasks.get(task_id, {})
+                task = self.store.tasks.get(task_id, {})
                 return bool(current == capability and turn and task.get("current_turn_id") == turn
                             and task.get("status") == "running" and not task.get("cancellation_requested"))
 
@@ -230,7 +243,7 @@ class HomeAssistantData:
         try:
             try:
                 operation, query = self.validate(payload)
-                with self.worker.lock:
+                with self.store.lock:
                     with self.lock:
                         if not self.active(task_id, supplied):
                             raise DataError("Data capability expired")
@@ -238,7 +251,7 @@ class HomeAssistantData:
                             raise DataError("Historical data query limit reached for this turn")
                         self.queries[task_id] += 1
                 try:
-                    observer = getattr(self.worker, 'diagnostics', None)
+                    observer = self.diagnostics
                     if observer is not None:
                         ids = query.get('entity_ids') or query.get('statistic_ids') or []
                         for domain in sorted({x.split('.', 1)[0] for x in ids}):
@@ -249,10 +262,10 @@ class HomeAssistantData:
                 result = self.history(query) if operation == "history" else self.statistics(query)
                 encoded = json.dumps(result, allow_nan=False)
                 # Bare configured credentials may occur as sensor values, not just in labelled fields.
-                for value in (self.worker.ha_token(), self.worker.api_token(), self.worker.read_options().get("HA_TOKEN"), supplied):
+                for value in (self.ha_token(), self.api_token(), self.read_options().get("HA_TOKEN"), supplied):
                     if value:
                         encoded = encoded.replace(json.dumps(str(value))[1:-1], "[redacted]")
-                encoded = self.worker.redact(encoded)
+                encoded = self.redact(encoded)
                 encoded = (encoded + "\n").encode()
                 if len(encoded) > MAX_EXPORT_BYTES:
                     raise DataError("Data output is too large; lower max_points, shorten the window or use fewer IDs")
@@ -291,7 +304,7 @@ class HomeAssistantData:
         out of the tool result so shell analysis can use every saved point while
         printing only a compact calculation or a selected slice.
         """
-        with self.worker.lock:
+        with self.store.lock:
             with self.lock:
                 if not self.active(task_id, capability):
                     raise DataError("Data capability expired")
@@ -345,7 +358,7 @@ class HomeAssistantData:
 
     def token(self) -> str:
         """Get the worker-only Supervisor credential, failing before network access when unavailable."""
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise DataError("Home Assistant authentication is unavailable")
         return token
