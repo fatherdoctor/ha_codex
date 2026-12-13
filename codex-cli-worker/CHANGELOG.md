@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **Usage shows unavailable instead of an estimate.** The worker no longer starts the Codex terminal and reads its
+  `/status` screen when the account's usage read fails. The sidebar and the usage sensors now show usage as
+  unavailable with the reason (for example, Codex is not signed in, or it reported an expired sign-in), and the
+  sensors' `source` attribute is empty instead of `status_screen`. **Account default** runs the model that the app
+  server's model list marks as the account's default; the worker no longer reads the model name from the screen.
+
 - **Faster follow-up messages.** Codex reads the chat's details from `exchange_info` once and reuses them on later
   messages of the same chat. It reads them again before it changes a file, when a message can refer to an attached
   document, and when a note says the details changed. The worker keeps which revision each chat last read in the

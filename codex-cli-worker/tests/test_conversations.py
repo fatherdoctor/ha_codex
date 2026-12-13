@@ -331,7 +331,7 @@ class ConversationTests(unittest.TestCase):
     def test_chats_without_a_model_are_named_after_the_one_they_run_on(self):
         """The catalog names the model that chats without a selection run on, and they get that model's levels."""
         levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
-        # The add-on leaves the choice to the CLI: the bundled CLI's pick, until its /status names one.
+        # The add-on leaves the choice to Codex: the bundled CLI's pick, until the live list marks a default.
         catalog = self.client.get("/chat-options", headers=self.headers).json
         self.assertEqual(catalog["defaults"]["model"], "default")
         self.assertEqual(catalog["default_model"], server.CLI_DEFAULT_MODEL)
@@ -339,7 +339,7 @@ class ConversationTests(unittest.TestCase):
         # A model the worker has no entry for gets the common levels.
         # gpt-6-luna runs on Fast by default (the built-in list); the worker knows nothing of gpt-7-nova's tiers.
         for model, highest, fast in (("gpt-6-luna", "max", True), ("gpt-7-nova", "xhigh", None)):
-            with self.subTest(model=model), patch.dict(server.usage_state, {"_default_model": model}):
+            with self.subTest(model=model), patch.object(server, "codex_default_model", return_value=model):
                 catalog = self.client.get("/chat-options", headers=self.headers).json
                 self.assertEqual(catalog["default_model"], model)
                 self.assertEqual(catalog["default_efforts"], levels[:levels.index(highest) + 1])
@@ -360,7 +360,7 @@ class ConversationTests(unittest.TestCase):
                 self.finish(task_id)
         # A model named in the add-on options is the one, whatever the CLI would pick.
         with (patch.object(server, "read_options", return_value={"codex_model": "gpt-6-sol"}),
-              patch.dict(server.usage_state, {"_default_model": "gpt-6-luna"})):
+              patch.object(server, "codex_default_model", return_value="gpt-6-luna")):
             catalog = self.client.get("/chat-options", headers=self.headers).json
             self.assertEqual(catalog["default_model"], "gpt-6-sol")
             self.assertEqual(catalog["default_efforts"], levels)

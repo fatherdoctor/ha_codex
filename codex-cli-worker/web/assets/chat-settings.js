@@ -9,7 +9,7 @@ const chatgptAccount = { auth: null, status: null, signedIn: null, changes: 0 };
  * Show the quota left for the five-hour and weekly limits as a figure and a
  * bar, with the reset time as a tooltip. A limit the account does not report
  * reads Unknown, one with a bad value reads Unavailable, and a note says when
- * the quota is stale or missing. The line under the bars names the plan and
+ * the quota is stale or missing, with the worker's reason when it gives one. The line under the bars names the plan and
  * the reset times in plain text.
  */
 function renderUsage(usage, planType) {
@@ -44,7 +44,7 @@ function renderUsage(usage, planType) {
       ? "Last known quota; refreshes after the task finishes."
       : usage.status === "ok"
         ? ""
-        : "Quota is currently unavailable.";
+        : usage.error || "Quota is currently unavailable.";
   $("usage-note").hidden = !$("usage-note").textContent;
   $("usage-plan").textContent = planLine(usage, planType);
 }
