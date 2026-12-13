@@ -139,4 +139,4 @@ The integration polls the worker every 30 seconds. Actions that start, cancel, o
 
 - This integration controls a single local Codex for Home Assistant instance.
 - It depends on the worker app for task execution, Codex authentication, and notification delivery.
-- Usage-limit sensors read Codex's own account figures first. If that read fails, the worker reads Codex's `/status` screen, and those figures are estimates. The `source` attribute says which: `rate_limits` or `status_screen`; the `note` attribute says when a figure is estimated. Reported windows vary by account and plan; omitted windows remain `unknown` with `reported: false`.
+- Usage-limit sensors read Codex's own account figures. If that read fails, usage is unavailable: the `error` attribute says why and the `source` attribute is empty (`rate_limits` after a good read). Reported windows vary by account and plan; omitted windows remain `unknown` with `reported: false`.

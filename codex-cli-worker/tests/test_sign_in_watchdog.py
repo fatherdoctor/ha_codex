@@ -93,32 +93,30 @@ class SignInStateTests(unittest.TestCase):
         self.assertEqual(status["server_check"], "ok")
 
     def test_usage_read_refused_marks_the_sign_in(self) -> None:
-        """A usage read OpenAI refuses for the sign-in marks it, with no estimated fallback claimed."""
+        """A usage read OpenAI refuses for the sign-in marks it; usage is unavailable and no screen is read."""
         refused = RuntimeError("unexpected status 401 Unauthorized: token_revoked")
         with (patch.object(server, "active_task_id", return_value=None),
               patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
               patch.object(server, "read_codex_rate_limits", side_effect=refused),
-              patch.object(server, "fetch_codex_usage_status",
-                           return_value={"status": "unavailable", "error": "Not logged in"})):
+              patch.object(server.subprocess, "Popen") as popen):
             usage = server.fetch_codex_usage()
         self.assertEqual(server.sign_in_server_state()["result"], "rejected")
         self.assertEqual((usage["status"], usage["note"]), ("unavailable", ""))
         self.assertEqual(usage["rate_limits_error_category"], "sign_in_rejected")
         self.assertEqual(usage["rate_limits_error"], server.USAGE_FAILURE_MESSAGES["sign_in_rejected"])
+        popen.assert_not_called()
 
     def test_usage_read_success_marks_it_accepted(self) -> None:
         with (patch.object(server, "active_task_id", return_value=None),
               patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
-              patch.object(server, "read_codex_rate_limits", return_value={"rateLimits": {}}),
-              patch.object(server, "fetch_codex_usage_status", return_value={"status": "ok", "error": ""})):
+              patch.object(server, "read_codex_rate_limits", return_value={"rateLimits": {}})):
             server.fetch_codex_usage()
         self.assertEqual(server.sign_in_server_state()["result"], "ok")
 
     def test_a_network_failure_does_not_sign_out(self) -> None:
         with (patch.object(server, "active_task_id", return_value=None),
               patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
-              patch.object(server, "read_codex_rate_limits", side_effect=TimeoutError("slow")),
-              patch.object(server, "fetch_codex_usage_status", return_value={"status": "ok", "error": ""})):
+              patch.object(server, "read_codex_rate_limits", side_effect=TimeoutError("slow"))):
             server.fetch_codex_usage()
         self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
         self.assertTrue(server.codex_login_status()["status_ok"])
@@ -188,11 +186,10 @@ class SignInStateTests(unittest.TestCase):
 
         with (patch.object(server, "active_task_id", return_value=None),
               patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
-              patch.object(server, "read_codex_rate_limits", side_effect=read),
-              patch.object(server, "fetch_codex_usage_status", return_value={"status": "ok", "error": ""})):
+              patch.object(server, "read_codex_rate_limits", side_effect=read)):
             usage = server.fetch_codex_usage()
         self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
-        self.assertEqual(usage["source"], "status_screen")
+        self.assertEqual((usage["status"], usage["rate_limits_error_category"]), ("unavailable", "unavailable"))
 
     def test_auth_status_page_says_expired(self) -> None:
         server.record_sign_in_check("rejected")

@@ -14,7 +14,6 @@ import json
 import os
 import queue
 import re
-import select
 import secrets
 import shutil
 import stat
@@ -290,10 +289,6 @@ MIN_INTEGRATION_VERSION = "0.1.69"
 # long after a call, and a worker that has just started gives it this long to call.
 INTEGRATION_CONTACT_SECONDS = 120
 USAGE_REFRESH_INTERVAL_SECONDS = 300
-USAGE_READY_TIMEOUT_SECONDS = 8
-USAGE_STATUS_TIMEOUT_SECONDS = 25
-USAGE_POST_TRUST_READY_SECONDS = 10
-USAGE_COMMAND_SUBMIT_DELAY_SECONDS = 0.7
 RUNTIME_PROBE_TIMEOUT_SECONDS = 5
 # The Codex execution probe starts Node, the native CLI, and several Bubblewrap
 # processes. A timeout blocks every task, so allow for slow or busy hardware.
@@ -330,58 +325,7 @@ DEVICE_CODE_RE = re.compile(r"\b[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+\b")
 CODE_LIFETIME_RE = re.compile(r"\bexpires in (\d{1,3}) minutes?\b", re.IGNORECASE)
 # A line of `codex login` output that says why a sign-in stopped.
 SIGN_IN_ERROR_LINE_RE = re.compile(r"\b(?:error|denied|expired|failed|refused|timed out)\b", re.IGNORECASE)
-EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
-SENSITIVE_USAGE_LABEL_RE = re.compile(
-    r"(?i)\b(?:account|e-?mail|session(?:\s+id)?|organization|workspace(?:\s+id)?)\s*:"
-)
-USAGE_EXCERPT_LINE_RE = re.compile(
-    r"(?i)(?:5\s*h|five\s*-?\s*hour|weekly|context(?:\s+(?:window|remaining))?|"
-    r"model(?:\s+with\s+reasoning)?|limit|reset)"
-)
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[PX^_].*?\x1b\\|[@-Z\\-_])")
-FIVE_HOUR_RE = re.compile(
-    r"(?i)(?<!\w)(?:5\s*h(?:\s+limit)?|5\s*-\s*hour|five\s*-\s*hour|five\s+hour)"
-    r"(?::)?(?:\s+\[[^\]]+\])?\s+(?P<percent>\d{1,3})%(?:\s+left)?"
-    r"(?:\s+\(resets\s+(?P<reset>[^)]+)\))?"
-)
-WEEKLY_RE = re.compile(
-    r"(?i)(?<!\w)weekly(?:\s+limit)?(?::)?(?:\s+\[[^\]]+\])?\s+"
-    r"(?P<percent>\d{1,3})%(?:\s+left)?(?:\s+\(resets\s+(?P<reset>[^)]+)\))?"
-)
-CONTEXT_RE = re.compile(r"(?i)(?<!\w)context\s+(?P<percent>\d{1,3})%\s+left\b")
-# The /status panel's own line, as in "Model:   GPT-6.1-Sol (reasoning low, summaries auto)".
-# The startup banner's lowercase "model:" is not it.
-STATUS_MODEL_RE = re.compile(r"(?<![\w.-])Model:[ \t]+(?P<model>[A-Za-z0-9][\w.-]*(?: [\w.-]+)*)(?=[ \t]*[(\n])")
-RESET_TIME_RE = re.compile(
-    r"(?i)^\s*(?P<hour>\d{1,2}):(?P<minute>\d{2})"
-    r"(?:\s+on\s+(?P<day>\d{1,2})\s+(?P<month>[a-z]{3,9})(?:\s+(?P<year>\d{4}))?)?\s*$"
-)
-MONTHS = {
-    "jan": 1,
-    "january": 1,
-    "feb": 2,
-    "february": 2,
-    "mar": 3,
-    "march": 3,
-    "apr": 4,
-    "april": 4,
-    "may": 5,
-    "jun": 6,
-    "june": 6,
-    "jul": 7,
-    "july": 7,
-    "aug": 8,
-    "august": 8,
-    "sep": 9,
-    "sept": 9,
-    "september": 9,
-    "oct": 10,
-    "october": 10,
-    "nov": 11,
-    "november": 11,
-    "dec": 12,
-    "december": 12,
-}
 
 EXCLUDED_PARTS = {
     ".cache",
@@ -469,8 +413,6 @@ usage_state: dict[str, Any] = {
     "rate_limits_error": "",
     "_updated_monotonic": 0.0,
     "_refreshing": False,
-    "_default_model": "",
-    "_model_generation": 0,
 }
 ha_docs_lock = threading.RLock()
 ha_docs_state: dict[str, Any] = {"error": "", "_failed_monotonic": 0.0, "_refreshing": False}
@@ -773,10 +715,10 @@ def default_model(options: dict[str, Any]) -> str:
 
 
 def codex_default_model() -> str:
-    """Return the model Codex picks for the account: the one its live list marks as default, else the one /status
-    named, or an empty string before either was read."""
+    """Return the model Codex picks for the account, as the app server's live list marks it, or an empty string
+    before a read or when the list marks none."""
     default = live_default()
-    return default.model if default else seen_default_model()
+    return default.model if default else ""
 
 
 def newest_sol_model(models: tuple[ChatModel, ...]) -> str:
@@ -784,12 +726,6 @@ def newest_sol_model(models: tuple[ChatModel, ...]) -> str:
     versions = {model: tuple(int(part) for part in match.group(1).split("."))
                 for model in (entry.id for entry in models) if (match := SOL_MODEL_RE.fullmatch(model))}
     return max(versions, key=versions.__getitem__) if versions else ""
-
-
-def seen_default_model() -> str:
-    """Return the model the CLI named as its own pick in /status, or an empty string before it was seen."""
-    with usage_lock:
-        return str(usage_state.get("_default_model") or "")
 
 
 def model_pin(options: dict[str, Any]) -> str:
@@ -1491,69 +1427,11 @@ def clean_cli_text(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "\n")
 
 
-def sanitize_usage_excerpt(text: str) -> str:
-    """Keep only quota diagnostics and remove account/session identifiers."""
-    sanitized_lines: list[str] = []
-    for raw_line in clean_cli_text(text).splitlines():
-        line = raw_line.strip()
-        if not line or SENSITIVE_USAGE_LABEL_RE.search(line):
-            continue
-        if not USAGE_EXCERPT_LINE_RE.search(line):
-            continue
-        line = EMAIL_RE.sub("[redacted]", line)
-        line = UUID_RE.sub("[redacted-session]", line)
-        sanitized_lines.append(redact(line))
-    return "\n".join(sanitized_lines[-25:])
-
-
-def compact_cli_text(text: str) -> str:
-    """Return CLI output normalized for prompt detection across TUI layout noise."""
-    return re.sub(r"[^a-z0-9]+", "", clean_cli_text(text).casefold())
-
-
-def parse_codex_reset_at(reset_text: str, now: datetime | None = None) -> str:
-    """Normalize Codex reset text into a local ISO timestamp when the format is known."""
-    if not reset_text:
-        return ""
-    match = RESET_TIME_RE.match(reset_text)
-    if not match:
-        return ""
-    current = now or datetime.now().astimezone()
-    hour = int(match.group("hour"))
-    minute = int(match.group("minute"))
-    day_text = match.group("day")
-    month_text = (match.group("month") or "").casefold()
-    year_text = match.group("year")
-    try:
-        if day_text and month_text:
-            month = MONTHS.get(month_text)
-            if not month:
-                return ""
-            year = int(year_text) if year_text else current.year
-            parsed = datetime(
-                year,
-                month,
-                int(day_text),
-                hour,
-                minute,
-                tzinfo=current.tzinfo,
-            )
-            if not year_text and parsed < current - timedelta(minutes=1):
-                parsed = parsed.replace(year=year + 1)
-        else:
-            parsed = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if parsed < current - timedelta(minutes=1):
-                parsed += timedelta(days=1)
-    except ValueError:
-        return ""
-    return parsed.isoformat()
-
-
 def usage_status_payload() -> dict[str, Any]:
     """Return a copy of the Codex usage state without the worker's internal fields."""
     with usage_lock:
         payload = {k: v for k, v in usage_state.items() if not k.startswith("_")}
-    # Also bound older cached failures before the next asynchronous refresh finishes.
+    # Only the fixed texts of USAGE_FAILURE_MESSAGES leave the worker, even from an older cached failure.
     if payload.get("rate_limits_error"):
         category = payload.get("rate_limits_error_category")
         category = category if category in USAGE_FAILURE_MESSAGES else "unavailable"
@@ -1561,7 +1439,7 @@ def usage_status_payload() -> dict[str, Any]:
         payload["rate_limits_error"] = USAGE_FAILURE_MESSAGES[category]
         payload["raw_excerpt"] = ""
     if payload.get("error"):
-        payload["error"] = "Codex usage is unavailable."
+        payload["error"] = usage_error_text(payload.get("rate_limits_error_category", ""))
         payload["raw_excerpt"] = ""
     return payload
 
@@ -1574,295 +1452,16 @@ def _update_usage_state(**updates: Any) -> None:
         usage_state["_updated_monotonic"] = time.monotonic()
 
 
-def _read_pty(master_fd: int, timeout_seconds: float) -> str:
-    """Return what the pseudo-terminal prints until the timeout passes or the terminal closes."""
-    chunks: list[str] = []
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        wait_for = max(0.0, min(0.25, deadline - time.monotonic()))
-        readable, _, _ = select.select([master_fd], [], [], wait_for)
-        if not readable:
-            continue
-        try:
-            data = os.read(master_fd, 65536)
-        except OSError:
-            break
-        if not data:
-            break
-        chunks.append(data.decode("utf-8", errors="replace"))
-    return "".join(chunks)
-
-
-def _last_reset(matches: list[re.Match[str]]) -> str:
-    """Return the reset time of the last limit match on a line that names one, or an empty string."""
-    return next((match.group("reset") for match in reversed(matches) if match.group("reset")), "")
-
-
-def _parse_usage_output(text: str) -> dict[str, str]:
-    """Extract the 5-hour and weekly limits, their reset times, and the context left from Codex CLI output."""
-    cleaned = clean_cli_text(text)
-    lines = [" ".join(line.strip().split()) for line in cleaned.splitlines() if line.strip()]
-    five_hour = ""
-    five_hour_percent = ""
-    five_hour_reset = ""
-    weekly = ""
-    weekly_percent = ""
-    weekly_reset = ""
-    context = ""
-    context_percent = ""
-    now = datetime.now().astimezone()
-    for line in lines:
-        # The CLI's status line can follow the panel's limit on the same line. It repeats
-        # the percentage without the reset time, so the reset is taken from any match.
-        if matches := list(FIVE_HOUR_RE.finditer(line)):
-            five_hour_percent = matches[-1].group("percent")
-            if reset := _last_reset(matches):
-                five_hour_reset = reset
-            five_hour = f"5h {five_hour_percent}%"
-        if matches := list(WEEKLY_RE.finditer(line)):
-            weekly_percent = matches[-1].group("percent")
-            if reset := _last_reset(matches):
-                weekly_reset = reset
-            weekly = f"weekly {weekly_percent}%"
-        if matches := list(CONTEXT_RE.finditer(line)):
-            match = matches[-1]
-            context_percent = match.group("percent")
-            context = f"Context {context_percent}% left"
-    return {
-        "five_hour_limit": five_hour,
-        "five_hour_percent": five_hour_percent,
-        "five_hour_reset": five_hour_reset,
-        "five_hour_reset_at": parse_codex_reset_at(five_hour_reset, now),
-        "weekly_limit": weekly,
-        "weekly_percent": weekly_percent,
-        "weekly_reset": weekly_reset,
-        "weekly_reset_at": parse_codex_reset_at(weekly_reset, now),
-        "context_remaining": context,
-        "context_percent": context_percent,
-        "raw_excerpt": sanitize_usage_excerpt("\n".join(lines[-25:])),
-    }
-
-
-def _parse_status_model(text: str) -> str:
-    """Return the model the CLI's /status panel names, or an empty string.
-
-    The panel shows a display name such as GPT-6.1-Sol. A model the worker offers
-    is returned as its id, any other as the CLI names it.
-    """
-    names = STATUS_MODEL_RE.findall(clean_cli_text(text))
-    name = names[-1] if names else ""
-    # Until its session is ready the CLI shows the word "loading" there.
-    if name.casefold() == "loading":
-        return ""
-    return name.casefold() if model_efforts(name.casefold()) is not None else name
-
-
 def forget_default_model() -> None:
-    """Forget the model the CLI and the live list named, as the account may have changed; a check still running will
-    not restore the CLI's."""
-    with usage_lock:
-        usage_state["_model_generation"] += 1
-        usage_state["_default_model"] = ""
+    """Forget the model the live list named, as the account may have changed."""
     with model_list_lock:
         model_list_state["default"] = None
-
-
-def _has_rich_status_panel(text: str) -> bool:
-    """Return whether the captured CLI output contains the /status panel."""
-    compacted = compact_cli_text(text)
-    return (
-        "chatgptcomcodexsettingsusage" in compacted
-        or ("5hlimit" in compacted and "weeklylimit" in compacted)
-        or ("account" in compacted and "session" in compacted and "model" in compacted)
-    )
-
-
-def _capture_status_from_tui(master_fd: int) -> str:
-    """Send /status to the Codex TUI and return all it printed, accepting the folder trust prompt first if shown."""
-    captured = _read_pty(master_fd, USAGE_READY_TIMEOUT_SECONDS)
-
-    # First-run Codex can pause on the trust-directory screen before accepting slash commands.
-    # CLI 0.157 renamed it to "Trust this folder?"; option 1 still trusts and continues.
-    compacted = compact_cli_text(captured)
-    if "doyoutrustthecontentsofthisdirectory" in compacted or "trustthisfolder" in compacted:
-        os.write(master_fd, b"1\r")
-        captured += _read_pty(master_fd, USAGE_POST_TRUST_READY_SECONDS)
-
-    os.write(master_fd, b"/status")
-    time.sleep(USAGE_COMMAND_SUBMIT_DELAY_SECONDS)
-    os.write(master_fd, b"\r")
-    deadline = time.monotonic() + USAGE_STATUS_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        captured += _read_pty(master_fd, 1.0)
-        if _has_rich_status_panel(captured):
-            break
-    return captured
-
-
-def fetch_codex_usage_status() -> dict[str, Any]:
-    """Run the Codex TUI in a pseudo-terminal, ask it for /status, and return the quota it reports.
-
-    The result is "deferred" with the last known values while a task is active,
-    and "unavailable" when Codex is missing or not logged in. The model the CLI
-    picks by default is remembered from the same panel.
-    """
-    with usage_lock:
-        model_generation = usage_state["_model_generation"]
-    if active_task_id():
-        return {
-            "status": "deferred",
-            "error": "A Codex task is running; usage refresh is deferred until it finishes.",
-            "five_hour_limit": usage_status_payload().get("five_hour_limit", ""),
-            "five_hour_percent": usage_status_payload().get("five_hour_percent", ""),
-            "five_hour_reset": usage_status_payload().get("five_hour_reset", ""),
-            "five_hour_reset_at": usage_status_payload().get("five_hour_reset_at", ""),
-            "weekly_limit": usage_status_payload().get("weekly_limit", ""),
-            "weekly_percent": usage_status_payload().get("weekly_percent", ""),
-            "weekly_reset": usage_status_payload().get("weekly_reset", ""),
-            "weekly_reset_at": usage_status_payload().get("weekly_reset_at", ""),
-            "context_remaining": usage_status_payload().get("context_remaining", ""),
-            "context_percent": usage_status_payload().get("context_percent", ""),
-            "raw_excerpt": usage_status_payload().get("raw_excerpt", ""),
-        }
-    codex = codex_binary_path()
-    if not codex:
-        return {
-            "status": "unavailable",
-            "error": "codex binary not found",
-            "five_hour_limit": "",
-            "five_hour_percent": "",
-            "five_hour_reset": "",
-            "five_hour_reset_at": "",
-            "weekly_limit": "",
-            "weekly_percent": "",
-            "weekly_reset": "",
-            "weekly_reset_at": "",
-            "context_remaining": "",
-            "context_percent": "",
-            "raw_excerpt": "",
-        }
-    login = codex_login_status()
-    if not login.get("status_ok"):
-        return {
-            "status": "unavailable",
-            "error": "Not logged in",
-            "five_hour_limit": "",
-            "five_hour_percent": "",
-            "five_hour_reset": "",
-            "five_hour_reset_at": "",
-            "weekly_limit": "",
-            "weekly_percent": "",
-            "weekly_reset": "",
-            "weekly_reset_at": "",
-            "context_remaining": "",
-            "context_percent": "",
-            "raw_excerpt": "",
-        }
-    try:
-        import pty
-        import fcntl
-        import struct
-        import termios
-    except Exception as exc:
-        return {
-            "status": "unavailable",
-            "error": f"pty support unavailable: {exc}",
-            "five_hour_limit": "",
-            "five_hour_percent": "",
-            "five_hour_reset": "",
-            "five_hour_reset_at": "",
-            "weekly_limit": "",
-            "weekly_percent": "",
-            "weekly_reset": "",
-            "weekly_reset_at": "",
-            "context_remaining": "",
-            "context_percent": "",
-            "raw_excerpt": "",
-        }
-
-    master_fd, slave_fd = pty.openpty()
-    proc: subprocess.Popen[bytes] | None = None
-    try:
-        env = codex_env()
-        env.setdefault("TERM", "xterm-256color")
-        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-        status_line_config = (
-            'tui.status_line=["model-with-reasoning","context-remaining","five-hour-limit","weekly-limit"]'
-        )
-        proc = subprocess.Popen(
-            [
-                codex,
-                "--no-alt-screen",
-                # A throwaway status probe must not start or attach to the shared background server.
-                "--no-daemon",
-                "--config",
-                "check_for_update_on_startup=false",
-                "--config",
-                status_line_config,
-            ],
-            cwd=codex_workdir(),
-            env=env,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            close_fds=True,
-        )
-        os.close(slave_fd)
-        slave_fd = -1
-        status_text = _capture_status_from_tui(master_fd)
-        try:
-            os.write(master_fd, b"/quit\r")
-        except OSError:
-            pass
-        parsed = _parse_usage_output(status_text)
-        # The probe names no model, so the panel shows the one the CLI picks itself.
-        if model := _parse_status_model(status_text):
-            with usage_lock:
-                # After a sign-out or sign-in during this check, the model is the previous account's.
-                if usage_state["_model_generation"] == model_generation:
-                    usage_state["_default_model"] = model
-        if not parsed["five_hour_limit"] and not parsed["weekly_limit"]:
-            return {
-                "status": "error",
-                "error": "Codex usage limits were not visible in /status output yet",
-                **parsed,
-            }
-        return {"status": "ok", "error": "", **parsed}
-    except Exception as exc:
-        return {
-            "status": "error",
-            "error": str(exc),
-            "five_hour_limit": "",
-            "five_hour_percent": "",
-            "five_hour_reset": "",
-            "five_hour_reset_at": "",
-            "weekly_limit": "",
-            "weekly_percent": "",
-            "weekly_reset": "",
-            "weekly_reset_at": "",
-            "context_remaining": "",
-            "context_percent": "",
-            "raw_excerpt": "",
-        }
-    finally:
-        try:
-            os.close(master_fd)
-        except Exception:
-            pass
-        if slave_fd >= 0:
-            try:
-                os.close(slave_fd)
-            except Exception:
-                pass
-        if proc is not None:
-            terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
 
 
 RATE_LIMITS_TIMEOUT_SECONDS = 20
 # A window this long or shorter is the 5-hour one; one of a week or longer is the weekly one.
 FIVE_HOUR_WINDOW_MAX_MINUTES = 24 * 60
 WEEKLY_WINDOW_MIN_MINUTES = 7 * 24 * 60
-ESTIMATED_NOTE = "Estimated: read from the Codex status screen because the account's usage read failed."
 
 
 def _queue_app_server_lines(stream: TextIO, lines: queue.Queue[str | None]) -> None:
@@ -2108,7 +1707,7 @@ def known_efforts() -> set[str]:
 
 
 def _window_reset(resets_at: Any, weekly: bool, now: datetime) -> tuple[str, str]:
-    """Return a reset time as the status screen writes it ("17:22", "13:31 on 15 Nov") and as an ISO time."""
+    """Return a reset time in the form the Codex CLI writes it ("17:22", "13:31 on 15 Nov") and as an ISO time."""
     try:
         when = datetime.fromtimestamp(int(resets_at), tz=now.tzinfo)
     except (TypeError, ValueError, OverflowError, OSError):
@@ -2121,7 +1720,7 @@ def usage_from_rate_limits(result: dict[str, Any], now: datetime | None = None) 
     """Map an `account/rateLimits/read` result onto the usage fields the sensors read.
 
     Each window is placed by its length, not by its slot: a plan with one weekly window sends it as
-    `primary` with no `secondary`. Percentages are what is left, as the status screen shows them.
+    `primary` with no `secondary`. Percentages are what is left, as the chat sidebar shows them.
     The context figures belong to a conversation, not the account, so they stay empty here.
     """
     now = now or datetime.now().astimezone()
@@ -2157,22 +1756,40 @@ USAGE_FAILURE_MESSAGES = {
     "unavailable": "Codex usage could not be read.",
     "sign_in_rejected": "Codex reported an expired or revoked sign-in. Sign in again.",
     "missing_window": "The usage read named no supported usage window.",
+    "no_codex": "The Codex CLI was not found.",
+    "signed_out": "Codex is not signed in.",
 }
+USAGE_UNAVAILABLE = "Codex usage is unavailable."
+USAGE_DEFERRED = "A Codex task is running; usage refresh is deferred until it finishes."
+
+
+def usage_error_text(category: str) -> str:
+    """Return the usage error the page and the sensors show: unavailable, with the reason when one is known."""
+    reason = USAGE_FAILURE_MESSAGES.get(category, "")
+    return f"{USAGE_UNAVAILABLE} {reason}" if reason else USAGE_UNAVAILABLE
+
+
+def usage_unavailable(category: str) -> dict[str, Any]:
+    """Return a usage state with no figures, marked unavailable with the reason for the given failure."""
+    empty = {key: "" for key in ("five_hour_limit", "five_hour_percent", "five_hour_reset", "five_hour_reset_at",
+                                 "weekly_limit", "weekly_percent", "weekly_reset", "weekly_reset_at",
+                                 "context_remaining", "context_percent", "raw_excerpt")}
+    return {"status": "unavailable", "error": usage_error_text(category), **empty, "source": "", "note": "",
+            "rate_limits_error": USAGE_FAILURE_MESSAGES[category], "rate_limits_error_category": category}
 
 
 def fetch_codex_usage() -> dict[str, Any]:
-    """Return the usage state from the account's own rate-limit read, or the status screen marked estimated.
+    """Return the usage state from the account's own rate-limit read, or unavailable with the reason.
 
-    While a task runs, or when Codex is missing or signed out, the status-screen path's own
-    deferred or unavailable answer is returned.
+    While a task runs the result is "deferred": only the status and its message change, so the last figures stay.
     """
     if active_task_id():
-        # Deferred: the last values stay, and so do their source and note.
-        return fetch_codex_usage_status()
+        return {"status": "deferred", "error": USAGE_DEFERRED}
     codex = codex_binary_path()
-    if not codex or not codex_login_status().get("status_ok"):
-        return {**fetch_codex_usage_status(), "source": "", "note": "", "rate_limits_error": "",
-                "rate_limits_error_category": ""}
+    if not codex:
+        return usage_unavailable("no_codex")
+    if not codex_login_status().get("status_ok"):
+        return usage_unavailable("signed_out")
     # The sign-in the read is made with; an answer is dropped if auth.json changes before it comes.
     signature = _auth_signature()
     try:
@@ -2184,20 +1801,12 @@ def fetch_codex_usage() -> dict[str, Any]:
         if usage["five_hour_limit"] or usage["weekly_limit"]:
             return {"status": "ok", "error": "", **usage, "source": "rate_limits", "note": "", "rate_limits_error": "",
                     "rate_limits_error_category": ""}
-        category = "missing_window"
-    except Exception as exc:  # noqa: BLE001 - any failure falls back to the status screen
+        return usage_unavailable("missing_window")
+    except Exception as exc:  # noqa: BLE001 - any failure leaves usage unavailable
         # Classify in memory, then discard the upstream text: even a redactor cannot
         # know every account identifier or future credential spelling.
-        category = "unavailable"
-        if rejected_sign_in_error(exc) and record_sign_in_check("rejected", signature):
-            category = "sign_in_rejected"
-    fallback = fetch_codex_usage_status()
-    if fallback.get("error"):
-        fallback = {**fallback, "error": "Codex usage is unavailable."}
-    rejected = category == "sign_in_rejected"
-    note = ESTIMATED_NOTE if fallback.get("status") == "ok" and not rejected else ""
-    return {**fallback, "raw_excerpt": "", "source": "" if rejected else "status_screen", "note": note,
-            "rate_limits_error": USAGE_FAILURE_MESSAGES[category], "rate_limits_error_category": category}
+        rejected = rejected_sign_in_error(exc) and record_sign_in_check("rejected", signature)
+        return usage_unavailable("sign_in_rejected" if rejected else "unavailable")
 
 
 def _refresh_usage_worker(force: bool = False) -> None:
@@ -5634,9 +5243,9 @@ def turn_model(model: str) -> dict[str, str]:
 
     A thread that is already loaded (the live process) ignores the model of thread/resume, and a resume without one
     keeps the thread's last model, so each turn names its model; a chat set back to the default gets the CLI's pick
-    by name (codex_default_model: the live list's default, else /status). The pick is named only when it is a model
-    the worker knows: for any other model /status gives its display text, which is not a model id. Before either named
-    a known pick, the turn names none, as before, and no service tier unless the chat chose Fast on or off (turn_fast).
+    by name (codex_default_model: the live list's default). The pick is named only when it is a model the worker
+    knows. Before the live list named a known pick, the turn names none, as before, and no service tier unless the
+    chat chose Fast on or off (turn_fast).
     """
     if model not in {"default", "gpt-5.3-codex"}:
         return {"model": model}
