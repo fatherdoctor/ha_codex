@@ -15,10 +15,12 @@ from test_server import server  # First: puts codex-cli-worker on sys.path.
 # isort: split
 import ha_call
 import ha_client
+import requests
 import tool_threads
 import verification
 from app_folders import isolated_app_folders
 from app_server_fixture import StubAppServer
+from chat_stores import chat_store
 
 THREAD_ID = "44444444-5555-4666-8777-888888888888"
 ENTITY_ID = "light.office_overhead"
@@ -87,26 +89,38 @@ class _MockHomeAssistant:
         return _FakeHttpResponse(200, [self.entity_payload()])
 
 
-class _WorkerDouble:
-    """Minimal worker double passed to standalone HomeAssistantCall unit tests."""
+def calls_over(tasks=None):
+    """Return a chat call tool over a store holding tasks, with an invented token."""
+    return ha_call.HomeAssistantCall(chat_store(tasks or {"t1": {"status": "running"}}), lambda: "mock-token")
 
-    def __init__(self, tasks):
-        self.tasks = tasks
-        self.lock = threading.RLock()
 
-    @staticmethod
-    def ha_token():
-        return "mock-token"
+def light_row(state, entity_id=ENTITY_ID):
+    """Return a state row as Home Assistant answers it for the office light."""
+    return {"entity_id": entity_id, "state": state, "attributes": {"friendly_name": FRIENDLY_NAME}}
 
-    @staticmethod
-    def task_cancellation_requested(_task_id):
-        return False
+
+class FakeClock:
+    """A monotonic clock that moves only when the code under test sleeps."""
+
+    def __init__(self, start=100.0):
+        self.now = start
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def patches(self):
+        return (patch.object(ha_call.time, "monotonic", self.monotonic), patch.object(ha_call.time, "sleep", self.sleep))
 
 
 class ExpectedStateTests(unittest.TestCase):
-    """Unit tests for deterministic expected_state_for mapping and read_back polling."""
+    """The state a service should leave behind, or None when it has no one outcome."""
 
-    def test_expected_state_for_covers_deterministic_and_non_deterministic_services(self):
+    def test_expected_state_covers_known_outcomes_and_leaves_the_rest_alone(self):
         cases = [
             ("light.turn_on", {}, "light.office_overhead", "on"),
             ("light.turn_off", {}, "light.office_overhead", "off"),
@@ -129,98 +143,209 @@ class ExpectedStateTests(unittest.TestCase):
             ("alarm_control_panel.alarm_disarm", {}, "alarm_control_panel.home", "disarmed"),
             ("alarm_control_panel.alarm_arm_away", {}, "alarm_control_panel.home", "armed_away"),
             ("climate.set_hvac_mode", {"hvac_mode": "heat"}, "climate.main", "heat"),
-            ("select.select_option", {"option": "Eco"}, "select.mode", "Eco"),
+            ("select.select_option", {"option": "Eco+"}, "select.mode", "Eco+"),
+            ("input_select.select_option", {"option": ""}, "input_select.mode", None),
         ]
         for service, body, entity_id, expected in cases:
             with self.subTest(service=service, entity_id=entity_id):
-                self.assertEqual(ha_call.expected_state_for(service, body, entity_id), expected)
+                self.assertEqual(ha_call.expected_state(service, body, entity_id), expected)
 
-    def test_read_back_returns_without_sleeping_when_first_read_matches(self):
-        calls = ha_call.HomeAssistantCall(_WorkerDouble({"t1": {"status": "running"}}))
-        with patch.object(ha_call, "fetch_states", return_value={"entity_id": ENTITY_ID, "state": "on",
-                                                                  "attributes": {"friendly_name": FRIENDLY_NAME}}), \
-             patch.object(ha_call.time, "sleep") as sleep_mock:
-            rows = calls.read_back(ENTITY_ID, expected_for={ENTITY_ID: "on"})
-        self.assertEqual(rows, [{"entity_id": ENTITY_ID, "state": "on", "attributes": {"friendly_name": FRIENDLY_NAME}}])
-        sleep_mock.assert_not_called()
+    def test_a_light_dimmed_to_zero_is_expected_off(self):
+        # Home Assistant turns a light off when turn_on sets its brightness to zero.
+        for body in ({"brightness": 0}, {"brightness_pct": 0}):
+            with self.subTest(body=body):
+                self.assertEqual(ha_call.expected_state("light.turn_on", body, ENTITY_ID), "off")
+        self.assertEqual(ha_call.expected_state("light.turn_on", {"brightness_pct": 1}, ENTITY_ID), "on")
 
-    def test_read_back_polls_until_state_changes_then_stops_early(self):
-        calls = ha_call.HomeAssistantCall(_WorkerDouble({"t1": {"status": "running"}}))
-        sequence = iter(["off", "off", "on", "on"])
-        clock = [100.0]
+    def test_a_media_player_turned_off_has_no_one_outcome(self):
+        # A media player may settle in standby or idle, so waiting for "off" would report a healthy call as failed.
+        self.assertIsNone(ha_call.expected_state("media_player.turn_off", {}, "media_player.den"))
+        self.assertIsNone(ha_call.expected_state("homeassistant.turn_off", {}, "media_player.den"))
 
-        def fake_monotonic():
-            return clock[0]
 
-        def fake_sleep(seconds):
-            clock[0] += seconds
+class ReadBackWaitTests(unittest.TestCase):
+    """read_back waits for the expected state, and for nothing else."""
 
-        def fake_fetch(_path, _token):
-            return {"entity_id": ENTITY_ID, "state": next(sequence), "attributes": {"friendly_name": FRIENDLY_NAME}}
+    def read(self, states, expected, task_id=None, calls=None):
+        """Read the office light back while fetch_states answers each state in turn; return rows, reads, clock."""
+        calls = calls or calls_over()
+        answers, reads, clock = iter(states), [], FakeClock()
 
-        with patch.object(ha_call, "fetch_states", side_effect=fake_fetch), \
-             patch.object(ha_call.time, "monotonic", side_effect=fake_monotonic), \
-             patch.object(ha_call.time, "sleep", side_effect=fake_sleep) as sleep_mock:
-            rows = calls.read_back(ENTITY_ID, expected_for={ENTITY_ID: "on"})
+        def fetch(path, _token):
+            reads.append(path)
+            state = next(answers)
+            if isinstance(state, Exception):
+                raise state
+            return light_row(state)
+
+        monotonic, sleep = clock.patches()
+        with patch.object(ha_call, "fetch_states", fetch), monotonic, sleep:
+            rows = calls.read_back(ENTITY_ID, expected, task_id)
+        return rows, reads, clock
+
+    def test_a_first_read_that_matches_does_not_wait(self):
+        rows, reads, clock = self.read(["on"], {ENTITY_ID: "on"})
+        self.assertEqual(rows, [light_row("on")])
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(clock.sleeps, [])
+
+    def test_it_reads_again_until_the_state_changes_then_stops(self):
+        rows, reads, clock = self.read(["off", "off", "on"], {ENTITY_ID: "on"})
         self.assertEqual(rows[0]["state"], "on")
-        self.assertEqual(sleep_mock.call_count, 2)
-        self.assertLess(clock[0] - 100.0, 1.0)
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(clock.sleeps, [ha_call.READBACK_POLL_INTERVAL_SECONDS] * 2)
 
-    def test_dispatch_stops_polling_after_three_seconds_and_warns_on_mismatch(self):
-        tasks = {"t1": {"status": "running"}}
-        recorded = []
-        calls = ha_call.HomeAssistantCall(
-            _WorkerDouble(tasks),
-            on_readback=lambda tid, svc, rows, exp: recorded.append((tid, svc, rows, exp)),
-        )
-        calls.begin("t1")
-        tool_threads.CHATS.bind("t1", THREAD_ID)
-        self.addCleanup(lambda: tool_threads.CHATS.release("t1"))
-        clock = [50.0]
+    def test_a_state_that_never_comes_stops_the_wait_after_the_timeout(self):
+        rows, _reads, clock = self.read(["off"] * 100, {ENTITY_ID: "on"})
+        self.assertEqual(rows[0]["state"], "off")
+        self.assertAlmostEqual(sum(clock.sleeps), ha_call.READBACK_TIMEOUT_SECONDS, places=6)
 
-        def fake_monotonic():
-            return clock[0]
+    def test_a_state_on_its_way_ends_the_wait_at_once(self):
+        # A garage door takes longer than the wait to close; "closing" is progress, not a mismatch.
+        rows, reads, clock = self.read(["closing"], {ENTITY_ID: "closed"})
+        self.assertEqual(rows[0]["state"], "closing")
+        self.assertEqual((len(reads), clock.sleeps), (1, []))
 
-        def fake_sleep(seconds):
-            clock[0] += seconds
+    def test_without_an_expected_state_it_reads_once(self):
+        rows, reads, _clock = self.read(["on"], {})
+        self.assertEqual((rows[0]["state"], len(reads)), ("on", 1))
 
-        with patch.object(ha_call.requests, "post", return_value=_FakeHttpResponse(200, [])), \
-             patch.object(ha_call, "fetch_states", return_value={"entity_id": ENTITY_ID, "state": "off",
-                                                                  "attributes": {"friendly_name": FRIENDLY_NAME}}), \
-             patch.object(ha_call.time, "monotonic", side_effect=fake_monotonic), \
-             patch.object(ha_call.time, "sleep", side_effect=fake_sleep):
-            result = calls.dispatch({
-                "thread_id": THREAD_ID,
-                "arguments": {"service": "light.turn_on", "target": {"entity_id": ENTITY_ID}},
-            })
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["readback"][0]["state"], "off")
-        self.assertIn("did not match", result["message"])
-        self.assertIn("off", result["message"])
-        self.assertAlmostEqual(clock[0] - 50.0, ha_call.READBACK_TIMEOUT_SECONDS, places=3)
-        self.assertEqual(len(recorded), 1)
-        self.assertEqual(recorded[0][3], {ENTITY_ID: "on"})
+    def test_a_failed_read_is_tried_again(self):
+        rows, reads, _clock = self.read([requests.ConnectionError("down"), "on"], {ENTITY_ID: "on"})
+        self.assertEqual(rows, [light_row("on")])
+        self.assertEqual(len(reads), 2)
 
-    def test_read_back_repolls_only_pending_entities(self):
-        calls = ha_call.HomeAssistantCall(_WorkerDouble({"t1": {"status": "running"}}))
-        reads = []
-        second_states = iter(["off", "on"])
+    def test_a_failed_read_without_an_expected_state_is_tried_again_too(self):
+        rows, _reads, _clock = self.read([requests.ConnectionError("down"), "on"], {})
+        self.assertEqual(rows, [light_row("on")])
 
-        def fake_fetch(path, _token):
+    def test_a_canceled_exchange_ends_the_wait(self):
+        store = chat_store({"t1": {"status": "running", "cancellation_requested": True}})
+        calls = ha_call.HomeAssistantCall(store, lambda: "mock-token")
+        rows, reads, clock = self.read(["off"] * 100, {ENTITY_ID: "on"}, task_id="t1", calls=calls)
+        self.assertEqual((rows[0]["state"], len(reads), clock.sleeps), ("off", 1, []))
+
+    def test_only_the_entities_still_waiting_are_read_again(self):
+        reads, delayed = [], iter(["off", "on"])
+
+        def fetch(path, _token):
             reads.append(path)
             if path == "/states/light.already_on":
                 return {"entity_id": "light.already_on", "state": "on", "attributes": {}}
-            return {"entity_id": "light.delayed", "state": next(second_states), "attributes": {}}
+            return {"entity_id": "light.delayed", "state": next(delayed), "attributes": {}}
 
-        with patch.object(ha_call, "fetch_states", side_effect=fake_fetch), \
-             patch.object(ha_call.time, "sleep"):
-            rows = calls.read_back(
-                ["light.already_on", "light.delayed"],
-                expected_for={"light.already_on": "on", "light.delayed": "on"},
-            )
-        self.assertEqual([(r["entity_id"], r["state"]) for r in rows],
+        clock = FakeClock()
+        monotonic, sleep = clock.patches()
+        with patch.object(ha_call, "fetch_states", fetch), monotonic, sleep:
+            rows = calls_over().read_back(["light.already_on", "light.delayed"],
+                                          {"light.already_on": "on", "light.delayed": "on"})
+        self.assertEqual([(row["entity_id"], row["state"]) for row in rows],
                          [("light.already_on", "on"), ("light.delayed", "on")])
         self.assertEqual(reads, ["/states/light.already_on", "/states/light.delayed", "/states/light.delayed"])
+
+
+class DispatchReadbackTests(unittest.TestCase):
+    """What a call's answer tells Codex, and the readback line the exchange keeps."""
+
+    def setUp(self):
+        self.store = chat_store({"t1": {"status": "running", "verification": []}})
+        self.calls = ha_call.HomeAssistantCall(self.store, lambda: "mock-token")
+        tool_threads.CHATS.bind("t1", THREAD_ID)
+        self.addCleanup(tool_threads.CHATS.release, "t1")
+        self.calls.begin("t1")
+
+    def call(self, service, states, data=None, entity_id=ENTITY_ID):
+        """Send one call while each read answers the next state; return the call's answer."""
+        answers, clock = iter(states), FakeClock()
+
+        def fetch(_path, _token):
+            state = next(answers)
+            if isinstance(state, Exception):
+                raise state
+            return light_row(state, entity_id)
+
+        arguments = {"service": service, "target": {"entity_id": entity_id}}
+        if data is not None:
+            arguments["data"] = data
+        monotonic, sleep = clock.patches()
+        with patch.object(ha_call.requests, "post", return_value=_FakeHttpResponse(200, [])), \
+                patch.object(ha_call, "fetch_states", fetch), monotonic, sleep:
+            return self.calls.dispatch({"thread_id": THREAD_ID, "arguments": arguments})
+
+    def test_a_confirmed_state_adds_no_warning(self):
+        result = self.call("light.turn_on", ["off", "on"])
+        self.assertEqual(result["readback"][0]["state"], "on")
+        self.assertNotIn("message", result)
+        self.assertEqual(self.calls.readback_note("t1"), f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) is on.")
+
+    def test_a_state_that_never_shows_warns_codex_and_the_note_says_so(self):
+        result = self.call("light.turn_on", ["off"] * 100)
+        self.assertIn("did not confirm the requested state", result["message"])
+        self.assertIn(f"{ENTITY_ID} is off (requested on)", result["message"])
+        self.assertEqual(self.calls.readback_note("t1"),
+                         f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) is off, not on as requested.")
+
+    def test_a_read_that_keeps_failing_warns_codex(self):
+        # Before, a failed read gave Codex a plain "ok" with no word that nothing was confirmed.
+        result = self.call("light.turn_on", [requests.ConnectionError("down")] * 100)
+        self.assertEqual(result["status"], "ok")
+        self.assertIn(f"{ENTITY_ID} could not be read back", result["message"])
+        self.assertEqual(self.calls.readback_note("t1"), f"Readback: {ENTITY_ID} could not be read back.")
+
+    def test_a_state_on_its_way_is_reported_as_still_changing(self):
+        entity = "alarm_control_panel.home"
+        result = self.call("alarm_control_panel.alarm_arm_away", ["arming"], entity_id=entity)
+        self.assertIn(f"{entity} is arming (still changing toward armed_away)", result["message"])
+        self.assertIn("is arming, still changing toward armed_away", self.calls.readback_note("t1"))
+
+    def test_a_later_call_replaces_the_earlier_expectation(self):
+        # turn_on read back off, then a toggle read back on: the note must not still expect "on" from before,
+        # nor call the toggled state a mismatch.
+        self.call("light.turn_on", ["off"] * 100)
+        self.call("light.toggle", ["on"])
+        self.assertEqual(self.calls.readback_note("t1"), f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) is on.")
+
+    def test_the_turn_checks_are_left_alone(self):
+        # The call's readback is kept apart from the exchange's checks, so it cannot race the check tool's writes
+        # or use up its limit of checks.
+        self.call("light.turn_on", ["on"])
+        self.assertEqual(self.store.tasks["t1"]["verification"], [])
+
+    def test_a_new_exchange_starts_with_no_note_and_an_ended_one_keeps_none(self):
+        self.call("light.turn_on", ["on"])
+        self.calls.begin("t1")
+        self.assertEqual(self.calls.readback_note("t1"), "")
+        self.call("light.turn_on", ["on"])
+        self.calls.end("t1")
+        self.assertEqual(self.calls.readback_note("t1"), "")
+
+    def test_the_note_keeps_at_most_max_noted_entities(self):
+        for number in range(ha_call.MAX_NOTED + 3):
+            self.call("switch.turn_on", ["on"], entity_id=f"switch.sample_{number}")
+        note = self.calls.readback_note("t1")
+        self.assertEqual(note.count(" is on"), ha_call.MAX_NOTED)
+        self.assertNotIn("(switch.sample_0)", note)
+        self.assertIn(f"(switch.sample_{ha_call.MAX_NOTED + 2})", note)
+
+
+class ReadbackNoteTests(unittest.TestCase):
+    """The worker adds its line after Codex's answer and never rewrites the answer."""
+
+    def test_the_answer_is_kept_word_for_word(self):
+        answers = [
+            "Kitchen light is on, but Office Overhead Light still read back as off.",
+            "Office Overhead Light (which is on the upstairs circuit) read back as off.",
+            "Set the mode to Eco+ and the fan to 100%.",
+        ]
+        for answer in answers:
+            with self.subTest(answer=answer):
+                self.assertEqual(ha_call.with_readback_note(answer, "Readback: x is off."),
+                                 f"{answer}\n\nReadback: x is off.")
+
+    def test_no_note_leaves_the_answer_and_an_empty_answer_gets_the_note(self):
+        self.assertEqual(ha_call.with_readback_note("Done.", ""), "Done.")
+        self.assertEqual(ha_call.with_readback_note("", "Readback: x is on."), "Readback: x is on.")
+        self.assertEqual(ha_call.with_readback_note(None, "Readback: x is on."), "Readback: x is on.")
 
 
 class ReplayOfficeLightTests(unittest.TestCase):
@@ -238,6 +363,10 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.options = {"task_timeout_seconds": 30, "auto_save_lovelace": False, "config_check": False}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="mock-ha-token"))
+        # The worker's tools keep the token function they were built with, so each gets the invented token here.
+        for tool in (server.ha_call, server.verification, server.ha_data):
+            if hasattr(tool, "ha_token"):
+                self.stack.enter_context(patch.object(tool, "ha_token", lambda: "mock-ha-token"))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
         self.stack.enter_context(patch.object(server, "codex_env", return_value={}))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -291,6 +420,9 @@ class ReplayOfficeLightTests(unittest.TestCase):
             server.run_task(self.task_id, "turn on the office overhead light")
         return outcomes, dict(server.tasks[self.task_id])
 
+    def note(self, text):
+        return f"\n\nReadback: {FRIENDLY_NAME} ({ENTITY_ID}) {text}."
+
     def test_delayed_flip_after_400ms_polls_until_on_and_reports_on(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=0.4)
         outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.")
@@ -303,40 +435,37 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.assertEqual(mock_ha.state_reads[0][1], "off")
         self.assertEqual(mock_ha.state_reads[-1][1], "on")
         self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["summary"], "The office overhead light is on.")
-        call_checks = [c for c in task["verification"] if c.get("expected_state") == "on"]
-        self.assertEqual(len(call_checks), 1)
-        self.assertEqual(call_checks[0]["status"], "passed")
-        self.assertEqual(call_checks[0]["state"], "on")
+        self.assertEqual(task["summary"], "The office overhead light is on." + self.note("is on"))
+        self.assertEqual(task["turns"][-1]["summary"], task["summary"])
 
-    def test_never_flips_polls_about_3s_and_overrides_contradicting_summary(self):
+    def test_never_flips_polls_about_3s_and_the_answer_ends_with_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
         outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.")
         self.assertGreaterEqual(outcomes["call_elapsed"], 2.8)
         self.assertLess(outcomes["call_elapsed"], 4.2)
         self.assertEqual(outcomes["call"]["status"], "ok")
         self.assertEqual(outcomes["call"]["readback"][0]["state"], "off")
-        self.assertIn("did not match", outcomes["call"]["message"])
+        self.assertIn("did not confirm the requested state", outcomes["call"]["message"])
         self.assertEqual(task["status"], "completed")
-        self.assertNotEqual(task["summary"], "The office overhead light is on.")
-        self.assertIn("off", task["summary"].lower())
-        self.assertIn("expected on", task["summary"].lower())
+        self.assertEqual(task["summary"],
+                         "The office overhead light is on." + self.note("is off, not on as requested"))
         self.assertEqual(task["turns"][-1]["summary"], task["summary"])
-        call_checks = [c for c in task["verification"] if c.get("expected_state") == "on"]
-        self.assertEqual(len(call_checks), 1)
-        self.assertEqual(call_checks[0]["status"], "failed")
-        self.assertEqual(call_checks[0]["state"], "off")
-        self.assertEqual(call_checks[0]["expected_state"], "on")
 
-    def test_never_flips_keeps_truthful_summary_when_codex_reports_off(self):
+    def test_an_answer_that_names_both_states_still_gets_the_real_one(self):
+        # The light stayed off; "from off to on" mentions "off" only as the state it started in.
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
-        honest = "I sent light.turn_on for Office Overhead Light, but the readback is still off."
         with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
              patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
-            _outcomes, task = self._run_turn(mock_ha, honest)
-        self.assertEqual(task["summary"], honest)
+            _outcomes, task = self._run_turn(mock_ha, "I switched the light from off to on.")
+        self.assertEqual(task["summary"],
+                         "I switched the light from off to on." + self.note("is off, not on as requested"))
 
-    def test_trailing_unexpected_verify_still_catches_stale_off_readback(self):
+    def test_an_answer_that_says_off_after_the_light_came_on_gets_the_real_state(self):
+        mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
+        _outcomes, task = self._run_turn(mock_ha, "The light is still off.")
+        self.assertEqual(task["summary"], "The light is still off." + self.note("is on"))
+
+    def test_checks_before_and_after_the_call_do_not_change_the_note(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
 
         def after_call(outcomes):
@@ -347,17 +476,19 @@ class ReplayOfficeLightTests(unittest.TestCase):
         with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
              patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
             _outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.", extra_steps=after_call)
-        self.assertIn("off", task["summary"].lower())
-        self.assertNotIn("is on", task["summary"].lower())
+        self.assertTrue(task["summary"].endswith(self.note("is off, not on as requested")))
+        # The call's readback is not stored among the exchange's checks.
+        self.assertFalse(any(check.get("expected_state") for check in task.get("verification") or []))
 
 
 class ReadbackInstructionTests(unittest.TestCase):
-    """Ensure prompt instructions explain the 3s readback wait and honest reporting rule."""
+    """The instructions say the call waits for the readback and the answer must match it."""
 
     def test_page_and_remote_instructions_state_readback_honesty(self):
         page_text = server.build_page_instructions()
         remote_text = server.remote_control_instructions({})
         self.assertIn("3 s", page_text)
         self.assertIn("must match the readback", page_text)
+        self.assertIn("adds the last readback", page_text)
         self.assertIn("3 s", remote_text)
-        self.assertIn("stayed off", remote_text)
+        self.assertIn("did not change", remote_text)

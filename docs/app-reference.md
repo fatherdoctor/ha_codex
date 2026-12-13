@@ -486,10 +486,17 @@ list and sends the call only when exactly one entity of the service's domain fit
 - Credential-like and password-mode entities never match.
 
 When no entity fits, or more than one, nothing is sent: the answer lists up to 10 candidates and the full count,
-and Codex asks you which one. After a call whose target is entity ids, the answer also holds the state right after
-the call of up to 5 of them, so Codex does not need a second step to read it back. A light that fades or a cover
-that moves can still show its old state there. The answer names the entity that changed. If Home Assistant does
-not answer these reads, the answer can come up to 40 seconds late; the call itself is sent once.
+and Codex asks you which one. After a call whose target is entity ids, the answer also holds the state of up to 5
+of them, so Codex does not need a second step to read it back. From **0.6.0**, when the service has one known
+outcome (`light.turn_on` gives `on`, `lock.lock` gives `locked`, `cover.close_cover` gives `closed`), the worker
+reads the entity again every 0.2 seconds, for up to 3 seconds, until that state shows; a failed read is tried again
+in that time. A state that is still on its way, such as `closing` or `arming`, ends the wait at once and is reported
+as still changing. A service with no one outcome (`light.toggle`, `scene.turn_on`, `media_player.turn_off`) is read
+once. When the readback does not confirm the requested state, the answer tells Codex so. The worker also ends the
+exchange's answer with one **Readback:** line: the last state it read for each entity the exchange's calls
+changed, and whether that state is the one asked for. Codex's own words stay as they are, so a mistaken or stale
+sentence never stands alone. The answer names the entity that changed. If Home Assistant does not answer these
+reads, the answer can come up to 40 seconds late; the call itself is sent once.
 
 A chat holds no key for the app's tools (0.4). Each tool request carries the chat's thread id, which Codex adds
 to every tool call, and the worker answers it only while that chat's exchange runs. In Read only, Ask for approval and

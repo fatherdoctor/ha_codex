@@ -2,6 +2,13 @@
 
 ## 0.6.0 (unreleased)
 
+- **The answer states the device's real state after a change.** After a service call such as `light.turn_on`, the
+  worker reads the entity again for up to 3 seconds until the requested state shows, instead of once right away,
+  when Home Assistant may not have updated it yet. A state still on its way (`closing`, `arming`) ends the wait and
+  is reported as still changing; a light dimmed to zero is expected off. The answer of the exchange ends with a
+  **Readback:** line that gives the last state read for each entity changed, so an answer that claims the wrong
+  state never stands alone.
+
 - **Faster follow-up messages.** Codex reads the chat's details from `exchange_info` once and reuses them on later
   messages of the same chat. It reads them again before it changes a file, when a message can refer to an attached
   document, and when a note says the details changed. The worker keeps which revision each chat last read in the
