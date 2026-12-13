@@ -86,7 +86,12 @@ def app_answers(repos=(REPO,), permissions=None, admin=True, push=True, user_sta
     }
 
 
-def token_answers(push=True, expires="2026-12-20 12:00:00 UTC"):
+# Far enough from the real clock that the access check never reads it as near expiry, on any day the tests run.
+TOKEN_EXPIRY = (datetime.now(timezone.utc) + timedelta(days=60)).replace(microsecond=0)
+
+
+def token_answers(push=True, expires=None):
+    expires = expires or TOKEN_EXPIRY.strftime("%Y-%m-%d %H:%M:%S UTC")
     return {
         gh.API + "/user": Response(200, {"login": "example-owner", "id": 1}),
         f"{gh.API}/repos/{REPO}": Response(200, {"full_name": REPO, "private": True,
@@ -318,7 +323,7 @@ class TokenFallbackTests(ServiceCase):
         status = self.service.paste_token(PAT, REPO)
         self.assertEqual(status["state"], "ok")
         self.assertEqual(status["kind"], "token")
-        self.assertEqual(status["expires_at"], "2026-12-20T12:00:00+00:00")
+        self.assertEqual(status["expires_at"], gh.iso(TOKEN_EXPIRY))
         self.assertEqual(status["revoke_url"], gh.TOKEN_REVOKE_URL)
         self.assertNotIn(PAT, json.dumps(status) + "\n".join(self.logs))
         # A token reaches its one repository by design, so the page offers no Add repositories link.
