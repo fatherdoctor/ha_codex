@@ -84,6 +84,23 @@ class AddressTests(unittest.TestCase):
             core_address.fetch_info('')
         no_request.assert_not_called()
 
+    def test_a_read_with_its_own_timeout_ends_at_its_deadline_even_when_the_reply_trickles(self):
+        chunks = [b'{"a"', b': 1', b'}']
+        clock = iter([100.0, 100.5, 101.2, 102.5])
+        response = Mock(); response.status_code = 200; response.iter_content.return_value = chunks
+        response.__enter__ = Mock(return_value=response); response.__exit__ = Mock(return_value=False)
+        session = Mock(); session.get.return_value = response
+        client = Mock(); client.__enter__ = Mock(return_value=session); client.__exit__ = Mock(return_value=False)
+        with patch.object(core_address.requests, 'Session', return_value=client), \
+                patch.object(core_address.time, 'monotonic', lambda: next(clock)), \
+                self.assertRaises(core_address.requests.Timeout):
+            core_address.get_json('http://supervisor/core/api/states/light.sample', 'synthetic-supervisor', 4096, (0.5, 1.0))
+        self.assertEqual(session.get.call_args.kwargs['timeout'], (0.5, 1.0))
+        # The default timeout keeps the old bound per part of the reply: a slow whole reply is still read.
+        with patch.object(core_address.requests, 'Session', return_value=client), \
+                patch.object(core_address.time, 'monotonic', side_effect=AssertionError('no deadline expected')):
+            self.assertEqual(core_address.get_json('http://supervisor/core/info', 'synthetic-supervisor', 4096), {'a': 1})
+
     def test_address_export_needs_the_core_token_and_strips_inherited_credentials(self):
         """Without the HA_TOKEN option Codex gets neither HA_TOKEN nor HA_URL; with it, both.
 

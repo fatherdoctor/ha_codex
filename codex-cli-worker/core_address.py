@@ -2,11 +2,14 @@
 from __future__ import annotations
 import json
 import threading
+import time
 from urllib.parse import urlsplit
 import requests
 
 LEGACY_DEFAULTS = frozenset(('http://homeassistant:8123', 'http://supervisor/core', 'http://supervisor/core/api'))
 INFO_URL = 'http://supervisor/core/info'
+# Seconds to connect and to wait for each part of the reply, for a read with no deadline of its own.
+TRANSPORT_TIMEOUT = (3, 5)
 
 
 def override_url(value):
@@ -31,13 +34,18 @@ class ResponseTooLarge(ValueError):
     pass
 
 
-def get_json(url, token, maximum):
-    """Read only an internal fixed URL selected by worker code, with bounded transport."""
+def get_json(url, token, maximum, timeout=TRANSPORT_TIMEOUT):
+    """Read only an internal fixed URL selected by worker code, with bounded transport.
+
+    timeout is (connect, read) in seconds. With a timeout shorter than the default, the read seconds also bound
+    the whole body, so a caller with a deadline (the readback after a call) is not held past it by a slow reply.
+    """
     if not token:
         raise ValueError('Supervisor access is unavailable.')
+    ends = time.monotonic() + timeout[1] if timeout != TRANSPORT_TIMEOUT else None
     with requests.Session() as client:
         client.trust_env = False
-        with client.get(url, headers={'Authorization': 'Bearer ' + token}, timeout=(3, 5),
+        with client.get(url, headers={'Authorization': 'Bearer ' + token}, timeout=timeout,
                         allow_redirects=False, stream=True) as response:
             if response.status_code != 200:
                 raise ValueError('Supervisor read is unavailable.')
@@ -46,6 +54,8 @@ def get_json(url, token, maximum):
                 data.extend(chunk)
                 if len(data) > maximum:
                     raise ResponseTooLarge(f'Response exceeds {maximum} bytes.')
+                if ends is not None and time.monotonic() > ends:
+                    raise requests.Timeout('Supervisor read took longer than its deadline.')
             return json.loads(data)
 
 

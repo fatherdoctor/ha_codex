@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from core_address import get_json, ResponseTooLarge
+from core_address import TRANSPORT_TIMEOUT, get_json, ResponseTooLarge
 
 ENTITY = re.compile(r'^[a-z_][a-z0-9_]*\.[a-z0-9_]+$')
 DOMAIN = re.compile(r'^[a-z_][a-z0-9_]*$')
@@ -49,12 +49,14 @@ def operation_arguments(args: dict[str, Any], allowed: set[str], reason: str) ->
     return {key: value for key, value in args.items() if key in allowed}
 
 
-def fetch_states(path: str, token: str) -> Any:
-    """Read /states or one /states/<entity> from Core with a 16 MiB cap; any other path is refused."""
+def fetch_states(path: str, token: str, timeout: tuple[float, float] = TRANSPORT_TIMEOUT) -> Any:
+    """Read /states or one /states/<entity> from Core with a 16 MiB cap; any other path is refused.
+
+    timeout is (connect, whole read) in seconds, as core_address.get_json takes it."""
     if path != '/states' and not (path.startswith('/states/') and ENTITY.fullmatch(path[8:])):
         raise ReadError('Unsupported Core read path.')
     try:
-        return get_json('http://supervisor/core/api' + path, token, 16 * 1024 * 1024)
+        return get_json('http://supervisor/core/api' + path, token, 16 * 1024 * 1024, timeout)
     except ResponseTooLarge:
         raise StateResponseTooLarge('Core state response exceeds 16 MiB. Request a single entity instead.') from None
 

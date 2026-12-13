@@ -14,9 +14,10 @@ tells the worker which of the two asks. This module, not the bridge, holds the c
 After a call whose target is only entity ids, the worker reads up to MAX_READBACK of them back,
 so Codex needs no second tool call. When the service has one known outcome (light.turn_on gives "on"), the worker
 reads again until that state shows, up to READBACK_TIMEOUT_SECONDS; a state that is still moving ("opening",
-"arming") ends the wait at once. The last readback of each entity in a chat exchange is kept, and readback_note()
-gives the line the worker adds to the exchange's answer, so the answer states what Home Assistant last reported
-whatever Codex wrote.
+"arming") ends the wait at once. Every read gets only the time left, so slow reads end the wait on time too. The
+last readback of each entity in a chat exchange is kept, and final_answer() gives the exchange's answer: Codex's
+words with the readback line after them when the readback confirms them, or the readback line alone when a state
+was not confirmed or Codex's words name another state, so the answer never states two different ones.
 
 An action that only answers with data (calendar.get_events, weather.get_forecasts) is refused by Home Assistant
 with HTTP 400 unless the request asks for the answer. Home Assistant refuses it before the action runs, so the
@@ -51,6 +52,8 @@ CALL_TIMEOUT_SECONDS = 60
 # How long the readback waits for a service's known outcome, and how often it reads in that time.
 READBACK_TIMEOUT_SECONDS = 3.0
 READBACK_POLL_INTERVAL_SECONDS = 0.2
+# The longest wait to connect for one readback; the whole read is also cut to the time left in the wait.
+READBACK_CONNECT_SECONDS = 1.0
 # The most entities of one exchange whose last readback is kept for its answer.
 MAX_NOTED = 20
 CORE_SERVICES_URL = "http://supervisor/core/api/services/"
@@ -81,6 +84,19 @@ SERVICE_OUTCOMES = {
 # States of a device still on its way: a motor runs, or an alarm's exit delay counts down. Waiting a few seconds
 # cannot see the end, so the readback reports the state as still changing instead of as a mismatch.
 MOVING_STATES = frozenset({"opening", "closing", "locking", "unlocking", "arming", "disarming", "pending"})
+# The states each domain can show. An answer that names one of them other than the state read back may say
+# something else than Home Assistant reports, so the readback replaces it. A domain not listed is not checked.
+DOMAIN_STATES = {
+    **{domain: frozenset({"on", "off"}) for domain in ON_OFF_DOMAINS},
+    "lock": frozenset({"locked", "unlocked", "locking", "unlocking", "jammed", "open", "opening"}),
+    "cover": frozenset({"open", "closed", "opening", "closing"}),
+    "valve": frozenset({"open", "closed", "opening", "closing"}),
+    "alarm_control_panel": frozenset({
+        "disarmed", "armed_home", "armed_away", "armed_night", "armed_vacation", "armed_custom_bypass",
+        "arming", "disarming", "pending", "triggered",
+    }),
+    "climate": frozenset({"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"}),
+}
 
 
 def expected_state(service, body, entity_id):
@@ -159,12 +175,39 @@ def note_entry(row, expected):
     return f"{label} is {row['state']}"
 
 
-def with_readback_note(summary, note):
-    """Return the answer with the worker's readback line after it; the answer's own words are kept."""
-    if not note:
+def readback_line(entries):
+    """Return the line that states each entity's last readback, from (row, expected state) pairs, or ""."""
+    if not entries:
+        return ""
+    return "Readback: " + "; ".join(note_entry(row, expected) for row, expected in entries) + "."
+
+
+def names_other_state(summary, row):
+    """Whether the answer names a state of the entity's domain other than the one read back.
+
+    "armed_away" also matches "armed away". The check errs toward a match: "on" as a word in any sentence counts,
+    and a match only costs Codex's words, never the truth of the answer.
+    """
+    states = DOMAIN_STATES.get(row["entity_id"].partition(".")[0], frozenset()) - {row["state"]}
+    return any(re.search(r"(?<![\w-])" + r"[ _]".join(map(re.escape, state.split("_"))) + r"(?![\w-])",
+                         summary, re.IGNORECASE) for state in states)
+
+
+def answer_with_readback(summary, entries):
+    """Return the exchange's answer for its readbacks, given as (row, expected state) pairs.
+
+    When every readback confirms the request (or had none to confirm) and the answer names no other state of the
+    entity, the answer is kept and the readback line follows it. Otherwise the readback line replaces the answer,
+    so the answer never states one state and the readback another.
+    """
+    line = readback_line(entries)
+    if not line:
         return summary
-    text = (summary or "").rstrip()
-    return f"{text}\n\n{note}" if text else note
+    text = (summary or "").strip()
+    for row, expected in entries:
+        if readback_outcome(row, expected) not in {"confirmed", "read"} or names_other_state(text, row):
+            return line
+    return f"{text}\n\n{line}" if text else line
 
 
 class CallRefused(ValueError):
@@ -288,13 +331,18 @@ class HomeAssistantCall:
             while len(noted) > MAX_NOTED:
                 noted.pop(next(iter(noted)))
 
+    def noted_entries(self, task_id):
+        """Return the exchange's last readback of each entity it changed, as (row, expected state) pairs."""
+        with self.lock:
+            return list((self.noted.get(task_id) or {}).values())
+
     def readback_note(self, task_id):
         """Return the line that states each changed entity's last readback in the exchange, or "" when none."""
-        with self.lock:
-            entries = list((self.noted.get(task_id) or {}).values())
-        if not entries:
-            return ""
-        return "Readback: " + "; ".join(note_entry(row, expected) for row, expected in entries) + "."
+        return readback_line(self.noted_entries(task_id))
+
+    def final_answer(self, task_id, summary):
+        """Return the exchange's answer with its readbacks (answer_with_readback); unchanged when it has none."""
+        return answer_with_readback(summary, self.noted_entries(task_id))
 
     def task_for(self, payload):
         """Return the chat task that may send this request, or None.
@@ -389,7 +437,9 @@ class HomeAssistantCall:
         An entity with an expected state is read again, every READBACK_POLL_INTERVAL_SECONDS up to
         READBACK_TIMEOUT_SECONDS, until it shows that state or a state still on its way; a failed read is tried
         again in that time too, since Home Assistant may answer the next one. The wait ends early when the
-        exchange is canceled. Credential-like and password-mode entities are left out, as they are for every read.
+        exchange is canceled. Each read gets only the time left, and no read starts after the wait ends: an entity
+        not read by then is reported as not read back. Credential-like and password-mode entities are left out, as
+        they are for every read.
         """
         expected = expected or {}
         token = self.ha_token()
@@ -399,7 +449,11 @@ class HomeAssistantCall:
         pending = ids
         while True:
             for entity_id in pending:
-                rows[entity_id] = self.read_entity(entity_id, token)
+                left = deadline - time.monotonic()
+                if left > 0:
+                    rows[entity_id] = self.read_entity(entity_id, token, left)
+                elif entity_id not in rows:
+                    rows[entity_id] = {"entity_id": entity_id, "error": "not read back in time"}
             pending = [entity_id for entity_id in pending if rows[entity_id] is not None
                        and readback_outcome(rows[entity_id], expected.get(entity_id)) in {"mismatch", "unread"}]
             remaining = deadline - time.monotonic()
@@ -413,12 +467,13 @@ class HomeAssistantCall:
         return task_id is not None and task_id != RELAY_TASK and self.store.cancellation_requested(task_id)
 
     @staticmethod
-    def read_entity(entity_id, token):
-        """Return one entity's readback row, or None for a credential-like or password-mode entity."""
+    def read_entity(entity_id, token, seconds):
+        """Return one entity's readback row, read within seconds, or None for a credential-like or password-mode entity."""
         if PRIVATE.search(entity_id.split(".", 1)[-1]):
             return None
         try:
-            row = fetch_states(f"/states/{entity_id}", token)
+            row = fetch_states(f"/states/{entity_id}", token,
+                               timeout=(min(READBACK_CONNECT_SECONDS, seconds), seconds))
         except (ValueError, requests.RequestException) as exc:
             return {"entity_id": entity_id, "error": f"read back failed ({type(exc).__name__})"}
         if not isinstance(row, dict) or password_state(row):

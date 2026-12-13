@@ -72,7 +72,7 @@ def fake_home_assistant(test):
     return fake
 
 
-def fake_states(path, token):
+def fake_states(path, token, timeout=None):
     """Answer a state read: one entity for /states/<id>, and an empty list for /states."""
     if path.startswith("/states/"):
         return {"entity_id": path.removeprefix("/states/"), "state": "off", "attributes": {}}
