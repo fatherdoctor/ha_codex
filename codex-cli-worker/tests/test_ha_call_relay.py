@@ -26,7 +26,7 @@ import tomllib
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
-from test_ha_call import WORKER_TOKEN, FakeHomeAssistant, call_worker
+from test_ha_call import WORKER_TOKEN, FakeHomeAssistant, call_store
 import ha_call
 import remote_control as rc
 from ha_call import RELAY_TASK, RelayCall
@@ -96,7 +96,7 @@ class RelaySocketTests(unittest.TestCase):
         self.fake = fake_home_assistant(self)
         self.running = True
         # No page chat runs: the app's calls must not depend on one.
-        self.calls = RelayCall(call_worker(status="completed"), relay_running=lambda: self.running)
+        self.calls = RelayCall(call_store(status="completed"), lambda: WORKER_TOKEN, relay_running=lambda: self.running)
 
     def call(self, thread="019a0000-0000-7000-8000-00000000abcd"):
         return self.calls.dispatch({"thread_id": thread, "arguments": LIGHT_OFF})
@@ -236,7 +236,7 @@ class RelayToolEndToEndTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(dir="/tmp"))  # A short path: a Unix socket path has a length limit.
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         self.socket = folder / "call.sock"
-        for patcher in (patch.object(server, "ha_token", return_value=WORKER_TOKEN),
+        for patcher in (patch.object(server.relay_call, "ha_token", return_value=WORKER_TOKEN),
                         patch.object(server, "refresh_core_address"),
                         patch.object(server, "read_options", return_value={}),
                         patch.object(server, "relay_process_state", side_effect=live_relay)):
@@ -332,7 +332,7 @@ class RepeatedStartTests(unittest.TestCase):
             popen=self.popen, run=self.namespace_probe,
             control_factory=lambda path: control, launch_env_factory=server.relay_env)
         for patcher in (patch.object(server, "remote_control_supervisor", self.supervisor),
-                        patch.object(server, "ha_token", return_value=WORKER_TOKEN),
+                        patch.object(server.relay_call, "ha_token", return_value=WORKER_TOKEN),
                         patch.object(server, "refresh_core_address"),
                         patch.object(server, "read_options", return_value={})):
             patcher.start()

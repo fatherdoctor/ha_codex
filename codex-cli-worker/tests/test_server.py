@@ -698,6 +698,9 @@ class TaskLaunchFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             task_dir = Path(temp_dir) / "task"
             with (
+                # Beginning an exchange saves the chat through the store: its folders and chats are the test's own.
+                isolated_app_folders(server, Path(temp_dir)),
+                patch.dict(server.tasks, {}, clear=True),
                 patch.object(server.store, "task_dir", return_value=task_dir),
                 patch.object(server, "update_task", side_effect=lambda _task_id, **values: updates.append(values)),
                 patch.object(server, "read_options", return_value={"task_timeout_seconds": 30}),
@@ -772,6 +775,7 @@ class TaskLaunchFailureTests(unittest.TestCase):
                     return True
 
                 with (
+                    isolated_app_folders(server, Path(temp_dir)),
                     patch.dict(server.tasks, {task_id: task}, clear=True),
                     patch.object(server.store, "task_dir", return_value=task_dir),
                     patch.object(

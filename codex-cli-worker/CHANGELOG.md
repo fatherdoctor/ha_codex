@@ -175,6 +175,12 @@
   the task index and reads them at startup. No behavior changes, and the stored files keep the same form. New snapshot
   tests keep the Home Assistant event, the API record and the saved files of a completed, a waiting, a continued, a
   failed and a cancelled chat. Tests that replaced the chat list or the task file helpers now change the store instead.
+- The worker's tools no longer reach `server.py` through an object that returned any of its names. The check tool
+  (`verification.py`), the history tool (`ha_data.py`) and the call tool (`ha_call.py`) take the chat store and the
+  few functions they use; the schedule service and the GitHub routes take one object that lists what they use
+  (`ScheduleWorker`, `WorkerPage`). `server.py` builds each with its own objects, passed by name, so a search finds
+  every use, and the code check no longer has an exception for a helper that hands out names. No behavior changes.
+  Tests of these tools now build them over a chat store and change the tool, not a name inside `server.py`.
 - The first half of the run function in `server.py` is now a set of small steps. The preflight (`prepare_exchange`)
   checks the policy, marks the chat running, records the configuration and writes the message for Codex; the launch
   (`start_launch`, `launch_exchange`) checks the sandbox and runs the exchange on the live Codex process or on a

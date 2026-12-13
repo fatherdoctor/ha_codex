@@ -142,9 +142,10 @@ def changed_entities(answer):
 class HomeAssistantCall:
     """Answer the chat socket: send a call of a chat's running exchange to Home Assistant."""
 
-    def __init__(self, worker):
-        """Keep the worker that provides tasks and the token."""
-        self.worker = worker
+    def __init__(self, store, ha_token):
+        """Keep the chat store, and ha_token, which returns the worker's Home Assistant token or an empty string."""
+        self.store = store
+        self.ha_token = ha_token
         self.begun = set()
         self.lock = threading.Lock()
 
@@ -171,10 +172,10 @@ class HomeAssistantCall:
             begun = task_id is not None and task_id in self.begun
         if not begun:
             return None
-        if self.worker.task_cancellation_requested(task_id):
+        if self.store.cancellation_requested(task_id):
             return None
-        with self.worker.lock:
-            if self.worker.tasks.get(task_id, {}).get("status") != "running":
+        with self.store.lock:
+            if self.store.tasks.get(task_id, {}).get("status") != "running":
                 return None
         return task_id
 
@@ -209,7 +210,7 @@ class HomeAssistantCall:
         if "target" in rest:
             raise CallRefused("give a name or a target, not both")
         service, _ = parse_request(rest)
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise CallRefused("Home Assistant authentication is unavailable")
         try:
@@ -238,7 +239,7 @@ class HomeAssistantCall:
 
         Credential-like and password-mode entities are left out, as they are for every read.
         """
-        token = self.worker.ha_token()
+        token = self.ha_token()
         ids = [entity_ids] if isinstance(entity_ids, str) else entity_ids
         rows = []
         for entity_id in ids[:MAX_READBACK]:
@@ -263,7 +264,7 @@ class HomeAssistantCall:
         request did not ask for it (it refuses before the action runs) is the same call sent once more, with
         ?return_response.
         """
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             return {"status": "failed", "message": "Home Assistant authentication is unavailable"}
         domain, name = service.split(".", 1)
@@ -338,9 +339,10 @@ class RelayCall(HomeAssistantCall):
     page; Codex in the relay asks the person in the app before each call.
     """
 
-    def __init__(self, worker, relay_running):
-        """Keep the worker, and relay_running, which says whether the remote-control process runs now."""
-        super().__init__(worker)
+    def __init__(self, store, ha_token, relay_running):
+        """Keep the store and the token as the chat tool does, and relay_running, which says whether the
+        remote-control process runs now."""
+        super().__init__(store, ha_token)
         self.relay_running = relay_running
 
     def task_for(self, payload):

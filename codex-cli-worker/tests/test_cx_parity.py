@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import server
+from chat_stores import chat_store, plain_verification
 
 
 class ParityTests(unittest.TestCase):
@@ -40,7 +41,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 
     def find(self, **arguments):
         import verification
-        engine = verification.Verification(Mock(ha_token=lambda: 'synthetic'))
+        engine = plain_verification(chat_store(), lambda: 'synthetic')
         with patch.object(verification, 'fetch_states', return_value=json.loads(json.dumps(self.STATES))) as fetch:
             result = engine.find(arguments)
         fetch.assert_called_once_with('/states', 'synthetic')
@@ -128,7 +129,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 
     def test_find_refuses_bad_arguments_before_any_read(self):
         import verification
-        engine = verification.Verification(Mock(ha_token=lambda: 'synthetic'))
+        engine = plain_verification(chat_store(), lambda: 'synthetic')
         with patch.object(verification, 'fetch_states') as fetch:
             for arguments in ({}, {'name': ''}, {'name': '...'}, {'name': 'x' * 121}, {'name': 7},
                               {'name': 'office', 'domain': 'Light.x'}, {'name': 'office', 'domain': 5}):

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
+from chat_stores import own_runners
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
 # The real name of the upload folder, read before any test patches ATTACHMENTS_ROOT to a temporary folder.
@@ -50,8 +51,8 @@ class AttachmentTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))

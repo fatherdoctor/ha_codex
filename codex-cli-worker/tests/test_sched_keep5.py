@@ -140,7 +140,7 @@ class ScheduleChatCleanupTests(unittest.TestCase):
                 server.message_queue.append({'task_id': task_id})
             return delete_chat(task_id, still_due)
 
-        with patch.object(server, 'delete_chat', side_effect=queue_before_deleting) as deletion:
+        with patch.object(server.schedule_service.worker, 'delete_chat', side_effect=queue_before_deleting) as deletion:
             self.service.runner.trim_schedule_chats(store)
         deletion.assert_called_once()
         self.assertEqual(set(server.tasks), set(ids))

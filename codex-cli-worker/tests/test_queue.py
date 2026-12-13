@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from app_folders import isolated_app_folders
 from test_server import server
+from chat_stores import own_runners
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode()
 
@@ -26,8 +27,9 @@ class QueueTests(unittest.TestCase):
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(isolated_app_folders(server, self.root / "app"))  # the interaction log and others
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {}), ("message_queue", [])):
+        for name, value in (("running_processes", {}), ("message_queue", [])):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))

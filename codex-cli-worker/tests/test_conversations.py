@@ -13,6 +13,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from chat_scripts import CHAT_SCRIPTS
 from test_server import server
+from chat_stores import own_runners
 
 
 class ConversationTests(unittest.TestCase):
@@ -24,8 +25,8 @@ class ConversationTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
@@ -637,7 +638,7 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue((task_dir / "task.json").exists())
         self.assertEqual(self.client.delete(f"/tasks/{task_id}").status_code, 401)
         self.assertEqual(self.client.delete("/tasks/missing", headers=self.headers).status_code, 404)
-        with patch.object(server, "active_task_runners", {task_id}):
+        with own_runners(server, {task_id}):
             self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 409)
         self.assertIn(task_id, server.tasks)
         with patch.object(server.shutil, "rmtree", side_effect=OSError("busy")):

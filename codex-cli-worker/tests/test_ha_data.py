@@ -8,13 +8,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from app_folders import isolated_app_folders
 from test_server import server
+from chat_stores import chat_store
 import tool_threads
 from ha_data import DataError, HomeAssistantData, MAX_EXPORT_BYTES, MAX_QUERIES, MAX_SOURCE_BYTES, MAX_TURN_BYTES
 from ha_data_mcp import MAX_RESPONSE_BYTES, STATISTIC_TYPES, TOOLS, respond
@@ -24,12 +23,15 @@ END = "2026-01-02T00:00:00+00:00"
 START_MS = 1767225600000
 
 
-def data_worker():
-    """Supply one active turn and private credentials without an HA installation."""
-    return SimpleNamespace(
-        lock=threading.RLock(), tasks={"chat": {"status": "running", "current_turn_id": "turn"}},
-        ha_token=Mock(return_value="supervisor-secret"), api_token=lambda: "worker-secret",
-        read_options=lambda: {"HA_TOKEN": "configured-secret"}, redact=lambda value: value,
+def data_engine(export_root, store=None, ha_token=None, diagnostics=None):
+    """Return the data tool with one active turn and private credentials, without an HA installation.
+
+    A restarted tool takes the store and the token of the one it replaces.
+    """
+    return HomeAssistantData(
+        store or chat_store({"chat": {"status": "running", "current_turn_id": "turn"}}), export_root,
+        ha_token=ha_token or Mock(return_value="supervisor-secret"), api_token=lambda: "worker-secret",
+        read_options=lambda: {"HA_TOKEN": "configured-secret"}, redact=lambda value: value, diagnostics=diagnostics,
     )
 
 
@@ -41,10 +43,9 @@ class HistoricalDataTests(unittest.TestCase):
 
     def setUp(self):
         """Begin an isolated turn with its own data capability."""
-        self.worker = data_worker()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.engine = HomeAssistantData(self.worker, Path(temporary.name) / "exports")
+        self.engine = data_engine(Path(temporary.name) / "exports")
         self.addCleanup(self.engine.end, "chat")
         tool_threads.CHATS.bind("chat", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
@@ -146,18 +147,18 @@ class HistoricalDataTests(unittest.TestCase):
         """Refuse stale credentials before HA reads, even when an old task id is reused."""
         for outcome in ("ended", "cancelled", "completed", "new_turn", "restarted"):
             with self.subTest(outcome=outcome):
-                self.worker.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
+                self.engine.store.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
                 self.capability = self.engine.begin("chat")
                 if outcome == "ended":
                     self.engine.end("chat")
                 elif outcome == "cancelled":
-                    self.worker.tasks["chat"]["cancellation_requested"] = True
+                    self.engine.store.tasks["chat"]["cancellation_requested"] = True
                 elif outcome == "completed":
-                    self.worker.tasks["chat"]["status"] = "completed"
+                    self.engine.store.tasks["chat"]["status"] = "completed"
                 elif outcome == "new_turn":
-                    self.worker.tasks["chat"]["current_turn_id"] = "replacement"
+                    self.engine.store.tasks["chat"]["current_turn_id"] = "replacement"
                 else:
-                    self.engine = HomeAssistantData(self.worker, self.engine.export_root)
+                    self.engine = data_engine(self.engine.export_root, self.engine.store, self.engine.ha_token)
                 with patch.object(self.engine, "history") as read, self.assertRaises(ValueError):
                     self.engine.dispatch(self.payload())
                 read.assert_not_called()
@@ -195,18 +196,18 @@ class HistoricalDataTests(unittest.TestCase):
         """Prevent a completed read from returning data to a task that ceased to own the capability."""
         for outcome in ("cancelled", "replaced", "ended", "completed"):
             with self.subTest(outcome=outcome):
-                self.worker.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
+                self.engine.store.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
                 self.capability = self.engine.begin("chat")
                 def late_result(_query):
                     """End the active exchange while its backend read is in progress."""
                     if outcome == "cancelled":
-                        self.worker.tasks["chat"]["cancellation_requested"] = True
+                        self.engine.store.tasks["chat"]["cancellation_requested"] = True
                     elif outcome == "replaced":
                         self.engine.begin("chat")
                     elif outcome == "ended":
                         self.engine.end("chat")
                     else:
-                        self.worker.tasks["chat"]["status"] = "completed"
+                        self.engine.store.tasks["chat"]["status"] = "completed"
                     return {"status": "observed", "private": "old-turn-data"}
                 with patch.object(self.engine, "history", side_effect=late_result):
                     result = self.engine.dispatch(self.payload())
@@ -378,7 +379,7 @@ class HistoricalDataTests(unittest.TestCase):
 
     def test_absent_credentials_do_not_open_any_network_connection(self):
         """Fail locally when automatic HA authentication is unavailable."""
-        self.worker.ha_token.return_value = ""
+        self.engine.ha_token.return_value = ""
         with patch("ha_client.requests.request") as rest, patch("ha_client.websocket.create_connection") as ws:
             for operation in ("history", "statistics"):
                 self.assertIn("authentication", self.engine.dispatch(self.payload(operation))["message"])
@@ -389,7 +390,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Protect bare configured credentials and temporary capabilities even inside ordinary sensor values."""
         for value in ("supervisor-secret", "worker-secret", "configured-secret", self.capability, 'secret"\nvalue'):
             with self.subTest(value=value):
-                self.worker.ha_token.return_value = value
+                self.engine.ha_token.return_value = value
                 with patch.object(self.engine, "history", return_value={"status": "observed", "state": "prefix " + value}):
                     result = self.saved_result(self.engine.dispatch(self.payload()))
                 self.assertEqual(result, {"status": "observed", "state": "prefix [redacted]"})
@@ -485,7 +486,7 @@ class HistoricalDataTests(unittest.TestCase):
                     elif outcome == "replaced":
                         self.engine.begin("chat")
                     else:
-                        restarted = HomeAssistantData(self.worker, self.engine.export_root)
+                        restarted = data_engine(self.engine.export_root, self.engine.store, self.engine.ha_token)
                         restarted.cleanup()
                     self.assertFalse(path.exists())
                     self.assertFalse(path.parent.exists())
@@ -580,7 +581,7 @@ class HistoricalDataTests(unittest.TestCase):
         def cancelled_replace(path, target):
             """Publish the file, then simulate cancellation before the final capability check."""
             result = replace(path, target)
-            self.worker.tasks["chat"]["cancellation_requested"] = True
+            self.engine.store.tasks["chat"]["cancellation_requested"] = True
             return result
 
         with patch.object(self.engine, "history", return_value={"status": "observed"}), \
@@ -644,7 +645,7 @@ class DataMcpTests(unittest.TestCase):
             self.assertNotIn(key, environment)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        engine = HomeAssistantData(data_worker(), Path(temporary.name) / "exports")
+        engine = data_engine(Path(temporary.name) / "exports")
         self.addCleanup(engine.end, "chat")
         capability = engine.begin("chat")
         with patch.object(server, "ha_data", engine):
@@ -656,7 +657,7 @@ class DataMcpTests(unittest.TestCase):
             with self.subTest(failure=failure), ExitStack() as stack:
                 temporary = stack.enter_context(tempfile.TemporaryDirectory())
                 stack.enter_context(isolated_app_folders(server, Path(temporary) / "app"))
-                engine = HomeAssistantData(data_worker(), Path(temporary) / "exports")
+                engine = data_engine(Path(temporary) / "exports")
                 tool_threads.CHATS.bind("chat", THREAD)
                 stack.callback(tool_threads.CHATS.release, "chat")
                 capability = engine.begin("chat")
