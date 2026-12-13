@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import server
+from chat_stores import chat_store, plain_verification
 
 
 class ParityTests(unittest.TestCase):
@@ -40,7 +41,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 
     def find(self, **arguments):
         import verification
-        engine = verification.Verification(Mock(ha_token=lambda: 'synthetic'))
+        engine = plain_verification(chat_store(), lambda: 'synthetic')
         with patch.object(verification, 'fetch_states', return_value=json.loads(json.dumps(self.STATES))) as fetch:
             result = engine.find(arguments)
         fetch.assert_called_once_with('/states', 'synthetic')
@@ -65,7 +66,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
         self.assertIn('Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it.', rules)
         self.assertIn('read the file again only when its owner_instructions text says to', rules)
 
-    def test_exchange_info_says_when_the_owner_file_changed_or_that_it_is_gone(self):
+    def test_exchange_info_names_the_owner_file_revision_or_that_it_is_gone(self):
         import os
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / 'AGENTS.md'
@@ -74,8 +75,12 @@ class DeviceCommandSpeedTests(unittest.TestCase):
                 target.write_text('Synthetic owner rules')
                 os.utime(target, (1_800_000_000, 1_800_000_000))
                 first = server.exchange_info('chat', None)['owner_instructions']
-                self.assertIn('last changed at 2027-01-15T08:00:00Z', first)
+                self.assertIn(f'exists, revision {server.owner_instructions_revision()}.', first)
                 self.assertEqual(first, server.exchange_info('chat', None)['owner_instructions'])
+                # A new time alone is not a new revision; new text in the same second is.
+                os.utime(target, (1_800_000_060, 1_800_000_060))
+                self.assertEqual(first, server.exchange_info('chat', None)['owner_instructions'])
+                target.write_text('Synthetic owner RULES')
                 os.utime(target, (1_800_000_060, 1_800_000_060))
                 self.assertNotEqual(first, server.exchange_info('chat', None)['owner_instructions'])
 
@@ -124,7 +129,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 
     def test_find_refuses_bad_arguments_before_any_read(self):
         import verification
-        engine = verification.Verification(Mock(ha_token=lambda: 'synthetic'))
+        engine = plain_verification(chat_store(), lambda: 'synthetic')
         with patch.object(verification, 'fetch_states') as fetch:
             for arguments in ({}, {'name': ''}, {'name': '...'}, {'name': 'x' * 121}, {'name': 7},
                               {'name': 'office', 'domain': 'Light.x'}, {'name': 'office', 'domain': 5}):

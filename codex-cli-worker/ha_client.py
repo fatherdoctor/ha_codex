@@ -161,7 +161,10 @@ def ws(token: str, messages: list[dict[str, Any]], limits: WsLimits) -> list[Any
             size = len(raw.encode() if isinstance(raw, str) else raw)
             if limits.max_frame_bytes is not None and size > limits.max_frame_bytes:
                 raise WsError("too_large")
-            reply = json.loads(raw)
+            try:
+                reply = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise WsError("invalid") from None
             if not isinstance(reply, dict):
                 raise WsError("invalid")
             return reply
@@ -190,5 +193,7 @@ def _result(receive: Callable[[], dict[str, Any]], request_id: int, max_frames: 
             continue
         if not reply.get("success"):
             raise WsError("failed", reply)
-        return reply.get("result")
+        if "result" not in reply:
+            raise WsError("no_result", reply)
+        return reply["result"]
     raise WsError("no_result")

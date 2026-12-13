@@ -2,6 +2,13 @@
 
 ## 0.6.0 (unreleased)
 
+- **Faster follow-up messages.** Codex reads the chat's details from `exchange_info` once and reuses them on later
+  messages of the same chat. It reads them again before it changes a file, when a message can refer to an attached
+  document, and when a note says the details changed. The worker keeps which revision each chat last read in the
+  chat's `task.json`, so a restart, or a turn that failed before Codex read the details, still leads to the note.
+  `AGENTS.md` is identified by a hash of its content, so an edit within the same second counts. Each turn's log
+  also has one line with the time spent in `exchange_info`, verify, the service call and the change check.
+
 - **Permission mode names.** The permission menu, error messages and documentation use the current mode names and
   distinguish the three ChatGPT desktop app modes from Read only.
 
@@ -50,7 +57,14 @@
   repositories no longer raise a Home Assistant notice or repair, and no longer stop GitHub work; a token with more
   than one repository or more permissions is accepted. A new repository is still usable by Codex only after
   **Accept this access**: **Clone** and **Link** offer it only after that. **Settings** > **GitHub** lists only the
-  repositories the app works with, and one line counts the others the sign-in can reach.
+  repositories the app works with, and one line counts the others the sign-in can reach. After this update an App
+  sign-in watches no repository until git uses one through the app.
+- **GitHub access follow-ups.** **Accept this access** now also stops watching a repository the app works with that
+  became read only (for example, archived), so GitHub work goes on for the others; before, only **Disconnect** helped.
+  A new sign-in keeps only the repositories it still reaches, so a change from the App to a one-repository token no
+  longer raises a notice at once. Each repository is judged by the permissions of its own App installation, so one
+  installation that kept Contents read no longer passes the check and then fails the push. The `github_git` tool's
+  `repos` list shows only the accepted, writable repositories that Codex can use.
 
 - **The schedule editor says where the runs go.** A new **Runs in** choice shows the chat a schedule continues, by
   name, or **A new chat each run**. A line under it says what happens when the chat is deleted, archived or cannot
@@ -161,6 +175,12 @@
   the task index and reads them at startup. No behavior changes, and the stored files keep the same form. New snapshot
   tests keep the Home Assistant event, the API record and the saved files of a completed, a waiting, a continued, a
   failed and a cancelled chat. Tests that replaced the chat list or the task file helpers now change the store instead.
+- The worker's tools no longer reach `server.py` through an object that returned any of its names. The check tool
+  (`verification.py`), the history tool (`ha_data.py`) and the call tool (`ha_call.py`) take the chat store and the
+  few functions they use; the schedule service and the GitHub routes take one object that lists what they use
+  (`ScheduleWorker`, `WorkerPage`). `server.py` builds each with its own objects, passed by name, so a search finds
+  every use, and the code check no longer has an exception for a helper that hands out names. No behavior changes.
+  Tests of these tools now build them over a chat store and change the tool, not a name inside `server.py`.
 - The first half of the run function in `server.py` is now a set of small steps. The preflight (`prepare_exchange`)
   checks the policy, marks the chat running, records the configuration and writes the message for Codex; the launch
   (`start_launch`, `launch_exchange`) checks the sandbox and runs the exchange on the live Codex process or on a

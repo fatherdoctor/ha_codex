@@ -2,15 +2,15 @@
 import ast
 import concurrent.futures
 import copy
+import dataclasses
 from datetime import datetime, timezone
-import inspect
 import io
 import os
 from pathlib import Path
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server
 import scheduling
@@ -222,12 +222,18 @@ class SchedulingApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.patches = [patch.object(server, 'schedule_timezone', return_value='UTC'), patch.object(server, 'DATA_ROOT', self.root), patch.object(server, 'TASK_STATE_FILE', self.root / 'tasks.json'),
+        # The schedule service holds the worker's functions by name, so the two it shares with the worker's own
+        # code are replaced in both places by one mock.
+        worker = server.schedule_service.worker
+        read_options = Mock(return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'workspace-write'})
+        start = Mock()
+        self.patches = [patch.object(worker, 'schedule_timezone', return_value='UTC'), patch.object(server, 'DATA_ROOT', self.root), patch.object(server, 'TASK_STATE_FILE', self.root / 'tasks.json'),
                         patch.object(server, 'task_root', return_value=self.root / 'tasks'),
-                        patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'workspace-write'}),
+                        patch.object(server, 'read_options', read_options), patch.object(worker, 'read_options', read_options),
                         patch.object(server, 'api_token', return_value='synthetic-worker-credential'),
                         patch.object(server, 'lookup_ha_users', return_value=[{'id': 'synthetic-admin', 'is_active': True, 'group_ids': ['system-admin']}]),
-                        patch.object(server, 'start_background_task'), patch.object(server, 'notify_permission_async')]
+                        patch.object(server, 'start_background_task', start), patch.object(worker, 'start_background_task', start),
+                        patch.object(server, 'notify_permission_async')]
         for item in self.patches:
             item.start(); self.addCleanup(item.stop)
         server.tasks.clear(); server.active_task_runners.clear(); server.running_processes.clear(); server.message_queue.clear(); server.admin_cache.clear()
@@ -272,7 +278,7 @@ class SchedulingApiTests(unittest.TestCase):
     def test_redacted_agent_prompt_cannot_be_blindly_approved(self):
         self.agent()('propose_schedule', proposal(prompt='A sample that must be hidden.'))
         value = self.service.engine().store.schedules()[0]
-        with patch.object(server, 'redact', side_effect=lambda text: '[redacted]' if 'must be hidden' in text else text):
+        with patch.object(server.schedule_service.worker, 'redact', side_effect=lambda text: '[redacted]' if 'must be hidden' in text else text):
             result = self.request_owner('POST', '/schedules/' + value['id'] + '/approve', {'revision': value['revision']})
         self.assertEqual(result.status_code, 400)
         self.assertFalse(self.service.engine().store.schedules()[0]['approved'])
@@ -377,14 +383,12 @@ class SchedulingApiTests(unittest.TestCase):
 
 
 class ScheduleWorkerInterfaceTests(unittest.TestCase):
-    """ScheduleWorker lists exactly what schedule_api.py reads from the worker, and server.py has each name."""
+    """ScheduleWorker lists exactly what schedule_api.py reads from the worker, and server.py passes each by name."""
 
     def setUp(self):
-        """Collect the names of the interface and the names that the module reads from the worker."""
+        """Collect the fields of the interface and the names that the module reads from the worker."""
         tree = ast.parse(Path(schedule_api.__file__).read_text(encoding='utf-8'))
-        interface = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ScheduleWorker')
-        self.methods = {node.name for node in interface.body if isinstance(node, ast.FunctionDef)}
-        self.values = {node.target.id for node in interface.body if isinstance(node, ast.AnnAssign)}
+        self.fields = {field.name for field in dataclasses.fields(schedule_api.ScheduleWorker)}
 
         def reads_worker(node):
             """True for `self.worker.<name>` and for `worker.<name>`, the two ways the module holds the worker."""
@@ -398,30 +402,15 @@ class ScheduleWorkerInterfaceTests(unittest.TestCase):
 
     def test_the_interface_lists_each_name_that_the_module_reads_and_no_other(self):
         """A new use of the worker must be added to the interface; a name no longer used must leave it."""
-        self.assertEqual(self.used, self.methods | self.values)
+        self.assertEqual(self.used, self.fields)
 
-    def test_the_worker_has_each_listed_name(self):
-        """server.py defines each method as a function and each value as a module global."""
-        for name in self.methods:
-            self.assertTrue(inspect.isfunction(getattr(server, name, None)), name)
-        for name in self.values:
-            self.assertTrue(hasattr(server, name), name)
-
-    def test_each_listed_method_takes_the_arguments_that_the_worker_takes(self):
-        """A method of the interface and the function in server.py have the same parameters.
-
-        Where server.py gives a return type, it is the same too; two functions there have no hints yet.
-        """
-        for name in sorted(self.methods):
-            declared = inspect.signature(getattr(schedule_api.ScheduleWorker, name))
-            actual = inspect.signature(getattr(server, name))
-            wanted = [parameter.name for key, parameter in declared.parameters.items() if key != 'self']
-            self.assertEqual(wanted, list(actual.parameters), name)
-            for key, parameter in actual.parameters.items():
-                if parameter.annotation is not parameter.empty:
-                    self.assertEqual(str(declared.parameters[key]), str(parameter), name)
-            if actual.return_annotation is not actual.empty:
-                self.assertEqual(str(declared.return_annotation), str(actual.return_annotation), name)
+    def test_the_worker_passes_its_own_object_for_each_field(self):
+        """Each field holds the object that server.py has under that name; the store and the data folder differ."""
+        worker = server.schedule_service.worker
+        self.assertIs(worker.store, server.store)
+        self.assertEqual(worker.data_root(), server.DATA_ROOT)
+        for name in sorted(self.fields - {'store', 'data_root'}):
+            self.assertIs(getattr(worker, name), getattr(server, name), name)
 
 
 class RouteTableTests(unittest.TestCase):

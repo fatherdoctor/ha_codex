@@ -15,6 +15,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from app_folders import isolated_app_folders
 from test_server import server
+from chat_stores import own_runners
 
 
 def sha(path: Path) -> str:
@@ -225,8 +226,9 @@ class RunTests(unittest.TestCase):
         self.stack.enter_context(isolated_app_folders(server, self.root / "app"))  # the interaction log and others
         self.config = self.root / "config"
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("task_activity", {}), ("active_task_runners", set()), ("running_processes", {})):
+        for name, value in (("task_activity", {}), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "codex_tasks"))
@@ -372,8 +374,8 @@ class CleanupTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "tasks"
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("active_task_runners", set()), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root))
         self.options = {}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
@@ -505,8 +507,8 @@ class ActivityPhaseTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        for name, value in (("task_activity", {}), ("active_task_runners", set())):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.object(server, "task_activity", {}))
+        self.stack.enter_context(own_runners(server))
         server.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
         server.start_activity("t", "turn-1")
 

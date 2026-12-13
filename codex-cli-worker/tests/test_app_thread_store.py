@@ -18,11 +18,11 @@ from unittest.mock import patch
 
 from test_server import server
 import tool_threads
+from ha_data import DataError
 import test_approvals as approvals
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
-from ha_data import DataError, HomeAssistantData
 
 OWNER_TEXT = "Turn the porch light on at sunset"
 
@@ -121,14 +121,16 @@ class FixedTextTests(unittest.TestCase):
                       "command to look for it or to read it.", text)
 
     def test_any_command_file_change_or_tool_call_still_gets_this_message_details_first(self):
-        """A message that acts (a Home Assistant call, a file edit, a command) still calls exchange_info first.
+        """A session that acts (a Home Assistant call, a file edit, a command) still calls exchange_info once first.
 
-        Only the two status tools are exempt.
+        Only the two status tools are exempt; later messages in the same session reuse that answer unless changing
+        configuration files, referencing an attachment, or notified of changed session details.
         """
         text = server.PAGE_INSTRUCTIONS
-        self.assertIn("before your first command, file change or tool call in a message (ask_owner and "
-                      "report_failure excepted), and when the message can refer to a file", text)
+        self.assertIn("before your first command, file change or tool call in a session (ask_owner and "
+                      "report_failure excepted), and when a message can refer to a file", text)
         self.assertIn("call the home_assistant_data exchange_info tool once.", text)
+        self.assertIn("Reuse that answer on later messages in the same session;", text)
         self.assertIn("Follow its backups text before you change, move, or delete a file under /homeassistant.", text)
 
     def test_a_message_about_a_document_calls_exchange_info_without_the_word_attached(self):
@@ -136,7 +138,7 @@ class FixedTextTests(unittest.TestCase):
         document must call it: the rule follows what the message can refer to, not the word "attached"."""
         text = server.PAGE_INSTRUCTIONS
         self.assertNotIn("when the user says they attached or uploaded a file", text)
-        self.assertIn("when the message can refer to a file, a document or something that you cannot see in this "
+        self.assertIn("when a message can refer to a file, a document or something that you cannot see in this "
                       "chat (only exchange_info names the documents the user attached), call the home_assistant_data "
                       "exchange_info tool once.", text)
 
@@ -318,10 +320,9 @@ class ExchangeInfoToolTests(unittest.TestCase):
 
     def setUp(self):
         """Begin an isolated exchange with its own data capability and recorded details."""
-        self.worker = data.data_worker()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.engine = HomeAssistantData(self.worker, Path(temporary.name) / "exports")
+        self.engine = data.data_engine(Path(temporary.name) / "exports")
         self.addCleanup(self.engine.end, "chat")
         tool_threads.CHATS.bind("chat", data.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
@@ -337,7 +338,7 @@ class ExchangeInfoToolTests(unittest.TestCase):
         result = self.call()
         self.assertEqual(result, {"status": "observed", "operation": "exchange_info", "task_id": "chat",
                                   "backups": "Copy files to /homeassistant/backup-a."})
-        self.worker.ha_token.assert_not_called()
+        self.engine.ha_token.assert_not_called()
         self.assertEqual(self.engine.queries["chat"], 0)
 
     def test_arguments_and_a_wrong_thread_or_ended_exchange_are_refused(self):

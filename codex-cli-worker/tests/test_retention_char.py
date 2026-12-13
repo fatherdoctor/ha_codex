@@ -75,15 +75,17 @@ class RetentionDecisions(unittest.TestCase):
 class MissingFolders(unittest.TestCase):
     def test_worker_deletes_due_chats_with_empty_or_missing_folders(self):
         from app_folders import isolated_app_folders
+        from chat_stores import own_runners
         from test_server import server
 
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             stack.enter_context(isolated_app_folders(server, root / "app"))
             task_root = root / "tasks"
-            for name, value in (("tasks", {}), ("task_activity", {}), ("active_task_runners", set()),
+            for name, value in (("tasks", {}), ("task_activity", {}),
                                 ("message_queue", [])):
                 stack.enter_context(patch.object(server, name, value))
+            stack.enter_context(own_runners(server))
             stack.enter_context(patch.object(server, "task_root", return_value=task_root))
             stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
             stack.enter_context(patch.object(server, "read_options", return_value={}))

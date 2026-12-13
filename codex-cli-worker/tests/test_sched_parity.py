@@ -83,7 +83,7 @@ class WorkerGateTests(ha_calls.CallTestCase):
 
     def setUp(self):
         super().setUp()
-        self.worker.tasks["run"] = scheduled_task(task_id="run")
+        self.store.tasks["run"] = scheduled_task(task_id="run")
         tool_threads.CHATS.bind("run", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "run")
         self.addCleanup(tool_threads.CHATS.release, "t1")
@@ -105,7 +105,7 @@ class WorkerGateTests(ha_calls.CallTestCase):
 
     def test_a_cancelled_scheduled_run_sends_nothing(self):
         self.calls.begin("run")
-        self.worker.task_cancellation_requested = lambda task_id: task_id == "run"
+        self.store.tasks["run"]["cancellation_requested"] = True
         self.assertEqual(self.call()["status"], "unavailable")
         self.assertEqual(self.fake.requests, [])
 

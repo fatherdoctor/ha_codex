@@ -28,7 +28,6 @@ import os
 import re
 import socketserver
 import threading
-import time
 from pathlib import Path
 
 import requests
@@ -44,8 +43,6 @@ MAX_TARGET_IDS = 50
 MAX_CHANGED_REPORTED = 50
 MAX_READBACK = 5
 CALL_TIMEOUT_SECONDS = 60
-READBACK_TIMEOUT_SECONDS = 3.0
-READBACK_POLL_INTERVAL_SECONDS = 0.2
 CORE_SERVICES_URL = "http://supervisor/core/api/services/"
 # The data of an action that answers with data is given to Codex up to this size, as serialized JSON.
 MAX_RESPONSE_BYTES = 20000
@@ -55,51 +52,6 @@ RESPONSE_REQUIRED = "requires responses but caller did not ask for responses"
 # The task name of the ChatGPT app's remote control. A page chat's id never has this form (it starts with a
 # date). The app's calls hold while the relay process runs, not for one turn.
 RELAY_TASK = "remote-control"
-
-# Domains whose turn_on / turn_off services settle onto a single deterministic state string.
-# Services such as scene.turn_on, script.turn_on, or climate.turn_on do not guarantee "on".
-ON_OFF_DOMAINS = frozenset({
-    "automation", "fan", "humidifier", "input_boolean", "light", "remote", "siren", "switch",
-})
-OFF_DOMAINS = ON_OFF_DOMAINS | frozenset({"climate", "media_player", "water_heater"})
-LOCK_EXPECTED = {"lock": "locked", "unlock": "unlocked"}
-COVER_EXPECTED = {"open_cover": "open", "close_cover": "closed"}
-VALVE_EXPECTED = {"open_valve": "open", "close_valve": "closed"}
-ALARM_EXPECTED = {
-    "alarm_disarm": "disarmed",
-    "alarm_arm_home": "armed_home",
-    "alarm_arm_away": "armed_away",
-    "alarm_arm_night": "armed_night",
-    "alarm_arm_vacation": "armed_vacation",
-}
-
-
-def expected_state_for(service, body, entity_id):
-    """Return the deterministic target state expected after service, or None when state varies."""
-    domain, _, action = service.partition(".")
-    entity_domain = entity_id.partition(".")[0]
-    effective_domain = entity_domain if domain == "homeassistant" else domain
-    if action == "turn_on" and effective_domain in ON_OFF_DOMAINS:
-        return "on"
-    if action == "turn_off" and effective_domain in OFF_DOMAINS:
-        return "off"
-    if domain == "lock" and action in LOCK_EXPECTED:
-        return LOCK_EXPECTED[action]
-    if domain == "cover" and action in COVER_EXPECTED:
-        return COVER_EXPECTED[action]
-    if domain == "valve" and action in VALVE_EXPECTED:
-        return VALVE_EXPECTED[action]
-    if domain == "alarm_control_panel" and action in ALARM_EXPECTED:
-        return ALARM_EXPECTED[action]
-    if domain == "climate" and action == "set_hvac_mode" and isinstance(body, dict):
-        mode = body.get("hvac_mode")
-        if isinstance(mode, str) and mode.strip():
-            return mode.strip()
-    if domain in {"select", "input_select"} and action == "select_option" and isinstance(body, dict):
-        option = body.get("option")
-        if isinstance(option, str) and option != "":
-            return option
-    return None
 
 
 class CallRefused(ValueError):
@@ -190,10 +142,10 @@ def changed_entities(answer):
 class HomeAssistantCall:
     """Answer the chat socket: send a call of a chat's running exchange to Home Assistant."""
 
-    def __init__(self, worker, on_readback=None):
-        """Keep the worker that provides tasks and the token, and any readback hook."""
-        self.worker = worker
-        self.on_readback = on_readback
+    def __init__(self, store, ha_token):
+        """Keep the chat store, and ha_token, which returns the worker's Home Assistant token or an empty string."""
+        self.store = store
+        self.ha_token = ha_token
         self.begun = set()
         self.lock = threading.Lock()
 
@@ -220,10 +172,10 @@ class HomeAssistantCall:
             begun = task_id is not None and task_id in self.begun
         if not begun:
             return None
-        if self.worker.task_cancellation_requested(task_id):
+        if self.store.cancellation_requested(task_id):
             return None
-        with self.worker.lock:
-            if self.worker.tasks.get(task_id, {}).get("status") != "running":
+        with self.store.lock:
+            if self.store.tasks.get(task_id, {}).get("status") != "running":
                 return None
         return task_id
 
@@ -246,30 +198,7 @@ class HomeAssistantCall:
         result = self.send(service, body)
         target = arguments.get("target") or {}
         if result["status"] == "ok" and set(target) == {"entity_id"}:
-            target_ids = target["entity_id"]
-            ids = [target_ids] if isinstance(target_ids, str) else list(target_ids)
-            expected_for = {
-                entity_id: expected
-                for entity_id in ids[:MAX_READBACK]
-                if (expected := expected_state_for(service, body, entity_id)) is not None
-            }
-            rows = self.read_back(target_ids, expected_for=expected_for)
-            result["readback"] = rows
-            mismatches = [
-                f"{row['entity_id']} is {row['state']} (expected {expected_for[row['entity_id']]})"
-                for row in rows
-                if "error" not in row
-                and expected_for.get(row["entity_id"]) is not None
-                and row.get("state") != expected_for[row["entity_id"]]
-            ]
-            if mismatches:
-                result["message"] = (
-                    f"Readback after {int(READBACK_TIMEOUT_SECONDS)} s did not match the requested state: "
-                    + "; ".join(mismatches)
-                    + ". Report the readback state honestly to the user."
-                )
-            if getattr(self, "on_readback", None) is not None:
-                self.on_readback(task_id, service, rows, expected_for)
+            result["readback"] = self.read_back(target["entity_id"])
         return result
 
     def target_by_name(self, arguments):
@@ -281,7 +210,7 @@ class HomeAssistantCall:
         if "target" in rest:
             raise CallRefused("give a name or a target, not both")
         service, _ = parse_request(rest)
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise CallRefused("Home Assistant authentication is unavailable")
         try:
@@ -305,53 +234,28 @@ class HomeAssistantCall:
         raise NotSent({"status": "not_sent", "message": message, "candidates": found["candidates"],
                        "total_matches": count})
 
-    def _read_entity(self, entity_id, token):
-        """Fetch and filter one entity state row; return None when excluded by privacy rules."""
-        if PRIVATE.search(entity_id.split(".", 1)[-1]):
-            return None
-        try:
-            row = fetch_states(f"/states/{entity_id}", token)
-        except (ValueError, requests.RequestException) as exc:
-            return {"entity_id": entity_id, "error": f"read back failed ({type(exc).__name__})"}
-        if not isinstance(row, dict) or password_state(row):
-            return None
-        attributes = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
-        return {
-            "entity_id": entity_id,
-            "state": str(row.get("state"))[:120],
-            "attributes": {key: attributes[key] for key in sorted(ATTRIBUTES & set(attributes))},
-        }
+    def read_back(self, entity_ids):
+        """Return the new state and the common attributes of up to MAX_READBACK target entities.
 
-    def read_back(self, entity_ids, expected_for=None):
-        """Return the new state and common attributes of up to MAX_READBACK target entities.
-
-        When expected_for maps an entity to a deterministic target state, poll up to READBACK_TIMEOUT_SECONDS
-        until that state shows. Credential-like and password-mode entities are omitted.
+        Credential-like and password-mode entities are left out, as they are for every read.
         """
-        token = self.worker.ha_token()
-        ids = ([entity_ids] if isinstance(entity_ids, str) else list(entity_ids))[:MAX_READBACK]
-        deadline = time.monotonic() + READBACK_TIMEOUT_SECONDS
-        rows = [None] * len(ids)
-        pending = list(range(len(ids)))
-        while pending:
-            next_pending = []
-            for idx in pending:
-                entity_id = ids[idx]
-                row = self._read_entity(entity_id, token)
-                rows[idx] = row
-                if row is None or "error" in row:
-                    continue
-                expected = expected_for.get(entity_id) if expected_for else None
-                if expected is not None and row.get("state") != expected:
-                    next_pending.append(idx)
-            if not next_pending:
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(READBACK_POLL_INTERVAL_SECONDS, remaining))
-            pending = next_pending
-        return [row for row in rows if row is not None]
+        token = self.ha_token()
+        ids = [entity_ids] if isinstance(entity_ids, str) else entity_ids
+        rows = []
+        for entity_id in ids[:MAX_READBACK]:
+            if PRIVATE.search(entity_id.split(".", 1)[-1]):
+                continue
+            try:
+                row = fetch_states(f"/states/{entity_id}", token)
+            except (ValueError, requests.RequestException) as exc:
+                rows.append({"entity_id": entity_id, "error": f"read back failed ({type(exc).__name__})"})
+                continue
+            if not isinstance(row, dict) or password_state(row):
+                continue
+            attributes = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            rows.append({"entity_id": entity_id, "state": str(row.get("state"))[:120],
+                         "attributes": {key: attributes[key] for key in sorted(ATTRIBUTES & set(attributes))}})
+        return rows
 
     def send(self, service, body):
         """Send one service call to Home Assistant and return the result for Codex.
@@ -360,7 +264,7 @@ class HomeAssistantCall:
         request did not ask for it (it refuses before the action runs) is the same call sent once more, with
         ?return_response.
         """
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             return {"status": "failed", "message": "Home Assistant authentication is unavailable"}
         domain, name = service.split(".", 1)
@@ -435,9 +339,10 @@ class RelayCall(HomeAssistantCall):
     page; Codex in the relay asks the person in the app before each call.
     """
 
-    def __init__(self, worker, relay_running):
-        """Keep the worker, and relay_running, which says whether the remote-control process runs now."""
-        super().__init__(worker)
+    def __init__(self, store, ha_token, relay_running):
+        """Keep the store and the token as the chat tool does, and relay_running, which says whether the
+        remote-control process runs now."""
+        super().__init__(store, ha_token)
         self.relay_running = relay_running
 
     def task_for(self, payload):
