@@ -18,6 +18,7 @@ import uuid
 from typing import Any, Callable, TextIO
 
 import hass_mcp
+import unattended_reads
 
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
@@ -389,9 +390,13 @@ class AppServerSession:
         turn_params: dict[str, Any], on_event: Callable[[dict[str, Any]], None],
         on_approvals: Callable[[list[dict[str, Any]]], None],
         on_final: Callable[[str], None], is_active: Callable[[], bool],
-        redact: Callable[[str], str], owns_connection: bool = True,
+        redact: Callable[[str], str], owns_connection: bool = True, unattended: bool = False,
     ) -> None:
-        """Bind a live transport to one worker exchange and its persistence callbacks."""
+        """Bind a live transport to one worker exchange and its persistence callbacks.
+
+        unattended is True for an exchange that no person started (a scheduled run): only then may an action of
+        unattended_reads.UNATTENDED_READS run without a card.
+        """
         attached_thread = thread_params.get("threadId")
         if not owns_connection and (not isinstance(attached_thread, str) or not attached_thread):
             raise ValueError("A session on a shared connection needs the thread id of a loaded thread.")
@@ -408,6 +413,7 @@ class AppServerSession:
         self.on_final = on_final
         self.is_active = is_active
         self.redact = redact
+        self.unattended = unattended is True
         self.finished = threading.Event()
         # When Codex last sent anything, or the user last answered; the worker's stall watchdog reads it.
         self.last_activity = time.monotonic()
@@ -619,6 +625,9 @@ class AppServerSession:
             record["note"] = "Known credentials are hidden. This does not change your sandbox setting or approve future requests."
         record.update(self._chat_offer(record))
         record["confirmation"] = confirmation(record)
+        if kind == "tool" and record["can_allow"] and self._unattended_read(params):
+            self._allow_unattended_read(request_id, record, params["_meta"]["tool_params"]["service"])
+            return
         self._records.append(record)
         self._pending[record["approval_id"]] = request_id
         if method == FILE_APPROVAL:
@@ -654,6 +663,31 @@ class AppServerSession:
                 "chat_scope": f"Allow for {span}: {what}, {lasts}. Other commands and files still ask.",
                 "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve "
                         "future requests."}
+
+    def _unattended_read(self, params: dict[str, Any]) -> bool:
+        """True when an unattended exchange asks to send one action of unattended_reads.UNATTENDED_READS by call."""
+        return (self.unattended and tool_request(params) == ("home_assistant_call", "call")
+                and unattended_reads.listed(params["_meta"].get("tool_params")))
+
+    def _allow_unattended_read(self, request_id: Any, record: dict[str, Any], service: str) -> None:
+        """Allow one listed read of an unattended exchange at once, and keep its record on the page as allowed."""
+        record["status"] = "allowed"
+        record["decided_by"] = {"kind": "unattended_read"}
+        # The answered card's one closed line on the page.
+        record["allowed_for"] = "Allowed without asking"
+        record["note"] = (f"Allowed without a card: a scheduled run may send {service}, which only reads data. "
+                          "Any other action waits for your answer.")
+        self._records.append(record)
+        try:
+            self.on_approvals(copy.deepcopy(self._records))
+            self._write({"id": request_id, "result": decision_result("tool", "allow")})
+        except (OSError, ValueError):
+            record["status"] = "expired"
+            self.fail("Could not deliver the permission decision. The exchange was stopped.")
+            raise OSError(self.error) from None
+        # Names only, from the fixed list: the arguments can hold text that does not belong in the log.
+        print(f"Tool call home_assistant_call.call allowed without a card: {service} is an unattended read.",
+              flush=True)
 
     def _app_names(self, tool: str, connector_name: Any) -> tuple[str, str]:
         """The tool and app names that an app card and its log line show; a name that redaction changes is generic."""

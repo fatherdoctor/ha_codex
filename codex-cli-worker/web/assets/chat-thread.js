@@ -1,6 +1,13 @@
 "use strict";
 // Render one conversation and follow its work, checks, and queue.
 
+/** The page's names of the permission modes, for the mode an exchange really ran in (the turn's run_mode). */
+const RUN_MODE_LABELS = {
+  "default": "Ask for approval",
+  "auto-review": "Approve for me",
+  "full-access": "Full access",
+  "read-only": "Read only",
+};
 /** Keep document ids subject to the same validation as image ids. */
 function messageAttachments(list) {
   return (Array.isArray(list) ? list : []).filter(item =>
@@ -418,7 +425,12 @@ function renderTask(force = false) {
     const exchange = textNode("section", "", "exchange");
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
-    if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
+    const ran = Object.hasOwn(RUN_MODE_LABELS, turn.run_mode ?? "") ? RUN_MODE_LABELS[turn.run_mode] : "";
+    if (source === "schedule")
+      exchange.append(textNode("p", ran ? `Scheduled run · ran in ${ran}` : "Scheduled run", "muted task-source"));
+    else if (ran && turn.run_mode !== (task.permission_mode || "default"))
+      // Shown only when the exchange ran in another mode than the chat's, for example Full access switched off.
+      exchange.append(textNode("p", `Ran in ${ran}`, "muted task-source"));
     const sent = messageAttachments(turn.prompt_attachments);
     if (sent.length)
       exchange.append(

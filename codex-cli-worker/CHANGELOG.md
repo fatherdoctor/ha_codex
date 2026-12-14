@@ -2,6 +2,13 @@
 
 ## 0.6.0 (unreleased)
 
+- **A scheduled run can read a calendar and a forecast without waiting for you.** `calendar.get_events` and
+  `weather.get_forecasts` no longer stop a scheduled run at an approval card: both only return data. Every other
+  action, and every action of a chat you started, still asks first. The chat keeps each such call as **Allowed
+  without asking**.
+- **Each scheduled run shows the mode it ran in.** A scheduled run in a Full access chat runs in Ask for approval;
+  the chat now says so under **Scheduled run**.
+
 - **Usage shows unavailable instead of an estimate.** The worker no longer starts the Codex terminal and reads its
   `/status` screen when the account's usage read fails. The sidebar and the usage sensors now show usage as
   unavailable with the reason (for example, Codex is not signed in, or it reported an expired sign-in), and the

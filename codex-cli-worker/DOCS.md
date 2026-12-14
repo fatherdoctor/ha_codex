@@ -109,7 +109,9 @@ chat each run**. Each run uses the schedule's model at the app's reasoning level
   same chat. Pause or delete it in the same place.
 - A scheduled run still asks before a step that needs more access. Open its chat to answer with **Allow once** or
   **Deny**. The run waits for your answer only until its **Time limit for a task** (one hour by default) ends. Then
-  the run stops, and the step it asked about does not run.
+  the run stops, and the step it asked about does not run. Two reads run without a card: `calendar.get_events` and
+  `weather.get_forecasts`. They only return data, and the chat shows each one as **Allowed without asking**.
+  Each run shows the mode it really ran in under **Scheduled run**.
 - Times follow your Home Assistant time zone. A run waits while another chat is working.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).

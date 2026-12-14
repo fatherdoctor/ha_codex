@@ -3,7 +3,8 @@
 The owner's rule: a schedule wakes a chat, and that chat can do what a chat on the page can do in the same
 permission mode. So a scheduled run starts Codex with the page's command line, the home_assistant_call tool
 included, and the worker answers its calls like a page chat's. Nothing runs unasked that a chat on the page would
-ask about: Codex's question before a call becomes the same card, and it waits in the run's chat for a person.
+ask about: Codex's question before a call becomes the same card, and it waits in the run's chat for a person. The
+one exception is the short list of reads in unattended_reads.UNATTENDED_READS (test_unattend_read.py).
 
 KeptDifferenceTests holds the differences that remain between a scheduled run and a chat on the page. Each one is
 a limit the app makes; removing one changes a test there.

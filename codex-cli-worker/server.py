@@ -4975,6 +4975,26 @@ def task_options(task_id: str) -> dict[str, Any]:
     return options
 
 
+def task_permission_mode(task_id: str) -> str:
+    """Return the permission mode (protected_policy.MODES) the chat's next exchange runs in, before codex_sandbox.
+
+    Scheduled work always runs in Default; Full access needs the owner's switch to be on now.
+    """
+    with lock:
+        task = tasks.get(task_id, {})
+        mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
+        if unattended_mode(task) is not None:
+            mode = protected_policy.DEFAULT_MODE
+    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
+        mode = protected_policy.DEFAULT_MODE
+    return mode
+
+
+def run_mode_name(mode: str, settings: dict[str, str]) -> str:
+    """Name the mode an exchange really runs in, for the page: the mode, or read-only once codex_sandbox narrowed it."""
+    return "read-only" if settings["sandbox"] == "read-only" else mode
+
+
 def task_mode_settings(task_id: str, options: dict[str, Any] | None = None) -> dict[str, str]:
     """Return the Codex settings for the chat's permission mode (protected_policy.MODES).
 
@@ -4986,13 +5006,7 @@ def task_mode_settings(task_id: str, options: dict[str, Any] | None = None) -> d
     the owner's switch to be on now.
     """
     options = task_options(task_id) if options is None else options
-    with lock:
-        task = tasks.get(task_id, {})
-        mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-        if unattended_mode(task) is not None:
-            mode = protected_policy.DEFAULT_MODE
-    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
-        mode = protected_policy.DEFAULT_MODE
+    mode = task_permission_mode(task_id)
     return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))
 
 
@@ -5197,6 +5211,14 @@ def create_approval_session(
     # The chat's permission mode is only these three Codex settings (protected_policy.MODES).
     settings = task_mode_settings(task_id, options)
     mode = settings["sandbox"]
+    # The page shows the mode each exchange really ran in: a scheduled run in a Full access chat runs in Default.
+    # The mark is saved with the exchange's next update (its status), like the rest of the turn.
+    run_mode = run_mode_name(task_permission_mode(task_id), settings)
+    with lock:
+        unattended = unattended_mode(tasks.get(task_id, {})) is not None
+        exchange = current_turn(tasks.get(task_id, {}))
+        if turn_id and exchange.get("turn_id") == turn_id:
+            exchange["run_mode"] = run_mode
     thread_params: dict[str, Any] = {
         "cwd": codex_workdir(), "sandbox": mode, "approvalPolicy": settings["approval_policy"],
         "approvalsReviewer": settings["approvals_reviewer"],
@@ -5236,7 +5258,7 @@ def create_approval_session(
                      "approvalsReviewer": settings["approvals_reviewer"]},
         on_event=event, on_approvals=save_approvals,
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
-        is_active=active, redact=approval_redact, owns_connection=open_thread is None,
+        is_active=active, redact=approval_redact, owns_connection=open_thread is None, unattended=unattended,
     )
 
 
