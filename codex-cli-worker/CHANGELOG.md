@@ -2,6 +2,12 @@
 
 ## 0.6.0 (unreleased)
 
+- **Usage shows unavailable instead of an estimate.** The worker no longer starts the Codex terminal and reads its
+  `/status` screen when the account's usage read fails. The sidebar and the usage sensors now show usage as
+  unavailable with the reason (for example, Codex is not signed in, or it reported an expired sign-in), and the
+  sensors' `source` attribute is empty instead of `status_screen`. **Account default** runs the model that the app
+  server's model list marks as the account's default; the worker no longer reads the model name from the screen.
+
 - **The answer states the device's real state after a change.** After a service call such as `light.turn_on`, the
   worker reads the entity again for up to 3 seconds until the requested state shows, instead of once right away,
   when Home Assistant may not have updated it yet. A state still on its way (`closing`, `arming`) ends the wait and

@@ -243,7 +243,7 @@ class CodexFiveHourLimitSensor(_CodexSensor):
             "weekly_reset_text": usage.get("weekly_reset"),
             "context_remaining": usage.get("context_remaining"),
             "context_percent": usage.get("context_percent"),
-            # rate_limits (the account's own read) or status_screen (estimated; the note says so).
+            # rate_limits (the account's own read), or empty when usage is unavailable (the error says why).
             "source": usage.get("source"),
             "note": usage.get("note"),
         }
@@ -338,7 +338,7 @@ class CodexWeeklyLimitSensor(_CodexSensor):
             "five_hour_reset_text": usage.get("five_hour_reset"),
             "context_remaining": usage.get("context_remaining"),
             "context_percent": usage.get("context_percent"),
-            # rate_limits (the account's own read) or status_screen (estimated; the note says so).
+            # rate_limits (the account's own read), or empty when usage is unavailable (the error says why).
             "source": usage.get("source"),
             "note": usage.get("note"),
         }

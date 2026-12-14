@@ -403,12 +403,6 @@ SOL_LIVE = (
 class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
     """A chat on default runs on the account's default model and level, with a fallback for each missing source."""
 
-    def setUp(self) -> None:
-        super().setUp()
-        patcher = patch.object(server, "seen_default_model", return_value="")
-        self.seen = patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_the_entry_marked_default_gives_the_model_and_its_level(self):
         entries = [entry("gpt-6-astra"), entry(NEW_MODEL, default=True)]
         entries[1]["defaultReasoningEffort"] = "low"
@@ -434,16 +428,9 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
         self.assertEqual(server.live_default(), server.CodexDefault(NEW_MODEL, "medium"))
 
     def test_the_live_default_comes_first(self):
-        self.seen.return_value = "gpt-6-astra"
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
         self.assertEqual(server.default_model({}), "gpt-6.1-sol")
         self.assertEqual(server.turn_model("default"), {"model": "gpt-6.1-sol"})
-
-    def test_then_the_model_status_named(self):
-        self.seen.return_value = "gpt-6-astra"
-        self.use_live(SOL_LIVE)
-        self.assertEqual(server.default_model({}), "gpt-6-astra")
-        self.assertEqual(server.turn_model("default"), {"model": "gpt-6-astra"})
 
     def test_without_a_pick_only_the_chats_own_fast_choice_reaches_the_turn(self):
         # The turn names no model, so the Fast default of the assumed model would be a guess: None, not False.
@@ -452,17 +439,17 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
                 settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
                 self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
         # Once Codex named a known pick, a chat that chose nothing follows that model's default again.
-        self.seen.return_value = "gpt-6-sol"
-        self.assertIs(server.resolve_chat_settings({"model": None, "fast": None}, {})["fast"], True)
+        with patch.object(server, "codex_default_model", return_value="gpt-6-sol"):
+            self.assertIs(server.resolve_chat_settings({"model": None, "fast": None}, {})["fast"], True)
 
     def test_a_pick_the_worker_does_not_know_keeps_the_chats_own_fast_choice(self):
-        # /status gives a display name, not a model id: the turn names no model, so the choice goes through unchanged.
-        self.seen.return_value = "Invented Display Name"
-        self.assertEqual(server.turn_model("default"), {})
-        for choice in (None, True, False):
-            with self.subTest(choice=choice):
-                settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
-                self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
+        # A pick that is not a model id the worker knows: the turn names no model, so the choice goes through unchanged.
+        with patch.object(server, "codex_default_model", return_value="Invented Display Name"):
+            self.assertEqual(server.turn_model("default"), {})
+            for choice in (None, True, False):
+                with self.subTest(choice=choice):
+                    settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
+                    self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
 
     def test_then_the_newest_sol_in_the_live_list(self):
         self.use_live(SOL_LIVE)

@@ -172,7 +172,7 @@ class AccountAccessWorkerTests(unittest.TestCase):
             self.assertEqual(check.snapshot(server.codex_login_status())['state'], 'confirmed_by_turn')
 
 
-def status_from_usage_failure(error, screen_error='Usage unavailable'):
+def status_from_usage_failure(error):
     """Exercise the real status-triggered usage refresh with synthetic local sign-in."""
     from contextlib import ExitStack
     from unittest.mock import patch
@@ -196,8 +196,6 @@ def status_from_usage_failure(error, screen_error='Usage unavailable'):
                               server.record_sign_in_check)
         stack.enter_context(patch.object(server, 'account_access', check))
         stack.enter_context(patch.object(server, 'read_codex_rate_limits', side_effect=RuntimeError(error)))
-        stack.enter_context(patch.object(server, 'fetch_codex_usage_status',
-                                        return_value={'status': 'error', 'error': screen_error, 'raw_excerpt': screen_error}))
         stack.enter_context(patch.object(server, 'refresh_usage_status_async',
                                         side_effect=lambda force=False: server._refresh_usage_worker(force=True)))
         response = server.app.test_client().get('/status', headers={'Authorization': 'Bearer synthetic-worker-auth'})
@@ -227,7 +225,7 @@ class StatusUsageErrorTests(unittest.TestCase):
         for category in ('401 Unauthorized', 'network error', 'token_revoked'):
             with self.subTest(category=category):
                 private_error = category + ' SYNTHETIC_PRIVATE_ACCOUNT SYNTHETIC_PRIVATE_TOKEN'
-                status = status_from_usage_failure(private_error, screen_error=private_error)
+                status = status_from_usage_failure(private_error)
                 encoded = json.dumps(status)
                 for marker in ('SYNTHETIC_PRIVATE_ACCOUNT', 'SYNTHETIC_PRIVATE_TOKEN'):
                     self.assertNotIn(marker, encoded)

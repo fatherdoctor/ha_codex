@@ -185,6 +185,10 @@ async function effortSaved(page, label) {
         usage?.status === "ok" ? "" : "Quota is currently unavailable.",
       );
     }
+    // A failed read shows the worker's reason in place of the general note.
+    const reason = "Codex usage is unavailable. Codex is not signed in.";
+    assert.deepEqual(await quotaRows({ status: "unavailable", error: reason }), [missing, missing]);
+    assert.equal(await page.locator("#usage-note").textContent(), reason);
     await page.evaluate(() => loadUsage());
     await page.waitForFunction(
       () => document.querySelector("#usage-weekly").textContent === "3% left",
