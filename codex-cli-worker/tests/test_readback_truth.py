@@ -472,7 +472,6 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         for name, value in (("task_activity", {}), ("active_task_runners", set()), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.options = {"task_timeout_seconds": 30, "auto_save_lovelace": False, "config_check": False}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="mock-ha-token"))

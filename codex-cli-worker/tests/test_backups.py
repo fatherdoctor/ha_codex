@@ -128,95 +128,46 @@ class BackupFolderTests(unittest.TestCase):
         self.assertEqual(response.json["backup_retention_days"], 2)
 
 
-class ManifestTests(unittest.TestCase):
-    """The list of files with hashes that change detection compares."""
+class SnapshotWalkTests(unittest.TestCase):
+    """The walk of the configuration folder that the full snapshot archives; the app keeps no file list."""
 
     def setUp(self):
-        """Scan a temporary config tree with an empty cache."""
+        """Walk a temporary config tree and record every file the worker hashes."""
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.config = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "config"
         self.config.mkdir()
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "my_tasks"))
         self.hashed = []
         real = server.file_hash
         self.stack.enter_context(patch.object(
             server, "file_hash", side_effect=lambda path: (self.hashed.append(path.name), real(path))[1]))
 
-    def write(self, rel, content, age=None):
-        """Write a config file, optionally dated some seconds in the past."""
+    def write(self, rel, content):
+        """Write a config file."""
         path = self.config / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-        if age:
-            os.utime(path, (time.time() - age, time.time() - age))
         return path
 
-    @staticmethod
-    def tick():
-        """Let the file system clock move on, as it has long done between scans in real use."""
-        time.sleep(0.05)
+    def test_the_scan_and_its_file_list_are_gone(self):
+        """No function lists or compares the configuration files any more."""
+        for name in ("build_manifest", "diff_manifests", "record_baseline", "manifest_cache", "MANIFEST_SETTLE_NS"):
+            self.assertFalse(hasattr(server, name), name)
 
-    def test_unchanged_files_are_read_once_and_changes_are_found(self):
-        """Files at rest are not hashed again, and every kind of change is still found."""
-        self.write("automations.yaml", "- alias: old\n")
-        self.write("scripts.yaml", "a: 1\n")
-        first = server.build_manifest()
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "scripts.yaml"])
-        # A file changed just before a scan may change again within the same timestamp, so it is read again.
-        self.hashed.clear()
-        self.assertEqual(server.build_manifest(), first)
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "scripts.yaml"])
-        # Once the files have been at rest for a while, a scan no longer reads them.
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        self.hashed.clear()
-        self.assertEqual(server.build_manifest(), first)
-        self.assertEqual(self.hashed, [])
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        self.hashed.clear()
-        self.tick()
-        self.write("automations.yaml", "- alias: new\n")
-        self.write("packages/new.yaml", "sensor: []\n")
-        (self.config / "scripts.yaml").unlink()
-        second = server.build_manifest()
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "new.yaml"])
-        self.assertEqual(server.diff_manifests(first, second),
-                         {"added": ["packages/new.yaml"], "changed": ["automations.yaml"], "deleted": ["scripts.yaml"]})
-
-    def test_same_size_and_date_with_new_content_is_still_found(self):
-        """New content behind an unchanged size and modification time is detected."""
-        path = self.write("automations.yaml", "- alias: one\n", age=3600)
-        first = server.build_manifest()
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        stat = path.stat()
-        self.tick()
-        path.write_text("- alias: two\n", encoding="utf-8")
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        second = server.build_manifest()
-        self.assertEqual(second["automations.yaml"]["mtime_ns"], first["automations.yaml"]["mtime_ns"])
-        self.assertEqual(server.diff_manifests(first, second)["changed"], ["automations.yaml"])
-
-    def test_cache_is_not_reused_for_another_config_folder(self):
-        """Hashes remembered for one folder are not trusted for another."""
-        self.write("automations.yaml", "- alias: old\n")
-        server.build_manifest()
-        server.manifest_cache.update(root="/elsewhere", scanned_ns=server.manifest_cache["scanned_ns"] + 10 * server.MANIFEST_SETTLE_NS)
-        self.hashed.clear()
-        server.build_manifest()
-        self.assertEqual(self.hashed, ["automations.yaml"])
-
-    def test_the_task_folder_is_left_out_under_any_name(self):
-        """The worker's task files never count as configuration changes."""
+    def test_the_task_folder_is_left_out_under_any_name_and_no_file_is_hashed(self):
+        """The walk names configuration files only, and reads none of them."""
         self.write("automations.yaml", "- alias: old\n")
         self.write("my_tasks/t/turns/a/backups/automations.yaml", "- alias: old\n")
         self.write("my_tasks/t/task.json", "{}")
-        self.assertEqual(list(server.build_manifest()), ["automations.yaml"])
+        entries = server.config_entries(server.CONFIG_ROOT, str(server.task_root()))
+        self.assertEqual([rel for rel, _, _ in entries], ["automations.yaml"])
+        self.assertEqual(self.hashed, [])
 
 
 class RunTests(unittest.TestCase):
-    """A whole exchange: the baseline, Codex's copies, the result, and the steps shown in the chat."""
+    """A whole exchange: Codex's copies, the full snapshot, the result, and the steps shown in the chat."""
 
     def setUp(self):
         """Run against a temporary config tree with Codex and Home Assistant faked."""
@@ -229,7 +180,6 @@ class RunTests(unittest.TestCase):
         for name, value in (("task_activity", {}), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
         self.stack.enter_context(own_runners(server))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "codex_tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
@@ -292,8 +242,11 @@ class RunTests(unittest.TestCase):
             server.run_task(self.task_id, "Rename the automation")
         task = server.tasks[self.task_id]
         self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["changes"], {
-            "added": ["packages/new.yaml"], "changed": [".storage/core.restore_state", "automations.yaml", "scripts.yaml"], "deleted": []})
+        # The app lists no changed file: the field stays, empty, for the readers of the task and its event.
+        self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
+        self.assertEqual(self.events[-1]["changes"], {"added": [], "changed": [], "deleted": []})
+        for name in (server.BASELINE_FILE, "changes.json"):
+            self.assertFalse((self.run_dir / name).exists(), name)
         saved = self.run_dir / "backups" / "automations.yaml"
         self.assertEqual(saved.read_text(encoding="utf-8"), "- alias: old\n")
         self.assertNotIn("backups", task)
@@ -309,7 +262,6 @@ class RunTests(unittest.TestCase):
         self.assertIn(f"copy it to {self.run_dir / 'backups'} under", recorded[0][1]["backups"])
         self.assertEqual((self.run_dir / "prompt.txt").read_text(encoding="utf-8"), "Rename the automation")
         self.assertEqual(self.steps(), [
-            ("phase", "Noting the current state of your configuration files", "done"),
             ("phase", "Starting Codex", "done"),
             ("phase", "Codex is thinking", "done"),
             ("file_change", "Edited scripts.yaml, Added packages/new.yaml", "done"),
@@ -348,13 +300,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(task["snapshot_error"], "disk full")
         failed = ("phase", "Saving a full snapshot of your configuration", "failed")
         self.assertIn(failed, self.steps())
-        self.assertIn(("phase", "Noting the current state of your configuration files", "done"), self.steps())
+        self.assertNotIn("Noting the current state of your configuration files", [text for _, text, _ in self.steps()])
         server.finish_activity(self.task_id)
         stored = json.loads((self.run_dir / server.ACTIVITY_FILE).read_text(encoding="utf-8"))
         self.assertIn(failed, [(step["kind"], step["text"], step["status"]) for step in stored["steps"]])
 
     def test_working_files_are_removed_when_the_exchange_ends(self):
-        """The file list is deleted after the run while the copies stay."""
+        """A file list that an earlier version left is deleted after the run, while the copies stay."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         with self.codex(keep_copy=True), patch.object(server.verification, "end"):
             server._run_background_task(self.task_id, "Rename the automation", None, None)
         self.assertEqual(server.tasks[self.task_id]["status"], "completed")

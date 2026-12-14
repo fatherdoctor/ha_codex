@@ -108,7 +108,7 @@ class ProtectedPolicyTests(unittest.TestCase):
             patch.object(server.store, "task_dir", side_effect=lambda task_id: self.root / "tasks" / task_id),
             patch.object(server.store, "save_index"),
             patch.object(server, "write_task_log"),
-            patch.object(server, "record_baseline", return_value={}) as baseline,
+            patch.object(server, "record_before_state") as baseline,
             patch.object(server, "prepare_ha_docs"),
             patch.object(server, "page_message", return_value="prompt"),
             patch.object(server, "publish_task_outcome", create=True),

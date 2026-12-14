@@ -56,6 +56,12 @@ class RunTaskExitTests(unittest.TestCase):
         """The codex_cli_task_result events fired for the task (setUp records every event's data)."""
         return [event for event in self.events if event.get("task_id") == self.task_id and "response" in event]
 
+    def reviewed(self):
+        """Whether the exchange reached the review after the turn ("Checking the changes")."""
+        with server.lock:
+            steps = (server.task_activity.get(self.task_id) or {}).get("steps") or []
+        return any(step["text"] == "Checking the changes" for step in steps)
+
     def assert_left_no_process(self):
         """Every exit lets go of the process and the permission session of the exchange."""
         self.assertNotIn(self.task_id, server.running_processes)
@@ -91,8 +97,10 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual(task["returncode"], 0)
         self.assertEqual(task["session_id"], SESSION)
         self.assertTrue(task["completed_at"])
-        self.assertEqual(task["changes"], {"added": [], "changed": ["scripts.yaml"], "deleted": []})
-        self.assertTrue((self.run_dir / "changes.json").exists())
+        # The app lists no changed file; the field stays, empty, for the readers of the task and its event.
+        self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
+        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertTrue(self.reviewed())
         self.assertIn("worker: Starting Codex: ", self.log())
         events = self.result_events()
         self.assertEqual(len(events), 1)
@@ -125,7 +133,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.run_exchange(StubAppServer(SESSION, failed))
         task = self.assert_finished_failed("The file is locked")
         self.assertEqual(task["returncode"], 0)
-        self.assertTrue((self.run_dir / "changes.json").exists())
+        self.assertTrue(self.reviewed())
 
     def test_a_turn_that_ends_in_error_is_failed_and_still_reviewed(self):
         def edit():
@@ -135,8 +143,9 @@ class RunTaskExitTests(unittest.TestCase):
         task = self.assert_finished_failed("The Codex exchange could not finish.")
         self.assertEqual(task["returncode"], 1)
         self.assertIn("Invented upstream failure", task["error"])
-        # A started turn may have changed files: the review still runs and lists them.
-        self.assertEqual(task["changes"]["changed"], ["scripts.yaml"])
+        # A started turn may have changed files: the review still runs (it tidies the backup folder).
+        self.assertTrue(self.reviewed())
+        self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         self.assertIn("worker: Codex permission connection failed: ", self.log())
 
     def test_codex_that_cannot_start_is_failed_with_no_review(self):
@@ -147,7 +156,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIsNone(task["returncode"])
         self.assertIn("invented: no such file", task["details"])
         self.assertIn("invented: no such file", self.log())
-        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertFalse(self.reviewed())
 
     def test_a_final_answer_file_that_cannot_be_reset_is_failed_before_codex_starts(self):
         # A folder where the answer file goes: removing the old answer fails.
@@ -157,7 +166,7 @@ class RunTaskExitTests(unittest.TestCase):
         task = self.assert_finished_failed("Could not prepare the Codex task output.")
         self.assertIn("Could not reset the Codex final response: ", task["details"])
         self.assertIn("worker: Could not reset the Codex final response: ", self.log())
-        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertFalse(self.reviewed())
 
     def test_a_prompt_file_that_cannot_be_written_is_failed_before_codex_starts(self):
         # A folder where the prompt file goes: writing the message fails.
@@ -167,7 +176,7 @@ class RunTaskExitTests(unittest.TestCase):
         task = self.assert_finished_failed("Could not prepare the Codex task input.")
         self.assertIn("Could not write the Codex task prompt: ", task["details"])
         self.assertIn("worker: Could not write the Codex task prompt: ", self.log())
-        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertFalse(self.reviewed())
 
     def test_an_exchange_that_fails_before_the_turn_is_failed_with_no_review(self):
         process = DiesBeforeTheTurn(SESSION, ANSWER)
@@ -179,7 +188,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIn("Codex permission connection failed: ", task["details"])
         self.assertIn("worker: Codex permission connection failed: ", self.log())
         # No turn ran, so nothing could have changed: no review of changes.
-        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertFalse(self.reviewed())
 
     # -- canceled ---------------------------------------------------------------------------------------------
 
@@ -197,24 +206,25 @@ class RunTaskExitTests(unittest.TestCase):
         # The cancel route wrote an empty list of changes; run_task did not replace it with its review.
         self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         self.assertEqual(self.result_events(), [])
-        self.assertFalse((self.run_dir / "changes.json").exists())
+        self.assertFalse(self.reviewed())
         server.notify.assert_not_called()
         self.assert_left_no_process()
 
     def test_a_cancel_during_the_review_leaves_the_cancelled_state_and_no_result(self):
-        real_diff = server.diff_manifests
+        real_start_phase = server.start_phase
 
-        def cancel_then_diff(*args, **kwargs):
-            self.assertTrue(server.request_task_cancellation(self.task_id)[0])
-            return real_diff(*args, **kwargs)
+        def cancel_at_review(task_id, key, *args, **kwargs):
+            if key == "review":
+                self.assertTrue(server.request_task_cancellation(self.task_id)[0])
+            return real_start_phase(task_id, key, *args, **kwargs)
 
-        with patch.object(server, "diff_manifests", side_effect=cancel_then_diff):
+        with patch.object(server, "start_phase", side_effect=cancel_at_review):
             self.run_exchange(StubAppServer(SESSION, ANSWER))
         task = self.task()
         self.assertEqual(task["status"], "cancelled")
         self.assertEqual(task["summary"], server.CANCELLED_TASK_SUMMARY)
-        # The list of changes was written before the review began; the cancel stops the run after it.
-        self.assertTrue((self.run_dir / "changes.json").exists())
+        # The review began; the cancel stops the run there.
+        self.assertTrue(self.reviewed())
         self.assertEqual(self.result_events(), [])
         server.notify.assert_not_called()
         self.assert_left_no_process()
@@ -266,7 +276,7 @@ class RunTaskExitTests(unittest.TestCase):
         task = self.assert_finished_failed("Codex timed out after 1 seconds.")
         self.assertEqual(task["error"], "Codex timed out after 1 seconds.")
         self.assertTrue(process.closed)
-        self.assertTrue((self.run_dir / "changes.json").exists())
+        self.assertTrue(self.reviewed())
 
     def test_a_stall_stops_the_turn_and_is_failed_with_plain_words(self):
         self.options.update(task_timeout_seconds=30, task_stall_seconds=1)

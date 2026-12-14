@@ -56,10 +56,12 @@ and says how many matched in all. Entities with a credential-like name and passw
 out. It is a read: it changes nothing and counts toward the message's check limit like any other check.
 
 `dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
-`save_pending: true` the worker first saves a storage dashboard edited since this turn's baseline and compares the
-readback with the edited file; this needs a writable permission mode. Without it, the readback reads the dashboard
-Home Assistant has loaded, and the edit stays unsaved. Omit
-`save_pending` for a dashboard this turn did not edit. Perform reloads/device actions only with the user's authorization,
+`save_pending: true` the worker first reads the storage file of the dashboard the path names (`.storage/lovelace`
+for the default dashboard, or the file of a dashboard that Home Assistant's dashboard registry lists). When the file
+parses and differs from what Home Assistant serves, the worker saves it and compares the readback with the file; this
+needs a writable permission mode, which the worker checks again just before the save. The app keeps no list of the
+files a turn changed, so it cannot tell who edited the file: omit `save_pending` for a dashboard this turn did not
+edit. Without it, the readback reads the dashboard Home Assistant has loaded, and the edit stays unsaved. Perform reloads/device actions only with the user's authorization,
 then use a fresh readback. Do not equate an accepted command with a verified outcome.
 
 ## Authentication
@@ -96,7 +98,7 @@ their old schedule, seven days after they were taken, and the chat no longer sho
 Supervisor credentials are removed from AI subprocess environments. An explicitly
 configured `HA_TOKEN` retains its opt-in behavior. Secret files, which are every
 `secrets.yaml` and every file under `.storage` (dashboards kept in storage included),
-remain in change detection but are excluded from per-file backups and full snapshots. Snapshots made before
+are excluded from per-file backups and full snapshots. Snapshots made before
 0.1.58 are not rewritten; like all backups they are deleted after the retention
 period. Those files need Home Assistant backups for recovery. Other files can contain inline
 secrets, so this is targeted protection, not complete secret detection.

@@ -2,6 +2,17 @@
 
 ## 0.6.0 (unreleased)
 
+- **No scan of the configuration folder before each message.** The step "Noting the current state of your
+  configuration files" is gone: the worker no longer hashes every file under `/homeassistant` before and after a
+  message, and writes no `manifest-before.json` or `changes.json`. On a large configuration this was the longest
+  wait before Codex started. The `changes` field of the task API and of the `codex_cli_task_result` event stays and
+  is always empty. **Full snapshot before every message** still archives the same files, from its own walk of the
+  folder. `dashboard_readback` with `save_pending` saves the storage file of the dashboard the path names when it
+  parses and differs from what Home Assistant serves, without a list from before the turn; Read only still refuses
+  the save, and the mode is checked again just before it. A storage file whose dashboard is not in Home Assistant's
+  dashboard registry is never saved. Codex is no longer told that the worker checks its backup copies, which it
+  does not.
+
 - **Usage shows unavailable instead of an estimate.** The worker no longer starts the Codex terminal and reads its
   `/status` screen when the account's usage read fails. The sidebar and the usage sensors now show usage as
   unavailable with the reason (for example, Codex is not signed in, or it reported an expired sign-in), and the

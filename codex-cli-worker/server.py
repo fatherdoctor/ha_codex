@@ -2935,38 +2935,6 @@ def active_task_count() -> int:
         return len(_active_task_ids_locked())
 
 
-def should_include_file(path: Path) -> bool:
-    """Return whether a file under CONFIG_ROOT is watched for changes and may go into a snapshot.
-
-    Links, excluded folders and file types, the recorder database, and files
-    over the size limit are left out.
-    """
-    try:
-        rel = path.relative_to(CONFIG_ROOT)
-    except ValueError:
-        return False
-    if not path.is_file():
-        return False
-    # Do not follow links out of CONFIG_ROOT or archive linked private credentials.
-    if path.is_symlink() or not path.resolve().is_relative_to(CONFIG_ROOT.resolve()):
-        return False
-    parts = set(rel.parts)
-    if parts & EXCLUDED_PARTS:
-        return False
-    name = path.name.lower()
-    suffix = path.suffix.lower()
-    if suffix in EXCLUDED_SUFFIXES:
-        return False
-    if name.startswith("home-assistant_v2.db"):
-        return False
-    try:
-        if path.stat().st_size > SNAPSHOT_MAX_BYTES:
-            return False
-    except OSError:
-        return False
-    return True
-
-
 def file_hash(path: Path) -> str:
     """Return the SHA-256 hex digest of a file's content."""
     hasher = hashlib.sha256()
@@ -2976,15 +2944,8 @@ def file_hash(path: Path) -> str:
     return hasher.hexdigest()
 
 
-# What the last scan of CONFIG_ROOT saw, so the next scan reads only the files that
-# changed since. A file is trusted when its size and both timestamps are the
-# same and it was already at rest some time before that scan started.
-manifest_cache: dict[str, Any] = {"root": "", "scanned_ns": 0, "files": {}}
-MANIFEST_SETTLE_NS = 2_000_000_000
-
-
-def _manifest_entries(root_path: Path, own_dir: str) -> list[tuple[str, Path, os.stat_result]]:
-    """Walk CONFIG_ROOT once, pruning excluded, task, and symlink directories before descending."""
+def config_entries(root_path: Path, own_dir: str) -> list[tuple[str, Path, os.stat_result]]:
+    """Walk CONFIG_ROOT once for the full snapshot, pruning excluded, task, and symlink directories before descending."""
     own_prefix = own_dir + os.sep
     entries: list[tuple[str, Path, os.stat_result]] = []
     root_str = str(root_path)
@@ -3015,71 +2976,15 @@ def _manifest_entries(root_path: Path, own_dir: str) -> list[tuple[str, Path, os
     return entries
 
 
-def build_manifest() -> dict[str, dict[str, Any]]:
-    """List the files under CONFIG_ROOT with a hash of each, to find what an exchange changed."""
-    root = str(CONFIG_ROOT)
-    with lock:
-        same_root = manifest_cache["root"] == root
-        known: dict[str, tuple[int, int, int, str]] = manifest_cache["files"] if same_root else {}
-        trusted_before = (manifest_cache["scanned_ns"] if same_root else 0) - MANIFEST_SETTLE_NS
-    scanned_ns = time.time_ns()
-    seen: dict[str, tuple[int, int, int, str]] = {}
-    manifest: dict[str, dict[str, Any]] = {}
-    for rel, path, st in _manifest_entries(CONFIG_ROOT, str(task_root())):
-        try:
-            previous = known.get(rel)
-            if (
-                previous is not None
-                and previous[:3] == (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-                and st.st_ctime_ns < trusted_before
-            ):
-                digest = previous[3]
-            else:
-                digest = file_hash(path)
-        except OSError:
-            continue
-        seen[rel] = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest)
-        manifest[rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
-    with lock:
-        manifest_cache.update(root=root, scanned_ns=scanned_ns, files=seen)
-    return manifest
-
-
-def diff_manifests(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
-    """Return the paths added, changed, and deleted between two manifests; changed means the hash differs."""
-    before_keys = set(before)
-    after_keys = set(after)
-    changed = [
-        rel
-        for rel in sorted(before_keys & after_keys)
-        if before[rel].get("sha256") != after[rel].get("sha256")
-    ]
-    return {
-        "added": sorted(after_keys - before_keys),
-        "changed": changed,
-        "deleted": sorted(before_keys - after_keys),
-    }
-
-
-def record_baseline(task_id: str) -> dict[str, dict[str, Any]]:
-    """Note the state of CONFIG_ROOT before an exchange, to find afterwards what it changed."""
-    manifest = build_manifest()
-    (get_run_dir(task_id) / BASELINE_FILE).write_text(json.dumps(manifest), encoding="utf-8")
-    return manifest
-
-
-def create_snapshot(task_id: str, manifest: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Archive every listed file before an exchange; only done when full snapshots are turned on."""
+def create_snapshot(task_id: str) -> dict[str, Any]:
+    """Archive the configuration files before an exchange; only done when full snapshots are turned on."""
     task_dir = get_run_dir(task_id)
     snapshot_path = task_dir / SNAPSHOT_FILE
-    if manifest is None:
-        manifest = record_baseline(task_id)
     file_count = 0
     with tarfile.open(snapshot_path, "w:gz") as tar:
-        for rel in sorted(manifest):
+        for rel, path, _ in sorted(config_entries(CONFIG_ROOT, str(task_root())), key=lambda entry: entry[0]):
             if secret_file_path(rel):
                 continue
-            path = CONFIG_ROOT / rel
             if path.exists():
                 tar.add(path, arcname=rel, recursive=False)
                 file_count += 1
@@ -3092,9 +2997,9 @@ def secret_file_path(relative: str) -> bool:
 
     These are every secrets.yaml (or secrets.yml), in any folder, and every file
     under .storage, where Home Assistant keeps sign-ins, tokens and integration
-    credentials beside dashboards and other state. They stay in change detection,
-    but the full snapshot leaves them out and a copy in the backup folder is
-    deleted when the exchange ends, whoever made it.
+    credentials beside dashboards and other state. The full snapshot leaves them
+    out, and a copy in the backup folder is deleted when the exchange ends,
+    whoever made it.
     """
     path = Path(relative)
     if path.name in {"secrets.yaml", "secrets.yml"}:
@@ -3166,6 +3071,7 @@ def validate_changed_files(changes: dict[str, list[str]]) -> list[str]:
 
 CONFIG_CHECK_TIMEOUT = 180
 CONFIG_CHECK_TEXT_MAX = 4000
+# The file list that versions before 0.6 wrote before each exchange; only cleaned up now.
 BASELINE_FILE = "manifest-before.json"
 SNAPSHOT_FILE = "snapshot-before.tar.gz"
 # Copies Codex makes of files before it changes them.
@@ -3376,26 +3282,36 @@ def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
                 change["diff"] = ""
 
 
-def find_lovelace_dashboard_refs(changes: dict[str, list[str]]) -> list[dict[str, str]]:
-    """Return the storage dashboards among the added and changed files, with their id, URL path, and storage file."""
+def find_lovelace_dashboard_refs() -> list[dict[str, str]]:
+    """Return the storage dashboards that Home Assistant knows, with their id, URL path, and storage file.
+
+    The default dashboard is .storage/lovelace. Any other storage file counts only when the dashboard registry
+    names its id, so a file left behind by a deleted dashboard is never saved over the default one.
+    """
     refs: list[dict[str, str]] = []
-    changed_paths = sorted(set(changes.get("added", []) + changes.get("changed", [])))
     registry = read_lovelace_registry()
-    for rel in changed_paths:
-        if rel != ".storage/lovelace" and not rel.startswith(".storage/lovelace."):
+    storage = CONFIG_ROOT / ".storage"
+    try:
+        names = sorted(entry.name for entry in storage.iterdir())
+    except OSError:
+        return refs
+    for name in names:
+        if name != "lovelace" and not name.startswith("lovelace."):
             continue
-        if rel in {".storage/lovelace_resources", ".storage/lovelace_dashboards"}:
+        dashboard_id = name.removeprefix("lovelace.") if name != "lovelace" else "lovelace"
+        if name != "lovelace" and dashboard_id not in registry:
             continue
-        path = CONFIG_ROOT / rel
+        path = storage / name
+        if path.is_symlink() or not path.is_file():
+            continue
         try:
-            storage = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(storage.get("data", {}).get("config", {}).get("views"), list):
+            content = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(content.get("data", {}).get("config", {}).get("views"), list):
                 continue
         except Exception:
             continue
-        dashboard_id = Path(rel).name.removeprefix("lovelace.")
-        url_path = registry.get(dashboard_id, {}).get("url_path", "")
-        refs.append({"dashboard_id": dashboard_id, "url_path": url_path, "storage_file": rel})
+        url_path = registry.get(dashboard_id, {}).get("url_path", "") if name != "lovelace" else ""
+        refs.append({"dashboard_id": dashboard_id, "url_path": url_path, "storage_file": f".storage/{name}"})
     return refs
 
 
@@ -4491,8 +4407,7 @@ def backup_instructions(backup_dir: Path | None) -> str:
         "Copy each file once, before "
         "your first change to it for this message, and only the files you are about to change. Files you create need no copy. "
         "Never copy secrets.yaml or any file under .storage: they hold secrets, and the worker deletes such copies. "
-        f"Do not leave other backup copies in {CONFIG_ROOT}. The worker checks these copies when you finish and tells the user "
-        "which changed files have none.\n\n"
+        f"Do not leave other backup copies in {CONFIG_ROOT}.\n\n"
     )
 
 
@@ -5932,14 +5847,13 @@ class PreparedExchange(NamedTuple):
     task_dir: Path
     final_file: Path
     prompt_file: Path
-    before_manifest_path: Path
     options: dict[str, Any]
     permissions: str
     rules: str
 
 
 def check_launch_policy(task_id: str) -> None:
-    """Refuse a mode the protected policy forbids, before the task is marked running or any baseline is taken."""
+    """Refuse a mode the protected policy forbids, before the task is marked running or any snapshot is taken."""
     policy_problem = (protected_policy.policy_problem(read_options())
                       or protected_policy.policy_problem(task_options(task_id)))
     if policy_problem:
@@ -5961,20 +5875,21 @@ def begin_exchange(task_id: str, session_id: str | None) -> None:
     start_activity(task_id, current_turn_id)
 
 
-def record_before_state(task_id: str, options: dict[str, Any]) -> None:
-    """Record the configuration baseline, and a full snapshot when the owner asked for one."""
+def record_before_state(task_id: str, task_dir: Path, options: dict[str, Any]) -> None:
+    """Archive the configuration when the owner asked for a full snapshot, once per exchange.
+
+    The app keeps no list of the files before a turn: Codex copies each file it changes to the backup folder.
+    """
+    if not options.get("full_snapshot") or (task_dir / SNAPSHOT_FILE).exists():
+        return
     try:
-        start_phase(task_id, "baseline", "Noting the current state of your configuration files")
-        manifest = record_baseline(task_id)
-        finish_phase(task_id, "baseline")
-        if options.get("full_snapshot"):
-            start_phase(task_id, "snapshot", "Saving a full snapshot of your configuration")
-            update_task(task_id, snapshot=create_snapshot(task_id, manifest))
-            finish_phase(task_id, "snapshot")
+        start_phase(task_id, "snapshot", "Saving a full snapshot of your configuration")
+        update_task(task_id, snapshot=create_snapshot(task_id))
+        finish_phase(task_id, "snapshot")
     except Exception as exc:
         # Otherwise the step would be closed as done when the exchange ends well.
-        finish_phase(task_id, "baseline", "snapshot", failed=True)
-        write_task_log(task_id, "worker", f"Could not record the configuration before the run: {exc}")
+        finish_phase(task_id, "snapshot", failed=True)
+        write_task_log(task_id, "worker", f"Could not save the full snapshot before the run: {exc}")
         update_task(task_id, snapshot_error=str(exc))
 
 
@@ -6046,7 +5961,7 @@ def check_model_pin(task_id: str, options: dict[str, Any]) -> None:
 
 
 def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: str | None) -> PreparedExchange:
-    """The preflight: check the policy, mark the task running, record the configuration, write Codex's message.
+    """The preflight: check the policy, mark the task running, take the snapshot if asked, write Codex's message.
 
     The cancel checks keep their places between the steps: a cancel stops the exchange where it did before.
     """
@@ -6056,14 +5971,12 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     task_dir.mkdir(parents=True, exist_ok=True)
     final_file = task_dir / ("final-resume.json" if reply else "final.json")
     prompt_file = task_dir / ("prompt-resume.txt" if reply else "prompt.txt")
-    before_manifest_path = task_dir / BASELINE_FILE
     begin_exchange(task_id, session_id)
     checkpoint(task_id)
     options = task_options(task_id)
     record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
     refresh_core_address(options)
-    if not before_manifest_path.exists():
-        record_before_state(task_id, options)
+    record_before_state(task_id, task_dir, options)
     checkpoint(task_id)
     backup_dir = make_backup_dir(task_id, task_dir, options)
     prepare_chat_files_dir(task_id)
@@ -6071,7 +5984,7 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     prepare_ha_docs()
     permissions = permissions_note(task_mode_settings(task_id, options))
     rules = rules_stamp(build_page_instructions())
-    prepared = PreparedExchange(task_dir, final_file, prompt_file, before_manifest_path, options, permissions, rules)
+    prepared = PreparedExchange(task_dir, final_file, prompt_file, options, permissions, rules)
     write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
     checkpoint(task_id)
     check_model_pin(task_id, options)
@@ -6224,7 +6137,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         return
     approval_session, returncode, timed_out, stalled, lifecycle_error = ended
     task_dir, final_file = prepared.task_dir, prepared.final_file
-    before_manifest_path, permissions = prepared.before_manifest_path, prepared.permissions
+    permissions = prepared.permissions
     # Record what Codex was told only once its turn started: after a failed start or a cancel before the turn,
     # Codex never read the message, so the next message must carry the rules pointer and the permissions line again.
     # A repeated line does no harm; a lost one leaves Codex on the old rules or naming the old mode. (update_task
@@ -6256,18 +6169,13 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     # when they agree with it, in place of them when they may not, so the answer never states two different states.
     final["summary"] = ha_call.final_answer(task_id, final.get("summary"))
     start_phase(task_id, "review", "Checking the changes")
-    after_manifest = build_manifest()
-    try:
-        before_manifest = json.loads(before_manifest_path.read_text(encoding="utf-8"))
-    except Exception:
-        before_manifest = {}
-    changes = diff_manifests(before_manifest, after_manifest)
-    (task_dir / "changes.json").write_text(json.dumps(changes, indent=2), encoding="utf-8")
+    # Kept in the task and the result event for their readers; the app no longer lists the files a turn changed.
+    changes = {"added": [], "changed": [], "deleted": []}
     if task_cancellation_requested(task_id):
         return
-    # The add-on does not judge the turn: it parses no changed file, runs no configuration check, saves no
-    # dashboard and takes no screenshot after it. Codex checks and saves its own work with its tools, as the
-    # app's instructions say. Only credential copies in the backup folder are removed, whoever wrote them.
+    # The add-on does not judge the turn: it scans no file, runs no configuration check, saves no dashboard
+    # and takes no screenshot after it. Codex checks and saves its own work with its tools, as the app's
+    # instructions say. Only credential copies in the backup folder are removed, whoever wrote them.
     try:
         drop_credential_backups(task_dir)
     except Exception as exc:
@@ -6412,7 +6320,7 @@ def publish_safety_block(task_id: str, turn_id: str) -> None:
 
 
 TURN_ID_RE = task_store.TURN_ID_RE
-# Only needed while an exchange runs; exchanges from before 0.1.63 left them behind.
+# Exchanges of versions before 0.6 wrote these; exchanges from before 0.1.63 left them behind.
 WORKING_FILES = (BASELINE_FILE, "manifest-after.json")
 BACKUP_ARTIFACTS = (SNAPSHOT_FILE, BACKUP_DIR, RECOVERY_DIR)
 BACKUP_CLEANUP_INTERVAL_SECONDS = 3600
@@ -8478,8 +8386,7 @@ verification = Verification(
     store, ha_token=ha_token, api_token=api_token, redact=redact, check_config=check_home_assistant_config,
     task_options=task_options,
     dashboards=DashboardFiles(
-        config_root=CONFIG_ROOT, build_manifest=build_manifest, diff_manifests=diff_manifests,
-        find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files, save=save_lovelace_dashboard,
+        config_root=CONFIG_ROOT, find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files, save=save_lovelace_dashboard,
     ),
 )
 ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,

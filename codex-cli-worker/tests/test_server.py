@@ -102,7 +102,6 @@ class SessionIdParsingTests(unittest.TestCase):
                         return_value={"required": True, "ready": True},
                     ),
                     patch.object(server, "codex_env", return_value={}),
-                    patch.object(server, "build_manifest", return_value={}),
                     patch.object(server, "validate_changed_files", return_value=[]),
                     patch.object(server, "write_task_log"),
                     patch.object(

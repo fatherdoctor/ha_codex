@@ -52,9 +52,8 @@ def plain_verification(store: task_store.TaskStore, ha_token: Any, api_token: An
         store, ha_token=ha_token, api_token=api_token, redact=lambda text: text, check_config=lambda: {},
         task_options=lambda task_id: {},
         dashboards=DashboardFiles(
-            config_root=Path("/nonexistent"), build_manifest=lambda: {},
-            diff_manifests=lambda before, after: {"added": [], "changed": [], "deleted": []},
-            find_refs=lambda changes: [], validate=lambda changes: [], save=lambda ref: (False, ""),
+            config_root=Path("/nonexistent"),
+            find_refs=lambda: [], validate=lambda changes: [], save=lambda ref: (False, ""),
         ),
     )
 

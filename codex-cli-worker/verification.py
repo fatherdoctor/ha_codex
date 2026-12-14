@@ -39,15 +39,12 @@ DASHBOARD_ERRORS = {
 class DashboardFiles:
     """What a pending dashboard save needs of the worker: the configuration folder and the functions that read it.
 
-    build_manifest and diff_manifests say which files the turn changed, find_refs names the dashboards among
-    them, validate returns the errors of changed files, and save sends one dashboard to Home Assistant and
-    returns (accepted, message).
+    find_refs names the storage dashboards Home Assistant knows, validate returns the errors of the files it is
+    given, and save sends one dashboard to Home Assistant and returns (accepted, message).
     """
 
     config_root: Path
-    build_manifest: Callable[[], dict[str, dict[str, Any]]]
-    diff_manifests: Callable[[dict[str, Any], dict[str, Any]], dict[str, list[str]]]
-    find_refs: Callable[[dict[str, list[str]]], list[dict[str, str]]]
+    find_refs: Callable[[], list[dict[str, str]]]
     validate: Callable[[dict[str, list[str]]], list[str]]
     save: Callable[[dict[str, str]], tuple[bool, str]]
 
@@ -348,26 +345,26 @@ class Verification:
             raise ValueError("Dashboard saves are disabled in read-only mode")
 
     def save_pending_dashboard(self, task_id: str, path: str) -> None:
-        """Save only a dashboard edited in this turn, so the readback that follows reads the edit."""
+        """Save the storage file of the dashboard the path names, so the readback that follows reads the edit.
+
+        The app keeps no list of the files a turn changed: a file that already matches what Home Assistant
+        serves is not saved again, and a path with no storage file reads the current Core state.
+        """
         self.require_dashboard_save_permission(task_id)
-        manifest = self.store.run_dir(task_id) / "manifest-before.json"
-        if not manifest.is_file():
-            raise ValueError("The turn has no baseline for a dashboard save")
-        changes = self.dashboards.diff_manifests(json.loads(manifest.read_text()), self.dashboards.build_manifest())
         dashboard = path.strip("/").split("/")[0]
-        refs = [ref for ref in self.dashboards.find_refs(changes)
+        refs = [ref for ref in self.dashboards.find_refs()
                 if (ref.get("url_path") or "lovelace") == dashboard]
-        if not refs:
-            return  # No pending edit for this dashboard; read the current Core state.
         for ref in refs:
             errors = self.dashboards.validate({"added": [], "changed": [ref["storage_file"]], "deleted": []})
             if errors:
                 raise ValueError("The edited dashboard failed JSON validation")
+            config = json.loads((self.dashboards.config_root / ref["storage_file"]).read_text())["data"]["config"]
+            if self.dashboard_readback(path, config)["status"] == "passed":
+                continue  # Home Assistant already serves this file; nothing is pending.
             self.require_dashboard_save_permission(task_id)
             ok, _ = self.dashboards.save(ref)
             if not ok:
                 raise ValueError("Home Assistant did not accept the pending dashboard")
-            config = json.loads((self.dashboards.config_root / ref["storage_file"]).read_text())["data"]["config"]
             check = self.dashboard_readback(path, config)
             if check["status"] != "passed":
                 raise ValueError("The pending dashboard was accepted but API readback differs")

@@ -226,8 +226,8 @@ class VerificationTests(unittest.TestCase):
                 save.assert_not_called()
                 read.assert_not_called()
 
-    def test_snapshot_excludes_credentials_but_manifest_detects_changes(self):
-        """Secret files (secrets.yaml and all of .storage) stay out of the archive but in change detection."""
+    def test_snapshot_excludes_credentials(self):
+        """Secret files (secrets.yaml and all of .storage) stay out of the archive."""
         for name in ("secrets.yaml", ".storage/auth", ".storage/auth_provider.homeassistant", ".storage/core.config_entries", ".storage/lovelace",
                      "automations.yaml"):
             path = self.config / name
@@ -237,7 +237,6 @@ class VerificationTests(unittest.TestCase):
         snapshot = server.create_snapshot("chat")
         with tarfile.open(snapshot["path"]) as archive:
             self.assertEqual(archive.getnames(), ["automations.yaml"])
-        self.assertIn("secrets.yaml", server.build_manifest())
         self.assertEqual(snapshot["file_count"], 1)
 
     def test_supervisor_token_is_not_in_subprocess_environment(self):
@@ -273,22 +272,70 @@ class VerificationTests(unittest.TestCase):
                     environment = server.codex_env()
                     self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
 
-    def test_pending_dashboard_cannot_save_unrelated_or_unvalidated_files(self):
-        """Refuse to save a pending dashboard in read-only mode, or without a turn baseline."""
+    def write_dashboard(self, name, views):
+        """Write a storage dashboard file under the temporary configuration folder."""
+        path = self.config / ".storage" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"data": {"config": {"views": views}}}))
+        return path
+
+    def real_dashboards(self):
+        """The engine with the worker's own dashboard functions and a fake save."""
+        saves = []
+        self.engine.dashboards = verification.DashboardFiles(
+            config_root=self.config, find_refs=server.find_lovelace_dashboard_refs,
+            validate=server.validate_changed_files, save=lambda ref: (saves.append(ref["storage_file"]) or True, "saved"))
+        return saves
+
+    def test_pending_dashboard_is_refused_in_read_only_mode(self):
+        """Refuse to save a pending dashboard in read-only mode."""
         self.options["codex_sandbox"] = "read-only"
         with self.assertRaisesRegex(ValueError, "read-only"):
             self.engine.save_pending_dashboard("chat", "/lovelace/0")
-        self.options["codex_sandbox"] = "workspace-write"
-        with self.assertRaisesRegex(ValueError, "baseline"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
 
-    def test_default_storage_dashboard_is_discovered(self):
-        """Find the default dashboard in .storage/lovelace when that file changed."""
-        path = self.config / ".storage" / "lovelace"
-        path.parent.mkdir()
-        path.write_text(json.dumps({"data": {"config": {"views": [{"title": "Home"}]}}}))
-        refs = server.find_lovelace_dashboard_refs({"added": [], "changed": [".storage/lovelace"]})
-        self.assertEqual(refs[0]["storage_file"], ".storage/lovelace")
+    def test_an_edited_dashboard_is_saved_with_no_baseline_file(self):
+        """save_pending saves the storage file the path names; no file list from before the turn is needed."""
+        self.write_dashboard("lovelace", [{"title": "Edited"}])
+        self.assertFalse((server.get_run_dir("chat") / "manifest-before.json").exists())
+        saves = self.real_dashboards()
+        served = [{"views": [{"title": "Old"}]}, {"views": [{"title": "Edited"}]}]
+        with patch.object(self.engine, "ws_read", side_effect=lambda _message: served.pop(0)):
+            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+        self.assertEqual(saves, [".storage/lovelace"])
+
+    def test_a_dashboard_core_already_serves_is_not_saved_again(self):
+        """A storage file equal to what Home Assistant serves is left alone."""
+        self.write_dashboard("lovelace", [{"title": "Same"}])
+        saves = self.real_dashboards()
+        with patch.object(self.engine, "ws_read", return_value={"views": [{"title": "Same"}]}):
+            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+        self.assertEqual(saves, [])
+
+    def test_a_broken_dashboard_file_is_not_saved(self):
+        """A storage file that does not parse is never sent to Home Assistant."""
+        (self.config / ".storage").mkdir()
+        (self.config / ".storage" / "lovelace").write_text("{not json")
+        saves = self.real_dashboards()
+        with patch.object(self.engine, "ws_read", return_value={"views": []}):
+            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+        self.assertEqual(saves, [])
+
+    def test_storage_dashboards_are_found_by_the_registry(self):
+        """The default dashboard and each registered one are found; a file with no registry entry is not."""
+        self.write_dashboard("lovelace", [{"title": "Home"}])
+        self.write_dashboard("lovelace.lights_panel", [{"title": "Lights"}])
+        self.write_dashboard("lovelace.deleted_one", [{"title": "Left behind"}])
+        (self.config / ".storage" / "lovelace_dashboards").write_text(json.dumps(
+            {"data": {"items": [{"id": "lights_panel", "url_path": "lights-panel"}]}}))
+        self.assertEqual(server.find_lovelace_dashboard_refs(), [
+            {"dashboard_id": "lovelace", "url_path": "", "storage_file": ".storage/lovelace"},
+            {"dashboard_id": "lights_panel", "url_path": "lights-panel", "storage_file": ".storage/lovelace.lights_panel"},
+        ])
+        saves = self.real_dashboards()
+        served = [{"views": []}, {"views": [{"title": "Lights"}]}]
+        with patch.object(self.engine, "ws_read", side_effect=lambda _message: served.pop(0)):
+            self.engine.save_pending_dashboard("chat", "/lights-panel/0")
+        self.assertEqual(saves, [".storage/lovelace.lights_panel"])
 
     def test_expired_screenshot_is_deleted_but_other_images_remain(self):
         """Delete an expired verification screenshot and keep an image the user attached."""
@@ -315,7 +362,6 @@ class WiringTests(unittest.TestCase):
                                "task_options": server.task_options}.items():
             self.assertIs(getattr(tool, name), function, name)
         self.assertEqual(tool.dashboards, verification.DashboardFiles(
-            config_root=server.CONFIG_ROOT, build_manifest=server.build_manifest,
-            diff_manifests=server.diff_manifests, find_refs=server.find_lovelace_dashboard_refs,
+            config_root=server.CONFIG_ROOT, find_refs=server.find_lovelace_dashboard_refs,
             validate=server.validate_changed_files, save=server.save_lovelace_dashboard))
 

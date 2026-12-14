@@ -524,10 +524,9 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn("token-value", prompt)
 
     def test_runs_keep_separate_artifacts_and_changes(self):
-        """Each exchange keeps Codex's output in its own folder and records only its own file changes."""
+        """Each exchange keeps Codex's output in its own folder; neither lists changed files any more."""
         task_id = self.create()
         output_dirs = []
-        manifests = [{}, {"first.yaml": {"sha256": "one"}}, {"first.yaml": {"sha256": "one"}}, {"first.yaml": {"sha256": "one"}, "second.yaml": {"sha256": "two"}}]
 
         def codex(*_args, **_kwargs):
             output_dirs.append(server.get_run_dir(task_id))
@@ -535,7 +534,6 @@ class ConversationTests(unittest.TestCase):
 
         with (
             patch.object(server, "CONFIG_ROOT", self.root),
-            patch.object(server, "build_manifest", side_effect=manifests),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server, "validate_changed_files", return_value=[]),
@@ -550,8 +548,10 @@ class ConversationTests(unittest.TestCase):
         self.assertNotEqual(output_dirs[0], output_dirs[1])
         self.assertTrue((output_dirs[0] / "final.json").exists())
         self.assertTrue((output_dirs[1] / "final-resume.json").exists())
-        self.assertEqual(server.tasks[task_id]["turns"][0]["changes"]["added"], ["first.yaml"])
-        self.assertEqual(server.tasks[task_id]["turns"][1]["changes"]["added"], ["second.yaml"])
+        for turn in server.tasks[task_id]["turns"]:
+            self.assertEqual(turn["changes"], {"added": [], "changed": [], "deleted": []})
+        for output_dir in output_dirs:
+            self.assertFalse((output_dir / "changes.json").exists())
 
     def test_pin_persists_without_reordering_and_lists_first(self):
         """Pinning persists, keeps the recent order, and lists pinned chats first."""
