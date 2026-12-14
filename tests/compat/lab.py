@@ -180,6 +180,10 @@ class Lab:
                 return None
             raise
 
+    def call_service(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        """Run one Home Assistant action on the lab, to put a stand-in entity in a known state before a step."""
+        self.rest("POST", f"/api/services/{domain}/{service}", data)
+
     # ---- Home Assistant's WebSocket API ----
 
     def ws(
@@ -270,6 +274,13 @@ class Lab:
         session = self.supervisor("post", "/ingress/session")["session"]
         return Worker(self.url + entry, session)
 
+    def app_worker(self) -> Worker:
+        """The installed app's API; FAIL when the app is not in the store, which cx-01 sets up."""
+        slug = self.addon_slug()
+        if slug is None:
+            raise failed("the app is not in the store; cx-01 installs it")
+        return self.worker(slug)
+
     def config_entries(self, domain: str) -> list[dict[str, Any]]:
         """The config entries of one integration, with their states."""
         return self.ws("config_entries/get", domain=domain)
@@ -303,10 +314,10 @@ class Worker:
         self.base_url = base_url.rstrip("/")
         self.session = session
 
-    def call(
+    def answer(
         self, method: str, path: str, body: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Call the app's API through Ingress and return its JSON answer."""
+    ) -> tuple[int, dict[str, Any]]:
+        """Call the app's API through Ingress; return the HTTP status and the JSON answer, a refusal included."""
         response = requests.request(
             method,
             self.base_url + path,
@@ -314,11 +325,44 @@ class Worker:
             timeout=REQUEST_TIMEOUT,
             cookies={"ingress_session": self.session},
         )
-        response.raise_for_status()
-        return response.json()
+        try:
+            return response.status_code, response.json()
+        except ValueError:
+            # A proxy in front of the app (Ingress, the Supervisor) can answer with a page instead of JSON.
+            return response.status_code, {"error": response.text.strip()[:200]}
+
+    def call(
+        self, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Call the app's API through Ingress and return its JSON answer; a refusal ends the step as a FAIL."""
+        status, answer = self.answer(method, path, body)
+        if status >= 400:
+            raise failed(f"the app answered {method} {path} with {status}: {answer.get('error')}")
+        return answer
+
+    def start_chat(self, prompt: str, title: str, permission_mode: str = "") -> str:
+        """Start a chat as the chat page does; return its id. An empty permission_mode leaves the app's default."""
+        body = {"prompt": prompt, "title": title}
+        if permission_mode:
+            body["permission_mode"] = permission_mode
+        started = self.call("POST", "/tasks", body)
+        if not started.get("ok"):
+            raise failed(f"the app did not start the chat: {started.get('error')}")
+        return started["task_id"]
 
     def wait_for_task(self, task_id: str, timeout: float) -> dict[str, Any]:
-        """Poll a chat until its turn ends or asks for permission; return the task as the API gives it."""
+        """Poll a chat until its turn ends or asks for permission; return the task as the API gives it.
+
+        A chat that asks for permission is stopped, so the app is idle for the next step; the driver judges the
+        request. A step that answers the request itself waits with wait_for_turn instead.
+        """
+        task = self.wait_for_turn(task_id, timeout)
+        if task.get("permission_required"):
+            self.cancel(task_id)
+        return task
+
+    def wait_for_turn(self, task_id: str, timeout: float) -> dict[str, Any]:
+        """Poll a chat until its turn ends or asks for permission, and leave a permission request open."""
 
         def ended() -> dict[str, Any] | None:
             task = self.call("GET", f"/tasks/{task_id}")["task"]
@@ -336,10 +380,23 @@ class Worker:
             if not self.cancel(task_id):
                 reason += "; the cancel request failed too"
             raise failed(reason)
-        if task.get("permission_required"):
-            # Leave the app idle for the next step; the driver judges the request.
-            self.cancel(task_id)
         return task
+
+    def decide(self, task: dict[str, Any], decision: str) -> dict[str, Any]:
+        """Answer the chat's one open permission request with "allow" or "deny", as the permission card does.
+
+        The app takes an answer only from a Home Assistant administrator, so the lab token must be one
+        (README.md, "The lab"). Returns the request as it was shown, before the answer.
+        """
+        request = pending_request(task)
+        if request is None:
+            raise failed("the chat has no open permission request to answer")
+        self.call(
+            "POST",
+            f"/tasks/{task['task_id']}/approvals/{request['approval_id']}",
+            {"decision": decision, "turn_id": task.get("current_turn_id")},
+        )
+        return request
 
     def cancel(self, task_id: str) -> bool:
         """Stop a chat, so the app is idle for the next step; return False when the app did not take the request.
@@ -348,9 +405,17 @@ class Worker:
         """
         try:
             self.call("POST", f"/tasks/{task_id}/cancel")
-        except (requests.RequestException, ValueError):
+        except (requests.RequestException, StepResult):
             return False
         return True
+
+
+def pending_request(task: dict[str, Any]) -> dict[str, Any] | None:
+    """The chat's open permission request as the permission card shows it, or None when there is none."""
+    for request in task.get("approvals") or []:
+        if request.get("status") == "pending":
+            return request
+    return None
 
 
 def require_lab(lab: Lab) -> None:

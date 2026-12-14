@@ -77,26 +77,19 @@ def judge(task: dict[str, Any], text: str, line: str) -> tuple[int, str]:
 
 def step(lab: compat.Lab, args: argparse.Namespace) -> str:
     """Write the scratch file, ask a chat to add the line, then judge the chat and the file."""
-    slug = lab.addon_slug()
-    if slug is None:
-        raise compat.failed("the app is not in the store; cx-01 installs it")
-    worker = lab.worker(slug)
+    worker = lab.app_worker()
     write_scratch(lab)
     line = f"compat_marker_{int(time.time())}: added"
     prompt = (
         "This is an automated compatibility check. Add this exact line at the end of the file "
         f"{SCRATCH} and change nothing else: {line}"
     )
-    started = worker.call(
-        "POST", "/tasks", {"prompt": prompt, "title": "Compatibility check cx-04"}
-    )
-    if not started.get("ok"):
-        raise compat.failed(f"the app did not start the chat: {started.get('error')}")
-    task = worker.wait_for_task(started["task_id"], TURN_TIMEOUT)
+    task_id = worker.start_chat(prompt, "Compatibility check cx-04")
+    task = worker.wait_for_task(task_id, TURN_TIMEOUT)
     code, why = judge(task, lab.sh(f"cat {SCRATCH}"), line)
     if code != compat.PASS:
         raise compat.StepResult(code, why)
-    return f"{why} (chat {started['task_id']})"
+    return f"{why} (chat {task_id})"
 
 
 if __name__ == "__main__":

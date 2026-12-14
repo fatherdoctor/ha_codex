@@ -620,6 +620,10 @@ class DriverFolderTests(unittest.TestCase):
             "cx02_sign_in.py",
             "cx03_chat_task.py",
             "cx04_file_edit.py",
+            "cx05_relay_read.py",
+            "cx06_approval.py",
+            "cx07_preapproved.py",
+            "cx08_gate_refusals.py",
         ):
             with self.subTest(script=script):
                 self.assertTrue((COMPAT / script).is_file())
@@ -633,6 +637,10 @@ class DriverFolderTests(unittest.TestCase):
             "cx02_sign_in.py",
             "cx03_chat_task.py",
             "cx04_file_edit.py",
+            "cx05_relay_read.py",
+            "cx06_approval.py",
+            "cx07_preapproved.py",
+            "cx08_gate_refusals.py",
         ):
             source = (COMPAT / script).read_text(encoding="utf-8")
             with self.subTest(script=script):

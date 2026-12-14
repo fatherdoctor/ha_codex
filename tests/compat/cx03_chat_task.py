@@ -39,10 +39,7 @@ def step(lab: compat.Lab, args: argparse.Namespace) -> str:
         )
     except ImportError as exc:
         raise compat.not_run("Playwright for Python is not installed") from exc
-    slug = lab.addon_slug()
-    if slug is None:
-        raise compat.failed("the app is not in the store; cx-01 installs it")
-    worker = lab.worker(slug)
+    worker = lab.app_worker()
     console: list[tuple[str, str]] = []
     shot = compat.run_dir() / "cx-03-chat.png"
 
