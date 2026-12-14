@@ -8,6 +8,15 @@
   sensors' `source` attribute is empty instead of `status_screen`. **Account default** runs the model that the app
   server's model list marks as the account's default; the worker no longer reads the model name from the screen.
 
+- **The answer states the device's real state after a change.** After a service call such as `light.turn_on`, the
+  worker reads the entity again for up to 3 seconds until the requested state shows, instead of once right away,
+  when Home Assistant may not have updated it yet. A state still on its way (`closing`, `arming`) ends the wait and
+  is reported as still changing; a light dimmed to zero is expected off. Each read gets only the time left, for its
+  connection, headers and body together, so a slow Home Assistant does not hold the answer past the wait. The answer of the exchange ends with a **Readback:**
+  line that gives the last state read for each entity changed. When a state was not confirmed, or Codex's answer
+  names a different state of the entity or denies the one read back ("not on"), the line replaces the answer, so the
+  answer never states two states.
+
 - **Faster follow-up messages.** Codex reads the chat's details from `exchange_info` once and reuses them on later
   messages of the same chat. It reads them again before it changes a file, when a message can refer to an attached
   document, and when a note says the details changed. The worker keeps which revision each chat last read in the

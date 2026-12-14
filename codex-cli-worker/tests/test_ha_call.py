@@ -72,7 +72,7 @@ class CallTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         # The read-back after a call reads one state; the fake answers it without a network.
         reader = patch.object(ha_call, "fetch_states",
-                              lambda path, token: {"entity_id": path[8:], "state": "off", "attributes": {}})
+                              lambda path, token, timeout=None: {"entity_id": path[8:], "state": "off", "attributes": {}})
         reader.start()
         self.addCleanup(reader.stop)
         self.calls = chat_calls()
@@ -395,7 +395,7 @@ class ByNameTests(CallTestCase):
         super().setUp()
         self.reads = []
 
-        def fetch(path, token):
+        def fetch(path, token, timeout=None):
             self.reads.append((path, token))
             if path == "/states":
                 return self.house
@@ -448,11 +448,16 @@ class ByNameTests(CallTestCase):
         self.assertEqual(self.reads, [])
 
     def test_read_back_leaves_out_credential_like_entities(self):
-        self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
+        def fetch_locked(path, token, timeout=None):
+            self.reads.append((path, token))
+            return {"entity_id": path[8:], "state": "locked", "attributes": {"friendly_name": "Front Door"}}
+
+        with patch.object(ha_call, "fetch_states", fetch_locked):
+            self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
         self.assertEqual([path for path, _ in self.reads], ["/states/lock.front_door"])
 
     def test_read_back_leaves_out_password_mode_text(self):
-        def fetch(path, token):
+        def fetch(path, token, timeout=None):
             self.reads.append((path, token))
             return {"entity_id": path[8:], "state": "words", "attributes": {"mode": self.mode}}
 

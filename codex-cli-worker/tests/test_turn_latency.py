@@ -441,7 +441,9 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertEqual(len(call_results), 1)
         self.assertEqual(call_results[0]["status"], "ok")
         self.assertEqual(server.tasks[task_id]["status"], "completed")
-        self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
+        # The worker adds the call's last readback after Codex's answer.
+        self.assertEqual(server.tasks[task_id]["summary"],
+                         "**The office overhead light is on.**\n\nReadback: light.office_overhead is on.")
 
         turn2_activity = server.load_stored_activity(task_id, turn2_id)
         self.assertIsNotNone(turn2_activity)
