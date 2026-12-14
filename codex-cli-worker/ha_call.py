@@ -182,30 +182,43 @@ def readback_line(entries):
     return "Readback: " + "; ".join(note_entry(row, expected) for row, expected in entries) + "."
 
 
-def names_other_state(summary, row):
-    """Whether the answer names a state of the entity's domain other than the one read back.
+def state_words(state):
+    """Return a pattern for a state as a whole word: "armed_away" also matches "armed away"."""
+    return r"(?<![\w-])" + r"[ _]".join(map(re.escape, state.split("_"))) + r"(?![\w-])"
 
-    "armed_away" also matches "armed away". The check errs toward a match: "on" as a word in any sentence counts,
-    and a match only costs Codex's words, never the truth of the answer.
+
+# A word that turns the state after it into its opposite: "not on", "isn't on", "did not turn on", "failed to open".
+NEGATION = r"(?:\b(?:not|never|no longer|cannot|failed to|unable to)\b|n['\u2019]t\b)"
+# Up to two words may stand between the negation and the state ("not turned on", "didn't turn on"), within one
+# sentence.
+NEGATED_GAP = r"(?:[^\w.;!?]+[\w'\u2019-]+){0,2}?[^\w.;!?]+"
+
+
+def contradicts_readback(summary, row):
+    """Whether the answer names a state of the entity's domain other than the one read back, or denies that one.
+
+    The check errs toward a match: "on" as a word in any sentence counts, and so does "not" up to two words before
+    the read-back state. A match only costs Codex's words, never the truth of the answer.
     """
     states = DOMAIN_STATES.get(row["entity_id"].partition(".")[0], frozenset()) - {row["state"]}
-    return any(re.search(r"(?<![\w-])" + r"[ _]".join(map(re.escape, state.split("_"))) + r"(?![\w-])",
-                         summary, re.IGNORECASE) for state in states)
+    if any(re.search(state_words(state), summary, re.IGNORECASE) for state in states):
+        return True
+    return re.search(NEGATION + NEGATED_GAP + state_words(row["state"]), summary, re.IGNORECASE) is not None
 
 
 def answer_with_readback(summary, entries):
     """Return the exchange's answer for its readbacks, given as (row, expected state) pairs.
 
-    When every readback confirms the request (or had none to confirm) and the answer names no other state of the
-    entity, the answer is kept and the readback line follows it. Otherwise the readback line replaces the answer,
-    so the answer never states one state and the readback another.
+    When every readback confirms the request (or had none to confirm) and the answer neither names another state of
+    the entity nor denies the one read back, the answer is kept and the readback line follows it. Otherwise the
+    readback line replaces the answer, so the answer never states one state and the readback another.
     """
     line = readback_line(entries)
     if not line:
         return summary
     text = (summary or "").strip()
     for row, expected in entries:
-        if readback_outcome(row, expected) not in {"confirmed", "read"} or names_other_state(text, row):
+        if readback_outcome(row, expected) not in {"confirmed", "read"} or contradicts_readback(text, row):
             return line
     return f"{text}\n\n{line}" if text else line
 

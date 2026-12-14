@@ -418,6 +418,24 @@ class AnswerWithReadbackTests(unittest.TestCase):
         self.assertEqual(self.answer("The garage door is closed.", (door, "closed")),
                          "Readback: cover.garage is closing, still changing toward closed.")
 
+    def test_an_answer_that_denies_the_read_back_state_is_replaced(self):
+        denials = ["The lamp is not on.", "The light isn't on yet.", "The light isn\u2019t on.",
+                   "The light did not turn on.", "It didn't turn on.", "The light failed to turn on.",
+                   "The light is no longer on.", "I could not get it on.", "THE LIGHT IS NOT ON."]
+        for summary in denials:
+            with self.subTest(summary=summary):
+                self.assertEqual(self.answer(summary, (light_row("on"), "on")), self.LINE_ON)
+        panel = {"entity_id": "alarm_control_panel.home", "state": "armed_home", "attributes": {}}
+        self.assertEqual(self.answer("The alarm is not armed home.", (panel, "armed_home")),
+                         "Readback: alarm_control_panel.home is armed_home.")
+
+    def test_a_negation_that_does_not_deny_the_state_keeps_the_answer(self):
+        kept = ["Nothing went wrong; the light is on.", "The light is on. It did not need a retry.",
+                "I did not change anything else, and the light is on now.", "Notably, the light is on."]
+        for summary in kept:
+            with self.subTest(summary=summary):
+                self.assertTrue(self.answer(summary, (light_row("on"), "on")).startswith(summary))
+
     def test_state_words_match_whole_words_only(self):
         kept = ["The light is on; it stays online.", "The button light is on.", "The off-white lamp is on.",
                 "Turned it on at 7:00."]
@@ -561,6 +579,11 @@ class ReplayOfficeLightTests(unittest.TestCase):
     def test_an_answer_that_says_off_after_the_light_came_on_gets_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
         _outcomes, task = self._run_turn(mock_ha, "The light is still off.")
+        self.assertEqual(task["summary"], self.line("is on"))
+
+    def test_an_answer_that_denies_the_state_the_light_came_on_to_gets_the_real_state(self):
+        mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
+        _outcomes, task = self._run_turn(mock_ha, "The lamp is not on.")
         self.assertEqual(task["summary"], self.line("is on"))
 
     def test_checks_before_and_after_the_call_do_not_change_the_note(self):

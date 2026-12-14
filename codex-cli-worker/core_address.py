@@ -37,12 +37,44 @@ class ResponseTooLarge(ValueError):
 def get_json(url, token, maximum, timeout=TRANSPORT_TIMEOUT):
     """Read only an internal fixed URL selected by worker code, with bounded transport.
 
-    timeout is (connect, read) in seconds. With a timeout shorter than the default, the read seconds also bound
-    the whole body, so a caller with a deadline (the readback after a call) is not held past it by a slow reply.
+    timeout is (connect, read) in seconds. With a timeout other than the default, the read seconds are one deadline
+    for the whole read: connect, headers and body together. A caller with a deadline (the readback after a call)
+    is then not held past it by a slow reply.
     """
     if not token:
         raise ValueError('Supervisor access is unavailable.')
-    ends = time.monotonic() + timeout[1] if timeout != TRANSPORT_TIMEOUT else None
+    if timeout == TRANSPORT_TIMEOUT:
+        return read_json(url, token, maximum, timeout, None)
+    return within(timeout[1], read_json, url, token, maximum, timeout, time.monotonic() + timeout[1])
+
+
+def within(seconds, read, *args):
+    """Return read(*args), or raise requests.Timeout when it has not ended after seconds.
+
+    Requests bounds each wait for the server on its own (connect, then each part of the reply), never their sum, so
+    the read runs on a thread and the caller stops waiting at the deadline. The thread is left to end on its own
+    transport timeouts and its deadline check between chunks; its result is dropped.
+    """
+    outcome = {}
+
+    def run():
+        try:
+            outcome['value'] = read(*args)
+        except BaseException as exc:  # handed to the caller's thread below
+            outcome['error'] = exc
+
+    worker = threading.Thread(target=run, name='core-read', daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise requests.Timeout('Supervisor read took longer than its deadline.')
+    if 'error' in outcome:
+        raise outcome['error']
+    return outcome['value']
+
+
+def read_json(url, token, maximum, timeout, ends):
+    """Read url as JSON within maximum bytes; past ends (a time.monotonic() value, or None) between chunks, stop."""
     with requests.Session() as client:
         client.trust_env = False
         with client.get(url, headers={'Authorization': 'Bearer ' + token}, timeout=timeout,

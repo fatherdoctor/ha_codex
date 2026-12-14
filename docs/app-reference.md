@@ -495,10 +495,12 @@ as still changing. A service with no one outcome (`light.toggle`, `scene.turn_on
 once. When the readback does not confirm the requested state, the answer tells Codex so. The worker also ends the
 exchange's answer with one **Readback:** line: the last state it read for each entity the exchange's calls
 changed, and whether that state is the one asked for. When every state is the one asked for and Codex's words name
-no other state of those entities, Codex's words stay and the line follows them. Otherwise the line replaces Codex's
-words, so the answer never says "on" in one sentence and "off" in the next. The answer names the entity that
-changed. Each read gets only the time left in the 3 seconds, and an entity not read by then is reported as not read
-back, so a slow Home Assistant does not delay the answer much past the wait; the call itself is sent once.
+no other state of those entities and do not deny the state read back ("not on", "didn't turn on"), Codex's words
+stay and the line follows them. Otherwise the line replaces Codex's words, so the answer never says "on" in one
+sentence and "off" or "not on" in the next. The answer names the entity that changed. Each read gets only the time
+left in the 3 seconds, as one deadline for the connection, the reply's headers and its body together, and an entity
+not read by then is reported as not read back, so a slow Home Assistant does not delay the answer past the wait;
+the call itself is sent once.
 
 A chat holds no key for the app's tools (0.4). Each tool request carries the chat's thread id, which Codex adds
 to every tool call, and the worker answers it only while that chat's exchange runs. In Read only, Ask for approval and
