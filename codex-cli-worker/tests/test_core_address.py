@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -21,6 +22,14 @@ import remote_control
 
 def info(port=8123, ssl=False):
     return {'result': 'ok', 'data': {'port': port, 'ssl': ssl}}
+
+
+def join_core_reads():
+    """Wait for each read thread that a deadline left running, and fail if one is still running after 2 s."""
+    for thread in [t for t in threading.enumerate() if t.name == 'core-read']:
+        thread.join(2)
+        if thread.is_alive():
+            raise AssertionError('a core-read thread is still running after its test')
 
 
 class AddressTests(unittest.TestCase):
@@ -116,6 +125,9 @@ class AddressTests(unittest.TestCase):
         response.__enter__ = Mock(return_value=response); response.__exit__ = Mock(return_value=False)
         session = Mock(); session.get.side_effect = slow_get
         client = Mock(); client.__enter__ = Mock(return_value=session); client.__exit__ = Mock(return_value=False)
+        # The caller stops waiting at the deadline, but the read thread ends on its own a little later. Wait for it
+        # here, so no read thread outlives the test (the Home Assistant test plugin fails a test that leaves one).
+        self.addCleanup(join_core_reads)
         with patch.object(core_address.requests, 'Session', return_value=client):
             start = time.monotonic()
             with self.assertRaises(core_address.requests.Timeout):
