@@ -2,6 +2,8 @@
 
 ## 0.6.0 (unreleased)
 
+- **Clearer sign-in and token help.** The sign-in screen now says to turn on device code authorization in ChatGPT
+  (**Settings** > **Security**) first. The GitHub token help says that GitHub adds Metadata read by itself.
 - **GitHub connected sensor.** The integration shows the GitHub access state, account login, and number of accessible
   repositories. Use the sensor in Home Assistant automations that need to know when GitHub access changes.
 - **The on-screen keyboard no longer covers the message box.** On an iPad, the Home Assistant app does not always

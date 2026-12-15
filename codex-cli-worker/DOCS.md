@@ -48,8 +48,8 @@ Use a token instead (only if your organization does not allow the App):
 
 1. On github.com, choose **Settings** > **Developer settings** > **Fine-grained tokens** > **Generate new token**.
 2. Set **Resource owner** to the account that owns the repository. Under **Repository access**, choose **Only select
-   repositories** and pick **one**. Under **Permissions**, set **Contents** to **Read and write**. Set an expiry of
-   90 days or less. Choose **Generate token** and copy it.
+   repositories** and pick **one**. Under **Permissions**, set **Contents** to **Read and write**. GitHub adds
+   **Metadata: Read** by itself. Set an expiry of 90 days or less. Choose **Generate token** and copy it.
 3. In the chat, choose **Use a token instead**. Paste the token. Type the repository as `owner/repository`, for
    example `myname/home-config`. Choose **Use this token**. The page clears the field and never shows the token again.
 4. Check that the card lists your repository, then continue as above.
