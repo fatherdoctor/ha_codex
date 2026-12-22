@@ -4,6 +4,8 @@ A bare Flask app carries the blueprint and one test route. No terminal is starte
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -14,6 +16,7 @@ from unittest.mock import patch
 import yaml
 from flask import Flask
 
+from app_folders import isolated_app_folders
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
@@ -47,6 +50,11 @@ CASES = [
      {"Origin": "https://elsewhere.example", "X-Forwarded-Host": HOST}, ROUTE, 403, 403),
     ("administrator, no Sec-Fetch-Site, the page's own Origin", ON, ADMIN,
      {"Origin": "http://" + HOST, "X-Forwarded-Host": HOST}, ROUTE, 200, 200),
+    ("no Sec-Fetch-Site, another Origin, only Host", ON, ADMIN,
+     {"Origin": "https://elsewhere.example", "Host": HOST}, ROUTE, 403, 403),
+    ("no Sec-Fetch-Site, the page's own Origin, only Host", ON, ADMIN, {"Origin": "http://" + HOST, "Host": HOST}, ROUTE, 200, 200),
+    ("no Sec-Fetch-Site, an Origin with no host", ON, ADMIN, {"Origin": "null", "Host": HOST}, ROUTE, 403, 403),
+    ("no Sec-Fetch-Site and no Origin: a page that loads over plain HTTP", ON, ADMIN, {"Host": HOST}, ROUTE, 200, 403),
     ("administrator, Sec-Fetch-Site none", ON, ADMIN, {"Sec-Fetch-Site": "none"}, ROUTE, 200, 403),
     ("administrator, a path no route has", ON, ADMIN, SAME, NO_ROUTE, 404, 404),
     ("administrator, the prefix itself", ON, ADMIN, SAME, "/terminal", 404, 404),
@@ -105,6 +113,10 @@ class DoorTests(unittest.TestCase):
                     headers = {"Sec-Fetch-Site": "cross-site"} if name == "another site" else SAME
                     client = app_with_door(options, recording(answer)[0])
                     self.assertEqual(client.open(ROUTE, method=method, headers=headers).status_code, expected)
+
+    def test_an_origin_that_nothing_can_be_compared_with_is_refused(self):
+        self.assertTrue(terminal_door.from_another_site("GET", {"Origin": "http://" + HOST}))
+        self.assertTrue(terminal_door.from_another_site("POST", {"Host": HOST}), "a post with no Origin")
 
     def test_an_open_terminal_closes_when_the_answer_changes(self):
         def broken(action):
@@ -186,6 +198,43 @@ class FolderTests(unittest.TestCase):
                 with self.assertRaises(terminal_door.FolderError):
                     terminal_door.prepare_folder(path)
         self.assertEqual(list(elsewhere.iterdir()), [])
+
+
+class StartTests(unittest.TestCase):
+    """codex-bwrap hides only a folder that exists, so the worker makes it before the first sandbox."""
+
+    def start(self, prepare=None):
+        """Run server.main() up to the first sandbox; return what was in the folder's place then."""
+        seen = []
+
+        class FirstSandbox(Exception):
+            """Ends main() where the first sandbox would start."""
+
+        def first_sandbox():
+            seen.append(server.TERMINAL_FOLDER.stat().st_mode & 0o7777 if server.TERMINAL_FOLDER.is_dir() else None)
+            raise FirstSandbox
+
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(isolated_app_folders(server, base))
+        server.TERMINAL_FOLDER.rmdir()
+        if prepare:
+            prepare(server.TERMINAL_FOLDER)
+        with patch.multiple(server, read_options=lambda: {}, make_worker_undumpable=lambda: True,
+                            write_full_access_requirements_at_start=lambda: None, refresh_core_address=lambda: None,
+                            codex_version_status=lambda: {"version": "invented", "error": ""},
+                            sandbox_readiness=first_sandbox), \
+                patch.object(server.protected_policy, "policy_problem", return_value=""), \
+                contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(FirstSandbox):
+            server.main()
+        return seen, log.getvalue()
+
+    def test_the_folder_is_there_before_the_first_sandbox(self):
+        self.assertEqual(self.start()[0], [0o700])
+
+    def test_a_folder_that_cannot_be_used_does_not_stop_the_start(self):
+        seen, log = self.start(lambda folder: folder.write_text("synthetic", encoding="utf-8"))
+        self.assertEqual(seen, [None])
+        self.assertIn("The terminal's folder cannot be used", log)
 
 
 class ConfigurationTests(unittest.TestCase):

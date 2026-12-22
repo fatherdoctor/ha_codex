@@ -65,8 +65,8 @@ def enabled(options: Any) -> bool:
 def prepare_folder(folder: Path = FOLDER) -> Path:
     """Make the private folder for the sockets: mode 0700, owned by the worker's user.
 
-    A link, a file, or a folder of another owner in its place raises FolderError and is never used. Call it
-    before any Codex command runs: codex-bwrap hides only a folder that exists when a sandbox starts.
+    A link, a file, or a folder of another owner in its place raises FolderError and is never used. The
+    worker calls it at its start: codex-bwrap hides only a folder that exists when a sandbox starts.
     """
     try:
         os.mkdir(folder, 0o700)
@@ -98,19 +98,22 @@ def from_another_site(method: str, headers: Any) -> bool:
 
     Browsers set Sec-Fetch-Site themselves; a page cannot change it. When it is present, only `same-origin`
     passes, and `none` (an address the person typed or a bookmark) for a plain page load, never for an upgrade.
-    A browser leaves the header out on plain HTTP. Then, when Origin and X-Forwarded-Host are both present, their
-    hosts must be equal; a WebSocket upgrade from a browser always carries Origin, and Ingress sets the other.
+    A browser leaves the header out on plain HTTP. Then the host of Origin must be the host the person used: that of
+    X-Forwarded-Host, which Ingress sets, or else that of Host. A browser sends no Origin when it only loads a page,
+    so a plain load without one passes, as `none` does. An upgrade or any other method without one is refused.
     """
+    plain_load = method in ("GET", "HEAD") and not headers.get("Upgrade")
     site = headers.get("Sec-Fetch-Site")
     if site is not None:
         site = site.strip().lower()
         if site == "same-origin":
             return False
-        return not (site == "none" and method in ("GET", "HEAD") and not headers.get("Upgrade"))
-    origin, forwarded = headers.get("Origin"), headers.get("X-Forwarded-Host")
-    if origin and forwarded:
-        return netloc(origin) != netloc(forwarded) or not netloc(origin)
-    return False
+        return not (site == "none" and plain_load)
+    origin = headers.get("Origin")
+    if origin is None:
+        return not plain_load
+    own = netloc(headers.get("X-Forwarded-Host") or headers.get("Host") or "")
+    return not own or netloc(origin) != own
 
 
 def refusal(read_options: Options, admin: Admin) -> Response | None:

@@ -73,4 +73,4 @@ configuration:
     description: Reads need no approval. For writes, Ask for approval and Read only ask you, Approve for me lets Codex's reviewer decide, Full access never asks.
   terminal:
     name: Terminal (advanced)
-    description: "Adds a terminal with the Codex command line for administrators. Commands you type there are not sandboxed: they run with the app's full access."
+    description: Does nothing yet; a later version adds a terminal with the Codex command line for administrators. Its commands are not sandboxed and have full access.

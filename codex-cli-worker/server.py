@@ -56,6 +56,7 @@ import ha_data_mcp
 import hass_mcp
 import remote_control
 import task_store
+import terminal_door
 import tool_threads
 import update_status
 from core_address import CoreAddress, probe_core
@@ -96,6 +97,7 @@ TASK_WRITABLE_ROOTS = (
     str(CONFIG_ROOT), "/share", str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
 )
 DATA_ROOT = Path("/data")
+TERMINAL_FOLDER = terminal_door.FOLDER
 # Files a person attaches to a message live in their own folder in the app's data folder, and the
 # backup leaves them out (config.yaml, backup_exclude: "*/chat_uploads"). The Supervisor matches each
 # pattern from the right of the full path, so the folder name must be one no other folder has:
@@ -1330,6 +1332,14 @@ def ensure_codex_memory() -> None:
                                            "codex_cli_memory_moved")
     except Exception as error:  # noqa: BLE001 - the app works without the folder; Codex then asks before each note.
         print(f"Codex's memory folder could not be prepared: {error}", flush=True)
+
+
+def ensure_terminal_folder() -> None:
+    """Make the folder of the terminal's sockets before any sandbox starts: codex-bwrap hides only a folder that exists."""
+    try:
+        terminal_door.prepare_folder(TERMINAL_FOLDER)
+    except (OSError, terminal_door.FolderError) as error:
+        print(f"The terminal's folder cannot be used: {error}", flush=True)
 
 
 def workdir_fallback_line() -> str:
@@ -8640,6 +8650,7 @@ def main() -> None:
         sys.exit(1)
     if not make_worker_undumpable():
         print("Could not mark the worker process not dumpable; its environment stays readable to root.", flush=True)
+    ensure_terminal_folder()
     migrate_agents_file()
     write_starter_agents_file()  # Before ensure_runtime_files(), whose config file marks every later start.
     migrate_task_folders()  # Before the folders are made and the saved chats are read.
