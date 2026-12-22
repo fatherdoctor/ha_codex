@@ -8,7 +8,8 @@
 - **Restart Home Assistant once after the update.** The integration changed too, and Home Assistant loads the new
   one only at a restart. If you installed the integration yourself, update it too, before the restart.
 - Stored data: Codex 0.179.0 may upgrade its own chat files, so chats used after the update may not open in 0.5.1.
-  To go back with those chats, restore the backup from before the update. This was not tested.
+  If you go back to 0.5.1, restore the backup from before the update; what you did in chats after that backup is not
+  in it. This was not tested.
 
 ### What is new
 
