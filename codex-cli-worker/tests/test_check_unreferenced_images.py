@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -108,7 +109,14 @@ class ThisRepositoryTests(unittest.TestCase):
     """The check itself: the verification workflow runs this test, so an unused image fails the pull request."""
 
     def test_every_image_in_this_repository_is_used(self) -> None:
-        self.assertEqual(check.unreferenced_images(ROOT), [])
+        if (ROOT / ".git").exists():
+            self.assertEqual(check.unreferenced_images(ROOT), [])
+            return
+        # A test runner can unpack an archive, without git: it holds the tracked files only.
+        files = sorted(path.relative_to(ROOT).as_posix() for path in ROOT.rglob("*") if path.is_file())
+        self.assertTrue(any(name.endswith(".png") for name in files))
+        with patch.object(check, "tracked_files", return_value=files):
+            self.assertEqual(check.unreferenced_images(ROOT), [])
 
 
 if __name__ == "__main__":
