@@ -25,6 +25,8 @@ from typing import Any, Callable
 
 from app_paths import CONFIG_ROOT
 import github_local
+import github_options
+from github_options import PERMISSION_LEVELS
 
 # The Client ID of the public GitHub App "Codex for Home Assistant". It is public by design (GitHub's device
 # sign-in needs nothing else); the add-on option `github_client_id` overrides it for an owner's own App.
@@ -35,7 +37,6 @@ NEAR_EXPIRY_DAYS = 7
 FAILURES_BEFORE_FAILED = 3
 # The least the App needs; more is allowed and never reported as a problem.
 MINIMUM_PERMISSIONS = {"contents": "write", "metadata": "read"}
-PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
 API = "https://api.github.com"
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -392,6 +393,12 @@ def _token_entry(item: dict[str, Any], scopes: set[str] | None) -> dict[str, Any
     return entry
 
 
+def same_account(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Whether two states are of one GitHub account, by its id: a login can be renamed and taken by someone else."""
+    ids = [(state.get("account") or {}).get("id") for state in (first, second)]
+    return ids[0] is not None and ids[0] == ids[1]
+
+
 def with_pushes(repositories: list[dict[str, Any]], pushes: dict[str, str]) -> list[dict[str, Any]]:
     """The entries with what a push has shown. A refused one stays usable: it still pulls, and a push tests it again."""
     result = []
@@ -520,6 +527,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
                 for item in items:
                     entry = _repo_entry(item)
                     if entry:
+                        entry["installation"] = inst_id  # whose permissions count for the owner's options
                         if not can_write:
                             entry.update(push=False, access=READ_ONLY)
                         repositories[entry["full_name"].lower()] = entry
@@ -1191,6 +1199,7 @@ class GitHubService:
             "extra": list(state.get("extra") or []),
             "permissions": state.get("permissions"),
             "permission_problem": state.get("permission_problem"),
+            "options": github_options.describe(state, credential.get("kind"), picked_repositories(state)),
             "expires_at": state.get("expires_at"),
             "connected_at": state.get("connected_at"),
             "last_check": {"at": last.get("at"), "state": last.get("state"), "reason": last.get("reason")} if last else None,
@@ -1205,6 +1214,33 @@ class GitHubService:
             return ""
         return ("To clone, link, fetch, pull or push a GitHub repository use the github_git tool; git has no network and no "
                 "credential in your shell.\n\n")
+
+    # -- the owner's options -------------------------------------------------------------------------------
+    def set_option(self, option: Any, on: Any) -> dict[str, Any]:
+        """Turn one extra power on or off. Only the page's route calls this; the tool's socket has no such operation."""
+        if not isinstance(option, str) or option not in github_options.OPTIONS or not isinstance(on, bool):
+            raise GitHubError("Give one option (" + ", ".join(github_options.OPTIONS) + ") and on as true or false.")
+        with self.store.lock:
+            if not self.store.read_credential():
+                raise GitHubError("GitHub is not connected.")
+            state = self.store.read_state()
+            state["options"] = {**github_options.switches(state), option: on}
+            self.store.write_state(state)
+        self.log(f"GitHub option {option}: {'on' if on else 'off'}.")
+        return self.status()
+
+    def require(self, option: str, repository: str | None = None) -> None:
+        """Refuse an option that is off or not granted, before any request goes to GitHub.
+
+        repository: the one the work is for, whose installation then decides; the picked ones when it is not named.
+        """
+        with self.store.lock:
+            credential = self.store.read_credential()
+            state = self.store.read_state() if credential else {}
+        names = [repository] if repository else picked_repositories(state)
+        refusal = github_options.refusal(option, state, (credential or {}).get("kind"), names)
+        if refusal:
+            raise GitHubError(refusal)
 
     # -- connecting ----------------------------------------------------------------------------------------
     def _stored_works(self) -> bool:
@@ -1263,6 +1299,8 @@ class GitHubService:
                 raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps "
                                   "the one it has. " + next_step(state, {"kind": kind, "token": token})
                                   + " To use the new one anyway, disconnect first with Sign out (Disconnect).")
+            if same_account(stored, state):  # another account starts with every option off
+                state["options"] = github_options.switches(stored)
             previous = stored.get("last_check", {}).get("state") if credential else "disconnected"
             self.store.write_credential(kind, token, live.get("expires_at"))
             try:
@@ -1684,6 +1722,12 @@ def register(page: WorkerPage, service: GitHubService) -> GitHubService:
     @admin
     def github_accept():
         return jsonify(ok=True, github=service.accept())
+
+    @app.post("/github/options", endpoint="github_options")
+    @admin
+    def github_option():
+        value = body()
+        return jsonify(ok=True, github=service.set_option(value.get("option"), value.get("on")))
 
     def local_route(operation, keys):
         value = body()
