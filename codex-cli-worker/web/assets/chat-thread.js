@@ -588,7 +588,7 @@ function renderApproval(approval, taskId, turnId, active) {
     actions.setAttribute("role", "group");
     actions.setAttribute("aria-label", "Permission decision");
     const answers = [["allow", "Allow once"], ["deny", "Deny"]];
-    if (approval.can_allow_chat && approval.chat_label) answers.splice(1, 0, ["allow_chat", approval.chat_label]);
+    if (approval.can_allow_chat && approval.chat_label) answers.push(["allow_chat", approval.chat_label]);
     for (const [decision, label] of answers) {
       const button = textNode("button", label, "subtle permission-action");
       button.type = "button";

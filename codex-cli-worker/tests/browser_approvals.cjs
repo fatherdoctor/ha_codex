@@ -49,10 +49,10 @@ async function testApprovals(browser, output, errors) {
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.match(await approvalPage.locator(".permission-command").textContent(), /<img src=x onerror=alert\(1\)>/);
   assert.match(await approvalPage.locator(".permission-scope").textContent(), /outside the configured sandbox/);
-  // CX-APPROVE-CHAT: a command offers the chat-wide answer between Allow once and Deny, with what it means. The
+  // CX-APPROVE-CHAT: a command offers the chat-wide answer after Allow once and Deny, with what it means. The
   // fixture runs each exchange in its own Codex process, so the worker names it for this message.
   const answers = await approvalPage.locator(".permission-action").allTextContents();
-  assert.deepEqual(answers, ["Allow once", "Allow for this message", "Deny"]);
+  assert.deepEqual(answers, ["Allow once", "Deny", "Allow for this message"]);
   assert.match(await approvalPage.locator(".permission-card").textContent(), /Allow for this message: Codex runs this same command in this folder without asking again/);
   assert.equal(await approvalPage.locator("#cancel").isVisible(), true);
   await approvalPage.locator("#message").fill("Keep this draft while permission is answered");

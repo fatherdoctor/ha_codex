@@ -70,6 +70,7 @@ class ScheduleChatCleanupTests(unittest.TestCase):
 
     def start_cleanup(self):
         store = self.service.engine().store
+        store.chat_cleanup_from = NOW
         schedule = store.save(proposal(), owner=True, now=NOW)
         self.addCleanup(server.message_queue.clear)
         attachments = patch.object(server, 'ATTACHMENTS_ROOT', self.root / 'attachments')
@@ -103,6 +104,13 @@ class ScheduleChatCleanupTests(unittest.TestCase):
             self.service.loop()
         self.assertEqual(set(server.tasks), set(ids[1:]))
         self.assertFalse((self.root / 'tasks' / ids[0]).exists())
+
+    def test_chats_opened_before_the_update_stay_and_do_not_count(self):
+        store, schedule = self.start_cleanup()
+        before = [self.add_chat(n, schedule) for n in range(-7, 0)]
+        after = [self.add_chat(n, schedule) for n in range(6)]
+        self.service.runner.trim_schedule_chats(store)
+        self.assertEqual(set(server.tasks), {*before, *after[1:]})
 
     def test_person_replies_and_existing_destination_chats_are_kept(self):
         store, schedule = self.start_cleanup()

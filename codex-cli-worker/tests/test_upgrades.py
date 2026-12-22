@@ -189,6 +189,24 @@ class UpdateFrom051(unittest.TestCase):
         self.assertEqual(row["next_due"], self.next_due)
         self.assertEqual(self.saved_state()[2], 4)
 
+    def test_the_chats_that_a_schedule_opened_before_the_update_stay(self):
+        """0.5.1 kept them all, so the cleanup to the newest five starts with the runs after the update."""
+        opened = datetime.now(timezone.utc) - timedelta(days=1)
+        for number in range(7):
+            chat = f"20261120T12000{number}Z-bbbbbbbb"
+            folder = self.data / "codex_tasks" / chat
+            folder.mkdir()
+            (folder / "task.json").write_text(json.dumps({
+                "task_id": chat, "status": "completed", "task_source": "schedule", "schedule_id": SCHEDULE,
+                "created_at": (opened + timedelta(minutes=number)).isoformat(),
+                "turns": [{"turn_id": f"{number}" * 32, "task_source": "schedule"}],
+            }), encoding="utf-8")
+        for start in ("the first start", "a later start"):
+            with self.subTest(start=start):
+                self.start()
+                server.schedule_service.runner.trim_schedule_chats(self.schedules)
+                self.assertEqual(len(server.tasks), 8)
+
     # Sign-in and later starts
 
     def test_the_sign_in_and_the_session_file_keep_their_bytes(self):
@@ -196,6 +214,29 @@ class UpdateFrom051(unittest.TestCase):
         before = [(self.data / name).read_bytes() for name in names]
         self.start()
         self.assertEqual([(self.data / name).read_bytes() for name in names], before)
+
+    def test_the_github_sign_in_reads_with_its_repository(self):
+        folder = self.data / "github"
+        folder.mkdir(mode=0o700)
+        token = "ghu_" + "A1b2C3d4E5" * 4  # guard: allow invented value
+        permissions = {"contents": "write", "metadata": "read"}
+        state = {  # what the sign-in of 0.5.1 writes, with invented values
+            "account": {"login": "example-owner"}, "client_id": "example-client",
+            "installations": [{"id": 101, "account": "example-owner", "permissions": permissions}],
+            "repositories": [{"full_name": "example-owner/house", "private": True, "push": True}],
+            "permissions": permissions, "permission_problem": None, "token_repository": None,
+            "connected_at": "2026-11-21T12:00:00Z", "expires_at": None, "missing": [], "extra": [],
+            "last_check": {"at": "2026-11-21T12:00:00Z", "state": "ok", "reason": ""},
+            "expected": {"repositories": ["example-owner/house"], "permissions": permissions},
+        }
+        credential = {"kind": "app", "token": token, "created_at": "2026-11-21T12:00:00Z", "expires_at": None}
+        for name, content in (("credential.json", credential), ("state.json", state)):
+            (folder / name).write_text(json.dumps(content), encoding="utf-8")
+        self.start()
+        status = server.github_service.status()
+        self.assertEqual((status["state"], status["account"]), ("ok", {"login": "example-owner"}))
+        self.assertEqual(status["usable_repositories"], ["example-owner/house"])
+        self.assertEqual(server.github_service.store.read_token(), token)
 
     def test_a_second_start_changes_nothing_more(self):
         self.start()

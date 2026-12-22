@@ -66,6 +66,7 @@ import scheduling
 import github_access
 from account_access import AccountAccess, rejected_sign_in_error
 import safety_block
+import memory_home
 import old_path_scan
 from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
 from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT, from_old_config_path
@@ -1317,6 +1318,20 @@ def ensure_codex_workdir() -> None:
         print(workdir_fallback_line(), flush=True)
 
 
+def ensure_codex_memory() -> None:
+    """Make Codex's memory folder and move the notes of versions before 0.6 into it (memory_home); never stop the start."""
+    try:
+        if not memory_home.prepare(CONFIG_ROOT):
+            return
+        workdir = CODEX_WORKDIR if codex_workdir() == str(CODEX_WORKDIR) else None
+        moves = memory_home.move_old(CONFIG_ROOT, workdir)
+        if moves:
+            create_persistent_notification("Codex: the memory has moved", memory_home.notice(moves, CONFIG_ROOT),
+                                           "codex_cli_memory_moved")
+    except Exception as error:  # noqa: BLE001 - the app works without the folder; Codex then asks before each note.
+        print(f"Codex's memory folder could not be prepared: {error}", flush=True)
+
+
 def workdir_fallback_line() -> str:
     """The start's log line when Codex works from CONFIG_ROOT: the link in the path, or that the folder is missing."""
     link = _first_link_below_media()
@@ -1388,6 +1403,7 @@ def ensure_runtime_files() -> None:
     remote_control.prepare_control_parent(DATA_ROOT)
     task_root().mkdir(parents=True, exist_ok=True)
     ensure_codex_workdir()
+    ensure_codex_memory()
     # The GitHub sign-in's private folder: 0700, masked in every sandbox (codex-bwrap).
     github_service.store.ensure()
     if not api_token():
@@ -5352,7 +5368,8 @@ def create_approval_session(
         policy = {"type": "readOnly" if mode == "read-only" else "workspaceWrite", "networkAccess": False}
     if mode == "workspace-write":
         policy["writableRoots"] = [*TASK_WRITABLE_ROOTS, *private_writable_root(final_file.parent / BACKUP_DIR),
-                                   *private_writable_root(chat_files_dir(task_id))]
+                                   *private_writable_root(chat_files_dir(task_id)),
+                                   *memory_home.root(CONFIG_ROOT)]  # Last: it opens a folder that .codex closes.
     if open_thread:
         thread_params["threadId"], proc = open_thread(thread_params)
     assert proc is not None
@@ -8150,13 +8167,14 @@ def relay_tool_args() -> list[str]:
 
 
 def relay_writable_roots_args() -> list[str]:
-    """Give the relay's Codex the chat page's writable folders.
+    """Give the relay's Codex the chat page's writable folders, Codex's memory folder last (memory_home.root).
 
     The page sends TASK_WRITABLE_ROOTS with each turn; the relay's threads come from the ChatGPT app, so the
     process's config must carry them. Without it a relay thread in workspace-write may write only its start
     folder, which is the working folder (CODEX_WORKDIR), and asks before each change in CONFIG_ROOT.
     """
-    return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(list(TASK_WRITABLE_ROOTS))]
+    return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(
+        [*TASK_WRITABLE_ROOTS, *memory_home.root(CONFIG_ROOT)])]
 
 
 remote_control_supervisor = remote_control.Supervisor(
@@ -8168,6 +8186,7 @@ remote_control_supervisor = remote_control.Supervisor(
     instructions_factory=lambda: remote_control_instructions(read_options()),
     tool_args_factory=relay_tool_args,
     workdir_factory=codex_workdir,
+    keep_folders=lambda: memory_home.root(CONFIG_ROOT),
 )
 
 
@@ -8659,7 +8678,8 @@ schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
     new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
     read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
     session_available=session_available, require_auth=require_auth, resolve_chat_settings=resolve_chat_settings,
-    schedule_timezone=schedule_timezone, start_background_task=start_background_task, update_task=update_task,
+    schedule_timezone=schedule_timezone, start_background_task=start_background_task,
+    unattended_run=unattended_run, update_task=update_task,
 ))
 
 
