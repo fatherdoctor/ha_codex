@@ -195,7 +195,8 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
     def test_failed_start(self):
         """A chat whose Codex could not start."""
         task_id = self.create()
-        server.fail_task_launch(task_id, OSError("no such file"))
+        with patch.object(server, "CODEX_BINARY", "/usr/local/bin/codex"):  # conftest.py hides the real path
+            server.fail_task_launch(task_id, OSError("no such file"))
         self.check("failed", self.record(task_id))
 
     def test_cancelled(self):
