@@ -12,6 +12,13 @@ tearDownModule = fixtures.tearDownModule
 CHAT = 'zone-chat'
 
 
+class ChatWorker(fixtures.FakeWorker):
+    """The shared fake, for a schedule that a chat owns: the engine passes the chat's own fields too."""
+
+    def submit(self, task_id, prompt, mode, name, schedule_id, **_own):
+        return super().submit(task_id, prompt, mode, name, schedule_id)
+
+
 class ListZoneTests(unittest.TestCase):
     setUp = fixtures.SchedulingApiTests.setUp
 
@@ -38,7 +45,7 @@ class ListZoneTests(unittest.TestCase):
         store = self.service.engine().store
         row = store.schedules()[0]
         store.action(saved['schedule_id'], 'approve', NOW, row['revision'])
-        scheduling.Engine(store, fixtures.FakeWorker()).tick(NOW + 120)
+        scheduling.Engine(store, ChatWorker()).tick(NOW + 120)
         item = self.call('list_schedules', {}, thread)['items'][0]
         self.assertIsNone(item['next_due'])
         self.assertIsNone(item['next_run'])
