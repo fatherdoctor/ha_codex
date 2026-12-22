@@ -198,8 +198,8 @@ the one whose title starts with `Release <version>`, for example `Release 0.3.6`
 to `main` and fails any other pull request that changes either version line. If a wrong version reaches `main`, the
 pull request that sets it back fails this check; the maintainer merges it anyway and its text says why.
 
-A stable version is released from `main`. A beta is released from the `beta` branch, for the Home Assistant OS
-test machine only; there is no public beta. The version rules, what a beta install is, and how `beta` follows `main`
+A stable version is released from `main`. A beta is released from the `beta` branch, for the
+maintainer only; there is no public beta. The version rules, what a beta install is, and how `beta` follows `main`
 are in [Updates and rollback](docs/updates-and-rollback.md#versions).
 
 ### A stable release
@@ -209,16 +209,19 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
 2. Add the notes under `## <version> (unreleased)` in `codex-cli-worker/CHANGELOG.md`. Validation of branches and
    pull requests accepts that heading. Tagging and the release build refuse it.
 3. Remove ` (unreleased)` from the heading. Merge to `main` and wait for green CI.
-4. Install that commit on a Home Assistant OS test machine and test it. Then add the test record
-   `release/lab-passes/v<version>.json` on `main`.
-5. Tag and push: `python3 scripts/fork_release.py tag <version> --push`. The script tags the tested commit.
+4. The maintainer runs the beta app with the same code on their own Home Assistant for at least two days and goes
+   through the [check list of the trial](docs/updates-and-rollback.md#before-a-tag-the-trial). Then add the trial
+   record `release/canary-passes/v<version>.json` on `main`. The trial can run before step 3, so that `main` does not
+   name a version that has no image for two days.
+5. Tag and push: `python3 scripts/fork_release.py tag <version> --push`. The script tags the recorded commit.
 
-### A beta for the test machine
+### A beta for the maintainer
 
 1. Check out `beta` and merge `main` into it. If the branch does not exist yet, make it from `main` and set the
    name in `repository.yaml` to `Codex for Home Assistant (beta)`.
-2. Do steps 1 to 4 above with a beta version, for example `0.2.0-beta.1`, on `beta` instead of `main`. The test
-   record goes on `beta`.
+2. Do steps 1 to 3 above with a beta version, for example `0.2.0-beta.1`, on `beta` instead of `main`. Then add the
+   trial record `release/canary-passes/v<version>.json` on `beta`. A beta needs green CI only
+   (`"checks": {"ci": "pass"}`), not two days.
 3. Tag and push from the `beta` checkout: `python3 scripts/fork_release.py tag 0.2.0-beta.1 --push`.
 
 How to undo a bad release is in [Updates and rollback](docs/updates-and-rollback.md).
