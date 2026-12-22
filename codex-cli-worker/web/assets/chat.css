@@ -2306,17 +2306,131 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   outline: 0;
   border-bottom: 2px solid var(--accent);
 }
-/* The schedule editor: the trigger, its day and its time share one row, and wrap on a phone. */
-.schedule-trigger {
+/* The schedule editor: four round choices, then the day or date, the time and the next run in one row that wraps. */
+.schedule-approval {
+  margin: 12px 0 0;
+  color: var(--needs-owner);
+  font-weight: 600;
+}
+.schedule-when {
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.schedule-when legend {
+  padding: 0;
+  color: var(--input-label-ink-color, var(--muted));
+  font-size: calc(var(--ha-font-size-s, 12px) * var(--text-scale));
+}
+.schedule-choices {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-sheet .schedule-choice {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--text);
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+/* The radio button covers its whole pill, unseen, so a press and the keyboard reach it. */
+.schedule-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.studio-sheet .schedule-choice:has(input:checked) {
+  border-color: transparent;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+}
+.schedule-choice:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.schedule-choice:has(input:disabled) {
+  opacity: 0.45;
+}
+.schedule-moment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 0 12px;
 }
-.schedule-trigger > div {
+.schedule-moment > div {
   flex: 1 1 8.5rem;
 }
-.schedule-trigger > [hidden] {
+#schedule-next {
+  flex: 1 1 12rem;
+  margin: 12px 0;
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+#schedule-next:empty {
   display: none;
+}
+.schedule-facts p {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-facts {
+  margin: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.schedule-facts strong,
+.schedule-facts span {
+  display: block;
+  line-height: 1.5;
+}
+.schedule-facts strong {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 500;
+}
+.schedule-facts span {
+  color: var(--muted);
+}
+.schedule-done {
+  width: 100%;
+  min-height: 52px;
+  margin: 4px 0 12px;
+  border-radius: 26px;
+}
+#schedule-advanced > summary {
+  width: fit-content;
+  padding: 12px 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+/* One schedule in Settings: its name, when it runs, its last and its next run, and its buttons. */
+.schedule-row {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-row p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.schedule-row .schedule-name {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.schedule-row .schedule-name a {
+  color: var(--accent);
 }
 #settings label,
 .studio-sheet label {
@@ -2653,6 +2767,20 @@ main > .chat-header h1 {
   min-width: 0;
   font-size: calc(14px * var(--text-scale));
   font-weight: 500;
+}
+
+/* The button with three dots at the end of the title row, on a wide screen and on a phone. */
+.title-menu {
+  flex: none;
+  min-width: 44px;
+}
+.title-menu[aria-expanded="true"] {
+  background: var(--hover);
+}
+@media (max-width: 700px) {
+  .title-menu {
+    min-height: 44px;
+  }
 }
 
 /* The side bar's foot, top to bottom: Home Assistant, remote connection, quota, Settings. */

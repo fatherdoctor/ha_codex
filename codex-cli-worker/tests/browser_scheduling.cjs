@@ -1,21 +1,27 @@
 // Synthetic schedule editor (opened from a chat's menu and from Settings) against the disposable web fixture.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
+// The page's clock stands at Wednesday noon in Chicago, the home's zone in this test, four days before the clocks
+// change there. In the browser's own zone it is Thursday already, so a time worked out in the wrong zone shows.
+const NOW = Date.parse('2027-03-10T12:00:00-06:00');
+const seconds = (text) => Date.parse(text) / 1000;
+const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027-03-11T07:00:00-06:00');
 (async () => {
   const browser = await chromium.launch({headless:true});
   try {
     for (const width of [390, 1100]) {
-      const page = await browser.newPage({viewport:{width,height:844}});
+      const page = await browser.newPage({viewport:{width,height:844},timezoneId:'Asia/Tokyo'});
+      await page.clock.setFixedTime(new Date(NOW));
       const errors=[]; page.on('pageerror', e=>errors.push(e.message));
       let schedules=[], runs=[], created, edits=0, refusal='', approvedRevision;
       await page.route('**/schedules**', async route => {
         const req=route.request(), path=new URL(req.url()).pathname.replace('/preview/','');
         if (path.startsWith('assets/')) return route.continue();
         const data=req.postDataJSON();
-        if (req.method()==='GET') return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs:[...runs,{created:1803859200,status:'waiting_for_approval',task_id:'sample-task',error:''}]}});
+        if (req.method()==='GET') return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs}});
         if (refusal) return route.fulfill({status:400,json:{ok:false,error:refusal}});
-        if (path==='schedules') { created=data; schedules=[{...data,id:'sample',approved:true,enabled:true,revision:'revision-one',next_due:1803862800}]; if(data.spec.kind==='once') schedules[0].spec={kind:'once',at:Date.parse(data.spec.at+'-06:00')/1000}; }
-        else if(req.method()==='PATCH') { edits++; schedules=[{...schedules[0],...data}]; }
+        if (path==='schedules') { created=data; schedules=[{...data,id:'sample',approved:true,enabled:true,revision:'revision-one',next_due:TOMORROW_7}]; if(data.spec.kind==='once') schedules[0].spec={kind:'once',at:seconds(data.spec.at+'-06:00')}; }
+        else if(req.method()==='PATCH') { edits++; schedules=[{...schedules[0],...data,approved:true,enabled:true}]; }
         else if(path.endsWith('/pause')) schedules[0].enabled=false;
         else if(path.endsWith('/resume')) schedules[0].enabled=true;
         else if(path.endsWith('/approve')) { approvedRevision=data.revision; schedules[0].approved=true; schedules[0].enabled=true; }
@@ -29,6 +35,7 @@ const assert = require('node:assert/strict');
         if(await conversations.isVisible() && !listOpen) await conversations.click();
       }
       async function openSettings() {
+        if(await page.evaluate(()=>document.querySelector('#settings').open)) await page.locator('#close-settings').click();
         await openList();
         await page.getByRole('button',{name:'Open settings',exact:true}).click();
         // Settings sections start collapsed; a section stays open once opened.
@@ -48,206 +55,216 @@ const assert = require('node:assert/strict');
       // The schedule editor names no lead runs, and nothing on the page names the lead agent.
       assert.doesNotMatch(await page.locator('#schedule-advanced').textContent(), /lead/i);
       assert.doesNotMatch(await page.locator('body').innerText(), /started by lead|lead agent/i);
-      // Schedule in a chat's menu opens the editor on a new schedule that starts from the chat.
+
       const chatId=await page.locator('.chat-row [data-menu-for]').first().getAttribute('data-menu-for');
-      async function openFromMenu() {
-        await openList();
-        await page.locator(`.chat-row:has([data-menu-for="${chatId}"])`).hover();
-        await page.locator(`[data-menu-for="${chatId}"]`).click();
+      const editor=page.locator('#schedule-dialog');
+      const save=page.locator('#schedule-save');
+      const more=page.locator('#schedule-advanced');
+      const titleMenu=page.locator('.title-menu:visible');
+      const chosen=()=>page.evaluate(()=>document.querySelector('[name="schedule-when"]:checked')?.value||'');
+      const choice=(name)=>editor.getByRole('radio',{name,exact:true});
+      async function openMore() { if(!(await more.evaluate(d=>d.open))) await more.locator('summary').click(); }
+      async function closeEditor() {
+        await editor.getByRole('button',{name:'Close schedule',exact:true}).click();
+        await editor.waitFor({state:'hidden'});
+      }
+      async function done() { await save.click(); await editor.waitFor({state:'hidden'}); }
+      async function openChat() {
+        await page.evaluate(id=>selectChat(id),chatId);
+        await page.waitForFunction(id=>state.id===id&&state.task&&!state.loading,chatId);
+      }
+      /** Schedule in the menu of the open chat's title row. */
+      async function openFromTitle() {
+        await openChat();
+        await titleMenu.click();
         await page.locator('#chat-menu').getByRole('menuitem',{name:'Schedule',exact:true}).click();
         await editor.waitFor({state:'visible'});
       }
-      const editor=page.locator('#schedule-dialog');
-      const save=page.locator('#schedule-save');
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-title').textContent(),'Schedule this chat');
-      assert.equal(await save.textContent(),'Create schedule');
-      assert.notEqual(await page.locator('#schedule-name').inputValue(),'','the name starts as the chat title');
-      assert.notEqual(await page.locator('#schedule-prompt').inputValue(),'','the prompt starts as the first message');
-      // The editor shows name, prompt, model and trigger; the rest is folded under Advanced settings.
-      assert.equal(await page.locator('#schedule-advanced').evaluate(d=>d.open),false);
-      assert.equal(await page.locator('#schedule-mode').isVisible(),false);
-      assert.equal(await page.locator('#schedule-trigger').inputValue(),'hourly');
-      assert.equal(await page.locator('#schedule-time').isVisible(),false);
-      assert.equal(await page.locator('#schedule-custom').isVisible(),false);
-      assert.equal(await page.locator('#schedule-model option').first().textContent(),'Add-on default');
-      // Runs in names the chat the runs continue, offers a new chat each run instead, and says what a gone chat does.
-      const firstTitle=await page.evaluate(id=>chatById(id).title,chatId);
-      assert.equal(await page.locator('#schedule-chat').inputValue(),chatId);
-      await page.locator('#schedule-chat option').first().getByText(`This chat: ${firstTitle}`,{exact:true}).waitFor({state:'attached'});
-      assert.deepEqual(await page.locator('#schedule-chat option').allTextContents(),[`This chat: ${firstTitle}`,'A new chat each run']);
-      assert.match(await page.locator('#schedule-chat-note').textContent(),/If the chat is deleted or archived, or cannot continue, the run starts a new chat/);
-      await page.locator('#schedule-chat').selectOption('');
-      assert.match(await page.locator('#schedule-chat-note').textContent(),/^Each run starts a new chat/);
-      await page.locator('#schedule-chat').selectOption(chatId);
+
+      // A new chat has no menu button; an open chat has one, with the menu of the chat list.
+      assert.equal(await titleMenu.count(),0);
+      await openChat();
+      assert.equal(await titleMenu.count(),1);
+      await titleMenu.click();
+      // A refresh of the list leaves the menu open.
+      await page.evaluate(()=>loadList());
+      assert.deepEqual(await page.locator('#chat-menu [role=menuitem]:visible').evaluateAll(items=>items.map(i=>i.dataset.action).filter(a=>a!=='close')),
+        ['rename','pin','share','schedule','archive','delete']);
+      // The focus returns to the button after a window of the menu closes.
+      await page.locator('#chat-menu [data-action="rename"]').click();
+      await page.locator('#rename-cancel').click();
+      await page.waitForFunction(()=>document.activeElement.classList.contains('title-menu'));
+
+      // The menu of the chat list opens the same editor.
+      await openList();
+      await page.locator(`.chat-row:has([data-menu-for="${chatId}"])`).hover();
+      await page.locator(`[data-menu-for="${chatId}"]`).click();
+      await page.locator('#chat-menu').getByRole('menuitem',{name:'Schedule',exact:true}).click();
+      await editor.waitFor({state:'visible'});
+      assert.equal(await more.evaluate(d=>d.open),false);
+      assert.equal(await page.locator('#schedule-name').isVisible(),false);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-      await page.locator('#schedule-name').fill('Sample schedule');
-      await page.locator('#schedule-prompt').fill('<img src=x onerror=alert(1)> Inspect sample.');
-      await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.deepEqual(created.spec,{kind:'interval',seconds:3600});
-      assert.equal(created.chat_id,chatId);assert.equal(created.model,null);assert.equal(created.mode,'default');
-      // The same menu item now opens that schedule, with its state and its runs under Advanced settings.
-      runs=[{created:1803859200,status:'completed',task_id:'sample-run',schedule_id:'sample',error:''}];
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-title').textContent(),'Edit schedule');
-      assert.equal(await page.locator('#schedule-name').inputValue(),'Sample schedule');
-      assert.equal(await page.locator('#schedule-trigger').inputValue(),'hourly');
-      await page.locator('#schedule-advanced > summary').click();
-      assert.match(await page.locator('#schedule-state').textContent(),/^On · Every hour · /);
-      assert.equal(await page.locator('#schedule-own-runs a').count(),1);
-      await page.locator('#schedule-toggle').click();
-      await page.locator('#schedule-toggle').getByText('Resume',{exact:true}).waitFor();
-      assert.match(await page.locator('#schedule-state').textContent(),/^Paused · /);
-      await page.locator('#schedule-toggle').click();
-      await page.locator('#schedule-toggle').getByText('Pause',{exact:true}).waitFor();
-      // Weekly: a day and a time become one cron line; the model and the permissions are sent with it.
-      await page.locator('#schedule-trigger').selectOption('weekly');
-      assert.equal(await page.locator('#schedule-custom').isVisible(),false);
-      await page.locator('#schedule-weekday').selectOption('5');
-      await page.locator('#schedule-time').fill('07:05');
+      await closeEditor();
+
+      // What a new schedule sends for each choice, and the next run it names in the home's zone.
+      const pick=async(name,time)=>{ await choice(name).check(); await page.locator('#schedule-time').fill(time); };
+      for (const [label,press,spec,next] of [
+        ['as it opens',async()=>{},{kind:'cron',expression:'0 7 * * *'},'tomorrow at 7:00 AM'],
+        ['Weekdays',()=>pick('Weekdays','22:30'),{kind:'cron',expression:'30 22 * * 1-5'},'today at 10:30 PM'],
+        ['Every week',async()=>{ await pick('Every week','09:00'); await page.locator('#schedule-weekday').selectOption({label:'Sunday'}); },
+          {kind:'cron',expression:'0 9 * * 0'},'Sun, Mar 14 at 9:00 AM'],
+        ['Once',async()=>{ await pick('Once','09:00'); await page.locator('#schedule-date').fill('2027-03-12'); },
+          {kind:'once',at:'2027-03-12T09:00:00'},'Fri, Mar 12 at 9:00 AM'],
+        ['every N hours',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('hours'); await page.locator('#schedule-value').fill('2'); },
+          {kind:'interval',seconds:7200},''],
+        ['a cron line',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('cron'); await page.locator('#schedule-value').fill('0 */4 * * *'); },
+          {kind:'cron',expression:'0 */4 * * *'},''],
+        ['back to a choice',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('cron'); await choice('Every day').check(); },
+          {kind:'cron',expression:'0 7 * * *'},'tomorrow at 7:00 AM'],
+      ]) {
+        schedules=[]; created=undefined;
+        await openFromTitle();
+        const [title,first]=await page.evaluate(()=>[state.task.title,state.task.turns[0].message]);
+        await press();
+        assert.equal(await page.locator('#schedule-next').textContent(),next&&`Next run: ${next}`,label);
+        await done();
+        assert.deepEqual(created,{name:title.slice(0,80),prompt:first,mode:'default',spec,model:null,chat_id:chatId},label);
+      }
+
+      // What a saved timing shows, and that a save with no change gives it back as it was.
+      const base={id:'sample',name:'Sample schedule',prompt:'Inspect sample.',mode:'default',model:null,chat_id:chatId,approved:true,enabled:true,revision:'one',next_due:TOMORROW_7};
+      for (const [spec,when,open] of [
+        [{kind:'cron',expression:'5 7 * * *'},'daily',false],
+        [{kind:'cron',expression:'0 9 * * 1-5'},'weekdays',false],
+        [{kind:'cron',expression:'0 9 * * 7'},'weekly',false],
+        [{kind:'once',at:seconds('2027-03-12T09:00:30-06:00')},'once',false],
+        [{kind:'cron',expression:'*/20 * * * *'},'',true],
+        [{kind:'cron',expression:'0 9 * * 1,3'},'',true],
+        [{kind:'interval',seconds:3600},'',true],
+        [{kind:'interval',seconds:90},'',true],
+      ]) {
+        const label=JSON.stringify(spec);
+        schedules=[{...base,spec}]; edits=0;
+        await openFromTitle();
+        assert.equal(await chosen(),when,label);
+        assert.equal(await more.evaluate(d=>d.open),open,label);
+        assert.equal(await page.locator('#schedule-value').isVisible(),open,label);
+        await done();
+        assert.equal(edits,1,label); assert.deepEqual(schedules[0].spec,spec,label);
+      }
+
+      // More options: the name, the model, the permissions and a new chat for each run go with the save.
+      await openFromTitle();
+      assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to this chat');
+      await openMore();
+      await page.locator('#schedule-chat').selectOption('');
+      assert.equal(await page.locator('#schedule-answers').textContent(),'Each run opens a new chat');
       await page.locator('#schedule-model').selectOption({index:1});
       const model=await page.locator('#schedule-model').inputValue();
       await page.locator('#schedule-mode').selectOption('read-only');
-      assert.equal(await save.textContent(),'Save changes');
+      // A refused field opens More options, so the browser can point at it.
+      await page.locator('#schedule-name').fill('');
+      await more.locator('summary').click();
       await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.equal(edits,1);assert.equal(schedules[0].spec.expression,'5 7 * * 5');
-      assert.equal(schedules[0].model,model);assert.equal(schedules[0].mode,'read-only');assert.equal(schedules[0].chat_id,chatId);
-      // A chat that a schedule started opens that schedule too, with the saved timing shown as it was entered.
-      schedules[0].chat_id='';runs=[{created:1803859200,status:'completed',task_id:chatId,schedule_id:'sample',error:''}];
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-title').textContent(),'Edit schedule');
-      assert.equal(await page.locator('#schedule-trigger').inputValue(),'weekly');
-      assert.equal(await page.locator('#schedule-weekday').inputValue(),'5');
-      assert.equal(await page.locator('#schedule-time').inputValue(),'07:05');
-      assert.equal(await page.locator('#schedule-model').inputValue(),model);
-      // That schedule has no chat of its own: it keeps a new chat each run, and this chat is offered instead.
-      assert.equal(await page.locator('#schedule-chat').inputValue(),'');
-      assert.equal(await page.locator('#schedule-chat option').count(),2);
-      // Daily, then a custom cron line that no preset names.
-      await page.locator('#schedule-trigger').selectOption('daily');
-      assert.equal(await page.locator('#schedule-weekday').isVisible(),false);
-      await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.equal(schedules[0].spec.expression,'5 7 * * *');assert.equal(schedules[0].chat_id,'');
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-trigger').inputValue(),'daily');
-      assert.match(await page.locator('#schedule-state').textContent(),/^On · Every day at 07:05 \(America\/Chicago\) · /);
-      await page.locator('#schedule-trigger').selectOption('custom');
-      await page.locator('#schedule-kind').selectOption('cron');await page.locator('#schedule-value').fill('0 9 * * 1-5');
-      await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.equal(schedules[0].spec.expression,'0 9 * * 1-5');
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-trigger').inputValue(),'custom');
-      assert.equal(await page.locator('#schedule-kind').inputValue(),'cron');
-      assert.equal(await page.locator('#schedule-value').inputValue(),'0 9 * * 1-5');
+      await page.locator('#schedule-name').waitFor({state:'visible'});
+      await page.locator('#schedule-name').fill('Another name');
       // A refused save stays in the editor and says why.
-      refusal='Cron value is out of range.';
+      refusal='Sample refusal.';
       await save.click();
-      await page.locator('#schedule-error').getByText('Cron value is out of range.',{exact:true}).waitFor();
-      assert.equal(await editor.isVisible(),true);
+      await page.locator('#schedule-error').getByText(refusal,{exact:true}).waitFor();
       refusal='';
-      // Custom keeps every older timing: every N hours, and one run at a Home Assistant wall time.
-      await page.locator('#schedule-kind').selectOption('hours');await page.locator('#schedule-value').fill('2');
-      await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.deepEqual(schedules[0].spec,{kind:'interval',seconds:7200});
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-kind').inputValue(),'hours');
-      assert.equal(await page.locator('#schedule-value').inputValue(),'2');
-      await page.locator('#schedule-advanced > summary').click();
+      await done();
+      const {name,mode,model:savedModel,chat_id}=schedules[0];
+      assert.deepEqual({name,mode,model:savedModel,chat_id},{name:'Another name',mode:'read-only',model,chat_id:''});
+
+      // A chat that a schedule started opens that schedule; pause, its runs and delete are under More options.
+      runs=[{created:TODAY_7,status:'completed',task_id:chatId,schedule_id:'sample',error:''}];
+      await openFromTitle();
+      assert.equal(await page.locator('#schedule-chat').inputValue(),'');
+      await openMore();
+      assert.equal(await page.locator('#schedule-own-runs a').count(),1);
+      await page.locator('#schedule-toggle').click();
+      await page.locator('#schedule-toggle').getByText('Resume',{exact:true}).waitFor();
+      assert.equal(schedules[0].enabled,false);
+      await page.locator('#schedule-toggle').click();
+      await page.locator('#schedule-toggle').getByText('Pause',{exact:true}).waitFor();
       await page.locator('#schedule-delete').click();
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
-      // The browser zone is deliberately different from HA; submit local wall time without Z.
-      runs=[];
-      await openFromMenu();
-      assert.equal(await page.locator('#schedule-title').textContent(),'Schedule this chat');
-      await page.locator('#schedule-name').fill('Local once');
-      await page.locator('#schedule-prompt').fill('Complete replacement prompt.');
-      await page.locator('#schedule-trigger').selectOption('custom');
-      await page.locator('#schedule-kind').selectOption('once');
-      await page.locator('#schedule-value').fill('2027-03-12T09:00');
-      await save.click();
-      await editor.waitFor({state:'hidden'});
-      assert.equal(created.spec.at,'2027-03-12T09:00:00');
-      // Settings lists every schedule; Edit opens the same editor, on top of Settings.
-      await openSettings();
-      await page.locator('#schedule-list').getByText('Local once',{exact:true}).waitFor();
-      assert.equal(await page.locator('#settings #schedule-form').count(),0,'Settings has no schedule form');
-      assert.equal(await page.locator('#schedule-list img').count(),0);
-      assert.ok((await page.locator('#schedule-timezone').textContent()).includes('America/Chicago'));
-      await page.locator('#schedule-list').getByRole('button',{name:'Edit',exact:true}).click();
-      await editor.waitFor({state:'visible'});
-      assert.equal(await page.locator('#schedule-kind').inputValue(),'once');
-      assert.equal(await page.locator('#schedule-value').inputValue(),'2027-03-12T09:00');
-      await editor.getByRole('button',{name:'Cancel',exact:true}).click();
-      await page.locator('#schedule-list').getByRole('button',{name:'Pause',exact:true}).click();
-      await page.locator('#schedule-list').getByRole('button',{name:'Resume',exact:true}).waitFor();
-      // Each listed schedule names its chat; the name is a link that closes Settings and opens that chat.
-      const chatTitle=await page.evaluate(id=>chatById(id).title,chatId);
-      const chatLink=page.locator('#schedule-list').getByRole('link',{name:chatTitle,exact:true});
-      assert.equal(await chatLink.count(),1);
-      await chatLink.click();
-      await page.waitForFunction(id=>state.id===id&&!document.querySelector('#settings').open,chatId);
-      // A chat outside the loaded list is asked of the worker; a gone chat and a schedule of no chat say so.
-      await page.route('**/tasks/sample-unloaded', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-unloaded',title:'Sample older chat',turns:[]}}}));
+
+      // The list: the timing, the last and the next run in the home's zone, and who set it.
       await page.route('**/tasks/sample-gone', route=>route.fulfill({status:404,json:{ok:false,error:'task not found'}}));
-      const kept=schedules[0];
-      schedules=[{...kept,id:'unloaded',name:'Older',chat_id:'sample-unloaded'},{...kept,id:'gone',name:'Gone',chat_id:'sample-gone'},{...kept,id:'none',name:'None',chat_id:''}];
+      const daily={kind:'cron',expression:'0 7 * * *'};
+      runs=[{created:TODAY_7,status:'completed',task_id:chatId,schedule_id:'own',error:''},
+            {created:TODAY_7-86400,status:'stopped_early',task_id:chatId,schedule_id:'fresh',error:''}];
+      schedules=[{...base,id:'own',name:'<img src=x onerror=alert(1)> Own',spec:daily},
+                 {...base,id:'fresh',name:'Fresh',spec:{kind:'cron',expression:'0 9 * * 1-5'},chat_id:'',enabled:false},
+                 {...base,id:'gone',name:'Gone',spec:{kind:'interval',seconds:7200},chat_id:'sample-gone'},
+                 {...base,id:'wakeup',name:'Wakeup',spec:{kind:'once',at:TOMORROW_7},author:'codex'}];
       await openSettings();
-      await page.locator('#schedule-list').getByRole('link',{name:'Sample older chat',exact:true}).waitFor();
-      await page.locator('#schedule-list').getByText('Chat: not found; the next run starts a new chat',{exact:true}).waitFor();
-      await page.locator('#schedule-list').getByText('Chat: a new chat for each run',{exact:true}).waitFor();
-      // Edit on the schedule whose chat is gone keeps that chat chosen and says the next run starts a new one.
-      await page.locator('#schedule-list > div').filter({hasText:'Gone'}).getByRole('button',{name:'Edit',exact:true}).click();
+      const row=(text)=>page.locator('#schedule-list .schedule-row').filter({hasText:text});
+      await row('Wakeup').waitFor();
+      assert.equal(await page.locator('#schedule-list img').count(),0);
+      for (const [text,lines,linked] of [
+        ['Own',['Every day at 7:00 AM','Last run: Today, 7:00 AM. Done.','Next run: Tomorrow, 7:00 AM'],true],
+        ['Fresh',['Weekdays at 9:00 AM','Last run: Yesterday, 7:00 AM.','Paused'],true],
+        ['Gone',['Every 2 hours','No runs yet.','Next run: Tomorrow, 7:00 AM'],false],
+        ['Wakeup',['Once: Tomorrow, 7:00 AM','Set by Codex'],true],
+      ]) {
+        const shown=await row(text).innerText();
+        for (const line of lines) assert.ok(shown.includes(line),`${text}: ${line} in ${shown}`);
+        assert.equal(await row(text).locator('.schedule-name a').count(),linked?1:0,text);
+        assert.equal(await row(text).getByRole('button').count(),3,`${text}: Edit, Pause and Delete`);
+      }
+      assert.equal((await page.locator('#schedule-list').innerText()).match(/Set by Codex/g).length,1);
+      // Edit opens the editor on top of Settings; a schedule whose chat is gone does not promise its answers there.
+      await row('Gone').getByRole('button',{name:'Edit',exact:true}).click();
       await editor.waitFor({state:'visible'});
-      await page.locator('#schedule-chat option').first().getByText('This chat (not found; the next run starts a new chat)',{exact:true}).waitFor({state:'attached'});
+      await page.waitForFunction(()=>document.querySelector('#schedule-chat option').dataset.gone);
       assert.equal(await page.locator('#schedule-chat').inputValue(),'sample-gone');
-      await editor.getByRole('button',{name:'Cancel',exact:true}).click();
-      schedules=[kept];
-      await page.evaluate(()=>document.querySelector('#settings').close()); await openSettings();
+      assert.notEqual(await page.locator('#schedule-answers').textContent(),'Answers come to this chat');
+      await closeEditor();
+      // The name closes Settings and opens the chat: the schedule's own, or the last run's.
+      for (const text of ['Own','Fresh']) {
+        await page.evaluate(()=>selectChat(null));
+        await openSettings();
+        await row(text).locator('.schedule-name a').click();
+        await page.waitForFunction(id=>state.id===id&&!document.querySelector('#settings').open,chatId);
+      }
+
       // A masked prompt cannot be edited from Settings or from the chat: only read, paused or deleted.
-      schedules[0].prompt='Use [redacted]'; schedules[0].prompt_redacted=true; schedules[0].chat_id=chatId;
-      await page.evaluate(()=>document.querySelector('#settings').close()); await openSettings();
+      runs=[]; schedules=[{...base,spec:daily,prompt:'Use [redacted]',prompt_redacted:true}];
+      await openSettings();
       await page.locator('#schedule-list').getByText('Prompt contains masked credentials.',{exact:false}).waitFor();
-      assert.equal(await page.locator('#schedule-list').getByRole('button',{name:'Edit',exact:true}).isDisabled(),true);
+      assert.equal(await row('Sample schedule').getByRole('button',{name:'Edit',exact:true}).isDisabled(),true);
       await page.locator('#close-settings').click();
-      await openFromMenu();
+      await openFromTitle();
       assert.equal(await page.locator('#schedule-masked').isVisible(),true);
       assert.equal(await page.locator('#schedule-prompt').isDisabled(),true);
+      assert.equal(await choice('Weekdays').isDisabled(),true);
       assert.equal(await save.isDisabled(),true);
       await page.locator('#schedule-delete').click();
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
-      created={name:'Sample proposal',prompt:'Sample prompt',mode:'read-only',spec:{kind:'interval',seconds:3600}};
+
       // An agent proposal must visibly require approval, and its revision accompanies the action.
-      schedules=[{...created,id:'sample',approved:false,enabled:false,revision:'current-proposal',next_due:1803862800}];
+      runs=[{created:TODAY_7,status:'waiting_for_approval',task_id:'sample-task',error:''}];
+      schedules=[{...base,mode:'read-only',spec:daily,author:'codex',approved:false,enabled:false,revision:'current-proposal'}];
       await openSettings();
-      await page.locator('#schedule-list').getByRole('button',{name:'Edit',exact:true}).click();
+      await row('Needs your approval').getByRole('button',{name:'Edit',exact:true}).click();
       await editor.waitFor({state:'visible'});
+      assert.equal(await editor.getByText('Needs your approval',{exact:true}).isVisible(),true);
       assert.equal(await save.textContent(),'Save and approve');
-      await editor.getByRole('button',{name:'Cancel',exact:true}).click();
+      await closeEditor();
       await page.locator('#schedule-list').getByRole('button',{name:'Approve this proposal',exact:true}).click();
       await page.locator('#schedule-list').getByRole('button',{name:'Pause',exact:true}).waitFor();
       assert.equal(approvedRevision,'current-proposal');
-      assert.ok((await page.locator('#schedule-runs').textContent()).includes('waiting for approval'));
+      assert.match(await page.locator('#schedule-runs').textContent(),/waiting for your approval/i);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-      await page.locator('#close-settings').click();
-      // A wakeup Codex set is on without the owner's approval, so its row says who set it.
-      schedules=[{...created,id:'wakeup',name:'Sample wakeup',spec:{kind:'once',at:1803862800},author:'codex',approved:true,enabled:true,revision:'wakeup',next_due:1803862800},
-                 {...created,id:'own',name:'Sample own',author:'owner',approved:true,enabled:true,revision:'own',next_due:1803862800}];
-      await openSettings();
-      await page.locator('#schedule-list').getByText('Sample wakeup',{exact:true}).waitFor();
-      const rows=await page.locator('#schedule-list p').allTextContents();
-      assert.ok(rows.some((text)=>text.startsWith('On · Set by Codex · ')),rows.join(' | '));
-      assert.equal(rows.filter((text)=>text.includes('Set by Codex')).length,1,rows.join(' | '));
       await page.locator('#close-settings').click();
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log(`PASS ${width}px: schedule editor from a chat's menu (Runs in: this chat or a new chat each run; hourly, daily, weekly, custom), HA-zone one-off entry, masked prompt read-only, proposal approval, 'Set by Codex' on a wakeup, literal rendering and pending status.`);
+      console.log(`PASS ${width}px: the menu in the title row, the schedule editor (four choices, other timings, an unchanged save), next runs in the home's zone, the list, a masked prompt and a proposal.`);
     }
   } finally {await browser.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

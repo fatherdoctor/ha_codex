@@ -126,10 +126,12 @@
             ☰
           </button>
           <h1 id="chat-title">New chat</h1>
+          <button id="title-menu" type="button" class="icon title-menu" aria-label="Menu of this chat" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-menu" hidden>⋯</button>
           <p id="chat-status" class="sr-only" role="status">Your Home Assistant, with a little help.</p>
         </header>
         <div class="phone-thread-tools"><button id="phone-history" class="icon" aria-label="Open conversations" aria-describedby="attention-label">☰</button>
-          <span id="phone-title">New chat</span></div>
+          <span id="phone-title">New chat</span>
+          <button id="phone-title-menu" type="button" class="icon title-menu" aria-label="Menu of this chat" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-menu" hidden>⋯</button></div>
         <p id="integration-notice" role="status" hidden></p>
         <p id="retention-warning" role="status" hidden></p>
         <section id="session-banner" class="page-banner" role="alert" hidden>
@@ -398,27 +400,43 @@
       <div class="dialog-header"><h2 id="schedule-title">Schedule this chat</h2><button type="button" class="icon icon-close" data-close="schedule-dialog" aria-label="Close schedule"></button></div>
       <form id="schedule-form">
         <input id="schedule-id" type="hidden" />
-        <label for="schedule-name">Name</label><input id="schedule-name" maxlength="80" autocomplete="off" required />
-        <label for="schedule-prompt">Prompt</label><textarea id="schedule-prompt" rows="6" maxlength="16000" required></textarea>
+        <p id="schedule-approval" class="schedule-approval" hidden>Needs your approval</p>
+        <label for="schedule-prompt">What should it do?</label><textarea id="schedule-prompt" rows="4" maxlength="16000" required></textarea>
         <p id="schedule-masked" class="muted" hidden>This prompt contains masked credentials, so it cannot be edited here. Delete this schedule and make a new one with a complete prompt.</p>
-        <label for="schedule-model">Model</label><select id="schedule-model"></select>
-        <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
-        <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
-        <p id="schedule-chat-note" class="muted"></p>
-        <div class="schedule-trigger">
-          <div><label for="schedule-trigger">Trigger</label><select id="schedule-trigger"><option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom</option></select></div>
-          <div id="schedule-weekday-field"><label for="schedule-weekday">Day</label><select id="schedule-weekday"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></div>
-          <div id="schedule-time-field"><label for="schedule-time">Time</label><input id="schedule-time" type="time" value="09:00" /></div>
+        <fieldset class="schedule-when">
+          <legend>When?</legend>
+          <div class="schedule-choices">
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="daily" checked />Every day</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="weekdays" />Weekdays</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="weekly" />Every week</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="once" />Once</label>
+          </div>
+          <div id="schedule-moment" class="schedule-moment">
+            <div id="schedule-weekday-field"><label for="schedule-weekday">Day</label><select id="schedule-weekday"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></div>
+            <div id="schedule-date-field"><label for="schedule-date">Date</label><input id="schedule-date" type="date" /></div>
+            <div><label for="schedule-time">Time</label><input id="schedule-time" type="time" value="07:00" /></div>
+            <p id="schedule-next" role="status"></p>
+          </div>
+        </fieldset>
+        <div class="schedule-facts">
+          <p><strong id="schedule-answers"></strong><span id="schedule-answers-note"></span></p>
+          <p><strong>It never waits for you</strong><span>If it needs a yes, it stops and tells you.</span></p>
         </div>
-        <div id="schedule-custom">
-          <label for="schedule-kind">Repeat</label><select id="schedule-kind"><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron (Home Assistant time)</option><option value="once">Once (Home Assistant time)</option></select>
-          <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" value="60" />
-        </div>
-        <p id="schedule-format-note" class="muted"></p>
+        <p id="schedule-error" class="dialog-error" role="alert" hidden></p>
+        <button id="schedule-save" type="submit" class="schedule-done">Done</button>
         <details id="schedule-advanced" class="disclosure">
-          <summary>Advanced settings</summary>
+          <summary>More options</summary>
+          <label for="schedule-name">Name</label><input id="schedule-name" maxlength="80" autocomplete="off" required />
+          <label for="schedule-model">Model</label><select id="schedule-model"></select>
+          <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
+          <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
+          <p id="schedule-chat-note" class="muted"></p>
           <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="read-only">Read only</option></select>
-          <p class="muted">Each run starts a new chat. A permission request waits in that chat; it is never allowed automatically.</p>
+          <label for="schedule-kind">Other timing</label><select id="schedule-kind"><option value="">None: use the choice under "When?"</option><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron line (Home Assistant time)</option></select>
+          <div id="schedule-custom" hidden>
+            <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
+            <p id="schedule-format-note" class="muted"></p>
+          </div>
           <p class="muted">Up to 24 runs per schedule and 64 scheduled runs per UTC day. The assistant runs one task at a time.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
@@ -426,8 +444,6 @@
             <h3>Recent runs</h3><div id="schedule-own-runs"></div>
           </div>
         </details>
-        <p id="schedule-error" class="dialog-error" role="alert" hidden></p>
-        <div class="dialog-actions"><button type="button" class="subtle" data-close="schedule-dialog">Cancel</button><button id="schedule-save" type="submit">Create schedule</button></div>
       </form>
     </dialog>
     <!-- scheduling:end -->
@@ -602,7 +618,7 @@
       <!-- scheduling:begin -->
       <section id="scheduled-work">
         <h3>Scheduled runs</h3>
-        <p class="muted">To schedule a chat, open its menu in the chat list and choose Schedule. Proposals from agents stay off until you approve them here.</p>
+        <p class="muted">Tap a name to open its chat.</p>
         <p id="schedule-timezone" class="muted"></p>
         <div id="schedule-list"></div>
         <h4>Run log</h4><div id="schedule-runs"></div>

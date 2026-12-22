@@ -3,8 +3,9 @@
  * Schedules, without rendering stored HTML.
  *
  * A schedule is made and edited in one window, the schedule editor, opened by
- * Schedule in a chat's menu. Settings keeps the list of every schedule, where
- * an agent's proposal is approved.
+ * Schedule in a chat's menu: what to do, when, and Done; the rest is under More
+ * options. Settings keeps the list of every schedule, where an agent's proposal
+ * is approved. Every time shown or entered is Home Assistant's wall time.
  */
 (() => {
   const el = (id) => document.getElementById(id);
@@ -26,13 +27,42 @@
     if (className) value.className = className;
     return value;
   }
+  /** A moment as Home Assistant's wall time, "2027-03-12T09:00"; "" while the time zone is unknown. */
   function localParts(seconds) {
+    if (!zone) return "";
     const parts = new Intl.DateTimeFormat("en-CA", {timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(seconds * 1000));
     const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
     return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;
   }
+  /**
+   * The moment of a wall time, in seconds, as the worker works it out: the first of a repeated time, and null
+   * for a time that a clock change skips.
+   */
+  function momentOf(wall) {
+    const utc = (text) => Date.parse(`${text}:00Z`) / 1000;
+    if (Number.isNaN(utc(wall))) return null; // A year of five digits, half typed.
+    // The zone's offset a day before and a day after covers a clock change on the day itself.
+    const moments = [-86400, 86400]
+      .map((shift) => utc(wall) - (utc(localParts(utc(wall) + shift)) - utc(wall) - shift))
+      .filter((moment) => localParts(moment) === wall);
+    return moments.length ? Math.min(...moments) : null;
+  }
+  /** "07:05" as a person says it: "7:05 AM". */
+  function clock(time) {
+    const [hour, minute] = time.split(":");
+    return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? "AM" : "PM"}`;
+  }
+  /** The day and the time of a moment: ["Today", "7:00 AM"], or ["Fri, Mar 12", "7:00 AM"] for a day further away. */
+  function spoken(seconds) {
+    const [day, time] = localParts(seconds).split("T");
+    const today = localParts(Date.now() / 1000).slice(0, 10);
+    const away = (Date.parse(day) - Date.parse(today)) / 86400000;
+    const near = { "-1": "Yesterday", 0: "Today", 1: "Tomorrow" }[away];
+    const year = day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" };
+    return [near || new Intl.DateTimeFormat("en-US", {timeZone: "UTC", weekday: "short", month: "short", day: "numeric", ...year}).format(new Date(day)), clock(time)];
+  }
   function when(seconds) {
-    return seconds == null ? "No next run" : zone ? `${localParts(seconds).replace("T", " ")} (${zone})` : "Home Assistant time zone unavailable";
+    return zone ? spoken(seconds).join(", ") : "Home Assistant time zone unavailable";
   }
   function button(label, action) {
     const value = node("button", label, "subtle");
@@ -47,14 +77,27 @@
   }
   const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   function describe(spec) {
-    const shown = triggerOf(spec), place = zone || "time zone unavailable";
-    if (shown.trigger === "hourly") return "Every hour";
-    if (shown.trigger === "daily") return `Every day at ${shown.time} (${place})`;
-    if (shown.trigger === "weekly") return `Every ${WEEKDAYS[shown.weekday]} at ${shown.time} (${place})`;
-    if (spec.kind === "interval") return `Every ${spec.seconds / 60} minutes`;
-    if (spec.kind === "cron") return `Cron: ${spec.expression} (${place})`;
-    return `Once: ${when(spec.at)}`;
+    const shown = triggerOf(spec);
+    if (shown.when === "daily") return `Every day at ${clock(shown.time)}`;
+    if (shown.when === "weekdays") return `Weekdays at ${clock(shown.time)}`;
+    if (shown.when === "weekly") return `Every ${WEEKDAYS[shown.weekday]} at ${clock(shown.time)}`;
+    if (shown.when === "once") return `Once: ${when(spec.at)}`;
+    if (shown.kind === "cron") return `Cron line: ${spec.expression}`;
+    const [count, unit] = spec.seconds % 86400 === 0 ? [spec.seconds / 86400, "day"] : [Number(shown.value), shown.kind.slice(0, -1)];
+    return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
   }
+  /** What comes next for a saved schedule: the worker's next run, a pause, or your approval. */
+  function nextLine(schedule) {
+    if (!schedule.approved) return "Needs your approval";
+    if (schedule.next_due == null) return "No next run";
+    return schedule.enabled ? `Next run: ${when(schedule.next_due)}` : "Paused";
+  }
+  const RUN_WORDS = {
+    reserved: "Starting", queued: "Starting", running: "Working", waiting_for_approval: "Waiting for your approval",
+    waiting_for_input: "Waiting for your answer", completed: "Done", failed: "Failed", cancelled: "Stopped",
+    interrupted: "Interrupted", stopped_early: "Stopped early: it needed a yes", deferred: "Waiting for the running chat",
+  };
+  const runWords = (run) => RUN_WORDS[run.status] || run.status.replaceAll("_", " ");
   /** A wakeup Codex set runs without the owner's approval, so the list says who set it. */
   function setByCodex(schedule) {
     return schedule.approved && schedule.author === "codex" ? " · Set by Codex" : "";
@@ -95,59 +138,100 @@
     el("schedule-error").hidden = !error;
   }
   /**
-   * How the editor shows a saved timing. Hourly, Daily and Weekly are names
-   * for an interval of one hour and for two simple cron lines; any other
-   * timing is Custom and keeps its own fields.
+   * How the editor shows a saved timing: one of the four choices under "When?" (when), or else a timing of More
+   * options (kind and value). Exactly one of when and kind is set.
    */
   function triggerOf(spec) {
-    const shown = { trigger: "custom", weekday: "1", time: "09:00", kind: "minutes", value: "60" };
-    if (spec.kind === "interval" && spec.seconds === 3600) return { ...shown, trigger: "hourly" };
+    // Once starts from tomorrow, so its default time is still to come.
+    const shown = { when: "", weekday: "1", date: localParts(Date.now() / 1000 + 86400).slice(0, 10), time: "07:00", kind: "", value: "" };
     if (spec.kind === "interval") {
       const hours = spec.seconds % 3600 === 0;
       return { ...shown, kind: hours ? "hours" : "minutes", value: String(spec.seconds / (hours ? 3600 : 60)) };
     }
-    if (spec.kind === "once") return { ...shown, kind: "once", value: localParts(spec.at) };
-    const clock = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(spec.expression);
-    if (!clock) return { ...shown, kind: "cron", value: spec.expression };
-    const time = `${clock[2].padStart(2, "0")}:${clock[1].padStart(2, "0")}`;
-    if (clock[3] === "*") return { ...shown, trigger: "daily", time };
-    return { ...shown, trigger: "weekly", time, weekday: String(Number(clock[3]) % 7) };
+    if (spec.kind === "once") {
+      const [date, time = ""] = localParts(spec.at).split("T");
+      return { ...shown, when: "once", date, time };
+    }
+    const fields = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(spec.expression);
+    if (!fields) return { ...shown, kind: "cron", value: spec.expression };
+    const time = `${fields[2].padStart(2, "0")}:${fields[1].padStart(2, "0")}`;
+    if (fields[3] === "*") return { ...shown, when: "daily", time };
+    if (fields[3] === "1-5") return { ...shown, when: "weekdays", time };
+    return { ...shown, when: "weekly", time, weekday: String(Number(fields[3]) % 7) };
   }
-  /** The timing the editor's fields describe, as the schedules API takes it. */
+  const choices = [...document.getElementsByName("schedule-when")];
+  /** The choice under "When?", or "" while a timing of More options is in use. */
+  const chosen = () => choices.find((choice) => choice.checked)?.value || "";
+  function choose(value) {
+    for (const choice of choices) choice.checked = choice.value === value;
+  }
+  /** The saved timing in the editor and its fields as first shown; spec is null for a new schedule. */
+  let saved = { spec: null, fields: "" };
+  function timingFields() {
+    return JSON.stringify([chosen(), ...["weekday", "date", "time", "kind", "value"].map((name) => el(`schedule-${name}`).value)]);
+  }
+  /** The timing the editor's fields describe, as the schedules API takes it; an untouched one goes back as saved. */
   function specOfForm() {
-    const trigger = el("schedule-trigger").value;
-    if (trigger === "hourly") return { kind: "interval", seconds: 3600 };
-    if (trigger === "daily" || trigger === "weekly") {
-      const clock = /^(\d\d):(\d\d)$/.exec(el("schedule-time").value);
-      if (!clock) throw new Error("Choose a time of day.");
-      const weekday = trigger === "weekly" ? el("schedule-weekday").value : "*";
-      return { kind: "cron", expression: `${Number(clock[2])} ${Number(clock[1])} * * ${weekday}` };
+    if (saved.spec && saved.fields === timingFields()) return saved.spec;
+    const choice = chosen(), kind = el("schedule-kind").value, value = el("schedule-value").value.trim();
+    if (choice) {
+      const time = /^(\d\d):(\d\d)/.exec(el("schedule-time").value);
+      if (!time) throw new Error("Choose a time of day.");
+      if (choice === "once") {
+        if (!el("schedule-date").value) throw new Error("Choose a date.");
+        return { kind: "once", at: `${el("schedule-date").value}T${time[0]}:00` };
+      }
+      const days = { daily: "*", weekdays: "1-5", weekly: el("schedule-weekday").value }[choice];
+      return { kind: "cron", expression: `${Number(time[2])} ${Number(time[1])} * * ${days}` };
     }
-    const kind = el("schedule-kind").value, value = el("schedule-value").value.trim();
     if (kind === "cron") return { kind, expression: value };
-    if (kind === "once") {
-      if (!value) throw new Error("Choose a date and time.");
-      return { kind, at: `${value}:00` };
-    }
     if (!Number.isInteger(Number(value)) || Number(value) < 1) throw new Error("Use a positive whole number of minutes or hours.");
     return { kind: "interval", seconds: Number(value) * (kind === "hours" ? 3600 : 60) };
   }
-  /** Show only the fields of the chosen trigger, and one line that says when it runs. */
+  /** The next moment of the choice under "When?", in seconds; null when there is none. */
+  function nextOfForm() {
+    const choice = chosen(), time = el("schedule-time").value.slice(0, 5), now = Date.now() / 1000;
+    if (choice === "once") {
+      const moment = momentOf(`${el("schedule-date").value}T${time}`);
+      return moment > now ? moment : null;
+    }
+    const day = new Date(`${localParts(now).slice(0, 10)}T00:00:00Z`);
+    // Two weeks: a clock change can skip the time on one of the days.
+    for (let count = 0; count < 15; count++, day.setUTCDate(day.getUTCDate() + 1)) {
+      const weekday = day.getUTCDay();
+      if (choice === "weekdays" && (weekday === 0 || weekday === 6)) continue;
+      if (choice === "weekly" && weekday !== Number(el("schedule-weekday").value)) continue;
+      const moment = momentOf(`${day.toISOString().slice(0, 10)}T${time}`);
+      if (moment > now) return moment;
+    }
+    return null;
+  }
+  /** Say when the choice under "When?" runs next. A timing of More options has no such line before it is saved. */
+  function showNext() {
+    const complete = el("schedule-time").value && (chosen() !== "once" || el("schedule-date").value);
+    let text = "";
+    if (zone && chosen() && complete) {
+      const next = nextOfForm();
+      text = "This time has passed or does not exist.";
+      if (next !== null) {
+        const [day, time] = spoken(next);
+        text = `Next run: ${/^To/.test(day) ? day.toLowerCase() : day} at ${time}`;
+      }
+    }
+    el("schedule-next").textContent = text;
+  }
+  /** Show only the fields of the timing in use. */
   function showTrigger() {
-    const trigger = el("schedule-trigger").value, kind = el("schedule-kind").value;
-    const place = zone || "Home Assistant time";
-    el("schedule-weekday-field").hidden = trigger !== "weekly";
-    el("schedule-time-field").hidden = trigger !== "daily" && trigger !== "weekly";
-    el("schedule-custom").hidden = trigger !== "custom";
-    el("schedule-value-label").textContent = { minutes: "Minutes", hours: "Hours", cron: "Five cron fields", once: `Date and time in ${zone || "Home Assistant"}` }[kind];
-    el("schedule-value").type = kind === "once" ? "datetime-local" : "text";
-    const customNote = kind === "cron" ? `Numeric minute hour day month weekday in ${place}. Missing clock-change minutes are skipped; repeated minutes run once, at the first occurrence.` : kind === "once" ? `Use ${place}. A repeated time uses its first occurrence; a nonexistent time is refused.` : "Use a whole number, at least 1.";
-    el("schedule-format-note").textContent = {
-      hourly: "Runs every hour, counted from the time you save.",
-      daily: `Runs every day at this time in ${place}.`,
-      weekly: `Runs every week on this day and time in ${place}.`,
-      custom: customNote,
-    }[trigger];
+    const choice = chosen(), kind = el("schedule-kind").value;
+    el("schedule-moment").hidden = !choice;
+    el("schedule-weekday-field").hidden = choice !== "weekly";
+    el("schedule-date-field").hidden = choice !== "once";
+    el("schedule-custom").hidden = !kind;
+    el("schedule-value-label").textContent = { minutes: "Minutes", hours: "Hours", cron: "Five cron fields" }[kind] || "";
+    el("schedule-format-note").textContent = kind === "cron"
+      ? `Numeric minute hour day month weekday in ${zone || "Home Assistant time"}. Missing clock-change minutes are skipped; repeated minutes run once, at the first occurrence.`
+      : "Use a whole number, at least 1. It counts from the time you save.";
+    showNext();
   }
   /** List the add-on's own model and the models the chat page offers; keep a saved model that is no longer offered. */
   function showModels(selected) {
@@ -162,8 +246,8 @@
   }
   /**
    * Where the runs go: the chat the schedule belongs to, or a new chat for each run. The chat to offer is the
-   * schedule's own, else the chat whose menu opened the editor. A line under the choice says what happens when
-   * that chat cannot go on.
+   * schedule's own, else the chat whose menu opened the editor. A row of the editor says where the answers come,
+   * and a line under the choice says what happens when that chat cannot go on.
    */
   function showTarget(selected, offered) {
     const list = el("schedule-chat");
@@ -171,8 +255,11 @@
     if (offered) {
       const option = node("option", "This chat"); option.value = offered; list.append(option);
       Promise.resolve(chatTitle(offered)).then((title) => {
-        if (title === null) option.textContent = "This chat (not found; the next run starts a new chat)";
-        else if (title) option.textContent = `This chat: ${title}`;
+        if (title === null) {
+          option.textContent = "This chat (not found; the next run starts a new chat)";
+          option.dataset.gone = "true";
+          if (option.isConnected) showTargetNote();
+        } else if (title) option.textContent = `This chat: ${title}`;
       });
     }
     const fresh = node("option", "A new chat each run"); fresh.value = ""; list.append(fresh);
@@ -180,16 +267,22 @@
     showTargetNote();
   }
   function showTargetNote() {
-    el("schedule-chat-note").textContent = el("schedule-chat").value
+    const target = el("schedule-chat").selectedOptions[0];
+    const [answers, note] = !target.value ? ["Each run opens a new chat", "The chat has the name of the schedule."]
+      : target.dataset.gone ? ["The next run opens a new chat", "This chat was not found."]
+        : ["Answers come to this chat", "It never opens a new one."];
+    el("schedule-answers").textContent = answers;
+    el("schedule-answers-note").textContent = note;
+    el("schedule-chat-note").textContent = target.value
       ? "Each run is the next message in this chat. If the chat is deleted or archived, or cannot continue, the run starts a new chat, and later runs continue there. While a chat is working, the run waits."
       : "Each run starts a new chat named for the schedule. While a chat is working, the run waits.";
   }
-  /** The part of Advanced settings a saved schedule has: its state, pause or approval, delete, and its runs. */
+  /** The part of More options a saved schedule has: its state, pause or approval, delete, and its runs. */
   function showSaved(schedule) {
     el("schedule-saved").hidden = !schedule;
     if (!schedule) return;
     const action = schedule.approved ? schedule.enabled ? "pause" : "resume" : "approve";
-    el("schedule-state").textContent = `${schedule.approved ? schedule.enabled ? "On" : "Paused" : "Needs your approval"} · ${describe(schedule.spec)} · ${when(schedule.next_due)}`;
+    el("schedule-state").textContent = `${describe(schedule.spec)} · ${nextLine(schedule)}`;
     el("schedule-toggle").textContent = { pause: "Pause", resume: "Resume", approve: "Approve this proposal" }[action];
     el("schedule-toggle").dataset.action = action;
     const runs = el("schedule-own-runs"); runs.replaceChildren();
@@ -204,7 +297,7 @@
   }
   /** One line of a run log: when, how it ended, and a link that closes the window and opens the run's chat. */
   function runLine(run, windowToClose) {
-    const item = node("p", `${when(run.created)} · ${run.status.replaceAll("_", " ")}${run.error ? ` · ${run.error}` : ""} · `);
+    const item = node("p", `${when(run.created)} · ${runWords(run)}${run.error ? ` · ${run.error}` : ""} · `);
     item.append(chatLink("Open chat", run.task_id, windowToClose));
     return item;
   }
@@ -224,17 +317,31 @@
     }
     return chatTitles.get(id);
   }
-  /** The line of a listed schedule that names its chat, as a link that opens the chat. */
-  function chatLine(schedule, title) {
-    if (!schedule.chat_id) return node("p", "Chat: a new chat for each run", "muted");
-    if (title === null) return node("p", "Chat: not found; the next run starts a new chat", "muted");
-    const line = node("p", "Chat: ", "muted");
-    line.append(chatLink(title === undefined ? "Open chat" : title, schedule.chat_id, dialog));
-    return line;
+  /** The last run of a schedule. The run log is newest first; a run that only waited for its turn gives way. */
+  function lastRun(schedule) {
+    const own = latest.runs.filter((run) => run.schedule_id === schedule.id);
+    return own.find((run) => run.status !== "deferred") || own[0];
+  }
+  /** The chat a listed name opens: the schedule's own, or the last run's when each run opens a new one. */
+  function chatOfSchedule(schedule) {
+    return schedule.chat_id || lastRun(schedule)?.task_id || "";
+  }
+  /** One schedule of the list, without its buttons. title is its chat's title, or null when that chat is gone. */
+  function scheduleRow(schedule, title) {
+    const item = node("div", "", "schedule-row");
+    const name = node("p", "", "schedule-name"), chat = chatOfSchedule(schedule), run = lastRun(schedule);
+    name.append(chat && title !== null ? chatLink(schedule.name, chat, dialog) : schedule.name);
+    item.append(name, node("p", describe(schedule.spec)));
+    item.append(node("p", run ? `Last run: ${when(run.created)}. ${runWords(run)}.` : "No runs yet.", "muted"));
+    // Before you approve a proposal, the list also says what it may do.
+    const mode = schedule.approved ? "" : ` · ${schedule.mode === "read-only" ? "Read only" : "Ask for approval"}`;
+    item.append(node("p", `${nextLine(schedule)}${mode}${setByCodex(schedule)}`, "muted"));
+    if (schedule.chat_id && title === null) item.append(node("p", "Its chat was not found. The next run opens a new chat.", "muted"));
+    return item;
   }
   /**
    * Open the editor on a saved schedule, or on a new one for a chat.
-   * A new schedule starts from the chat's title and its first message.
+   * A new schedule starts from the chat's title and its first message, every day at 7:00.
    * start.chat_id is the chat whose menu opened the editor; Runs in offers it.
    */
   function openEditor(schedule, start = {}) {
@@ -248,23 +355,21 @@
     showModels(schedule?.model || "");
     const chat = schedule ? schedule.chat_id || "" : start.chat_id || "";
     showTarget(chat, chat || start.chat_id || "");
-    const shown = triggerOf(schedule?.spec || { kind: "interval", seconds: 3600 });
-    el("schedule-trigger").value = shown.trigger;
-    el("schedule-weekday").value = shown.weekday;
-    el("schedule-time").value = shown.time;
-    el("schedule-kind").value = shown.kind;
-    showTrigger();  // Sets the kind of the value field before a date goes into it.
-    el("schedule-value").value = shown.value;
+    const shown = triggerOf(schedule?.spec || { kind: "cron", expression: "0 7 * * *" });
+    choose(shown.when);
+    for (const name of ["weekday", "date", "time", "kind", "value"]) el(`schedule-${name}`).value = shown[name];
+    saved = { spec: schedule?.spec || null, fields: timingFields() };
+    showTrigger();
+    el("schedule-approval").hidden = !schedule || schedule.approved;
     // A masked prompt is not the real one: saving it would replace the prompt with the mask.
     el("schedule-masked").hidden = !masked;
     for (const field of el("schedule-form").querySelectorAll("input, select, textarea")) field.disabled = masked;
     el("schedule-save").disabled = masked || !zone;
-    el("schedule-save").textContent = !schedule ? "Create schedule" : schedule.approved ? "Save changes" : "Save and approve";
-    el("schedule-advanced").open = masked;
+    el("schedule-save").textContent = !schedule || schedule.approved ? "Done" : "Save and approve";
+    el("schedule-advanced").open = masked || Boolean(shown.kind);
     showSaved(schedule);
     editorError(zone ? null : latest.timezone_error || "Home Assistant time zone unavailable; schedule entry is paused.");
     if (!editor.open) editor.showModal();
-    if (!masked) el("schedule-name").focus();
   }
   /** Schedule in a chat's menu: edit the chat's schedule, or start a new one from the chat. */
   async function openForChat(id) {
@@ -274,7 +379,7 @@
       if (schedule) { openEditor(schedule, { chat_id: id }); return; }
       const task = (await api(`tasks/${encodeURIComponent(id)}`)).task;
       const first = (task.turns || [])[0];
-      openEditor(null, { chat_id: id, name: (task.title || "").slice(0, 80), prompt: first?.message || "" });
+      openEditor(null, { chat_id: id, name: (task.title || "Untitled chat").slice(0, 80), prompt: first?.message || "" });
     } catch (error) { showError(error); }
   }
   document.addEventListener("thread-action", (event) => {
@@ -298,11 +403,10 @@
     try {
       const data = await load();
       el("schedule-timezone").textContent = zone ? `Home Assistant time zone: ${zone}` : data.timezone_error;
-      const titles = await Promise.all(data.schedules.map((schedule) => schedule.chat_id ? chatTitle(schedule.chat_id) : ""));
+      const titles = await Promise.all(data.schedules.map((schedule) => chatOfSchedule(schedule) && chatTitle(chatOfSchedule(schedule))));
       const list = el("schedule-list"); list.replaceChildren();
       for (const [index, schedule] of data.schedules.entries()) {
-        const item = node("div", "");
-        item.append(node("strong", schedule.name), chatLine(schedule, titles[index]), node("p", `${schedule.approved ? schedule.enabled ? "On" : "Paused" : "Needs your approval"}${setByCodex(schedule)} · ${describe(schedule.spec)} · ${schedule.mode === "read-only" ? "Read only" : "Ask for approval"} · ${when(schedule.next_due)}`, "muted"));
+        const item = scheduleRow(schedule, titles[index]);
         const actions = node("div", "", "settings-actions");
         const editButton = button("Edit", () => openEditor(schedule));
         editButton.disabled = Boolean(schedule.prompt_redacted || !zone);
@@ -313,7 +417,7 @@
         actions.append(button("Delete", () => api(`schedules/${schedule.id}/delete`, {})));
         item.append(actions); list.append(item);
       }
-      if (!data.schedules.length) list.append(node("p", "No schedules saved.", "muted"));
+      if (!data.schedules.length) list.append(node("p", "No schedules saved. To make one, open a chat, press the button with three dots and choose Schedule.", "muted"));
       showScheduleSectionStatus(data.schedules);
       const runs = el("schedule-runs"); runs.replaceChildren();
       for (const run of data.runs) runs.append(runLine(run, dialog));
@@ -358,8 +462,20 @@
       await refresh();
     } catch (error) { editorError(error); }
   };
-  el("schedule-trigger").onchange = showTrigger;
-  el("schedule-kind").onchange = showTrigger;
+  // A choice under "When?" and a timing of More options replace each other.
+  for (const choice of choices)
+    choice.onchange = () => { el("schedule-kind").value = ""; showTrigger(); };
+  el("schedule-kind").onchange = () => {
+    const kind = el("schedule-kind").value;
+    choose(kind ? "" : "daily");
+    el("schedule-value").value = { minutes: "30", hours: "1" }[kind] || "";
+    showTrigger();
+  };
+  for (const name of ["weekday", "date", "time"]) el(`schedule-${name}`).oninput = showNext;
+  // The browser cannot point at a field it refuses while More options is closed.
+  el("schedule-form").addEventListener("invalid", (event) => {
+    if (el("schedule-advanced").contains(event.target)) el("schedule-advanced").open = true;
+  }, true);
   el("schedule-chat").onchange = showTargetNote;
   new MutationObserver(() => {
     clearInterval(timer);

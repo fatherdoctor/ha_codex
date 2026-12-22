@@ -28,12 +28,13 @@ const PARTS = [
   ["dialog title", "#schedule-title"],
 ];
 
-/** Parts inside Settings: a section header, the sign-in text and the schedule form's two selects. */
+/** Parts of Settings and of the schedule form: a section header, the sign-in text, two selects and a round choice. */
 const SETTINGS_PARTS = [
   ["settings header", "#text-size-section .settings-title"],
   ["sign-in text", "#login-status"],
   ["schedule mode", "#schedule-mode"],
   ["schedule kind", "#schedule-kind"],
+  ["schedule choice", ".schedule-choice"],
 ];
 
 /**
