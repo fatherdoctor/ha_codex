@@ -1,4 +1,4 @@
-// Exercise the chat page text size setting against web_fixture.py.
+// Exercise the chat page text size setting against web_fixture.py. browser_smoke.cjs runs this file; it also runs alone.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -285,3 +285,25 @@ async function testTextSize(browser, output, errors) {
 }
 
 module.exports = testTextSize;
+
+if (require.main === module) {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { chromium } = require("playwright");
+  (async () => {
+    const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
+    fs.mkdirSync(output, { recursive: true });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const errors = [];
+      await testTextSize(browser, output, errors);
+      assert.deepEqual(errors, []);
+      console.log(`PASS: text size and button size by device, and the three sizes. Screenshots: ${output}`);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
