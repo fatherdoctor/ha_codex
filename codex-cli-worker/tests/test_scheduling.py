@@ -321,9 +321,9 @@ class SchedulingApiTests(unittest.TestCase):
         server.tasks[task_id] = {'status': 'queued', 'task_source': 'schedule', 'background_mode': 'read-only'}
         with patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'danger-full-access'}), \
              patch.object(server, 'fail_task_launch') as refused, \
-             patch.object(server, 'record_baseline') as baseline:
+             patch.object(server, 'record_before_state') as snapshot:
             server.run_task(task_id, 'Inspect the sample configuration.')
-        refused.assert_called_once(); baseline.assert_not_called()
+        refused.assert_called_once(); snapshot.assert_not_called()
 
     def test_policy_refusal_is_not_bypassed_by_a_due_schedule(self):
         store = self.service.engine().store

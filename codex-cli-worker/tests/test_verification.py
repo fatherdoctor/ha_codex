@@ -227,8 +227,8 @@ class VerificationTests(unittest.TestCase):
                 save.assert_not_called()
                 read.assert_not_called()
 
-    def test_snapshot_excludes_credentials_but_manifest_detects_changes(self):
-        """Secret files (secrets.yaml and all of .storage) stay out of the archive but in change detection."""
+    def test_snapshot_excludes_credentials(self):
+        """Secret files (secrets.yaml and all of .storage) stay out of the archive."""
         for name in ("secrets.yaml", ".storage/auth", ".storage/auth_provider.homeassistant", ".storage/core.config_entries", ".storage/lovelace",
                      "automations.yaml"):
             path = self.config / name
@@ -238,7 +238,6 @@ class VerificationTests(unittest.TestCase):
         snapshot = server.create_snapshot("chat")
         with tarfile.open(snapshot["path"]) as archive:
             self.assertEqual(archive.getnames(), ["automations.yaml"])
-        self.assertIn("secrets.yaml", server.build_manifest())
         self.assertEqual(snapshot["file_count"], 1)
 
     def test_supervisor_token_is_not_in_subprocess_environment(self):

@@ -67,7 +67,6 @@ class ChoiceTests(unittest.TestCase):
         process = StubAppServer(session, final)
         with (
             patch.object(server, "CONFIG_ROOT", self.root),
-            patch.object(server, "build_manifest", return_value={}),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server, "validate_changed_files", return_value=[]),

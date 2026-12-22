@@ -108,7 +108,6 @@ class TurnLatencyTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         self.stack.enter_context(patch.dict(server.exchange_info_cache, clear=True))
         self.stack.enter_context(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.stack.enter_context(patch.object(server, "task_activity", {}))
         self.stack.enter_context(patch.object(server, "running_processes", {}))
         self.stack.enter_context(patch.object(server, "approval_sessions", {}))
@@ -307,13 +306,7 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertNotIn(task_id, server.exchange_info_cache)
 
     def test_replay_turn_records_step_timings_and_stays_under_five_seconds(self):
-        """Replay the two-turn light request with real tool dispatch, approval, and manifest check."""
-        # Populate excluded trees that build_manifest must prune so Checking the changes stays fast.
-        www_dir = self.config_root / "www" / "cards"
-        www_dir.mkdir(parents=True)
-        for index in range(150):
-            (www_dir / f"bundle_{index}.js").write_text("console.log('card');\n", encoding="utf-8")
-
+        """Replay the two-turn light request with real tool dispatch and approval."""
         task_id = self._create_chat("Turn on the office overhead light")
         turn1_id = server.tasks[task_id]["current_turn_id"]
         exchange_info_results: list[dict] = []
@@ -465,8 +458,8 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertIn("call=1x/", timing_lines[1])
         self.assertIn("checking_changes=1x/", timing_lines[1])
 
-    def test_build_manifest_prunes_excluded_and_symlink_directories(self):
-        """build_manifest skips excluded folders, symlinks, task_root, db files, and oversized files."""
+    def test_config_entries_leaves_out_excluded_and_symlink_directories(self):
+        """The walk for a full snapshot skips excluded folders, symlinks, task_root, db files, and oversized files."""
         outside = self.root / "outside"
         outside.mkdir()
         (outside / "secret.yaml").write_text("secret: value\n", encoding="utf-8")
@@ -482,9 +475,8 @@ class TurnLatencyTests(unittest.TestCase):
         nested_tasks.mkdir()
         (nested_tasks / "task.json").write_text("{}", encoding="utf-8")
 
-        with patch.object(server, "task_root", return_value=nested_tasks):
-            manifest = server.build_manifest()
-        self.assertEqual(sorted(manifest), ["automations.yaml", "configuration.yaml"])
+        entries = server.config_entries(self.config_root, str(nested_tasks))
+        self.assertEqual(sorted(rel for rel, _path, _stat in entries), ["automations.yaml", "configuration.yaml"])
 
 
 if __name__ == "__main__":

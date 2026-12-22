@@ -177,7 +177,7 @@ class AddressTests(unittest.TestCase):
                                  ('synthetic-core', 'http://homeassistant:80'))
                 self.assertNotIn('SUPERVISOR_TOKEN', environment); self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
-    def test_task_launch_refreshes_before_baseline_and_process_start(self):
+    def test_task_launch_refreshes_before_the_snapshot_and_process_start(self):
         class Boundary(BaseException):
             pass
         with tempfile.TemporaryDirectory() as temp, \
@@ -188,7 +188,7 @@ class AddressTests(unittest.TestCase):
              patch.object(server.verification, 'begin', return_value='synthetic'), \
              patch.object(server.ha_data, 'begin', return_value='synthetic'), \
              patch.object(server, 'start_activity'), patch.object(server, 'refresh_core_address') as refresh, \
-             patch.object(server, 'record_baseline', side_effect=Boundary):
+             patch.object(server, 'record_before_state', side_effect=Boundary):
             with self.assertRaises(Boundary):
                 server.run_task('sample-task', 'Inspect the sample configuration.')
             refresh.assert_called_once()

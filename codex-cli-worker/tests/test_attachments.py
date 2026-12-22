@@ -64,7 +64,6 @@ class AttachmentTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "start_background_task"))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
         self.stack.enter_context(patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}))
-        self.stack.enter_context(patch.object(server, "build_manifest", return_value={}))
         self.stack.enter_context(patch.object(server, "validate_changed_files", return_value=[]))
         self.stack.enter_context(patch.object(server, "notify"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))

@@ -158,12 +158,10 @@ def main():
                 """Play the worker's and Codex's steps for one exchange, then finish it."""
                 server.update_task(task_id, status="running", started_at=server.utc_now())
                 server.start_activity(task_id, server.tasks[task_id].get("current_turn_id") or "")
-                # The worker's own steps come first, as in a real run.
-                server.start_phase(task_id, "baseline", "Noting the current state of your configuration files")
+                # The worker's own step comes first, as in a real run.
+                server.start_phase(task_id, "launch", "Starting Codex")
                 if live:
                     time.sleep(1.5)
-                server.finish_phase(task_id, "baseline")
-                server.start_phase(task_id, "launch", "Starting Codex")
                 started = [{"type": "thread.started", "thread_id": session_id}, {"type": "turn.started"}]
                 for event in started + preview_events(summary):
                     if live:

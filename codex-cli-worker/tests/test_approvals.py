@@ -1026,8 +1026,6 @@ class ApprovalRunTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server.store, "save_index"))
-        self.real_build_manifest = server.build_manifest
-        self.stack.enter_context(patch.object(server, "build_manifest", return_value={}))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
         self.stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -1119,14 +1117,13 @@ class ApprovalRunTests(unittest.TestCase):
         return Process()
 
     def assert_failed_edit_reviewed(self, failure, *, stale_answer=False):
-        """Check real change detection and the saved copy after a failure; the app runs no check of its own."""
+        """Check the saved copy and the reason after a failure; the app runs no check of its own."""
         config_root = self.root / "config"
         config_root.mkdir()
         config_file = config_root / "configuration.yaml"
         original = "homeassistant:\n  name: Before\n"
         config_file.write_text(original, encoding="utf-8")
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", config_root))
-        self.stack.enter_context(patch.object(server, "build_manifest", self.real_build_manifest))
 
         def edit():
             """Save the pre-change copy and make a valid YAML edit before the CLI fails."""
@@ -1146,7 +1143,7 @@ class ApprovalRunTests(unittest.TestCase):
         task = server.tasks["task"]
         self.assertEqual(task["status"], "failed")
         self.assertEqual(task["returncode"], 1)
-        self.assertEqual(task["changes"], {"added": [], "changed": ["configuration.yaml"], "deleted": []})
+        self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         self.assertNotIn("backups", task)
         config_check.assert_not_called()
         self.assertEqual((task["validation_errors"], task["recovery_files"]), ([], []))
@@ -1162,15 +1159,15 @@ class ApprovalRunTests(unittest.TestCase):
         self.assertNotIn("task", server.running_processes)
 
     def test_failed_turn_still_reviews_edits_and_recovery(self):
-        """A model failure retains changed files and runs the normal validation and recovery path."""
+        """A model failure keeps the edited file and the copy from before it."""
         self.assert_failed_edit_reviewed("failed")
 
     def test_transport_eof_still_reviews_edits_and_ignores_partial_success(self):
-        """Disconnecting after an edit cannot discard its review or accept a partial question."""
+        """Disconnecting after an edit keeps its copy and accepts no partial question."""
         self.assert_failed_edit_reviewed("eof", stale_answer=True)
 
     def test_turn_without_final_answer_still_reviews_edits(self):
-        """Missing final output after a started turn does not bypass file checks."""
+        """Missing final output after a started turn keeps the copy too."""
         self.assert_failed_edit_reviewed("no-final")
 
     def test_initialization_failure_keeps_launch_failure_path(self):

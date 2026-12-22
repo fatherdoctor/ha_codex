@@ -834,7 +834,7 @@ async function effortSaved(page, label) {
       .waitFor({ timeout: 5000, state: "attached" });
     assert.equal(
       await page.locator("#activity .step-phase .step-text").first().textContent(),
-      "Noting the current state of your configuration files",
+      "Starting Codex",
     );
     /** Return the seconds on the step list timer, checking its format. */
     const elapsedSeconds = async () => {
@@ -889,7 +889,6 @@ async function effortSaved(page, label) {
     assert.deepEqual(
       await page.locator("#activity .step-phase .step-text").allTextContents(),
       [
-        "Noting the current state of your configuration files",
         "Starting Codex",
         "Codex is thinking",
       ],
@@ -906,7 +905,7 @@ async function effortSaved(page, label) {
         exact: true,
       })
       .waitFor();
-    // Three steps from Codex and four from the worker (its text messages show outside the list); the timer stops with the run,
+    // Three steps from Codex and three from the worker (its text messages show outside the list); the timer stops with the run,
     // and the closed line reads the exchange's total time.
     await page.waitForFunction(() =>
       /^Worked for \d+s$/.test(
@@ -917,7 +916,7 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .activity-toggle").getAttribute("aria-expanded"), "false");
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
     await page.locator("#activity .activity-toggle").click();
-    assert.equal(await page.locator("#activity .step").count(), 7);
+    assert.equal(await page.locator("#activity .step").count(), 6);
     assert.equal(await page.locator(".elapsed").count(), 0);
     assert.equal(await page.locator("#activity").count(), 1);
     assert.equal(await page.locator("#activity .step.is-running").count(), 0);
