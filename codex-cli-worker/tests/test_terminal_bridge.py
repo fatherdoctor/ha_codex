@@ -54,6 +54,8 @@ class FakeTtyd:
         self.ended = 0  # WebSocket connections that are over.
         self.refuse = False
         self.flood = False
+        self.pieces = None  # When set, the answer to a page request, sent with `pause` after each piece.
+        self.pause = 0
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(path)
         self.listener.listen(16)
@@ -73,6 +75,14 @@ class FakeTtyd:
             head = read_head(connection)
             self.heads.append(head.decode("latin-1"))
             path = head.split(b" ")[1]
+            if path != b"/ws" and self.pieces:
+                try:
+                    for piece in self.pieces:
+                        connection.sendall(piece)
+                        time.sleep(self.pause)
+                except OSError:
+                    pass  # The bridge hung up first.
+                return
             if path != b"/ws":
                 kind, extra, body = ((b"text/html", b"Content-Encoding: gzip\r\n", PAGE) if path == b"/" else
                                      (b"application/json", b"", b'{"token": ""}'))
@@ -275,6 +285,25 @@ def test_only_the_page_and_the_token_are_passed_on(bridge, name, status, kind, e
     else:
         assert answer == body
         assert "Accept-Encoding: gzip" in ttyd.heads[0]
+
+
+@pytest.mark.parametrize("extra, status", [(0, 200), (1, 502)])
+def test_a_page_of_more_than_4_mb_is_not_passed_on(bridge, extra, status):
+    ttyd = bridge.start_ttyd()
+    size = 4 * 1024 * 1024 + extra
+    ttyd.pieces = [b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % size, bytes(size)]
+    answer_status, _, body = bridge.get("")
+    assert answer_status == status
+    if status == 200:
+        assert len(body) == size
+
+
+def test_the_time_limit_is_for_the_whole_page(bridge, monkeypatch):
+    monkeypatch.setattr(terminal_bridge, "ANSWER_SECONDS", 0.5)
+    ttyd = bridge.start_ttyd()
+    ttyd.pieces = [b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n", *[b"x"] * 20]
+    ttyd.pause = 0.1  # Each read is in time; the whole page is not.
+    assert bridge.get("")[0] == 502
 
 
 def test_without_ttyd_both_answer_502_and_the_server_goes_on(bridge):
