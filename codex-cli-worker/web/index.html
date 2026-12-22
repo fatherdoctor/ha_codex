@@ -518,9 +518,9 @@
           </div>
           <details id="github-token" class="disclosure signin-hide">
             <summary>Use a token instead</summary>
-            <p class="muted">For an account that cannot install the GitHub App. On github.com open Settings, Developer settings, Fine-grained tokens. Choose Only select repositories with one repository, Contents: Read and write, and an expiry of 90 days or less. Paste it here once. It is not shown again.</p>
+            <p class="muted">For an account that cannot install the GitHub App. On github.com open Settings, Developer settings, Personal access tokens. A fine-grained token needs Contents: Read and write on at least one repository; a classic token needs the repo scope. A token that opens more works too. Paste it here once. It is not shown again. With a repository name, the app uses only that repository; without one, you choose with Clone or Link.</p>
             <form id="github-token-form" class="github-form" autocomplete="off">
-              <label>Repository (owner/name)<input id="github-token-repository" name="repository" autocomplete="off" spellcheck="false" placeholder="owner/repository" required></label>
+              <label>Repository (owner/name, optional)<input id="github-token-repository" name="repository" autocomplete="off" spellcheck="false" placeholder="owner/repository"></label>
               <label>Token<input id="github-token-value" name="token" type="password" autocomplete="off" spellcheck="false" required></label>
               <button id="github-token-save" type="submit">Use this token</button>
             </form>

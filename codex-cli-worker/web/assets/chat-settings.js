@@ -640,7 +640,7 @@ const GITHUB_STATE_TEXT = {
   near_expiry: "GitHub still works, but this sign-in expires within 7 days. Choose Sign in before then.",
   expired: "The GitHub sign-in expired. Choose Sign in.",
   revoked: "GitHub no longer accepts this sign-in. Choose Sign in. If needed, restore the App's repository access on GitHub.",
-  access_changed: "The GitHub sign-in reaches different repositories or access than you connected.",
+  access_changed: "The GitHub sign-in has no repository in use that it can read and write.",
   failed: "The GitHub sign-in cannot be checked.",
 };
 // Sign in starts a GitHub App sign-in, so a token connection is sent to the token form instead.
@@ -761,26 +761,39 @@ function githubFootRow({ waiting, connected, bad, retry }) {
   if (retry) return ["error", "Sign-in did not finish"];
   return ["off", "Not connected"];
 }
+/** Other repositories named in the list; a broad token can open a thousand, so the rest are only counted. */
+const GITHUB_OTHERS_SHOWN = 20;
+/** One repository with what works there. An older worker sends no access word. */
+function githubRepositoryLine(repo, note = "") {
+  const access = repo.access || (repo.push ? "Read and write" : "Read only");
+  return `${repo.private ? "🔒 " : ""}${repo.full_name} · ${access}${note}`;
+}
 /**
- * The repository list: only the repositories the add-on works with, each one it no longer reaches, and one line
- * that counts the others the sign-in can reach, without naming them.
+ * The repository list: the repositories in use here, each one no longer reached, then the others the sign-in
+ * opens, and one line with their number. None of these lines is an error.
  */
 function githubRepositoryItems(github) {
   const working = new Set(Array.isArray(github.working) ? github.working : []);
-  const items = [];
-  for (const repo of github.repositories || []) {
-    if (!repo || typeof repo.full_name !== "string" || !working.has(repo.full_name)) continue;
-    items.push(textNode("li", `${repo.private ? "🔒 " : ""}${repo.full_name} · ${repo.push ? "read and write" : "read only"}`));
-  }
+  const usable = Array.isArray(github.usable_repositories) ? new Set(github.usable_repositories) : null;
+  const fresh = new Set(github.extra || []);
+  const repositories = (github.repositories || []).filter((repo) => repo && typeof repo.full_name === "string");
+  const items = repositories.filter((repo) => working.has(repo.full_name))
+    .map((repo) => textNode("li", githubRepositoryLine(repo)));
   for (const name of github.missing || [])
     if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`, "github-missing"));
   if (!items.length) items.push(textNode("li", "No repository is in use on this box yet. Clone or link one under Repositories on this box.", "muted"));
-  const others = (github.repositories || []).filter((repo) => repo && !working.has(repo.full_name)).length;
-  const added = (github.extra || []).length;
-  if (others) {
-    const count = others === 1 ? "1 other repository" : `${others} other repositories`;
-    const fresh = added ? ` ${added} of them ${added === 1 ? "is" : "are"} new: choose Accept this access to let Codex use ${added === 1 ? "it" : "them"}.` : "";
-    items.push(textNode("li", `The sign-in can also reach ${count}.${fresh}`, "muted github-others"));
+  const others = repositories.filter((repo) => !working.has(repo.full_name));
+  for (const repo of others.slice(0, GITHUB_OTHERS_SHOWN)) {
+    const note = fresh.has(repo.full_name) ? " · new" : usable && repo.push && !usable.has(repo.full_name) ? " · not chosen" : "";
+    items.push(textNode("li", githubRepositoryLine(repo, note), "muted"));
+  }
+  if (others.length) {
+    const total = repositories.length.toLocaleString("en-US");
+    const opens = github.repositories_capped ? `at least ${total} repositories; the list stops there`
+      : repositories.length === 1 ? "1 repository" : `${total} repositories`;
+    const added = fresh.size === 1 ? " 1 is new: choose Accept this access to let Codex use it."
+      : fresh.size ? ` ${fresh.size} are new: choose Accept this access to let Codex use them.` : "";
+    items.push(textNode("li", `This ${github.kind === "token" ? "token" : "sign-in"} opens ${opens}.${added}`, "muted github-others"));
   }
   return items;
 }
@@ -795,17 +808,19 @@ function renderGithub(github) {
   const login = github.account?.login || "";
   const kind = github.kind === "token" ? "token" : "app";
   if (connected && github.revoke_url) githubRevokeUrl = github.revoke_url;
-  $("github-status").textContent =
-    connected && login ? `${githubStateText(state, kind)} Signed in as ${login}.` : githubStateText(state, kind);
+  // The worker names the one step that corrects a sign-in with no writable repository.
+  const stateText = githubStateText(state, kind) + (connected && github.next_step ? ` ${github.next_step}` : "");
+  $("github-status").textContent = connected && login ? `${stateText} Signed in as ${login}.` : stateText;
   const details = $("github-details");
   const rows = [];
   if (connected) {
-    rows.push(["Sign-in", kind === "token" ? "Fine-grained token" : "GitHub App"]);
+    rows.push(["Sign-in", kind === "app" ? "GitHub App" : github.token_type === "classic" ? "Classic token" : "Fine-grained token"]);
     if (github.connected_at) rows.push(["Connected", githubDate(github.connected_at)]);
     rows.push(["Expiry", githubExpiry(github)]);
     rows.push(["Access", github.permission_problem
       ? String(github.permission_problem)
-      : github.permissions ? "At least Contents read and write, Metadata read" : "Unknown"]);
+      : github.permissions ? "At least Contents read and write, Metadata read"
+        : kind === "token" ? "Shown for each repository" : "Unknown"]);
     if (github.last_check?.at)
       rows.push(["Last check", `${githubDate(github.last_check.at)}${github.last_check.reason ? `: ${github.last_check.reason}` : ""}`]);
   }
@@ -815,7 +830,7 @@ function renderGithub(github) {
   const items = connected ? githubRepositoryItems(github) : [];
   list.replaceChildren(...items);
   list.hidden = !items.length;
-  // The App's Configure page on GitHub, where the owner adds repositories; a token reaches one repository by design.
+  // The App's Configure page on GitHub, where the owner adds repositories; a token has no such page.
   const addUrl = connected && kind === "app" ? String(github.add_repositories_url || "") : "";
   const addable = addUrl.startsWith("https://github.com/");
   $("github-add-repositories-link").href = addable ? addUrl : "#";
@@ -849,8 +864,10 @@ function renderGithub(github) {
   $("github-cancel").hidden = !waiting;
   $("github-disconnect").hidden = !connected;
   const added = (github.extra || []).length > 0;
-  $("github-accept").hidden = !((state === "access_changed" || added) && !github.permission_problem);
-  const usable = ["ok", "near_expiry"].includes(state);
+  // The worker says when Accept has something to do; an older one leaves it to the state.
+  $("github-accept").hidden = !(github.can_accept ?? ((state === "access_changed" || added) && !github.permission_problem));
+  // With access_changed another repository may still work, and choosing it here corrects the sign-in.
+  const usable = ["ok", "near_expiry", "access_changed"].includes(state);
   // Clone and Link offer only accepted repositories: the worker refuses one added on GitHub until Accept.
   const accepted = new Set((github.expected_repositories || []).map((name) => String(name).toLowerCase()));
   const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string"
@@ -947,7 +964,11 @@ $("github-token-form").onsubmit = (event) => {
   field.value = "";
   githubAction($("github-token-save"), "github/token",
     { token, repository: $("github-token-repository").value.trim() },
-    () => { $("github-token").open = false; githubResult("Token accepted."); });
+    (data) => {
+      $("github-token").open = false;
+      // A saved token that can write nowhere: the card says so and names the step.
+      githubResult(data.github?.state === "access_changed" ? "" : "Token accepted.");
+    });
 };
 /** Clone goes to /share/<repository name> unless the owner typed another folder name. */
 function githubDefaultFolder() {

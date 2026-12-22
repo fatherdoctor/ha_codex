@@ -29,6 +29,7 @@ import github_mcp  # noqa: E402
 THREAD = "11111111-2222-4333-8444-555555555555"  # synthetic
 APP_TOKEN = "ghu_" + "A1b2C3d4E5" * 4  # synthetic
 PAT = "github_pat_" + "Z9y8X7w6V5" * 8  # synthetic
+CLASSIC = "ghp_" + "C3d4E5f6G7" * 4  # synthetic
 REPO = "example-owner/house"
 OTHER = "example-owner/garage"
 # The starter kit's push guard (templates/guard/push_guard.py at its commit afb8282), copied unchanged.
@@ -62,6 +63,8 @@ class FakeHttp:
         answer = self.gets.get(url)
         if isinstance(answer, Exception):
             raise answer
+        if callable(answer):  # an answer that depends on the page asked for
+            return answer(params or {})
         return answer if answer is not None else Response(404, {"message": "Not Found"})
 
     def post(self, url, data):
@@ -97,7 +100,26 @@ def token_answers(push=True, expires=None):
         f"{gh.API}/repos/{REPO}": Response(200, {"full_name": REPO, "private": True,
                                                  "permissions": {"admin": True, "push": push, "pull": True}},
                                            {"GitHub-Authentication-Token-Expiration": expires}),
+        gh.API + "/user/repos": Response(200, [repo_item(REPO, push)]),
     }
+
+
+def repo_item(name, push=True, private=True, **extra):
+    return {"full_name": name, "private": private, "permissions": {"admin": push, "push": push, "pull": True}, **extra}
+
+
+def listing(*items, scopes=None):
+    """The answers for a token that opens these repositories; scopes: a classic token's X-OAuth-Scopes header."""
+    def page(params):
+        start = (params.get("page", 1) - 1) * 100
+        return Response(200, list(items[start:start + 100]))
+
+    answers = {gh.API + "/user": Response(200, {"login": "example-owner", "id": 1},
+                                          {} if scopes is None else {"X-OAuth-Scopes": scopes}),
+               gh.API + "/user/repos": page}
+    for item in items:
+        answers[f"{gh.API}/repos/{item['full_name']}"] = Response(200, item)
+    return answers
 
 
 def git(repo, *args, env=None, check=True):
@@ -178,7 +200,8 @@ class DeviceFlowTests(ServiceCase):
         self.assertEqual(flow.public["user_code"], "")
         self.assertEqual(self.service.store.read_token(), APP_TOKEN)
         self.assertEqual(self.service.status()["state"], "ok")
-        self.assertEqual(self.service.status()["repositories"], [{"full_name": REPO, "private": True, "push": True}])
+        self.assertEqual(self.service.status()["repositories"], [{"full_name": REPO, "private": True, "push": True,
+                                                                     "access": "Read and write"}])
         self.assertNotIn(APP_TOKEN, json.dumps(self.service.status()))
         posted = [call for call in self.http.calls if call[0] == "POST"]
         self.assertTrue(all("client_secret" not in call[2] for call in posted))
@@ -343,15 +366,16 @@ class TokenFallbackTests(ServiceCase):
         self.service.paste_token(PAT, REPO)
         self.assertIs(self.service.flow, waiting)
 
-    def test_a_read_only_token_is_refused_and_never_echoed(self):
-        self.http.gets = token_answers(push=False)
+    def test_a_token_github_refuses_is_not_stored_and_never_echoed(self):
+        self.http.gets = {gh.API + "/user": Response(401, {})}
         with self.assertRaises(gh.GitHubError) as raised:
             self.service.paste_token(PAT, REPO)
         self.assertNotIn(PAT, str(raised.exception))
         self.assertIsNone(self.service.store.read_token())
 
-    def test_only_a_fine_grained_token_and_a_plain_repository_name(self):
-        for token, repository in (("ghp_" + "a" * 36, REPO), (PAT, "../etc"), (PAT, "owner/repo/extra"), (PAT, "-x/y")):
+    def test_only_a_personal_access_token_and_a_plain_repository_name(self):
+        for token, repository in (("gho_" + "a" * 36, REPO), ("ghp_short", REPO), ("not a token", None), (None, None),
+                                  (PAT, "../etc"), (PAT, "owner/repo/extra"), (PAT, "-x/y")):
             with self.subTest(repository=repository), self.assertRaises(gh.GitHubError):
                 self.service.paste_token(token, repository)
         self.assertEqual(self.http.calls, [])
@@ -361,6 +385,190 @@ class TokenFallbackTests(ServiceCase):
         self.http.gets = token_answers(expires=soon)
         self.service.paste_token(PAT, REPO)
         self.assertEqual(self.service.check()["state"], "near_expiry")
+
+
+def words(status):
+    return {repo["full_name"]: repo["access"] for repo in status["repositories"]}
+
+
+class OneWritableRepositoryIsEnoughTests(ServiceCase):
+    """Connected means: the sign-in can read and write at least one repository. Nothing more is asked."""
+
+    SHED = "example-owner/shed"
+
+    def paste(self, token, *items, repository=None, scopes=None):
+        self.http.gets = listing(*items, scopes=scopes)
+        status = self.service.paste_token(token, repository)
+        self.assertNotIn(token, json.dumps([status, self.events, self.notices, self.logs]))
+        self.assertNotIn(token, self.service.store.state_path.read_text())
+        return status
+
+    def assert_red_with_one_step(self, status, token, step):
+        self.assertEqual(status["state"], "access_changed")
+        self.assertEqual(status["next_step"], step)
+        self.assertFalse(status["can_accept"])
+        self.assertEqual(status["usable_repositories"], [])
+        self.assertEqual(self.service.store.read_token(), token)
+
+    def test_a_classic_token_with_repo_lists_every_repository(self):
+        status = self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), repo_item(self.SHED, push=False),
+                            scopes="gist, repo")
+        self.assertEqual((status["state"], status["token_type"], status["repository_count"]), ("ok", "classic", 3))
+        self.assertEqual(words(status), {REPO: "Read and write", OTHER: "Read and write", self.SHED: "Read only"})
+        self.assertEqual((status["permission_problem"], status["next_step"], status["extra"]), (None, "", []))
+        self.assertEqual(self.notices, [])
+
+    def test_a_classic_token_without_repo_is_red_with_one_step(self):
+        status = self.paste(CLASSIC, repo_item(REPO, private=False), scopes="gist")
+        self.assert_red_with_one_step(status, CLASSIC, "On GitHub, add the repo scope to this token.")
+        self.assertEqual(words(status), {REPO: "Read only"})
+        # The scope is added on GitHub: the next check is green, with no new token.
+        self.http.gets = listing(repo_item(REPO, private=False), scopes="gist, repo")
+        self.assertEqual(self.service.check()["state"], "ok")
+
+    def test_public_repo_writes_public_repositories_only(self):
+        status = self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER, private=False), scopes="public_repo")
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(words(status), {REPO: "Read only", OTHER: "Read and write"})
+        self.assertEqual(status["usable_repositories"], [OTHER])
+
+    def test_an_archived_repository_is_read_only(self):
+        status = self.paste(CLASSIC, repo_item(REPO, archived=True), repo_item(OTHER), scopes="repo")
+        self.assertEqual(words(status), {REPO: "Read only", OTHER: "Read and write"})
+
+    def test_a_fine_grained_token_with_one_repository(self):
+        status = self.paste(PAT, repo_item(REPO))
+        self.assertEqual((status["state"], status["token_type"]), ("ok", "fine_grained"))
+        self.assertEqual(status["usable_repositories"], [REPO])
+
+    def test_with_many_the_owner_picks_and_nothing_is_probed(self):
+        status = self.paste(PAT, repo_item(REPO), repo_item(OTHER), repo_item(self.SHED, push=False))
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(status["usable_repositories"], [])
+        self.assertEqual({call[1] for call in self.http.calls}, {gh.API + "/user", gh.API + "/user/repos"})
+        # The tool cannot pick; the owner's Clone on the page does, also when the clone itself is refused.
+        for owner, usable in ((False, []), (True, [OTHER])):
+            with self.assertRaises(gh.GitHubError):
+                self.service.local("clone", {"repository": OTHER, "folder": ".."}, owner=owner)
+            self.assertEqual(self.service.connected_repositories(), usable)
+        self.service.pick(self.SHED)  # read only
+        self.service.pick("example-owner/unknown")
+        self.assertEqual(self.service.connected_repositories(), [OTHER])
+        self.assertEqual(self.service.check()["usable_repositories"], [OTHER])
+
+    def test_the_pick_is_the_same_for_the_app(self):
+        self.http.gets = app_answers(repos=(REPO, OTHER))
+        self.service._complete_app(APP_TOKEN)
+        self.assertEqual(self.service.status()["state"], "ok")
+        self.assertEqual(self.service.connected_repositories(), [])
+        self.service.pick(REPO)
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+        self.service._complete_app(APP_TOKEN)  # a new sign-in asks nothing again
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+
+    def test_an_app_that_is_authorized_but_not_installed_names_the_step(self):
+        self.http.gets = {**app_answers(), gh.API + "/user/installations": Response(200, {"installations": []})}
+        with self.assertRaisesRegex(gh.GitHubError, "not installed on any repository.*Install it"):
+            self.service._complete_app(APP_TOKEN)
+
+    def test_a_token_that_only_reads_is_kept_and_red(self):
+        for repository in (None, REPO):
+            with self.subTest(repository=repository):
+                self.service.store.clear()
+                status = self.paste(PAT, repo_item(REPO, push=False), repo_item(OTHER, push=False), repository=repository)
+                self.assert_red_with_one_step(status, PAT, "On GitHub, give this token Contents read and write on a "
+                                                           "repository that you can write to.")
+                self.assertEqual(words(status), {REPO: "Read only", OTHER: "Read only"})
+
+    def test_a_named_repository_that_fails_does_not_refuse_the_token(self):
+        for named in (repo_item(REPO, push=False), None):
+            with self.subTest(named=named):
+                self.service.store.clear()
+                status = self.paste(PAT, *([named] if named else []), repo_item(OTHER), repository=REPO)
+                self.assertEqual(status["state"], "ok")
+                self.assertEqual(status["usable_repositories"], [OTHER])
+
+    def test_a_worse_sign_in_never_replaces_one_that_works(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        self.http.gets = listing(repo_item(REPO, push=False))
+        with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has") as raised:
+            self.service.paste_token(PAT, None)
+        self.assertNotIn(PAT, str(raised.exception))
+        self.assertEqual(self.service.store.read_token(), CLASSIC)
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+
+    def test_the_first_push_decides_for_a_fine_grained_token(self):
+        """The user may push and the token may not: never shown as "Read and write"."""
+        status = self.paste(PAT, repo_item(REPO))
+        self.assertEqual(words(status), {REPO: "Not tested"})
+        self.service.remember_working(REPO)
+        self.service.record_push(REPO, False)
+        status = self.service.status()
+        self.assertEqual((status["state"], words(status)), ("access_changed", {REPO: "Read only"}))
+        self.assertIn("The next push tests it again.", status["next_step"])
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(words(self.service.check()), {REPO: "Read only"})  # the user's flag does not undo it
+        self.assertEqual(self.service.connected_repositories(), [REPO])  # it still pulls, and a push may try again
+        self.service.record_push(REPO, True)
+        status = self.service.check()
+        self.assertEqual((status["state"], words(status)), ("ok", {REPO: "Read and write"}))
+
+    def test_a_push_says_nothing_new_about_a_classic_token(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        self.service.record_push(REPO, False)
+        self.assertEqual(words(self.service.status()), {REPO: "Read and write"})
+
+    def test_every_page_is_read_up_to_the_cap(self):
+        items = [repo_item(f"example-owner/r{number:04}") for number in range(1100)]
+        status = self.paste(PAT, *items[:250])
+        self.assertEqual((status["repository_count"], status["repositories_capped"]), (250, False))
+        self.service.store.clear()
+        status = self.paste(PAT, *items)
+        self.assertEqual((status["repository_count"], status["repositories_capped"]), (1000, True))
+
+    def test_a_repository_in_use_past_the_cap_is_read_by_name(self):
+        items = [repo_item(f"example-owner/r{number:04}") for number in range(1000)]
+        self.paste(PAT, *items)
+        self.service.pick("example-owner/r0999")
+        self.http.gets = listing(repo_item("example-owner/a-new-one"), *items)
+        status = self.service.check()
+        self.assertEqual(status["missing"], [])
+        self.assertEqual(status["usable_repositories"], ["example-owner/r0999"])
+
+
+class EarlierConnectionTests(ServiceCase):
+    """credential.json and state.json of an earlier version: the same repositories, and no new question."""
+
+    def stored(self, kind, token, names, **extra):
+        self.service.store.write_credential(kind, token, None)
+        self.service.store.write_state({
+            "account": {"login": "example-owner", "id": 1}, "permission_problem": None, "missing": [], "extra": [],
+            "repositories": [{"full_name": name, "private": True, "push": True} for name in names],
+            "last_check": {"at": "2026-12-20T10:00:00+00:00", "state": "ok", "reason": ""},
+            "expected": {"repositories": list(names), "permissions": None}, **extra})
+
+    def assert_unchanged(self, names):
+        for status in (self.service.status(), self.service.check()):
+            self.assertEqual(status["state"], "ok")
+            self.assertEqual(sorted(status["usable_repositories"]), sorted(names))
+            self.assertEqual((status["extra"], status["missing"], status["can_accept"]), ([], [], False))
+        self.assertEqual((self.events, self.notices), ([], []))
+
+    def test_a_token_for_one_repository_that_opens_more(self):
+        self.http.gets = listing(repo_item(REPO), repo_item(OTHER))
+        for extra in ({}, {"working": [REPO]}):  # without and with the list that 0.6 added
+            with self.subTest(extra=extra):
+                self.stored("token", PAT, [REPO], token_repository=REPO, **extra)
+                self.assert_unchanged([REPO])
+                self.assertEqual(words(self.service.status()), {REPO: "Not tested"})
+
+    def test_an_app_with_two_repositories(self):
+        self.http.gets = app_answers(repos=(REPO, OTHER))
+        for extra in ({}, {"working": [REPO], "token_repository": None}):
+            with self.subTest(extra=extra):
+                self.stored("app", APP_TOKEN, [REPO, OTHER], installations=[{"id": 7}],
+                            permissions={"contents": "write", "metadata": "read"}, **extra)
+                self.assert_unchanged([REPO, OTHER])
 
 
 class NameTests(unittest.TestCase):
@@ -631,6 +839,26 @@ class PushTests(GitRunnerCase):
         self.assertFalse(result["ok"])
         self.assertIn("refused", result["text"])
         self.assertEqual(self.remote_heads(), "")
+
+    def test_the_result_of_a_push_is_reported_only_when_it_shows_the_access(self):
+        seen = []
+        self.runner.pushed = lambda name, accepted: seen.append((name, accepted))
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        self.assertEqual(seen, [(REPO, True)])
+        self.runner.push(str(self.repo))  # everything up to date: nothing was written
+        self.assertEqual(seen, [(REPO, True)])
+        folder = Path(self.temp.name) / "refusing"
+        folder.mkdir()
+        refusals = (("fatal: unable to access: The requested URL returned error: 403", [(REPO, True), (REPO, False)]),
+                    ("fatal: unable to access: Could not resolve host", [(REPO, True)]))
+        for text, expected in refusals:
+            with self.subTest(text=text):
+                (folder / "push_guard.py").write_text((WORKER / "push_guard.py").read_text().replace(
+                    'print("push_guard: clean")', f'print("push_guard: clean"); print({text!r}, file=sys.stderr); return 2'))
+                self.runner.guard = str(folder / "push_guard.py")
+                del seen[1:]
+                self.assertFalse(self.runner.push(str(self.repo))["ok"])
+                self.assertEqual(seen, expected)
 
     def test_pull_never_checks_out(self):
         """C1: pull is a credentialed fetch only; a filter planted in the repository never runs in the worker."""
@@ -1078,6 +1306,50 @@ class DispatchTests(ServiceCase):
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(set(schema["properties"]["operation"]["enum"]), set(gh.OPERATIONS))
         self.assertTrue(all("maxLength" in value for key, value in schema["properties"].items() if key != "operation"))
+
+
+class OneLostRepositoryTests(GitRunnerCase):
+    """A repository that goes away changes its own line; a pull in another one still works."""
+
+    def setUp(self):
+        super().setUp()
+        ServiceCase.setUp(self)
+
+    def test_the_others_go_on(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])  # something to pull
+        self.http.gets = app_answers(repos=(REPO, OTHER))
+        self.service._complete_app(APP_TOKEN)
+        for name in (REPO, OTHER):
+            self.service.pick(name)
+            self.service.remember_working(name)
+        self.service.runner = self.runner
+        checked = gh.GitRunner(lambda: APP_TOKEN, self.service.connected_repositories, config_root=self.config,
+                               share_root=self.share)
+        read_only = app_answers(repos=(REPO, OTHER))
+        read_only[gh.API + "/user/installations/7/repositories"] = Response(200, {"repositories": [
+            repo_item(REPO), repo_item(OTHER, push=False)]})
+        self.events.clear()
+        for answers, missing in ((app_answers(repos=(REPO,)), [OTHER]), (read_only, [])):
+            with self.subTest(missing=missing):
+                self.http.gets = answers
+                status = self.service.check()
+                self.assertEqual((status["state"], status["missing"]), ("ok", missing))
+                self.assertTrue(status["can_accept"])
+                self.assertEqual(status["usable_repositories"], [REPO])
+                self.assertEqual(checked.prepare(str(self.repo))[1], REPO)  # the origin check
+                result = self.service.dispatch({"operation": "pull", "arguments": {"path": str(self.repo)},
+                                                "thread_id": THREAD})
+                self.assertTrue(result["ok"], result["text"])
+                with self.assertRaises(gh.GitHubError):
+                    checked.connected_name(OTHER)
+        self.assertEqual(words(status), {REPO: "Read and write", OTHER: "Read only"})
+        self.assertEqual((self.events, self.notices), ([], []))
+        self.assertFalse(self.service.accept()["can_accept"])
+        # The last one lost: now the whole sign-in needs attention.
+        self.http.gets = app_answers(repos=(OTHER,), push=False)
+        self.assertEqual(self.service.check()["state"], "access_changed")
+        self.assertEqual(len(self.notices), 1)
+        self.assertFalse(self.service.can_work())
 
 
 class GuardRowsTests(unittest.TestCase):

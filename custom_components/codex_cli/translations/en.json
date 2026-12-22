@@ -97,7 +97,7 @@
     },
     "github_access_lost_token": {
       "title": "The Codex add-on's GitHub token needs attention",
-      "description": "The GitHub token of the Codex add-on ({account}) {state}: {reason}. Until it works again, the assistant cannot fetch, pull or push your GitHub repositories. Create a new fine-grained token on GitHub. Then open the Codex panel in the sidebar, then Settings, GitHub, and choose Use a token instead. This repair clears itself once the check is OK or the sign-in is disconnected."
+      "description": "The GitHub token of the Codex add-on ({account}) {state}: {reason}. Until it works again, the assistant cannot fetch, pull or push your GitHub repositories. Create a new token on GitHub. Then open the Codex panel in the sidebar, then Settings, GitHub, and choose Use a token instead. This repair clears itself once the check is OK or the sign-in is disconnected."
     },
     "github_access_near_expiry": {
       "title": "The Codex add-on's GitHub sign-in expires soon",
@@ -105,11 +105,11 @@
     },
     "github_access_near_expiry_token": {
       "title": "The Codex add-on's GitHub token expires soon",
-      "description": "GitHub still works. The GitHub token of the Codex add-on ({account}) expires {expires}. Replace it before then: create a new fine-grained token on GitHub, open the Codex panel in the sidebar, then Settings, GitHub, and choose Use a token instead. This repair clears itself once the new token is checked."
+      "description": "GitHub still works. The GitHub token of the Codex add-on ({account}) expires {expires}. Replace it before then: create a new token on GitHub, open the Codex panel in the sidebar, then Settings, GitHub, and choose Use a token instead. This repair clears itself once the new token is checked."
     },
     "github_access_changed": {
-      "title": "The Codex add-on's GitHub access changed",
-      "description": "The GitHub sign-in of the Codex add-on ({account}) now reaches different repositories or access than you connected: {reason}. Until you look at it, the assistant cannot fetch, pull or push your GitHub repositories. Open the Codex panel in the sidebar, then Settings, GitHub, and read what changed. If you want the new list, accept it there. If not, change the access on GitHub; the add-on checks it again within the hour. This repair clears itself once the check is OK or the sign-in is disconnected."
+      "title": "The Codex add-on has no GitHub repository it can write to",
+      "description": "The GitHub sign-in of the Codex add-on ({account}) has no repository in use that it can both read and write: {reason}. The assistant cannot fetch, pull or push a repository that lost this access. One repository with read and write access is enough. Open the Codex panel in the sidebar, then Settings, GitHub: the card names the step that corrects it. After a change on GitHub, the add-on checks again within the hour. This repair clears itself once the check is OK or the sign-in is disconnected."
     },
     "github_access_check_failed": {
       "title": "The Codex add-on cannot check its GitHub sign-in",
