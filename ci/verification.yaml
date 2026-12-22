@@ -128,6 +128,21 @@ jobs:
         # Since 0.6 Home Assistant's configuration is mapped at /homeassistant (CX-HA-PATH). Nothing in the image
         # may create /config or a link there, so a stale path fails here as it fails in the Claude add-on.
         run: docker run --rm --entrypoint sh verification-test -c '! test -e /config && ! test -L /config'
+      - name: Check the terminal answers on a UNIX socket
+        # The terminal has no port. A ttyd built without UNIX socket support stops at start, so no socket comes.
+        # ttyd ends with the container, when the shell ends.
+        run: |
+          docker run --rm --entrypoint sh verification-test -ec '
+            ttyd -i /run/check.sock -W tmux -S /run/check-tmux.sock new-session -A -s check &
+            for attempt in $(seq 1 50); do
+              if test -S /run/check.sock; then break; fi
+              sleep 0.1
+            done
+            test -S /run/check.sock || { echo "ttyd made no UNIX socket in 5 seconds" >&2; exit 1; }
+            curl --silent --show-error --fail --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused \
+              --unix-socket /run/check.sock --output /tmp/page http://localhost/
+            test -s /tmp/page || { echo "ttyd sent no page" >&2; exit 1; }
+          '
       - name: Smoke test packaged historical data tools
         run: |
           docker run --rm --workdir / --entrypoint python3 verification-test -c 'import server, ha_data, ha_data_mcp; assert {tool["name"] for tool in ha_data_mcp.TOOLS} == {"history", "statistics", "exchange_info"}; assert {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS} == {"ask_owner", "report_failure"}; assert server.ha_data is not server.verification'

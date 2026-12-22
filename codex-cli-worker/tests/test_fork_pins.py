@@ -67,6 +67,22 @@ class ForkPinTests(unittest.TestCase):
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
         self.assertIn('ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"', DOCKERFILE)
 
+    def test_terminal_programs_come_from_alpine_only(self) -> None:
+        # Named without a version: Alpine deletes an old package when a new one comes, so a fixed version would
+        # break the build one day.
+        code = re.sub(r"^\s*#.*\n", "", DOCKERFILE, flags=re.MULTILINE)
+        instructions = code.replace("\\\n", " ").splitlines()
+        lists = [line for line in instructions if line.startswith("RUN apk add --no-cache ")]
+        self.assertEqual(len(lists), 1, "the image has one list of Alpine packages")
+        packages = lists[0].split()[4:]
+        fetch = re.compile(r"^(ADD|FROM)\b|--from=|://|\b(apk|curl|git|npm|pip3?|wget)\b")
+        for name in ("tmux", "ttyd"):
+            with self.subTest(name):
+                self.assertIn(name, packages)
+                elsewhere = [line for line in instructions
+                             if line != lists[0] and name in line.lower() and fetch.search(line)]
+                self.assertEqual(elsewhere, [], f"{name} is fetched from another place")
+
     def test_vendored_math_files_are_the_pinned_ones(self) -> None:
         for name, digest in VENDORED_SHA256.items():
             self.assertEqual(hashlib.sha256((VENDOR / name).read_bytes()).hexdigest(), digest, name)
