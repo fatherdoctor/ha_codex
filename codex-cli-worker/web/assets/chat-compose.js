@@ -385,10 +385,9 @@ function renderModels() {
 }
 /**
  * Open the model panel, filled for the open chat, or close it when it is
- * already open. The focus goes to the chat's model, or with "effort" to the
- * slider.
+ * already open. The focus goes to the chat's model.
  */
-function openPicker(focus = "model") {
+function openPicker() {
   if (pickerOpen()) {
     closePicker(true);
     return;
@@ -400,8 +399,7 @@ function openPicker(focus = "model") {
   renderPicker();
   renderSheetScrim();
   placePicker();
-  if (focus === "effort") $("effort-slider").focus();
-  else focusModel();
+  focusModel();
 }
 $("picker-button").onclick = () => openPicker();
 $("sheet-scrim").addEventListener("click", () => closePicker(true));
@@ -491,11 +489,11 @@ async function loadChatOptions(quiet = false) {
 }
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  // A message that is exactly a command the page can run is run here, not sent.
-  const command = !state.files.length && slashCommand($("message").value);
-  if (command) return runSlash(command);
+  // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
+  const typed = state.files.length ? null : slashCommand($("message").value);
+  if (typed && !typed.command.codex) return runSlash(typed.command);
   if ($("send").disabled) return;
-  const message = $("message").value.trim();
+  const message = typed ? typed.message : $("message").value.trim();
   const id = state.id;
   state.busy = true;
   controls();
@@ -512,6 +510,7 @@ $("composer").addEventListener("submit", async (event) => {
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
         ...(id ? { message } : { prompt: message }),
+        ...(typed ? { command: typed.command.name } : {}),
         ...(attachments.length ? { attachments } : {}),
         chat_settings: selectedSettings(),
         permission_mode: selectedPermissionMode(),
@@ -524,6 +523,7 @@ $("composer").addEventListener("submit", async (event) => {
     state.chatSettings.delete(id);
     clearUploads();
     $("message").value = "";
+    renderSlash();
     if (result.status !== "in_queue") state.active = result.task_id;
     state.busy = false;
     if (result.status === "in_queue" && id && chatWorking()) {
@@ -796,21 +796,37 @@ $("messages").addEventListener("click", (event) => {
     $("message").focus();
   }
 });
-// Version 0.5 sends slash-prefixed messages through the regular composer.
-const SLASH_COMMANDS_ENABLED = false;
-if (!SLASH_COMMANDS_ENABLED) {
-  const message = $("message");
-  message.removeAttribute("aria-autocomplete");
-  message.removeAttribute("aria-controls");
-  message.removeAttribute("aria-expanded");
-}
-
 /**
- * Page shortcuts and their availability when slash commands are enabled.
- * /fast turns Fast mode on or off, as the Fast switch in the model panel
- * does; it is listed only while the chat's model has a Fast tier.
+ * The commands of the message box, in the order of the list. `aliases` are
+ * second names. A command with `codex` is Codex's own: it is sent as a message
+ * with `command`, and with `takesText` it keeps the text typed after it. Every
+ * other command runs a control of the page. A slash word that is not here, or
+ * is not available now, goes to Codex as text.
  */
 const SLASH_COMMANDS = [
+  {
+    name: "status",
+    icon: "◔",
+    aliases: ["usage"],
+    description: "Show the model, space and plan",
+    available: () => true,
+    run: () => showStatus(),
+  },
+  {
+    name: "compact",
+    icon: "⇲",
+    codex: true,
+    description: "Shorten this chat",
+    available: () => codexCommandReady(),
+  },
+  {
+    name: "review",
+    icon: "✓",
+    codex: true,
+    takesText: true,
+    description: "Review the changes",
+    available: () => codexCommandReady(),
+  },
   {
     name: "new",
     icon: "＋",
@@ -819,35 +835,30 @@ const SLASH_COMMANDS = [
     run: () => selectChat(null),
   },
   {
-    name: "stop",
-    icon: "■",
-    description: "Stop the chat that is working",
-    available: () => !stopButton.hidden && !stopButton.disabled,
-    run: () => stopButton.click(),
-  },
-  {
     name: "model",
     icon: "◇",
-    description: "Choose the model for this chat",
+    aliases: ["reasoning"],
+    description: "Choose model and thinking time",
     available: () => Boolean(state.catalog) && !$("picker-button").disabled,
-    run: () => openPicker("model"),
-  },
-  {
-    name: "reasoning",
-    icon: "✦",
-    description: "Choose how long Codex thinks before it answers",
-    available: () => Boolean(state.catalog) && !$("picker-button").disabled,
-    run: () => openPicker("effort"),
+    run: () => openPicker(),
   },
   {
     name: "fast",
     icon: "⚡",
-    description: "Turn Fast mode on or off for this chat",
+    description: "Turn Fast on or off",
+    // Listed only while the chat's model has a Fast tier.
     available: () =>
       Boolean(state.catalog) &&
       !$("picker-button").disabled &&
       effectiveFast() !== null,
     run: () => toggleFast(),
+  },
+  {
+    name: "stop",
+    icon: "■",
+    description: "Stop the answer",
+    available: () => !stopButton.hidden && !stopButton.disabled,
+    run: () => stopButton.click(),
   },
   {
     name: "rename",
@@ -857,57 +868,17 @@ const SLASH_COMMANDS = [
     run: () => openRename(state.id),
   },
   {
-    name: "usage",
-    icon: "◔",
-    aliases: ["status"],
-    description: "Show how much of your ChatGPT plan is used",
-    available: () => true,
-    run: () => {
-      polls.usage.run();
-      if (matchMedia("(max-width:700px)").matches) sidebar(true);
-      $("usage").scrollIntoView({ block: "nearest" });
-    },
-  },
-  {
-    name: "size",
-    icon: "Aa",
-    description: "Change the text size",
-    available: () => true,
-    run: () => openSettingsAt("text-size-section"),
-  },
-  {
-    name: "connection",
-    icon: "⇄",
-    description: "Open the remote connection and its status",
-    // Listed until Settings has shown that remote control cannot run here, and never while it is paused.
-    available: () => !REMOTE_PAUSED && state.remoteAvailable !== false,
-    run: () => openConnection(),
-  },
-  {
-    name: "settings",
-    icon: "⚙",
-    description: "Open Settings",
-    available: () => true,
-    run: () => $("settings-button").click(),
-  },
-  {
-    name: "pin",
-    icon: "⚲",
-    description: "Pin or unpin this chat",
-    available: () => Boolean(state.id && chatById(state.id)),
-    run: () => togglePin(state.id),
-  },
-  {
-    name: "share",
+    name: "export",
     icon: "↗",
-    description: "Download this chat as a file",
+    aliases: ["share"],
+    description: "Download this chat",
     available: () => Boolean(state.id && chatById(state.id)),
     run: () => openShare(state.id),
   },
   {
     name: "archive",
     icon: "▤",
-    description: "Archive this chat, or restore it",
+    description: "Archive or restore this chat",
     available: () => chatIdle(),
     run: () =>
       document.dispatchEvent(
@@ -919,7 +890,7 @@ const SLASH_COMMANDS = [
   {
     name: "delete",
     icon: "⌫",
-    description: "Delete this chat and its history",
+    description: "Delete this chat",
     available: () => chatIdle(),
     run: () => openDelete(state.id),
   },
@@ -943,6 +914,10 @@ function chatIdle() {
       !state.task?.queued_message,
   );
 }
+/** Whether the open chat can run a command of Codex now. Such a command takes no files, so with files it is text. */
+function codexCommandReady() {
+  return chatIdle() && !state.files.length;
+}
 const slash = { matches: [], index: 0, dismissed: null };
 /**
  * Return the commands to list for a message box value: none unless the
@@ -960,19 +935,22 @@ function slashMatches(value) {
       ) && command.available(),
   );
 }
-/** Return the runnable command a whole message names exactly, if any. */
+/**
+ * Return the runnable command a message names and the message to send for it,
+ * or null for plain text. Text after the command makes the message plain text,
+ * unless the command takes text.
+ */
 function slashCommand(value) {
-  if (!SLASH_COMMANDS_ENABLED) return null;
-  const typed = /^\/(\S+)$/.exec(value.trim());
+  const typed = /^\/(\S+)(?:\s+([\s\S]+))?$/.exec(value.trim());
   if (!typed) return null;
   const word = typed[1].toLowerCase();
-  return (
-    SLASH_COMMANDS.find(
-      (command) =>
-        [command.name, ...(command.aliases || [])].includes(word) &&
-        command.available(),
-    ) || null
+  const text = typed[2] || "";
+  const command = SLASH_COMMANDS.find(
+    ({ name, aliases = [], takesText, available }) =>
+      [name, ...aliases].includes(word) && (!text || takesText) && available(),
   );
+  // The worker reads the command word in small letters.
+  return command ? { command, message: `/${command.name}${text && ` ${text}`}` } : null;
 }
 /** Build a command's icon; screen readers skip it and read the name. */
 function slashIcon(glyph) {
@@ -982,7 +960,6 @@ function slashIcon(glyph) {
 }
 /** Show or hide the command list for the message box's current text. */
 function renderSlash() {
-  if (!SLASH_COMMANDS_ENABLED) return;
   const value = $("message").value;
   if (slash.dismissed !== null && slash.dismissed !== value)
     slash.dismissed = null;
@@ -999,8 +976,8 @@ function renderSlash() {
     option.setAttribute("aria-selected", String(index === slash.index));
     const typed = /^\/(\S*)$/.exec(value)[1];
     const name = textNode("span", "/", "slash-name");
-    // Mark the letters the person typed; an alias match, such as /stat for
-    // /usage, marks nothing.
+    // Mark the letters the person typed; an alias match, such as /usa for
+    // /status, marks nothing.
     const marked = command.name.startsWith(typed.toLowerCase())
       ? typed.length
       : 0;
@@ -1030,17 +1007,23 @@ function renderSlash() {
     );
   else $("message").removeAttribute("aria-activedescendant");
 }
-/** Clear the message box and run a command, if the page can still run it. */
+/**
+ * Run a command, if the page can still run it. A command of the page clears
+ * the message box first. A command of Codex is sent like a typed message, so
+ * its text stays in the box when sending fails.
+ */
 function runSlash(command) {
-  $("message").value = "";
-  slash.dismissed = null;
+  if (!command.available()) return renderSlash();
+  $("message").value = command.codex ? `/${command.name}` : "";
+  slash.dismissed = command.codex ? $("message").value : null;
   // A dialog this command opens returns focus to the message box, not to a
   // row that the chat menu used earlier.
   menu.returnId = null;
   resizeInput();
   renderSlash();
   controls();
-  if (command.available()) command.run();
+  if (command.codex) $("composer").requestSubmit();
+  else command.run();
 }
 /**
  * Handle a key in the message box while the command list is open: the

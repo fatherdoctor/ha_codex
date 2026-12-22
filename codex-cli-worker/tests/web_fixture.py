@@ -408,6 +408,8 @@ def main():
                                 "url": f"/tasks/preview-02/attachments/{attachment_id}"}]
             extra = {}
             if index == 1:
+                # What /status says about how full this chat is.
+                extra["token_usage"] = {"last_tokens": 104000, "total_tokens": 150000, "context_window": 272000}
                 extra["config_check"] = {"result": "valid", "errors": "", "warnings": ""}
                 extra["verification"] = [
                     {"operation": "entity", "status": "passed", "entity_id": "sensor.energy", "state": "42", "expected_state": "42",

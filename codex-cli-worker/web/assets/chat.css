@@ -2011,6 +2011,43 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   background: color-mix(in srgb, var(--accent, currentColor) 22%, transparent);
   border-radius: 3px;
 }
+/* On a touch screen each row is one line, 44 px high; a description that is too long is cut. */
+@media (pointer: coarse) {
+  .slash-option {
+    flex-wrap: nowrap;
+    align-items: center;
+    height: 44px;
+    padding-block: 0;
+  }
+  .slash-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+/* The table that /status shows below the last message. */
+.status-card {
+  margin-bottom: 32px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.status-head h3 {
+  margin: 0;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+.status-head button {
+  padding: 5px 12px;
+  font-size: calc(12px * var(--text-scale));
+}
 /* Remote-control pairing code: large, steady, and in a font that tells 0 from O. */
 .pairing-code {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
