@@ -224,7 +224,9 @@ or a custom interval, cron rule or single time, in your Home Assistant time zone
 - A schedule you save is approved when you save it. Codex can only propose a repeating schedule; it stays off until
   an administrator reads the full prompt and approves it. A one-time wakeup that Codex proposes runs at its time
   without approval, in the chat it came from.
-- A scheduled run asks for permission like any other run and waits for you in its chat.
+- Nobody attends a scheduled run, so a step that needs a permission is refused at once. The run finishes what it can,
+  and its chat shows the refused step with **Do it now**. For a job that changes the house with nobody there, see
+  [Unattended jobs](docs/unattended-jobs.md).
 - Limits: 100 approved schedules, 24 runs per schedule per UTC day, and 64 scheduled runs per UTC day.
 
 Details: [Scheduled runs](docs/app-reference.md#scheduled-runs).
