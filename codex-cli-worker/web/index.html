@@ -169,6 +169,9 @@
           <div class="welcome"><h2 id="greeting">Good evening</h2></div>
         </div>
         <div class="compose-area">
+          <!-- Stop waits here while nothing runs; placeStop in chat-thread.js moves it into the running answer's line. -->
+          <div id="stop-home"><button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden
+            ><span class="mdi-icon mdi-stop" aria-hidden="true"></span>Stop</button></div>
           <!-- The hint sits above the composer, not above the chat: the integration notice stays next to the list. -->
           <section id="agents-hint" class="page-banner" role="status" hidden>
             <p><strong>No workspace instructions yet.</strong> Codex works without an AGENTS.md file. Write one to tell it the rules of your home.</p>
@@ -310,9 +313,6 @@
               </div>
               <button id="send" type="submit" aria-label="Send message">
                 <span class="mdi-icon mdi-arrow-up" aria-hidden="true"></span>
-              </button>
-              <button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden>
-                <span class="mdi-icon mdi-stop" aria-hidden="true"></span>
               </button>
             </div>
           </form>

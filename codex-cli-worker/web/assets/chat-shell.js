@@ -24,54 +24,51 @@ function resizeInput() {
 }
 /** Say when a waiting message will start, from its place in the queue. */
 function queueNote(entry) {
+  if (heldByQuestion(state.task)) return "Waits until you have answered the question.";
   const ahead = entry.position - 1;
   return ahead > 0
     ? `Starts on its own after the running chat and the ${ahead === 1 ? "message" : `${ahead} messages`} ahead of it in the queue.`
     : "Next in line. Starts on its own when the running chat finishes.";
 }
 /**
- * Update the controls around the open chat from state: whether Send, Stop
- * task, New chat, and Attach can be used, whether sending means queueing, the
- * notice above the composer, the hint below it, and the picker.
+ * Update the controls around the open chat from state: whether Send, Stop,
+ * New chat, and Attach can be used, whether sending means queueing, the
+ * notice above the composer, and the picker.
  */
 function controls() {
   const task = state.task;
-  const working =
-    Boolean(task && ["queued", "running"].includes(task.status)) ||
-    (Boolean(state.active) && state.active === state.id);
-  const waiting = Boolean(task?.queued_message);
-  // While another chat works, a message sent here waits in the queue instead.
-  const queueing = Boolean(state.active) && state.active !== state.id;
+  const working = chatWorking();
+  // A message that a question holds back does not stop the answer to that question.
+  const held = heldByQuestion(task);
+  const waiting = Boolean(task?.queued_message) && !held;
+  // While this chat or another one works, a message sent here waits in the queue instead.
+  const queueing = working || Boolean(state.active);
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
     !state.catalog ||
     state.settingsBusy ||
     state.busy ||
     state.loading ||
-    working ||
     waiting ||
-    (state.id !== null && !task?.can_continue);
+    // A running task can take a message before its session is saved.
+    (state.id !== null && !taskActive() && !task?.can_continue);
   $("send").disabled =
     blocked || preparingCount(state.files) > 0 || !$("message").value.trim();
   for (const button of document.querySelectorAll("#messages .choice"))
-    button.disabled = blocked;
+    button.disabled = blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
     button.disabled = state.busy || button.dataset.canAllow === "false";
   $("send").setAttribute(
     "aria-label",
     queueing ? "Add message to queue" : "Send message",
   );
-  $("send").title = queueing
-    ? "Add to the queue. It starts when the running chat finishes."
-    : "";
+  $("send").title = working
+    ? "Add to the queue. It is sent when the current answer is done."
+    : queueing
+      ? "Add to the queue. It starts when the running chat finishes."
+      : "";
   $("send").classList.toggle("queueing", queueing);
-  // While this chat's task runs or waits to run, the send button is the stop
-  // button, whatever the message box holds. Send cannot be used then anyway
-  // (see blocked), and a draft must never take away the only way to stop.
-  const running = Boolean(task && ["queued", "running"].includes(task.status));
-  $("cancel").hidden = !running;
-  $("cancel").disabled = state.busy;
-  $("send").hidden = running;
+  placeStop();
   $("new-chat").disabled = state.busy || state.settingsBusy;
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
@@ -81,14 +78,16 @@ function controls() {
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
   let notice = "";
-  if (waiting)
+  if (task?.permission_required)
+    notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
+  else if (held)
+    notice = "Answer the question above first. Your waiting message is sent after that.";
+  else if (waiting)
     notice =
       "This chat's message is waiting in the queue and has not been sent yet. You can edit or remove it above.";
-  else if (task?.permission_required)
-    notice = "Review the permission request above to continue, or stop the task.";
   else if (working)
-    // A working chat shows no notice here; the in-chat "Working on your request" line says it.
-    notice = "";
+    // The in-chat "Working on your request" line says that the chat works; here only another choice shows.
+    notice = nextChoiceNote();
   else if (task && !task.can_continue)
     notice =
       "This chat has no saved session to continue. Start a new chat and include the context you need.";
@@ -102,6 +101,7 @@ function controls() {
   $("notice").hidden = !notice;
   renderPicker();
   document.dispatchEvent(new Event("chat-view"));
+  unlockMode();
 }
 /** Find a loaded sidebar chat by task id. */
 function chatById(id) {
@@ -776,11 +776,28 @@ $("refresh").onclick = async () => {
   }
 };
 $("load-more").onclick = () => busyAction($("load-more"), () => loadList(true), showError);
-$("cancel").onclick = async () => {
+/** Put the text of a message that Stop took back into the message box, before a draft that is there. */
+function returnMessage(text) {
+  const draft = $("message").value;
+  $("message").value = draft.trim() ? `${text}\n\n${draft}` : text;
+  resizeInput();
+}
+stopButton.onclick = async () => {
+  const id = state.id;
+  // The worker returns only the text; the files of the message are gone.
+  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === id)]
+    .some((entry) => entry?.prompt_attachments?.length);
   state.busy = true;
   controls();
+  showError(null);
   try {
-    await api(`tasks/${encodeURIComponent(state.id)}/cancel`, {});
+    const data = await api(`tasks/${encodeURIComponent(id)}/cancel`, {});
+    if (data.returned_message) {
+      returnMessage(data.returned_message);
+      if (hadFiles)
+        showError("Your waiting message is back in the message box, without its files. Add the files again.");
+      state.generation++; // A read already on its way still shows the message as waiting.
+    }
     await fetchSelected();
     await loadList();
   } catch (error) {

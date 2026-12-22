@@ -401,6 +401,7 @@ function renderTask(force = false) {
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
   const oldScroll = area.scrollTop;
+  const stopFocused = document.activeElement === stopButton;
   area.replaceChildren();
   if (task.history_incomplete)
     area.append(
@@ -471,7 +472,7 @@ function renderTask(force = false) {
       // Only the question still waiting can be answered with a choice.
       if (
         latest &&
-        !queued &&
+        (!queued || heldByQuestion(task)) &&
         task.status === "waiting_for_input" &&
         turn.choices?.length
       )
@@ -527,6 +528,9 @@ function renderTask(force = false) {
   }
   if (queued) renderQueued(area, task.task_id, queued);
   renderActivity();
+  // Before the scroll: Stop can make its line higher.
+  placeStop();
+  if (stopFocused && !stopButton.hidden) stopButton.focus({preventScroll: true});
   area.scrollTop = force || nearBottom || newApproval ? area.scrollHeight : oldScroll;
   controls();
   ensureActivity();
@@ -910,6 +914,45 @@ function taskActive() {
     state.task && ["queued", "running"].includes(state.task.status),
   );
 }
+/** Whether the open chat works, also in the moment between its end and the worker being free again. */
+function chatWorking() {
+  return taskActive() || (Boolean(state.active) && state.active === state.id);
+}
+/**
+ * Whether the chat's waiting message is held by a question Codex asked after it was sent. The worker keeps it until
+ * the question is answered, so the answer goes ahead of it; once an answer waits too, nothing more can be sent.
+ */
+function heldByQuestion(task) {
+  const queued = task?.queued_message;
+  return Boolean(queued?.sent_during_turn_id) && task.status === "waiting_for_input" &&
+    !state.queue.some(entry => entry.task_id === task.task_id && entry.queue_id !== queued.queue_id);
+}
+// The one Stop button. It moves into the line of the running answer, so it is held here and not looked up by its id.
+const stopButton = $("cancel");
+/**
+ * Put Stop at the end of the running answer's line: the step list's heading, or the waiting line before the first
+ * step. It moves only when that line changes, so a redraw of the steps does not take a press or the focus away.
+ */
+function placeStop() {
+  const active = taskActive();
+  const line = active ? [$("activity"), $("pending")].find(node => node && !node.hidden) : null;
+  const target = line || $("stop-home");
+  if (stopButton.parentElement !== target) {
+    const focused = document.activeElement === stopButton;
+    // In the step list it comes right after the heading, before the steps.
+    if (target.id === "activity" && target.firstElementChild) target.firstElementChild.after(stopButton);
+    else target.append(stopButton);
+    if (focused && active) stopButton.focus({preventScroll: true});
+  }
+  stopButton.hidden = !active;
+  stopButton.disabled = state.busy;
+}
+/** Replace what the step list block shows, and leave Stop where it is. */
+function fillActivity(block, first, ...rest) {
+  for (const child of [...block.children]) if (child !== stopButton) child.remove();
+  if (first) block.prepend(first);
+  block.append(...rest);
+}
 /** Forget the steps of the previous chat and stop polling for them. */
 function resetActivity(id) {
   polls.activity.stop();
@@ -1061,12 +1104,14 @@ function renderActivity() {
   const pending = $("pending");
   if (pending) pending.hidden = !block.hidden;
   if (block.hidden) {
-    block.replaceChildren();
+    fillActivity(block);
+    placeStop();
     return;
   }
   if (!entries.length && !checks) {
     // Nothing to open: the total time alone.
-    block.replaceChildren(textNode("p", worked, "worked-line"));
+    fillActivity(block, textNode("p", worked, "worked-line"));
+    placeStop();
     return;
   }
   // While Codex works the steps start closed under the waiting line; a tap holds only until the turn ends.
@@ -1109,7 +1154,8 @@ function renderActivity() {
     ? textNode("div", `Thinking: ${latestReasoning.text.replace(/\s+/g, " ").trim()}`, "activity-thinking")
     : null;
   // Under the list, so with the list open the newest thought is next to the newest step.
-  block.replaceChildren(...[toggle, list, thinking].filter(Boolean));
+  fillActivity(block, ...[toggle, list, thinking].filter(Boolean));
+  placeStop();
   tickElapsed();
   if (nearBottom) area.scrollTop = area.scrollHeight;
 }
@@ -1306,7 +1352,14 @@ async function fetchSelected(force = false) {
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
   if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)
     document.dispatchEvent(new Event("chat-exchange-end"));
-  if (!state.chatSettings.has(id))
+  const queued = data.task.queued_message;
+  if (queued) {
+    // The locked controls show what is sent next: the waiting message's own choice, or the chat's for the answer to
+    // a question that holds the message. The choice stays when the message is stopped or removed.
+    const next = heldByQuestion(data.task) ? data.task : queued;
+    state.chatSettings.set(id, next.chat_settings || NO_SELECTION);
+    if (next.permission_mode) state.permissionModes.set(id, next.permission_mode);
+  } else if (!state.chatSettings.has(id))
     state.chatSettings.set(
       id,
       data.task.chat_settings || NO_SELECTION,
