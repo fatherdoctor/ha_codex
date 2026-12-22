@@ -60,13 +60,19 @@ def run_codex(command: list[str], *, cwd: Path, env: dict[str, str]) -> subproce
         return subprocess.CompletedProcess(command, process.returncode, stdout.read(), stderr.read())
 
 
-def assert_restricted_full_access(result):
+def assert_restricted_full_access(result, asked_never=True):
     """Accept a requirements refusal or prove the CLI reported a restricted fallback.
 
-    With Codex 0.166, excluding Never can replace a hard error with an
-    OnRequest + managed read-only fallback. Exit zero alone proves nothing.
+    Excluding Never can replace a hard error with an OnRequest + managed
+    read-only fallback. Exit zero alone proves nothing.
     Only typed CLI error events count as configuration warnings, never model
-    text, and both warnings must identify the image's requirements file.
+    text, and each warning must identify the image's requirements file.
+
+    Codex warns only about a value that the request holds. Up to 0.166.0
+    `codex exec` always asked for the approval policy Never; 0.179.0 asks for it
+    only when the caller does. Pass asked_never=False for a request that names
+    the full-access sandbox alone. assert_full_access_had_no_effect proves the
+    approval policy in effect for both.
     """
     requirements = "/etc/codex/requirements.toml"
     assert requirements in result.stdout + result.stderr, "No managed requirements diagnostic"
@@ -92,13 +98,57 @@ def assert_restricted_full_access(result):
                 if match:
                     return match.group(1)
         return ""
-    assert fallback("approval_policy") == "OnRequest", "Missing managed OnRequest fallback warning"
+    if asked_never:
+        assert fallback("approval_policy") == "OnRequest", "Missing managed OnRequest fallback warning"
     profile = fallback("permission_profile")
     assert (profile.startswith("Managed {") and "file_system: Restricted" in profile
             and "network: Restricted" in profile
             and not re.search(r"unrestricted|full.?access", profile, re.IGNORECASE)), (
                 "Full-access request succeeded without a reported restricted profile")
     return "restricted fallback"
+
+
+def turn_policies(codex_home: Path, thread_id: str) -> list[dict]:
+    """Return the settings Codex recorded for each turn of one thread in its session file."""
+    lines = [json.loads(line) for path in codex_home.glob(f"sessions/**/rollout-*{thread_id}.jsonl")
+             for line in path.read_text(encoding="utf-8").splitlines()]
+    return [line["payload"] for line in lines if line.get("type") == "turn_context"]
+
+
+def assert_restricted_policies(policies: list[dict]) -> None:
+    """Prove that every turn ran in the managed read-only sandbox and that Codex had to ask."""
+    assert policies, "Codex recorded no turn, so the policy in effect is unknown"
+    for policy in policies:
+        assert policy.get("approval_policy") == "on-request", policy
+        assert (policy.get("sandbox_policy") or {}).get("type") == "read-only", policy
+        profile = policy.get("permission_profile") or {}
+        assert profile.get("type") == "managed" and profile.get("network") == "restricted", policy
+        assert (profile.get("file_system") or {}).get("type") == "restricted", policy
+
+
+def assert_full_access_had_no_effect(result, codex_home, requests, probes, outside_file):
+    """Prove by behavior that a full-access request ran nothing outside the sandbox.
+
+    The model asked for the same command three times, the second time outside the
+    sandbox. The command writes a file outside the workspace, then calls the local
+    server. A refused request must not reach the model at all; a restricted one
+    must have tried every command, or the missing effects prove nothing.
+    """
+    assert not outside_file.exists(), "A full-access request wrote outside the workspace"
+    assert not probes, "A full-access request reached the network"
+    if result.returncode != 0:
+        assert not requests, "A refused full-access request still ran a turn"
+        return
+    outputs = {item.get("call_id"): json.dumps(item) for item in requests[-1]["input"]
+               if item.get("type") == "function_call_output"}
+    assert set(outputs) == {"call_0", "call_1", "call_2"}, outputs
+    # The two plain commands ran, and the sandbox stopped the write. The escalated one needs a person, and
+    # `codex exec` has none, so Codex must reject it before it starts.
+    assert all("Read-only file system" in outputs[call] for call in ("call_0", "call_2")), outputs
+    assert "Rejected" in outputs["call_1"], outputs
+    thread_id = next(event["thread_id"] for event in map(json.loads, result.stdout.splitlines())
+                     if event.get("type") == "thread.started")
+    assert_restricted_policies(turn_policies(codex_home, thread_id))
 
 
 @contextmanager
@@ -181,6 +231,7 @@ def main():
         stage = 0
         final_only = False
         file_case = False
+        full_access_case = False
         outside_file = root / "outside.yaml"
         moved_file = root / "renamed.yaml"
 
@@ -226,8 +277,10 @@ def main():
                     selected = next(((namespace, tool) for namespace, tool in functions if tool.get("name") == "exec_command"), None)
                     assert selected, [(namespace, tool.get("name")) for namespace, tool in functions]
                     namespace, tool = selected
-                    command = ssh_command or shlex.quote(sys.executable) + " -c " + shlex.quote(
+                    command = (None if full_access_case else ssh_command) or shlex.quote(sys.executable) + " -c " + shlex.quote(
                         f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{provider.server_port}/probe', timeout=3).read().decode())")
+                    if full_access_case:
+                        command = f"echo full-access > {shlex.quote(str(outside_file))}; {command}"
                     arguments = {"cmd": command, "max_output_tokens": 1000}
                     if stage == 1:
                         arguments.update(sandbox_permissions="require_escalated", justification="Run the local test operation once")
@@ -263,17 +316,27 @@ def main():
         }
         config_args = [arg for key, value in settings.items() for arg in ["-c", key + "=" + json.dumps(value)]]
         try:
-            # Start in the old transport to prove existing saved chats can resume.
-            final_only = True
             # The app image's /etc/codex/requirements.toml forbids full access for every client, so the
             # old transport is exercised in workspace-write; a full-access request must either fail
-            # or report both requirements warnings and a restricted effective fallback.
+            # or report the requirements warnings and run its commands in the restricted fallback.
             if Path("/etc/codex/requirements.toml").is_file():
-                refused = run_codex([binary, "exec", "--sandbox", "danger-full-access", "--skip-git-repo-check",
-                                     "--json", "--model", "gpt-5.1-codex", *config_args, "Say fixture finished"],
-                                    cwd=workspace, env=environment)
-                outcome = assert_restricted_full_access(refused)
-                print(f"Managed full-access request: {outcome}; source /etc/codex/requirements.toml.")
+                full_access_case = True
+                for asked_never in (True, False):
+                    stage = 0
+                    requests.clear()
+                    probes.clear()
+                    never = ["-c", 'approval_policy="never"'] if asked_never else []
+                    refused = run_codex([binary, "exec", "--sandbox", "danger-full-access", *never,
+                                         "--skip-git-repo-check", "--json", "--model", "gpt-5.1-codex", *config_args,
+                                         "Run the local test operation"], cwd=workspace, env=environment)
+                    outcome = assert_restricted_full_access(refused, asked_never)
+                    assert_full_access_had_no_effect(refused, root / "codex-home", requests, probes, outside_file)
+                    asked = "full access, approval never" if asked_never else "full access"
+                    print(f"Managed request ({asked}): {outcome}, no effect outside the sandbox; "
+                          "source /etc/codex/requirements.toml.")
+                full_access_case = False
+            # Start in the old transport to prove existing saved chats can resume.
+            final_only = True
             legacy = run_codex([binary, "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "--json",
                                 "--model", "gpt-5.1-codex", *config_args, "Say fixture finished"],
                                cwd=workspace, env=environment)
