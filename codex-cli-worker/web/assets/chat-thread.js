@@ -847,7 +847,9 @@ function cancelEdit() {
 }
 /** Refresh the open chat and the list after the queue changed. */
 async function reloadQueue() {
-  await Promise.allSettled([fetchSelected(true), loadList()]);
+  // The list first: fetchSelected reads state.queue to choose the waiting message it shows.
+  await Promise.allSettled([loadList()]);
+  await Promise.allSettled([fetchSelected(true)]);
 }
 /** Save the edited text of a waiting message. */
 async function saveEdit() {
@@ -1352,6 +1354,12 @@ async function fetchSelected(force = false) {
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
   if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)
     document.dispatchEvent(new Event("chat-exchange-end"));
+  // An answer that waits too goes ahead of the message its question holds, so the answer is the one to show.
+  const older = data.task.status === "waiting_for_input" && data.task.queued_message?.sent_during_turn_id
+    ? data.task.queued_message
+    : null;
+  const answer = older && state.queue.find(entry => entry.task_id === id && entry.queue_id !== older.queue_id);
+  if (answer) data.task.queued_message = { ...answer, position: answer.position - 1 };
   const queued = data.task.queued_message;
   if (queued) {
     // The locked controls show what is sent next: the waiting message's own choice, or the chat's for the answer to

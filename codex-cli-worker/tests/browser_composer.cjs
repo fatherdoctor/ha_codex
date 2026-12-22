@@ -204,6 +204,17 @@ const WORKING_CASES = [
     },
   },
   {
+    name: 'Stop with a waiting file',
+    async press(page, label) {
+      await page.locator('#document-input').setInputFiles({name: 'invented.txt', mimeType: 'text/plain',
+        buffer: Buffer.from('An invented note.')});
+      await page.locator('.pending-file:not(.preparing)').waitFor();
+      await sendNext(page);
+      await stop(page);
+      assert.match(await page.locator('#error').textContent(), /files again/, `${label}: the files must be added again`);
+    },
+  },
+  {
     name: 'Stop with nothing waiting',
     async press(page, label) {
       await page.locator('#message').fill(DRAFT);
