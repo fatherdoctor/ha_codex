@@ -13,7 +13,9 @@
   --text: var(--primary-text-color, var(--studio-text));
   --muted: var(--secondary-text-color, var(--studio-muted));
   --line: var(--divider-color, color-mix(in srgb, var(--text) 12%, transparent));
-  --accent: var(--primary-color, #009ac7);
+  /* White on the light theme's blue is 5.6 to 1; haTheme() darkens a theme color that does not reach 4.5 to 1. */
+  --accent: var(--primary-color, #00708f);
+  --on-accent: var(--text-light-primary-color, #fff);
   --hover: color-mix(in srgb, var(--accent) 8%, var(--sidebar));
   --error: var(--error-color, #db4437);
   --sidebar-width: 260px;
@@ -25,6 +27,8 @@
   --studio-secondary: #282828;
   --studio-text: #e1e1e1;
   --studio-muted: #9b9b9b;
+  --accent: var(--primary-color, #009ac7);
+  --on-accent: var(--text-light-primary-color, #212121);
 }
 :root[data-theme="light"] { color-scheme: light; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -49,7 +53,7 @@ main { min-width: 0; background: var(--bg); }
 .permission-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 20px; padding: 7px 8px 7px 10px; font-size: calc(12px * var(--text-scale)); white-space: nowrap; }
 #chat-picker { margin-left: auto; min-width: 0; }
 .picker-pill { border: 0; background: transparent; font-size: calc(12px * var(--text-scale)); }
-#send { background: var(--accent); color: var(--text-light-primary-color, #212121); border-radius: 50%; width: 34px; height: 34px; padding: 0; }
+#send { background: var(--accent); color: var(--on-accent); border-radius: 50%; width: 34px; height: 34px; padding: 0; }
 #plus-menu { left: 0; bottom: 50px; width: 210px; padding: 8px; }
 #plus-menu button { display: block; width: 100%; background: transparent; color: var(--text); text-align: left; }
 #plus-menu button:hover { background: var(--hover); }
@@ -87,7 +91,7 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
 #status-details dd { margin: 0; overflow-wrap: anywhere; }
 #remote-control-section > h3 { display: none; }
 #remote-control-card { text-align: center; }
-.pairing-continue { display: block; background: var(--accent); color: var(--text-light-primary-color, #212121); text-decoration: none; border-radius: 10px; padding: 14px; margin: 16px 0; font-weight: 600; }
+.pairing-continue { display: block; background: var(--accent); color: var(--on-accent); text-decoration: none; border-radius: 10px; padding: 14px; margin: 16px 0; font-weight: 600; }
 .pairing-qr { display: block; background: white; padding: 12px; width: min(260px, 100%); height: auto; margin: 16px auto; }
 .pairing-code { overflow-wrap: anywhere; }
 /* The built-in layer: read-only, so muted italic text on a tinted ground, unlike the editor below it. */
@@ -125,3 +129,10 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
 #permissions-dialog .permission-option { padding: 10px; border-radius: 12px; border-color: transparent; }
 #permissions-dialog .permission-option[aria-pressed="true"] { border-color: var(--accent); }
 #permissions-dialog #permission-result:empty { display: none; }
+
+/* On a touch screen the mode and model pills are a finger high (chat.css sets the other buttons). On a narrow
+   phone they give way to the send button, and their text ends in an ellipsis. */
+@media (pointer: coarse) {
+  .permission-pill, .picker-pill { min-width: 44px; min-height: 44px; }
+  #permission-label, #effort-label, #picker-open-label { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}

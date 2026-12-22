@@ -2538,7 +2538,7 @@ main > .chat-header h1 {
   border-radius: 50%;
   border: 0;
   background: var(--accent);
-  color: var(--text-light-primary-color, #212121);
+  color: var(--on-accent);
 }
 #composer #cancel.stop-button[hidden],
 #composer #send[hidden] {
@@ -2935,6 +2935,28 @@ a.ha-nav-row:focus-visible {
   }
   .chats-card .chat-row.current:has(.row-menu) .row-meta > span:last-child {
     visibility: hidden;
+  }
+}
+
+/* On a touch screen every button is at least 44 x 44 px, the size of a finger. The named buttons set a smaller
+   least size of their own above; the two pills of the message box are in studio.css. */
+@media (pointer: coarse) {
+  button,
+  .md-copy,
+  .model-option,
+  #effort-model,
+  .sidebar-footer .foot-row {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .step-meta {
+    align-items: center;
+  }
+}
+/* The drawer's title keeps clear of the larger close button beside it. */
+@media (pointer: coarse) and (max-width: 700px) {
+  .brand {
+    padding-right: 52px;
   }
 }
 

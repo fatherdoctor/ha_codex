@@ -270,9 +270,10 @@ async function openThemedSections(target) {
       assert.match(look.font, /^Inter,/, 'the page font with no Home Assistant font');
       assert.equal(look.selectFont, look.font, 'a list field takes the page font');
       assert.ok(look.rowHeight >= 72, `a two-line settings row is 72 px or more: ${look.rowHeight}`);
-      assert.equal(look.filled, 'rgb(0, 154, 199)', 'the filled button takes the page accent');
+      const accent = colorScheme === 'light' ? 'rgb(0, 112, 143)' : 'rgb(0, 154, 199)';
+      assert.equal(look.filled, accent, 'the filled button takes the page accent');
       assert.equal(look.filledText, 'rgb(255, 255, 255)');
-      assert.equal(look.textButton, 'rgb(0, 154, 199)', 'a text button is in the accent color');
+      assert.equal(look.textButton, accent, 'a text button is in the accent color');
       assert.equal(look.textButtonFill, 'rgba(0, 0, 0, 0)', 'a text button has no fill');
       for (const part of ['fieldFill', 'fieldLine'])
         assert.ok(!['', 'rgba(0, 0, 0, 0)'].includes(look[part]), `${part} has a color: ${look[part]}`);

@@ -1,4 +1,4 @@
-// Exercise the chat page text size setting against web_fixture.py.
+// Exercise the chat page text size setting against web_fixture.py. browser_smoke.cjs runs this file; it also runs alone.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -79,6 +79,89 @@ async function pickSize(page, size) {
   await page.locator("#close-settings").click();
 }
 
+/** The page's text size and the send button's sides in pixels, rounded, once the chat list is there. */
+async function measure(page) {
+  await page.locator(".chat-row").first().waitFor({ state: "attached" });
+  return page.evaluate(() => {
+    const send = document.querySelector("#send").getBoundingClientRect();
+    return {
+      text: Math.round(parseFloat(getComputedStyle(document.body).fontSize)),
+      send: [Math.round(send.width), Math.round(send.height)],
+    };
+  });
+}
+
+/** Every button now on the page that is smaller than a finger, by id or class. */
+function smallButtons(page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("button")]
+      .map((button) => [button.id || button.className, button.getBoundingClientRect()])
+      .filter(([, box]) => box.width && (box.width < 43.9 || box.height < 43.9))
+      .map(([name, box]) => `${name} ${box.width} x ${box.height}`),
+  );
+}
+
+/**
+ * Check what a device gets before anyone chooses: a touch screen has 16 px
+ * text and buttons of 44 px or more, a desktop with a mouse keeps 14 px and
+ * its 34 px send button. Normal, once saved, wins on a touch screen after a
+ * reload. The mode and model pills never push the send button out of the
+ * message box.
+ */
+async function testDeviceDefaults(browser, errors) {
+  for (const [name, viewport, touch] of SCREENS) {
+    const context = await browser.newContext({
+      viewport,
+      hasTouch: touch,
+      isMobile: touch && viewport.width < 800,
+    });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto("http://127.0.0.1:9137/preview/");
+    const fresh = await measure(page);
+    assert.equal(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+      touch,
+      `${name}: the browser reports the right pointer`,
+    );
+    assert.equal(fresh.text, touch ? 16 : 14, `${name}: text with nothing saved`);
+    if (!touch) {
+      assert.deepEqual(fresh.send, [34, 34], `${name}: the send button keeps its size`);
+      await context.close();
+      continue;
+    }
+    // The menu of the plus button is open, so its items are measured too.
+    await page.locator("#attach").click();
+    await page.locator("#upload-document").waitFor();
+    assert.deepEqual(await smallButtons(page), [], `${name}: buttons smaller than 44 px`);
+    const edges = await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      return [
+        box("#attach").right,
+        box("#permission-button").left,
+        box("#permission-button").right,
+        box("#picker-button").left,
+        box("#picker-button").right,
+        box("#send").left,
+        box("#send").right,
+        box("#composer").right,
+      ];
+    });
+    // On a tablet the pills may take a second line, so the order along one line is a phone's.
+    if (viewport.width <= 700)
+      assert.deepEqual(edges, [...edges].sort((a, b) => a - b), `${name}: the message box row overlaps or runs out`);
+    assert.equal(await fits(page), true, `${name} scrolls sideways`);
+    await page.reload();
+    await measure(page);
+    await pickSize(page, "normal");
+    await page.reload();
+    const saved = await measure(page);
+    assert.equal(saved.text, 14, `${name}: a saved Normal wins`);
+    assert.ok(Math.min(...saved.send) >= 44, `${name}: the send button at Normal`);
+    await context.close();
+  }
+}
+
 /**
  * Check the three sizes, chosen in Settings on every screen: the title row
  * holds no text size button; every part scales together (messages, code,
@@ -89,6 +172,7 @@ async function pickSize(page, size) {
  * Screenshots of each size on a phone and an iPad go to the output folder.
  */
 async function testTextSize(browser, output, errors) {
+  await testDeviceDefaults(browser, errors);
   for (const [name, viewport, touch] of SCREENS) {
     const context = await browser.newContext({
       viewport,
@@ -99,10 +183,8 @@ async function testTextSize(browser, output, errors) {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("http://127.0.0.1:9137/preview/");
     await page.locator(".chat-row").first().waitFor({ state: "attached" });
-    assert.equal(
-      await page.evaluate(() => document.documentElement.dataset.textSize),
-      undefined,
-    );
+    // A touch screen starts at Larger; the sizes below are measured from Normal.
+    if (touch) await pickSize(page, "normal");
     // The steps of the last run, in the first chat, at the normal size.
     await openChat(page, "preview-00");
     await page.locator("#messages .activity-toggle").first().waitFor();
@@ -189,7 +271,7 @@ async function testTextSize(browser, output, errors) {
       );
     assert.equal(
       await page.evaluate(() => localStorage.getItem("codex-text-size")),
-      null,
+      "normal",
     );
     await page.locator("#close-settings").click();
     // Closing Settings keeps the size as chosen.
@@ -203,3 +285,25 @@ async function testTextSize(browser, output, errors) {
 }
 
 module.exports = testTextSize;
+
+if (require.main === module) {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { chromium } = require("playwright");
+  (async () => {
+    const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
+    fs.mkdirSync(output, { recursive: true });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const errors = [];
+      await testTextSize(browser, output, errors);
+      assert.deepEqual(errors, []);
+      console.log(`PASS: text size and button size by device, and the three sizes. Screenshots: ${output}`);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

@@ -1981,7 +1981,8 @@ async function effortSaved(page, label) {
     await failedLine.waitFor();
     assert.equal(await failedLine.textContent(), "1 check failed");
     assert.equal(await failedLine.evaluate(node => getComputedStyle(node).color), errorColor);
-    assert.ok(await failedLine.evaluate(node => node.getBoundingClientRect().height) <= 24);
+    const failedHeight = await failedLine.evaluate(node => node.getBoundingClientRect().height);
+    assert.ok(failedHeight >= 44 && failedHeight < 50, `a finger can press the failed check: ${failedHeight}`);
     assert.equal(await phone.locator(".verification > summary").isVisible(), false);
     await phone.locator("#activity > .activity-toggle").click();
     await phone.locator(".verification > summary").waitFor();
