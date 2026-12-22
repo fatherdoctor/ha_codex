@@ -108,6 +108,19 @@ class UnreferencedImageTests(unittest.TestCase):
 class ThisRepositoryTests(unittest.TestCase):
     """The check itself: the verification workflow runs this test, so an unused image fails the pull request."""
 
+    def setUp(self) -> None:
+        # The check runs one regex search for every image, text file and spelling, which took 8 s here.
+        # A regex match needs the name as a plain substring, so a substring test first gives the same
+        # answers; the real `mentions` still decides every case that passes it.
+        real_mentions = check.mentions
+
+        def mentions(text: str, name: str) -> bool:
+            return name in text and real_mentions(text, name)
+
+        patcher = patch.object(check, "mentions", mentions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_every_image_in_this_repository_is_used(self) -> None:
         if (ROOT / ".git").exists():
             self.assertEqual(check.unreferenced_images(ROOT), [])

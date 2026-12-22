@@ -1206,6 +1206,9 @@ class ApprovalRunTests(unittest.TestCase):
 
     def test_timeout_expires_pending_request_and_interrupts_child(self):
         """Waiting for a decision counts toward the task timeout and grants no access."""
+        # The fake wait below returns False at once, so wait_for_exchange spins until the
+        # real task limit; the fixture default of 30 s made this test wait 30 s. Use 2 s.
+        self.options["task_timeout_seconds"] = 2
         proc = self.process()
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
         original_create = server.create_approval_session

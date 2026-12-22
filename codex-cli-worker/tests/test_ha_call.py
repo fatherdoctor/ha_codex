@@ -419,7 +419,11 @@ class ByNameTests(CallTestCase):
         self.assertEqual(self.reads[0], ("/states", WORKER_TOKEN))
 
     def test_the_domain_comes_from_the_service(self):
-        self.call({"service": "switch.turn_off", "name": "kitchen ceiling"})
+        # The fake house keeps the switch on, so the readback for "off" polls up to READBACK_TIMEOUT_SECONDS
+        # (3 s). A short limit and poll interval keep the wait small; the request sent is what is checked.
+        with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
+             patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
+            self.call({"service": "switch.turn_off", "name": "kitchen ceiling"})
         self.assertEqual(self.sent(), [("/api/services/switch/turn_off", {"entity_id": "switch.kitchen_ceiling"})])
 
     def test_several_or_no_match_sends_nothing_and_lists_the_candidates(self):
