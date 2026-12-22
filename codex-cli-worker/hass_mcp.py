@@ -43,6 +43,9 @@ OPTION = "home_assistant_mcp"
 VERSION = "0.6.0"
 LAUNCHER = "/usr/share/ha_codex/hass_mcp_launch.py"
 KEY_ENV = "HA_MCP_CAPABILITY"
+# How long Codex waits for the first answer of each of the app's tool programs, this one and those in server.py.
+# A required program that is later stops the chat. A fast host does not notice: the wait ends with the answer.
+TOOL_START_SECONDS = 30
 
 # Every tool hass-mcp 0.6.0 has (app/server.py), in two lists. A new version is a pull request that
 # checks each new tool and puts it in one of them.
@@ -96,7 +99,7 @@ def settings(python: str, relay: bool = False) -> dict[str, Any]:
         "enabled": True,
         # A Home Assistant that does not answer must never stop a chat from starting.
         "required": False,
-        "startup_timeout_sec": 20,
+        "startup_timeout_sec": TOOL_START_SECONDS,
         "tool_timeout_sec": 90,
         # An allow list: a tool in neither list is never offered.
         "enabled_tools": [*READ_TOOLS, *WRITE_TOOLS],

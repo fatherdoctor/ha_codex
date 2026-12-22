@@ -27,7 +27,7 @@ class HassMcpConfigurationTests(unittest.TestCase):
         self.assertEqual(settings["args"], ["/usr/share/ha_codex/hass_mcp_launch.py"])
         self.assertIs(settings["enabled"], True)
         self.assertIs(settings["required"], False)
-        self.assertEqual(settings["startup_timeout_sec"], 20)
+        self.assertEqual(settings["startup_timeout_sec"], 30)
         self.assertEqual(settings["tool_timeout_sec"], 90)
         self.assertNotIn("env_vars", settings)
 
