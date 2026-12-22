@@ -7,12 +7,22 @@ A wrong match changes the wrong device, so this rule is stricter than the find t
 2. Whole words. A name is cut into words at every character that is not a letter, a digit or a combining mark,
    after Unicode NFKC and case folding, with invisible format characters removed. A mark stays in its word:
    Thai and Devanagari write vowels as marks, so "กัน" and "กิน" are two words, not one. Each word of the
-   request must equal a word of the entity's friendly name or object id: "lamp" does not fit "lamppost".
+   request, except the domain words of point 4, must equal a word of the entity's friendly name or object id:
+   "lamp" does not fit "lamppost".
 3. Exact name. A friendly name with the same words in the same order is exact. One exact name in the domain is
    the match, also when longer names fit too. Two exact names are two candidates, not a match.
-4. With no exact name, every entity that fits is counted, not only the rows shown. One in all is the match;
-   two or more are candidates, and nothing is sent.
-5. Credential-like and password-mode entities never match and never show as candidates.
+4. The kind of the device is not part of its name. For light.turn_on the words "light" and "lights" are domain
+   words: in general the domain, and the domain with "s" or "es". A domain with "_" (media_player) has none. An
+   entity fits when it holds every other word of the request, so "office overhead light" fits "Office Overhead".
+   A request of domain words only ("light") keeps them all. The first of these groups that is not empty counts:
+   a. the exact names (point 3);
+   b. for a request with a domain word and another word, the friendly names that are exact when both sides write
+      each domain word in one form: "den lights" takes "Den Light" before "Den";
+   c. the friendly names equal to the request without its domain words;
+   d. every entity that fits.
+5. Every entity in that group is counted, not only the rows shown. One in all is the match; two or more are
+   candidates, and nothing is sent.
+6. Credential-like and password-mode entities never match and never show as candidates.
 
 The hostile cases for this rule are in tests/test_name_match.py (CORPUS); add a case there.
 """
@@ -82,7 +92,14 @@ def resolve(states, name, service):
     domain = service.split(".", 1)[0]
     if domain in NO_OWN_ENTITIES:
         raise ValueError(f"{service} acts on other domains: give target.entity_id, not a name")
-    exact, fitting = [], []
+    # No word of a name holds "_", so for a domain like media_player none of these ever equals a word.
+    domain_words = {domain, domain + "s", domain + "es"}
+    core = [word for word in words if word not in domain_words] or words
+
+    def one_form(some_words):
+        return [domain if word in domain_words else word for word in some_words]
+
+    exact, same_form, core_exact, fitting = [], [], [], []
     for row in states:
         found = entity_row(row, domain) if isinstance(row, dict) else None
         if found is None:
@@ -90,14 +107,18 @@ def resolve(states, name, service):
         entity_id, friendly, state = found
         friendly_words = name_words(friendly)
         searched = set(friendly_words) | set(name_words(entity_id.split(".", 1)[1]))
-        if not all(word in searched for word in words):
+        if not all(word in searched for word in core):
             continue
         candidate = {"entity_id": entity_id, "name": friendly[:120], "state": state[:120],
                      "other_words": len(searched - set(words))}
         fitting.append(candidate)
         if friendly_words == words:
             exact.append(candidate)
-    chosen = exact or fitting
+        if core != words and one_form(friendly_words) == one_form(words):
+            same_form.append(candidate)
+        if friendly_words == core:
+            core_exact.append(candidate)
+    chosen = exact or same_form or core_exact or fitting
     if len(chosen) == 1:
         return {"entity_id": chosen[0]["entity_id"]}
     # The closest name first, as the find tool orders them: the device before its extra sensors and buttons.
