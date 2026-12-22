@@ -66,6 +66,7 @@ PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
+STARTUP_WAIT = 40  # seconds Codex waits for a tool program to answer; it must stay under WAIT
 
 
 def pinned_cli_present() -> bool:
@@ -380,6 +381,11 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
             continue
         rewritten.append(flag)
         index += 1
+    # Codex gives each program 10 seconds to answer its first message (the worker's startup_timeout_sec). On a busy
+    # test runner a Python program can take longer: a required one then fails the thread, and GitHub's never reports
+    # ready. These proofs are about threads, turns and processes, not about the speed of the host, so they wait longer.
+    for name in names:
+        rewritten += ["--config", f"mcp_servers.{name}.startup_timeout_sec={STARTUP_WAIT}"]
     return rewritten, names
 
 
