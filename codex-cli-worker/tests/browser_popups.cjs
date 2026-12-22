@@ -155,9 +155,9 @@ const saved = page => page.waitForFunction(() => !document.getElementById('picke
       await page.close();
     }
 
-    // 5. The thinking time slider: 44 px for a finger on a touch screen, 26 px with a mouse.
+    // 5. The thinking time slider is 44 px high, with a finger and with a mouse, and overlaps nothing.
     for (const {device, width, height, touch, mobile, chat} of [
-      {device: 'phone', width: 390, height: 844, touch: true, mobile: true, chat: 'preview-05'},
+      {device: 'phone', width: 360, height: 780, touch: true, mobile: true, chat: 'preview-05'},
       {device: 'small phone', width: 320, height: 568, touch: true, mobile: true, chat: 'preview-05'},
       {device: 'tablet', width: 820, height: 1180, touch: true, mobile: false, chat: 'preview-07'},
       {device: 'desktop', width: 1280, height: 900, touch: false, mobile: false, chat: 'preview-07'},
@@ -174,16 +174,16 @@ const saved = page => page.waitForFunction(() => !document.getElementById('picke
       const slider = page.locator('#effort-slider');
       await slider.scrollIntoViewIfNeeded();
       const box = await slider.boundingBox();
-      if (touch) {
-        assert.ok(box.height >= 44, `${device}: the slider is ${box.height} px high`);
-        await slider.press('Home');
-        await saved(page);
-        await page.touchscreen.tap(box.x + box.width - 2, box.y + box.height / 2 - 18);
-        assert.equal(await slider.inputValue(), await slider.getAttribute('max'), `${device}: a press above the bar`);
-        await saved(page);
-      } else {
-        assert.equal(Math.round(box.height), 26, `${device}: the slider's height`);
-      }
+      assert.ok(box.height >= 44, `${device}: the slider is ${box.height} px high`);
+      const above = await page.locator('label[for="effort-slider"]').boundingBox();
+      const below = await page.locator('.effort-scale').boundingBox();
+      assert.ok(above.y + above.height <= box.y + 0.5 && box.y + box.height <= below.y + 0.5, `${device}: no overlap`);
+      await slider.press('Home');
+      await saved(page);
+      const pointer = touch ? page.touchscreen : page.mouse;
+      await pointer[touch ? 'tap' : 'click'](box.x + box.width - 2, box.y + box.height / 2 - 20);
+      assert.equal(await slider.inputValue(), await slider.getAttribute('max'), `${device}: a press above the bar`);
+      await saved(page);
 
       // The last row comes into view, inside the panel and the screen.
       await page.locator('#effort-reset').scrollIntoViewIfNeeded();
