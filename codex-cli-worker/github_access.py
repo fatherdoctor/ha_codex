@@ -56,7 +56,13 @@ GUARD_PATH = "/usr/share/ha_codex/push_guard.py"
 ASKPASS_PATH = "/usr/local/bin/codex-github-askpass"
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 CA_DIR = "/etc/ssl/certs"
-OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link")
+# The operations that read from GitHub's API (github_api.py): the owner's switch each needs, and what it takes.
+READS = {
+    "pr_list": ("pull_requests", {"repository"}), "pr_view": ("pull_requests", {"repository", "number"}),
+    "issue_list": ("issues", {"repository"}), "issue_view": ("issues", {"repository", "number"}),
+    "checks": ("actions_read", {"repository", "ref"}),
+}
+OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link", *READS)
 BAD_STATES = ("near_expiry", "expired", "revoked", "access_changed", "failed")
 STATE_WORDS = {
     "ok": "working", "near_expiry": "expires within 7 days", "expired": "expired",
@@ -1549,9 +1555,11 @@ class GitHubService:
         operation, args = payload["operation"], payload["arguments"]
         if operation not in OPERATIONS:
             raise GitHubError("The operations are " + ", ".join(OPERATIONS) + ".")
+        reads = {name: takes for name, (_, takes) in READS.items()}
         allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"}, "push": {"path", "branch"},
-                   "clone": {"repository", "folder"}, "link": {"repository", "path"}}[operation]
-        required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"}}.get(operation, {"path"})
+                   "clone": {"repository", "folder"}, "link": {"repository", "path"}, **reads}[operation]
+        required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"},
+                    **reads}.get(operation, {"path"})
         if not isinstance(args, dict) or set(args) - allowed or required - set(args):
             raise GitHubError(f"{operation} takes " + (", ".join(sorted(allowed)) or "no arguments") + ".")
         if not self.can_work():
@@ -1560,6 +1568,8 @@ class GitHubService:
             status, usable = self.status(), {name.lower() for name in self.connected_repositories()}
             return reply(True, json.dumps({"account": (status["account"] or {}).get("login"), "repositories": [
                 repo for repo in status["repositories"] if repo["full_name"].lower() in usable]}))
+        if operation in READS:
+            return self.read(operation, args)
         if operation in ("clone", "link"):
             return self.local(operation, args)
         if not self.git_lock.acquire(blocking=False):
@@ -1572,6 +1582,18 @@ class GitHubService:
             return self.runner.push(args["path"], args.get("branch"))
         finally:
             self.git_lock.release()
+
+    def read(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
+        """One reading operation. It takes no git_lock, so it never waits for a push, and it changes no state."""
+        import github_api  # here, because github_api imports this module
+
+        name = self.runner.connected_name(args["repository"])  # sends nothing; the switch depends on the repository
+        self.require(READS[operation][0], name)
+        token = self.store.read_token()
+        if not token:
+            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
+        values = {key: value for key, value in args.items() if key != "repository"}
+        return reply(True, github_api.READERS[operation](self.http, token, name, **values))
 
     def local(self, operation: str, args: dict[str, Any], owner: bool = False) -> dict[str, Any]:
         """clone or link, for the tool and for the page. owner: an administrator asks on the page, which also
