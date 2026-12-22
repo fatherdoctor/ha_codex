@@ -1,10 +1,9 @@
 """Bridge Codex app-server turns to explicit, single-action user approvals.
 
-The worker owns the process and authentication. This adapter owns JSON-RPC
-correlation and live requests; only redacted display records leave it. Approval
-responses never install command rules. The one wider answer is "Allow for this
-chat", which sends Codex's own session decision (acceptForSession) for a command
-or file change; Codex keeps it in memory for the loaded thread only.
+The worker owns the process and authentication. This adapter owns JSON-RPC correlation and live requests; only redacted
+display records leave it. Approval responses never install command rules. The one wider answer is "Allow for this chat",
+which sends Codex's own session decision (acceptForSession) for a command or file change; Codex keeps it in memory for
+the loaded thread only.
 """
 
 from __future__ import annotations
@@ -25,6 +24,11 @@ DISPLAY_LIMIT = 32000
 REQUEST_LIMIT = 50
 # A plan update with more entries than this is ignored: nobody reads a plan that long.
 PLAN_STEP_LIMIT = 50
+# What starts the turn of a message (None) or of one of Codex's own commands, and the item that holds a command's answer.
+COMPACT_REQUEST = "thread/compact/start"
+COMMANDS = {None: ("turn/start", ""), "compact": (COMPACT_REQUEST, "contextCompaction"),
+            "review": ("review/start", "exitedReviewMode")}
+COMPACT_ANSWER = "This chat is shorter now. Codex goes on with a summary of what came before."
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
 TOOL_APPROVAL = "mcpServer/elicitation/request"
@@ -117,9 +121,7 @@ def app_tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
 
 
 _SERVICE_PATH = re.compile(r"/api/services/([a-z0-9_]+)/([a-z0-9_]+)")
-
 _SERVICE_WORDS = {"turn_on": "turns on", "turn_off": "turns off", "toggle": "toggles"}
-
 _RELOADS = {
     ("automation", "reload"): ("Reload the automations.", "Automations read their configuration again; none is run by this step."),
     ("script", "reload"): ("Reload the scripts.", "Scripts read their configuration again; none is run by this step."),
@@ -138,7 +140,6 @@ _FILE_EFFECTS = (
 )
 
 _KIND_WORDS = {"add": "Create", "update": "Change", "delete": "Delete"}
-
 _ENTITY_ID = re.compile(r"(?<![\w.-])[a-z_][a-z0-9_]*\.[a-z0-9_]+\b")
 
 
@@ -224,7 +225,6 @@ def _data_targets(domain: str, data: dict[str, Any]) -> list[str]:
     return _target_names(domain, {key: data[key] for key in _TARGET_FIELDS if key in data})
 
 _SERVICE_NAME_PART = re.compile(r"[a-z0-9_]+")
-
 _ENTITY_ACTIONS = {"on": "turn_on", "off": "turn_off", "toggle": "toggle"}
 
 # What each dashboard tool of hass-mcp does, in the card's words.
@@ -361,9 +361,8 @@ AUTO_REVIEW_RATIONALE_LIMIT = 500
 def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
     """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
 
-    Only known words pass: an unknown status reads as "unknown" and is shown as
-    not allowed. The reviewer's reason is model text, so it is redacted and
-    clipped like any other text the chat shows.
+    Only known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is
+    model text, so it is redacted and clipped like any other text the chat shows.
     """
     review = params.get("review") if isinstance(params.get("review"), dict) else {}
     action = params.get("action") if isinstance(params.get("action"), dict) else {}
@@ -375,43 +374,33 @@ def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str
         status = "unknown"
     risk = review.get("riskLevel") if isinstance(review.get("riskLevel"), str) else ""
     rationale = review.get("rationale") if isinstance(review.get("rationale"), str) else ""
-    return {
-        "type": "auto_review",
-        "review_id": str(params.get("reviewId") or "")[:128],
-        "status": status,
-        "risk_level": risk if risk in AUTO_REVIEW_RISKS else "",
-        "action": str(action.get("type") or "")[:40],
-        "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT],
-    }
+    return {"type": "auto_review", "review_id": str(params.get("reviewId") or "")[:128], "status": status,
+            "risk_level": risk if risk in AUTO_REVIEW_RISKS else "", "action": str(action.get("type") or "")[:40],
+            "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT]}
 
 
 class AppServerSession:
     """Run one app-server turn and correlate each user decision with its request.
 
-    All state and writes use the worker's reentrant lock, including cancellation
-    and the HTTP decision route. A browser cannot supply protocol request IDs,
-    commands, permission scopes, or policy amendments.
+    All state and writes use the worker's reentrant lock, including cancellation and the HTTP decision route. A browser
+    cannot supply protocol request IDs, commands, permission scopes, or policy amendments.
 
     The session works in one of two ways:
+    - It owns the connection (the default): one new app-server process for one exchange. The session sends initialize,
+      then thread/start or thread/resume, then turn/start, and close ends the process input.
+    - It does not own the connection (owns_connection=False): the process is shared by many chats and the thread in
+      thread_params["threadId"] is already loaded. The session sends only turn/start, as the caller built it; the
+      caller names the chat's model in turn_params, because no thread request carries it to a loaded thread. Its
+      request IDs are unique to the session, so a reader of the shared output can give each reply to its session
+      (owns_request). Close interrupts a running turn and leaves the input open for the other chats. The caller routes
+      each message of the shared output by thread id and request ID; read is for an owned connection only, because on
+      a shared output it would take the lines of the other chats.
 
-    - It owns the connection (the default): one new app-server process for one
-      exchange. The session sends initialize, then thread/start or thread/resume,
-      then turn/start, and close ends the process input.
-    - It does not own the connection (owns_connection=False): the process is
-      shared by many chats and the thread in thread_params["threadId"] is already
-      loaded. The session sends only turn/start, as the caller built it; the
-      caller names the chat's model in turn_params, because no thread request
-      carries it to a loaded thread. Its request IDs are unique to
-      the session, so a reader of the shared output can give each reply to its
-      session (owns_request). Close interrupts a running turn and leaves the
-      input open for the other chats. The caller routes each message of the
-      shared output by thread id and request ID; read is for an owned
-      connection only, because on a shared output it would take the lines of
-      the other chats.
+    With unattended=True nobody is there to answer (a scheduled run). Each request is recorded as "needs_yes" and
+    refused at once. It never waits, so it can never be allowed later.
 
-    With unattended=True nobody is there to answer (a scheduled run). Each
-    request is recorded as "needs_yes" and refused at once. It never waits, so
-    it can never be allowed later.
+    With a command (COMMANDS: "compact" or "review") the command's own request goes out in place of turn/start, with
+    turn_params as its fields, and only the command's own item gives the answer.
     """
 
     def __init__(
@@ -419,7 +408,7 @@ class AppServerSession:
         turn_params: dict[str, Any], on_event: Callable[[dict[str, Any]], None],
         on_approvals: Callable[[list[dict[str, Any]]], None],
         on_final: Callable[[str], None], is_active: Callable[[], bool],
-        redact: Callable[[str], str], owns_connection: bool = True, unattended: bool = False,
+        redact: Callable[[str], str], owns_connection: bool = True, unattended: bool = False, command: str | None = None,
     ) -> None:
         """Bind a live transport to one worker exchange and its persistence callbacks."""
         attached_thread = thread_params.get("threadId")
@@ -428,6 +417,7 @@ class AppServerSession:
         self.writer = writer
         self.owns_connection = owns_connection
         self.unattended = unattended
+        self._turn_method, self._answer_item = COMMANDS[command]
         # The prefix of every request ID that this session sends. On a shared connection a reply has no thread id,
         # so the ID alone says which session sent the request.
         self.request_prefix = "worker" if owns_connection else f"worker-{uuid.uuid4().hex}"
@@ -446,9 +436,7 @@ class AppServerSession:
         self.returncode = 1
         self.thread_id = ""
         self.turn_id = ""
-        self._closed = False
-        self._turn_ended = False
-        self._turn_requested = False
+        self._closed = self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
@@ -506,13 +494,20 @@ class AppServerSession:
                 self._start_turn({**self.turn_params, "threadId": self.thread_id})
                 return
             self._request("initialize", {"clientInfo": {
-                "name": "home_assistant_worker", "title": "Home Assistant", "version": "1",
-            }})
+                "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}})
 
     def _start_turn(self, params: dict[str, Any]) -> None:
-        """Send turn/start and remember that a turn can now run."""
+        """Send turn/start, or the command's request in its place, and remember that a turn can now run."""
         self._turn_requested = True
-        self._request("turn/start", params)
+        self._request(self._turn_method, params)
+
+    def _interrupt(self) -> None:
+        """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
+        try:
+            self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
+                         "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+        except (OSError, ValueError):
+            pass
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -546,12 +541,7 @@ class AppServerSession:
                 return
             self._closed = True
             if self.thread_id and self.turn_id and not self._turn_ended:
-                try:
-                    self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt", "params": {
-                        "threadId": self.thread_id, "turnId": self.turn_id,
-                    }})
-                except (OSError, ValueError):
-                    pass
+                self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
             self._reasoning_summaries.clear()
@@ -622,10 +612,8 @@ class AppServerSession:
             record["command"], truncated = self._display(params.get("command"))
             record["cwd"], folder_truncated = self._display(params.get("cwd"))
             clipped |= truncated or folder_truncated
-            record["scope"] = (
-                "Allow this command once outside the configured sandbox. It may access the network "
-                "and files available to the app, including files outside /homeassistant."
-            )
+            record["scope"] = ("Allow this command once outside the configured sandbox. It may access the network and files "
+                               "available to the app, including files outside /homeassistant.")
             if request_kind == "writeStdin":
                 record["scope"] = "Send this input to a command that is already running outside the configured sandbox."
             record["can_allow"] = bool(record["command"] and record["cwd"]) and request_kind == "command"
@@ -784,6 +772,7 @@ class AppServerSession:
                 raise ValueError("invalid app-server message")
             method = message.get("method")
             params = message.get("params") or {}
+            ours = params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id
             if "id" in message and method:
                 if not self.is_active():
                     self.close()
@@ -819,17 +808,17 @@ class AppServerSession:
                 if params.get("threadId") == self.thread_id:
                     self.turn_id = params["turn"]["id"]
                     self.on_event({"type": "turn.started"})
-            elif params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id and method in {"item/started", "item/completed"}:
+            elif ours and method in {"item/started", "item/completed"}:
                 self._item(method, params["item"])
-            elif (self.turn_id and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id
-                  and method == "item/reasoning/summaryTextDelta"):
+            elif ours and self.turn_id and method == "item/reasoning/summaryTextDelta":
                 self._reasoning_delta(params)
-            elif method in AUTO_REVIEW_EVENTS and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id:
+            elif ours and method in AUTO_REVIEW_EVENTS:
                 self.on_event(auto_review_event(method, params, self.redact))
-            elif (method == "turn/plan/updated" and self.turn_id
-                  and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id):
+            elif ours and self.turn_id and method == "turn/plan/updated":
                 self._plan(params.get("plan"))
-            elif method == "item/fileChange/patchUpdated" and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id:
+            elif ours and self.turn_id and method == "thread/tokenUsage/updated":
+                self._token_usage(params.get("tokenUsage"))
+            elif ours and method == "item/fileChange/patchUpdated":
                 self._cache_file_changes(str(params["itemId"]), params.get("changes") or [])
             elif method == "turn/completed" and params.get("threadId") == self.thread_id:
                 turn = params["turn"]
@@ -846,33 +835,31 @@ class AppServerSession:
     def _track_closed_turn(self, message: Any) -> None:
         """Keep the turn state of a closed session on a shared connection, and nothing else.
 
-        The process goes on with the turn after close, so turn_running must still see it end. Three messages count:
-        the reply to turn/start (an error means no turn ran; a turn id gets the turn/interrupt that close could not
-        send yet), and turn/completed for this thread and turn. A closed session sends no event, final text,
-        approval or decision.
+        The process goes on with the turn after close, so turn_running must still see it end. These messages count: the
+        reply to the request that starts the turn (an error means no turn ran), turn/started for a compact, whose reply
+        names no turn, and turn/completed for this thread and turn. A new turn id gets the turn/interrupt that close
+        could not send yet. A closed session sends no event, final text, approval or decision.
         """
         if not isinstance(message, dict):
             return
-        params = message.get("params") or {}
+        params, turn = message.get("params") or {}, {}
         if "id" in message and "method" not in message:
-            if self._requests.get(message["id"]) != "turn/start":
+            if self._requests.get(message["id"]) != self._turn_method:
                 return
             self._requests.pop(message["id"])
             turn = (message.get("result") or {}).get("turn") or {}
-            if message.get("error") or not turn.get("id"):
+            if message.get("error") or not (turn.get("id") or self._turn_method == COMPACT_REQUEST):
                 self._turn_requested = False
-                return
+        elif params.get("threadId") != self.thread_id:
+            return
+        elif message.get("method") == "turn/started" and self._turn_method == COMPACT_REQUEST and not self.turn_id:
+            turn = params.get("turn") or {}
+        elif message.get("method") == "turn/completed" and self.turn_id:
+            self._turn_ended |= (params.get("turn") or {}).get("id") == self.turn_id
+        if turn.get("id"):
             self.turn_id = turn["id"]
             if not self._turn_ended:
-                try:
-                    self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt", "params": {
-                        "threadId": self.thread_id, "turnId": self.turn_id,
-                    }})
-                except (OSError, ValueError):
-                    pass
-        elif (message.get("method") == "turn/completed" and self.turn_id
-              and params.get("threadId") == self.thread_id and (params.get("turn") or {}).get("id") == self.turn_id):
-            self._turn_ended = True
+                self._interrupt()
 
     def _reply(self, message: dict[str, Any]) -> None:
         """Advance initialization only after the preceding request succeeded."""
@@ -880,7 +867,7 @@ class AppServerSession:
         if method is None:
             return
         if message.get("error"):
-            if method == "turn/start":
+            if method == self._turn_method:
                 # Codex refused the turn, so no turn runs.
                 self._turn_requested = False
             raise ValueError(f"{method}: {message['error'].get('message', 'request failed')}")
@@ -895,7 +882,7 @@ class AppServerSession:
                 raise ValueError("Codex resumed a different conversation")
             self.on_event({"type": "thread.started", "thread_id": self.thread_id})
             self._start_turn({**self.turn_params, "threadId": self.thread_id})
-        elif method == "turn/start":
+        elif method == self._turn_method != COMPACT_REQUEST:  # The id of a compact's turn comes with turn/started.
             self.turn_id = result["turn"]["id"]
 
     def _cache_file_changes(self, item_id: str, raw_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -927,13 +914,21 @@ class AppServerSession:
         trusted here: the event goes to on_event like every other step, where server.py redacts it
         (redact_event) and cuts it to the activity length limit (clip_activity_text).
         """
-        if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT:
+        if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT or not all(
+                isinstance(entry, dict) and isinstance(entry.get("step"), str) and isinstance(entry.get("status"), str)
+                for entry in plan):
             return
-        for entry in plan:
-            if not isinstance(entry, dict) or not isinstance(entry.get("step"), str) or not isinstance(entry.get("status"), str):
-                return
         items = [{"text": entry["step"], "completed": entry["status"] == "completed"} for entry in plan]
         self.on_event({"type": "item.updated", "item": {"id": "app-server:plan", "type": "todo_list", "items": items}})
+
+    def _token_usage(self, usage: Any) -> None:
+        """Report how full the chat is; ignore an update whose numbers are not whole numbers."""
+        usage = usage if isinstance(usage, dict) else {}
+        last, total = (part.get("totalTokens") if isinstance(part, dict) else None
+                       for part in (usage.get("last"), usage.get("total")))
+        window = usage.get("modelContextWindow")
+        if all(type(count) is int and count >= 0 for count in (last, total, 0 if window is None else window)):
+            self.on_event({"type": "token_usage", "last_tokens": last, "total_tokens": total, "context_window": window})
 
     def _spawned(self, method: str, item: dict[str, Any]) -> bool:
         """Return True for the completed spawn item of this thread, the only collab item whose ids Codex made.
@@ -958,8 +953,7 @@ class AppServerSession:
             return
         parts[index] += delta[:remaining]
         self.on_event({"type": "item.updated", "item": {
-            "id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts),
-        }})
+            "id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""
@@ -971,11 +965,15 @@ class AppServerSession:
                 if threads:
                     self.on_event({"type": "agent.threads", "parent": self.thread_id, "threads": threads})
             return
+        if self._answer_item and kind in (self._answer_item, "agentMessage"):
+            # Codex repeats a review as a message: a second copy, not a step of the work.
+            if kind == self._answer_item and method == "item/completed":
+                self._final_text = COMPACT_ANSWER if kind == "contextCompaction" else str(item.get("review") or "")
+            return
         mapped = {"agentMessage": "agent_message", "commandExecution": "command_execution",
                   "fileChange": "file_change", "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
         if kind not in mapped and kind != "reasoning":
-            # Images are collected from the rollout after completion. Do not
-            # duplicate image bytes or user input in the activity log.
+            # Images come from the rollout after completion; image bytes and user input stay out of the activity log.
             return
         event_item = {**item, "type": mapped.get(kind, kind)}
         if item.get("status") == "inProgress":
@@ -993,7 +991,6 @@ class AppServerSession:
             elif method == "item/completed":
                 self._reasoning_summaries.pop(str(item["id"]), None)
             event_item = {"id": item["id"], "type": "reasoning", "text": "\n".join(item.get("summary") or [])}
-        elif kind == "agentMessage" and method == "item/completed":
-            if item.get("phase") != "commentary":
-                self._final_text = str(item.get("text") or "")
+        elif kind == "agentMessage" and method == "item/completed" and item.get("phase") != "commentary":
+            self._final_text = str(item.get("text") or "")
         self.on_event({"type": method.replace("/", "."), "item": event_item})
