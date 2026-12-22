@@ -192,6 +192,17 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
+      await page.route('**/tasks/sample-moved', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-moved',title:'Sample newer chat',turns:[]}}}));
+      schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:'sample-moved'}];
+      await openFromTitle();
+      assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to another chat');
+      await openMore();
+      await page.locator('#schedule-toggle').click();
+      await page.locator('#schedule-toggle').getByText('Resume',{exact:true}).waitFor();
+      assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to another chat');
+      await closeEditor();
+
       // The list: the timing, the last and the next run in the home's zone, and who set it.
       await page.route('**/tasks/sample-gone', route=>route.fulfill({status:404,json:{ok:false,error:'task not found'}}));
       const daily={kind:'cron',expression:'0 7 * * *'};

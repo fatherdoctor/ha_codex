@@ -244,6 +244,10 @@
     }
     list.value = selected || "";
   }
+  /** The chat whose menu opened the editor; "" when Settings opened it. */
+  let openedFrom = "";
+  /** Whether a chat is another one than the chat whose menu opened the editor. */
+  const elsewhere = (id) => Boolean(openedFrom && id && id !== openedFrom);
   /**
    * Where the runs go: the chat the schedule belongs to, or a new chat for each run. The chat to offer is the
    * schedule's own, else the chat whose menu opened the editor. A row of the editor says where the answers come,
@@ -253,13 +257,14 @@
     const list = el("schedule-chat");
     list.replaceChildren();
     if (offered) {
-      const option = node("option", "This chat"); option.value = offered; list.append(option);
+      const which = elsewhere(offered) ? "Another chat" : "This chat";
+      const option = node("option", which); option.value = offered; list.append(option);
       Promise.resolve(chatTitle(offered)).then((title) => {
         if (title === null) {
-          option.textContent = "This chat (not found; the next run starts a new chat)";
+          option.textContent = `${which} (not found; the next run starts a new chat)`;
           option.dataset.gone = "true";
           if (option.isConnected) showTargetNote();
-        } else if (title) option.textContent = `This chat: ${title}`;
+        } else if (title) option.textContent = `${which}: ${title}`;
       });
     }
     const fresh = node("option", "A new chat each run"); fresh.value = ""; list.append(fresh);
@@ -270,7 +275,8 @@
     const target = el("schedule-chat").selectedOptions[0];
     const [answers, note] = !target.value ? ["Each run opens a new chat", "The chat has the name of the schedule."]
       : target.dataset.gone ? ["The next run opens a new chat", "This chat was not found."]
-        : ["Answers come to this chat", "It never opens a new one."];
+        : elsewhere(target.value) ? ["Answers come to another chat", "This schedule moved on from the chat you opened."]
+          : ["Answers come to this chat", "It never opens a new one."];
     el("schedule-answers").textContent = answers;
     el("schedule-answers-note").textContent = note;
     el("schedule-chat-note").textContent = target.value
@@ -354,6 +360,7 @@
     el("schedule-mode").value = schedule?.mode || "default";
     showModels(schedule?.model || "");
     const chat = schedule ? schedule.chat_id || "" : start.chat_id || "";
+    openedFrom = start.chat_id || "";
     showTarget(chat, chat || start.chat_id || "");
     const shown = triggerOf(schedule?.spec || { kind: "cron", expression: "0 7 * * *" });
     choose(shown.when);
@@ -450,7 +457,7 @@
       await api(`schedules/${id}/${el("schedule-toggle").dataset.action}`, { revision: schedule?.revision });
       await load();
       const changed = latest.schedules.find((item) => item.id === id);
-      if (changed) { openEditor(changed); el("schedule-advanced").open = true; }
+      if (changed) { openEditor(changed, { chat_id: openedFrom }); el("schedule-advanced").open = true; }
       else editor.close();
       await refresh();
     } catch (error) { editorError(error); }
