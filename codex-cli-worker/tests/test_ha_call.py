@@ -581,7 +581,6 @@ class RunTaskLaunchTests(unittest.TestCase):
             raise Launched
 
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (temp / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         replaced = {
             "tasks": {"t": task}, "ha_call": chat_calls(), "get_run_dir": temp,
             "read_options": {}, "task_options": {}, "codex_backup_dir": None, "model_pin_error": "",

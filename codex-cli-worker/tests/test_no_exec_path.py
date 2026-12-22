@@ -62,7 +62,6 @@ class LaunchTests(unittest.TestCase):
                  patch.object(server, "background_task", return_value=background), \
                  patch.object(server, "sandbox_readiness", return_value={"required": False, "ready": True}), \
                  patch.object(server, "codex_env", return_value={}), \
-                 patch.object(server, "build_manifest", return_value={}), \
                  patch.object(server, "validate_changed_files", return_value=[]), \
                  patch.object(server, "write_task_log"), \
                  patch.object(server, "fire_ha_event", return_value=(True, "")), \

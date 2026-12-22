@@ -185,7 +185,6 @@ class LiveExchangeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "LEGACY_AGENTS_PATH", self.agents))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server.store, "save_index"))
-        self.stack.enter_context(patch.object(server, "build_manifest", return_value={}))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
         self.stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
         self.stack.enter_context(patch.object(server, "notify"))

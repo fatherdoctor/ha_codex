@@ -834,7 +834,7 @@ async function effortSaved(page, label) {
       .waitFor({ timeout: 5000, state: "attached" });
     assert.equal(
       await page.locator("#activity .step-phase .step-text").first().textContent(),
-      "Noting the current state of your configuration files",
+      "Starting Codex",
     );
     /** Return the seconds on the step list timer, checking its format. */
     const elapsedSeconds = async () => {
@@ -889,7 +889,6 @@ async function effortSaved(page, label) {
     assert.deepEqual(
       await page.locator("#activity .step-phase .step-text").allTextContents(),
       [
-        "Noting the current state of your configuration files",
         "Starting Codex",
         "Codex is thinking",
       ],

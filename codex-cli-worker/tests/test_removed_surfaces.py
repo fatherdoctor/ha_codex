@@ -165,7 +165,6 @@ class GuardExchangeTests(unittest.TestCase):
         target.write_text("- action: light.turn_on\n")
         fixture.options["full_snapshot"] = True
         fixture.stack.enter_context(patch.object(server, "CONFIG_ROOT", config))
-        fixture.stack.enter_context(patch.object(server, "build_manifest", fixture.real_build_manifest))
         proc = fixture.process(failure="no-final",
                                on_turn=lambda: target.write_text("shell_command:\n  sample: echo fixture\n"))
         fixture.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))

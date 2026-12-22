@@ -332,12 +332,14 @@ app did all three after each turn, and a broken file from another writer could m
 Codex does this work with its own tools, as the app's instructions tell it. After it changes a YAML file, it runs the
 `config_check` operation of the `verify` tool (see `codex-cli-worker/VERIFICATION.md`). After it edits a storage
 dashboard, it saves the dashboard with `dashboard_readback` and `save_pending`. Your own `AGENTS.md` can change these
-rules. A configuration check does not prove that an automation behaves as intended; it only confirms that Home
+rules. The rule to copy a file before a change comes from the app's built-in instructions, and your own `AGENTS.md` can
+change it too. A configuration check does not prove that an automation behaves as intended; it only confirms that Home
 Assistant would load the configuration.
 
 `GET /tasks/<task_id>`, `codex_cli.get_task` and the `codex_cli_task_result` event still carry `validation_errors`,
-`config_check`, `recovery_files` and `lovelace_results`. For a turn from 0.6.0 on they are empty, and `config_check`
-has the `result` `skipped`.
+`config_check`, `recovery_files`, `lovelace_results` and `changes`. For a turn from 0.6.0 on the first four are empty,
+and `config_check` has the `result` `skipped`. `changes` is empty after 0.6.0: its lists `added`, `changed` and
+`deleted` hold nothing.
 
 ## What a chat thread holds
 
@@ -372,9 +374,9 @@ Codex needs to be able to write to the backup folder. In `workspace-write` mode 
 
 **Old chats.** A chat with no message for **Delete chats after (days without a message)** (`chat_retention_days`, default 14, range 1 to 365) is deleted with all its files, its prompts, logs, backups and attachments. Pinned chats are never deleted. A scheduled run counts as a message: a chat that an approved, enabled schedule was saved from is kept while the schedule is on, and the time of its last run counts as its last message. A chat that is running or waiting is never deleted, and a message waiting in the queue counts as a message. In its last 3 days the chat shows a line with the day it will be deleted; sending a message or pinning the chat clears it. The check runs when the app starts and once an hour. A deleted chat cannot be restored. A separate [scheduled chat limit](#scheduled-runs) can clear some chats before this age limit.
 
-**Change detection.** The list of tracked files recorded before a run holds each file's size, modification time, and SHA-256 hash. Hashes can be reused when the size and timestamps are unchanged and the file was already at rest before the previous scan. Recently changed files are read again. The exchange's baseline file is deleted when the exchange ends; detected changes stay recorded in `changes.json`.
+**Change detection.** The app keeps no list of your configuration files and does not look for what a turn changed. Versions up to 0.6.0 hashed every tracked file before and after each message, which added a wait. To see what Codex changed, open the work steps of its answer, or compare a file with its copy in the exchange's `backups` folder.
 
-**Coverage and exclusions.** Change detection and snapshots skip symbolic links, files larger than **8 MiB**, the worker's task folder, recorder databases, and excluded folders such as `www`, `media`, `downloads`, `deps`, and caches. Selected file types, including logs, common images, audio/video files, fonts, pickle files, and `.old` files, are also excluded. See `EXCLUDED_PARTS`, `EXCLUDED_SUFFIXES`, and `should_include_file` in `server.py` for the exact list. These skipped files do not receive the worker's automatic change validation. Secret files (every `secrets.yaml` and every file under `.storage`, dashboards kept in storage included) remain in change detection but are excluded from backups and snapshots. Keep Home Assistant backups for recovery beyond this coverage.
+**Coverage and exclusions.** A full snapshot skips symbolic links, files larger than **8 MiB**, the worker's task folder, recorder databases, and excluded folders such as `www`, `media`, `downloads`, `deps`, and caches. Selected file types, including logs, common images, audio/video files, fonts, pickle files, and `.old` files, are also excluded, and so are secret files (every `secrets.yaml` and every file under `.storage`, dashboards kept in storage included). See `EXCLUDED_PARTS`, `EXCLUDED_SUFFIXES`, `config_entries` and `secret_file_path` in `server.py` for the exact list. Keep Home Assistant backups for recovery beyond this coverage.
 
 ## Sandbox
 
