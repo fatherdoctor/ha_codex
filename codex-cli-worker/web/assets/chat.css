@@ -2166,6 +2166,7 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   line-height: 1.6;
 }
 /* The code sits in a box, on one line. */
+.github-flow-card > .signin-code,
 .signin-body > .signin-code {
   padding: 16px 12px;
   border: 1px solid var(--line);
@@ -2216,7 +2217,7 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   color: var(--accent);
 }
 /* A code that ran out goes with its link and QR code; its reason and "Get a new code" stay. */
-.signin-body:has(> .signin-expiry.signin-expired) .signin-live {
+:is(.signin-body, .signin-card):has(> .signin-expiry.signin-expired) .signin-live {
   display: none;
 }
 .signin-error {
@@ -2387,6 +2388,82 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 .github-details dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* Connect GitHub: the three lines, each with its mark. The present one is bold. */
+.github-headline {
+  margin: 0 0 4px;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+#github-status {
+  margin-top: 0;
+}
+.github-steps {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.github-step {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  line-height: 24px;
+}
+.github-step[aria-current] {
+  color: var(--text);
+  font-weight: 600;
+}
+.github-step-mark {
+  flex: 0 0 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: center;
+}
+.github-step.done .github-step-mark {
+  color: var(--accent);
+}
+.github-step.stopped .github-step-mark {
+  color: var(--needs-owner);
+}
+.github-step small {
+  display: block;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 400;
+  line-height: 1.5;
+}
+.github-flow-card {
+  margin-bottom: 12px;
+}
+.github-flow-card > .signin-code {
+  justify-self: stretch;
+}
+.github-flow-card > p {
+  margin: 0;
+}
+/* Links to GitHub's page that stand in the button row and look like its buttons. */
+.github-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--accent);
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.github-main-action {
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
 }
 .github-repositories {
   margin: 4px 0 8px;

@@ -54,7 +54,7 @@ const CHATGPT_CONTROLS = {
 };
 const GITHUB_CONTROLS = {
   'signed out': {exact: false, names: ['Connect GitHub']},
-  'signing in': {exact: true, names: ['Open github.com/login/device', 'code', 'Cancel']},
+  'signing in': {exact: true, names: ['code', 'Copy code and open GitHub', 'Cancel']},
   'signed in': {exact: false, names: ['Sign in', 'Sign out']},
 };
 const SECTIONS = ['Accounts and connections', 'Full access', 'Text size', 'Scheduled runs', 'Workspace instructions'];
