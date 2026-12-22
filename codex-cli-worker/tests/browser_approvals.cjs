@@ -169,10 +169,15 @@ async function testStoppedEarly(page) {
     {approval_id: "invented-2", what: "Change 1 file.", where: "<img src=x onerror=alert(1)>", effect: "One file changes."},
   ];
   await page.route(`**/preview/tasks/${id}`, async route => {
-    const response = await route.fetch();
-    const body = await response.json();
-    if (body.task?.turns?.length) body.task.turns.at(-1).needs_yes = steps;
-    await route.fulfill({response, json: body});
+    try {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.task?.turns?.length) body.task.turns.at(-1).needs_yes = steps;
+      await route.fulfill({response, json: body});
+    } catch (error) {
+      // The page reads its chat every second; a reload or a close can end such a read while it is answered here.
+      if (!/disposed|has been closed/.test(error.message)) throw error;
+    }
   });
   let sent = null;
   await page.route(`**/preview/tasks/${id}/continue`, async route => {

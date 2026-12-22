@@ -178,10 +178,10 @@ async function openThemedSections(target) {
         open: t.getAttribute('aria-expanded'), attention: t.closest('section').classList.contains('needs-attention')})));
       assert.ok(headers.every(h => h.open === 'false'), 'every section starts collapsed');
       // Every header has a status. The fixture has no Home Assistant, so the schedules wait for its time zone.
-      // Accounts and connections names only the part that needs the owner: ChatGPT waits for its code.
+      // A code that waits is no trouble, so no part of Accounts and connections has the mark, and it names both parts.
       assert.deepEqual(headers.map(({title, status, attention}) => ({title, status, attention})), [
-        {title: 'Accounts and connections', status: 'ChatGPT signing in: enter the code', attention: true},
-        {title: 'ChatGPT account', status: 'Signing in: enter the code', attention: true},
+        {title: 'Accounts and connections', status: 'ChatGPT signing in: enter the code · GitHub connected', attention: false},
+        {title: 'ChatGPT account', status: 'Signing in: enter the code', attention: false},
         {title: 'GitHub', status: 'Connected as synthetic-owner, 1 repository', attention: false},
         {title: 'Full access', status: 'Off', attention: false},
         {title: 'Text size', status: 'Normal', attention: false},

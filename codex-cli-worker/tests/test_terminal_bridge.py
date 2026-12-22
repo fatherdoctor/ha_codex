@@ -167,11 +167,15 @@ def bridge():
         pytest_socket.enable_socket()
         pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
     folder = tempfile.mkdtemp(dir="/tmp")  # A socket's path must be short.
+    before = set(threading.enumerate())
     item = Bridge(folder)
     try:
         yield item
     finally:
         item.close()
+        # The servers' threads end a moment later. The Home Assistant plugin fails a test that leaves one behind.
+        for thread in set(threading.enumerate()) - before:
+            thread.join(timeout=10)
         shutil.rmtree(folder)
 
 

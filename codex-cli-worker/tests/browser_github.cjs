@@ -73,7 +73,8 @@ async function checkRecovery(browser) {
     next = reads.length;
     await page.evaluate(([name, type]) => (name === 'window' ? window : document).dispatchEvent(new Event(type)), [target, event]);
     await readAt(next, 2000, `${event} reads at once`);
-    await page.waitForTimeout(300);
+    // The page takes the next return only when this read has ended, which can be late on a slow machine.
+    await page.waitForFunction(() => !githubReturning, null, {timeout: 8000});
   }
   // One return can fire both events; it asks once.
   next = reads.length;
