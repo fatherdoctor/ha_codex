@@ -6,10 +6,9 @@ let usageLoading = false;
 // changes counts the sign-in changes, so that a usage read can tell it was asked for an earlier account.
 const chatgptAccount = { auth: null, status: null, signedIn: null, changes: 0 };
 /**
- * Show the quota left for the five-hour and weekly limits as a figure and a
- * bar, with the reset time as a tooltip. A limit the account does not report
- * reads Unknown, one with a bad value reads Unavailable, and a note says when
- * the quota is stale or missing, with the worker's reason when it gives one. The line under the bars names the plan and
+ * Show the quota left for the five-hour and weekly limits as a figure and a bar, with the reset time as a tooltip. A
+ * limit the account does not report reads Unknown, one with a bad value reads Unavailable, and a note says when the
+ * quota is stale or missing, with the worker's reason when it gives one. The line under the bars names the plan and
  * the reset times in plain text.
  */
 function renderUsage(usage, planType) {
@@ -62,9 +61,8 @@ function planLine(usage, planType) {
   return parts.join(" · ");
 }
 /*
- * The three rows at the foot of the side bar: Codex (the ChatGPT sign-in),
- * GitHub and Remote (the ChatGPT app connection). Each shows one word or two
- * and a dot: ready, starting, needs-owner, error or off.
+ * The three rows at the foot of the side bar: Codex (the ChatGPT sign-in), GitHub and Remote (the ChatGPT app
+ * connection). Each shows one word or two and a dot: ready, starting, needs-owner, error or off.
  */
 function setFootRow(id, dot, text) {
   $(id).dataset.state = dot;
@@ -403,9 +401,8 @@ function outsideLink(text, href, className) {
   return link;
 }
 /**
- * The main action beside a sign-in code, and the line that says what it did. A
- * real link, so no pop-up blocker stops it. The copy starts first, inside the
- * same press. Both parts are signin-live: they go when the code runs out (chat.css).
+ * The main action beside a sign-in code, and the line that says what it did. A real link, so no pop-up blocker stops
+ * it. The copy starts first, inside the same press. Both parts are signin-live: they go when the code runs out (chat.css).
  */
 function copyCodeLink(label, url, code, className) {
   const copied = textNode("p", "", "signin-copied signin-live");
@@ -422,21 +419,14 @@ function copyCodeLink(label, url, code, className) {
  */
 function signInCard(auth) {
   const card = textNode("div", "", "signin-card");
-  // The sign-in link comes first, as the main button; then the code, its timer and the folded QR code.
   const url = chatgptSignInUrl(auth);
   if (url) card.append(outsideLink("Open the ChatGPT sign-in page", url, "signin-link"));
-  if (auth.user_code) {
-    card.append(signInCode(auth.user_code), ...codeExpiry(auth.expires_in, newChatgptCode, "chatgpt"));
-  } else {
-    card.append(textNode("p", "Waiting for the sign-in code…", "muted"));
-  }
+  if (auth.user_code) card.append(signInCode(auth.user_code), ...codeExpiry(auth.expires_in, newChatgptCode, "chatgpt"));
+  else card.append(textNode("p", "Waiting for the sign-in code…", "muted"));
   if (auth.qr_path) card.append(signInQr(auth.qr_path, "QR code that opens the ChatGPT sign-in page"));
   return card;
 }
-/**
- * The QR code of a sign-in page, served by the worker, in a fold. A phone
- * cannot scan its own screen, so on a phone-sized window the fold starts closed.
- */
+/** The QR code of a sign-in page, in a fold that starts closed on a phone: a phone cannot scan its own screen. */
 function signInQr(src, alt, label = "Show QR code") {
   const img = Object.assign(document.createElement("img"), { src, alt, className: "signin-qr", width: 220, height: 220 });
   const fold = textNode("details", "", "disclosure signin-qr-fold");
@@ -493,12 +483,9 @@ function setSigninAgain(again) {
 /** Ask the worker whether there is a saved chat, unless the list already shows one. A failed read changes nothing. */
 async function readSavedChats() {
   if (state.chats.length || state.queue.length) return;
-  try {
-    const data = await api("tasks?summary=true&limit=1");
-    signinPage.savedChats = Boolean(data.total || data.tasks?.length);
-  } catch (_) {
-    /* Not known: the chat stays, with the line above the message box. */
-  }
+  const data = await api("tasks?summary=true&limit=1").catch(() => null);
+  // Without an answer it is not known: the chat stays, with the line above the message box.
+  if (data) signinPage.savedChats = Boolean(data.total || data.tasks?.length);
 }
 /** True unless the worker said that there is no chat. */
 function hasSavedChats() {
@@ -599,8 +586,7 @@ function signinSettingView(saved) {
     await startChatgptSignIn();
   });
   return {
-    step: 1,
-    title: "Allow sign-in with a code",
+    step: 1, title: "Allow sign-in with a code",
     help: "ChatGPT, Settings, Security: turn on device code authorization.",
     body: [
       outsideLink("Open ChatGPT settings", CHATGPT_SECURITY_URL, "signin-go"),
@@ -640,9 +626,7 @@ function signinEndedView(auth) {
   const failed = auth.status === "failed";
   const reason = failed ? auth.error || "The last sign-in did not finish." : "No code is waiting.";
   return {
-    step: 2,
-    title: failed ? "The code ended" : "Get a code for ChatGPT",
-    help: "",
+    step: 2, title: failed ? "The code ended" : "Get a code for ChatGPT", help: "",
     body: [
       textNode("p", reason, failed ? "signin-reason signin-expired" : "signin-reason"),
       signinButton("Get a new code", startChatgptSignIn, "signin-go"),
@@ -830,10 +814,7 @@ async function githubApi(path, body, signal) {
     throw workerError(data.error || data.text || `The worker returned HTTP ${response.status}.`, response.status);
   return data;
 }
-/**
- * The address when it is https on github.com, else "": the page links to no other place. A user name or a password
- * can look like another account's page, and another port is not GitHub's web address. The browser drops port 443.
- */
+/** The address when it is https on github.com with no user name, password or port (the browser drops 443), else "". */
 function githubUrl(href) {
   try {
     const url = new URL(href);
@@ -909,11 +890,6 @@ function dayAndTime(value) {
   const day = date.toDateString() === new Date().toDateString() ? "today" : `on ${dateLabel(date)}`;
   return `${day} at ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
-/** When the worker's last check ran, for example "Tested today at 4:12 PM."; "" for a time it did not send. */
-function githubTested(github) {
-  const time = dayAndTime(github.last_check?.at);
-  return time && `Tested ${time}.`;
-}
 const GITHUB_HEADLINES = {
   start: "Connect GitHub", code: "Connect GitHub",
   choose: "Not connected yet", untested: "Not tested yet", failed: "The test failed", reading: "Reading works",
@@ -933,7 +909,8 @@ function githubStatusText(github, view) {
     parts.push(githubStateText(state, kind), reason && `Reason: ${reason}.`);
   } else if (state !== "ok") parts.push(githubStateText(state, kind));
   parts.push(github.next_step);
-  if (["working", "reading"].includes(view)) parts.push(githubTested(github));
+  const tested = ["working", "reading"].includes(view) && dayAndTime(github.last_check.at);
+  if (tested) parts.push(`Tested ${tested}.`);
   if (github.account?.login) parts.push(`Signed in as ${github.account.login}.`);
   return parts.filter(Boolean).join(" ");
 }
@@ -1056,7 +1033,7 @@ function githubRepositoryItems(github) {
 }
 /**
  * Put the GitHub status on the card and the banner. Only the contract's fields are read. With reached false, github is
- * the last status that was read: the buttons and a code that waits stay, and the card claims nothing about now.
+ * the last status that was read, for githubNotReached to put its words on. Returns whether the owner must do something.
  */
 function renderGithub(github, reached = true) {
   githubStatus = github;
@@ -1174,10 +1151,12 @@ function renderGithub(github, reached = true) {
   setFootRow("github-status-row", ...foot);
   $("github-banner-text").textContent = `The add-on's GitHub sign-in needs attention: ${githubStateText(state, kind).replace(/\.$/, "")}.`;
   $("github-banner").hidden = !bad;
-  if (!reached) githubNotReachedWords(needsOwner);
+  return needsOwner;
 }
-/** The words of a card whose status could not be read now. A fault that was known before keeps its mark. */
-function githubNotReachedWords(needsOwner = false) {
+/** The status could not be read: the last known card without its claims. A fault known before keeps its mark. */
+function githubNotReached() {
+  githubReached = false;
+  const needsOwner = githubStatus ? renderGithub(githubStatus, false) : false;
   const time = dayAndTime(githubReadAt);
   $("github-headline").textContent = "Not reached";
   $("github-headline").hidden = false;
@@ -1185,12 +1164,6 @@ function githubNotReachedWords(needsOwner = false) {
   setSectionStatus("github-section", "Not reached", needsOwner);
   setAccountPart("github-section", "not reached", needsOwner);
   setFootRow("github-status-row", "error", "Unavailable");
-}
-/** Show that the status could not be read: the last known card without its claims, or the words alone. */
-function githubNotReached() {
-  if (githubStatus) return renderGithub(githubStatus, false);
-  githubReached = false;
-  githubNotReachedWords();
 }
 /** Show that this worker has no GitHub sign-in (an add-on before 0.3). */
 function githubUnavailable() {
@@ -1246,10 +1219,8 @@ poll("github", loadGithub,
   () => (["waiting_for_user", "needs_install"].includes(githubStatus?.flow?.status) ? 5000 : githubReached ? 300000 : 30000),
   { whileHidden: true });
 let githubReturning = false;
-/**
- * The owner comes back from GitHub's page: a phone may have stopped the timers,
- * so read at once. A return can fire both events below, and asks only once.
- */
+// The owner comes back from GitHub's page: a phone may have stopped the timers, so read at once.
+// A return can fire both events below, and asks only once.
 async function readGithubOnReturn() {
   if (document.hidden || githubReturning) return;
   githubReturning = true;
@@ -1325,12 +1296,9 @@ $("github-clone-form").onsubmit = (event) => {
  */
 let githubLocalRepositories = [];
 async function loadGithubLocal() {
-  try {
-    const data = await githubApi("github/repos/local");
-    githubLocalRepositories = Array.isArray(data.repositories) ? data.repositories : [];
-  } catch {
-    return;
-  }
+  const data = await githubApi("github/repos/local").catch(() => null);
+  if (!data) return;
+  githubLocalRepositories = Array.isArray(data.repositories) ? data.repositories : [];
   $("github-link-paths").replaceChildren(...githubLocalRepositories.filter((repo) => typeof repo?.path === "string").map((repo) => {
     const origin = repo.origin_repository ? ` · ${repo.origin_repository}` : " · no GitHub origin";
     return new Option(`${repo.name}${origin}${repo.linked ? " (linked)" : ""}`, repo.path);
@@ -1365,8 +1333,7 @@ async function loadRemoteControl() {
 }
 /** When to read the remote-control state next; null after a failed read or once the dialog is closed. */
 function remoteDelay(rc) {
-  if (!rc || !$("settings").open) return null;
-  return rc.enabled ? 5000 : 15000;
+  return !rc || !$("settings").open ? null : rc.enabled ? 5000 : 15000;
 }
 poll("remote", loadRemoteControl, remoteDelay, { whileHidden: true, onError: settingsError });
 /** Draw one remote-control state; the buttons follow what can be done now. */
@@ -1445,10 +1412,7 @@ async function saveRemoteControlName() {
     return false;
   }
 }
-$("remote-control-name-form").onsubmit = (event) => {
-  event.preventDefault();
-  saveRemoteControlName();
-};
+$("remote-control-name-form").onsubmit = (event) => { event.preventDefault(); saveRemoteControlName(); };
 /** Turn on saves a typed name first, since Codex reads the name when it starts; a failed save keeps it off. */
 async function remoteNameReadyForStart() {
   return !$("remote-control-name").dataset.edited || saveRemoteControlName();
@@ -1491,11 +1455,8 @@ for (const [id, action, prepare] of [["remote-control-start", "start", remoteNam
 function renderAppPairing(rc, status) {
   const ready = rc.enabled && ["ready", "pairing"].includes(rc.state);
   const failed = rc.enabled && rc.available && !ready && !["starting", "reconnecting"].includes(rc.state);
-  let word = "on";
-  if (!rc.available) word = "unavailable";
-  else if (!rc.enabled) word = "off";
-  else if (rc.state === "starting" || rc.state === "reconnecting") word = rc.state;
-  else if (failed) word = "connection error";
+  // Neither ready nor failed is "starting" or "reconnecting", which the page shows as it is.
+  const word = !rc.available ? "unavailable" : !rc.enabled ? "off" : ready ? "on" : failed ? "connection error" : rc.state;
   $("app-pairing-status").textContent = status;
   $("app-pairing-new").hidden = !ready;
   $("app-pairing-off").hidden = !rc.enabled;
