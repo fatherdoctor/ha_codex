@@ -75,6 +75,21 @@ jobs:
           node codex-cli-worker/tests/browser_model_remember.cjs
           node codex-cli-worker/tests/browser_remote_paused.cjs
 
+  supervisor-socket:
+    name: Supervisor socket (Core 2026.12.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install Home Assistant and its Supervisor client
+        run: pip install homeassistant==2026.12.0 aiohasupervisor==0.11.0
+      - name: Discover, pair and read logs over a Unix socket, without a token
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python codex-cli-worker/tests/ha/supervisor_socket_check.py
+
   container:
     name: Container (${{ matrix.arch }})
     strategy:
