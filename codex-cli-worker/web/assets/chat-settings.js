@@ -801,7 +801,7 @@ function githubRepositoryItems(github) {
     item.append(fold);
     items.push(item);
   }
-  if (others.length) {
+  if (others.length || github.repositories_capped) {
     const total = repositories.length.toLocaleString("en-US");
     const opens = github.repositories_capped ? `at least ${total} repositories; the inventory is capped at 1,000 plus any repositories checked by name`
       : repositories.length === 1 ? "1 repository" : `${total} repositories`;
