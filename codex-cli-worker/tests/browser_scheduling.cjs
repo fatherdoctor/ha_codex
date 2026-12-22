@@ -235,6 +235,15 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       assert.equal(await page.locator('#schedule-chat').inputValue(),'sample-gone');
       assert.notEqual(await page.locator('#schedule-answers').textContent(),'Answers come to this chat');
       await closeEditor();
+      // From Settings, "this chat" is the open chat only.
+      for (const [open,answers] of [[chatId,'Answers come to this chat'],[null,'Answers come to another chat']]) {
+        await page.evaluate(id=>selectChat(id),open);
+        await openSettings();
+        await row('Own').getByRole('button',{name:'Edit',exact:true}).click();
+        await editor.waitFor({state:'visible'});
+        assert.equal(await page.locator('#schedule-answers').textContent(),answers);
+        await closeEditor();
+      }
       // The name closes Settings and opens the chat: the schedule's own, or the last run's.
       for (const text of ['Own','Fresh']) {
         await page.evaluate(()=>selectChat(null));

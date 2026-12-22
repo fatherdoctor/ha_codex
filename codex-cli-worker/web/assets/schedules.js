@@ -246,8 +246,8 @@
   }
   /** The chat whose menu opened the editor; "" when Settings opened it. */
   let openedFrom = "";
-  /** Whether a chat is another one than the chat whose menu opened the editor. */
-  const elsewhere = (id) => Boolean(openedFrom && id && id !== openedFrom);
+  /** Whether a chat is not "this chat": the one whose menu opened the editor, or the open chat behind Settings. */
+  const elsewhere = (id) => Boolean(id) && id !== (openedFrom || state.id);
   /**
    * Where the runs go: the chat the schedule belongs to, or a new chat for each run. The chat to offer is the
    * schedule's own, else the chat whose menu opened the editor. A row of the editor says where the answers come,
@@ -275,7 +275,7 @@
     const target = el("schedule-chat").selectedOptions[0];
     const [answers, note] = !target.value ? ["Each run opens a new chat", "The chat has the name of the schedule."]
       : target.dataset.gone ? ["The next run opens a new chat", "This chat was not found."]
-        : elsewhere(target.value) ? ["Answers come to another chat", "This schedule moved on from the chat you opened."]
+        : elsewhere(target.value) ? ["Answers come to another chat", "Runs in, under More options, names that chat."]
           : ["Answers come to this chat", "It never opens a new one."];
     el("schedule-answers").textContent = answers;
     el("schedule-answers-note").textContent = note;
