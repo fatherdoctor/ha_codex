@@ -204,6 +204,54 @@ async function loadUsage() {
 }
 poll("usage", loadUsage, () => 60000);
 /*
+ * A model, level or Fast choice made while the open chat works is held on the page (saveSelection in chat-compose.js),
+ * because the worker refuses it then. Once the chat is free, the held choice is saved on the chat, so the worker has
+ * what the chip shows, also after a reload. When that save fails, the chip shows the worker's choice again.
+ */
+const heldChoices = new Set(); // The ids of the chats with a held choice.
+let choiceSaving = false; // state.settingsBusy at the last chat-view event, to see a save start.
+/** Whether two chat settings hold the same choice; a missing value follows the add-on, as null does. */
+function sameChoice(one, other) {
+  return ["model", "reasoning_effort", "fast"].every((key) => (one?.[key] ?? null) === (other?.[key] ?? null));
+}
+/**
+ * Note a choice that saveSelection sends while the chat works, and save it once the chat is free. Only such a choice
+ * counts: any other difference comes from another tab or device, and this page must not overwrite it.
+ */
+function followHeldChoice() {
+  const starts = state.settingsBusy && !choiceSaving;
+  choiceSaving = state.settingsBusy;
+  const { id, task } = state;
+  if (!id || !task) return;
+  const choice = state.chatSettings.get(id);
+  if (!choice || sameChoice(choice, task.chat_settings)) heldChoices.delete(id);
+  else if (starts && chatWorking()) heldChoices.add(id);
+  // A moment later, so that the control that made the choice has its focus back first.
+  if (heldChoices.has(id) && !chatWorking() && !choiceLocked()) setTimeout(saveHeldChoice);
+}
+/** Save the open chat's held choice, unless the chat works again or its choices are locked. */
+async function saveHeldChoice() {
+  const { id, task } = state;
+  const choice = state.chatSettings.get(id);
+  if (!heldChoices.has(id) || !task || !choice || chatWorking() || choiceLocked()) return;
+  heldChoices.delete(id);
+  const focused = document.activeElement;
+  const onModel = $("model-options").contains(focused);
+  // saveSelection goes back to the choice it finds here when the save fails, so that must be the worker's.
+  state.chatSettings.set(id, task.chat_settings || NO_SELECTION);
+  await saveSelection(choice);
+  // The save disabled the panel's controls, which takes the focus away.
+  if (!pickerOpen() || document.activeElement !== document.body) return;
+  if (onModel) focusModel();
+  else focused.focus();
+}
+document.addEventListener("chat-view", followHeldChoice);
+// The list says which chat works. Read it as soon as the open chat's answer ends, not at the next refresh, so that a
+// choice made right after the answer is saved at once.
+document.addEventListener("chat-exchange-end", () => {
+  if (state.id && state.active === state.id) loadList().catch(() => {}); // The refresh reports worker problems.
+});
+/*
  * Settings sections start collapsed (add-on 0.3.2). Each section's first heading becomes a button with the title and a
  * one-line status; the rest of the section opens under it on tap. A section that needs the owner says so in its
  * header, so nothing important hides in a closed section. One top-level section is open at a time.
