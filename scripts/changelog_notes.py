@@ -13,9 +13,13 @@ Commands:
       numbers, then delete the note files. The changelog is replaced in one step before any note is deleted, and a
       note that is in the entry already is not written again, so a run that was stopped can simply be repeated.
 
-Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem or the changelog has no
-such heading (nothing is changed), 2 for a usage error or a file that cannot be read or written. Only the standard
-library is used.
+  changelog_notes.py released <version>
+      The last check of a release: print one line when a note file is still there and the changelog has the heading
+      "## <version>" without "(unreleased)". Changes nothing.
+
+Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem, "join" finds no such
+heading or "released" finds a note left behind (nothing is changed), 2 for a usage error or a file that cannot be
+read or written. Only the standard library is used.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ NOTES_DIR = "changelog.d"
 RULE_FILE = "README.md"
 NOTE_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)(?:-(?P<word>[A-Za-z0-9]+))?\.md")
 MAX_CHARACTERS = 1200
+LIST_MARK = re.compile(r"(?:[-*+]|[0-9]+\.)(?:\s|$)")
 
 
 class NotesError(Exception):
@@ -68,6 +73,8 @@ def note_problems(path: Path) -> list[str]:
         return [*problems, "not UTF-8 text"]
     if not lines:
         problems.append("empty")
+    elif LIST_MARK.match(lines[0]):
+        problems.append("the first line starts with a list mark; join adds its own")
     if any(line.startswith("#") for line in lines):
         problems.append("a line starts with #; a note has no heading")
     length = len("\n".join(lines))
@@ -159,17 +166,34 @@ def join(root: Path, version: str) -> int:
     return len(paths)
 
 
+def released(root: Path, version: str) -> None:
+    """Raise when the entry of version is released and a note file is still there."""
+    paths = note_paths(root)
+    if not paths:
+        return
+    # The same released heading as build_hacs_release.py takes: the version alone, or with " - <date>".
+    heading = re.compile(rf"## {re.escape(version)}(?:\s+-\s+.*)?")
+    lines = (root / CHANGELOG).read_text(encoding="utf-8").splitlines()
+    if any(heading.fullmatch(line.rstrip()) and "(unreleased)" not in line for line in lines):
+        names = ", ".join(f"{path.name!a}" for path in paths)
+        raise NotesError(f"{NOTES_DIR}: {version} is released, but these notes are still there: {names}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=ROOT, help="the repository folder (default: this one)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="check the notes, change nothing")
     commands.add_parser("join", help="move the notes into the changelog").add_argument("version")
+    commands.add_parser("released", help="fail when a released entry left notes behind").add_argument("version")
     args = parser.parse_args(argv)
     try:
         if args.command == "join":
             count = join(args.root, args.version)
             print(f"joined {count} note(s) into {args.version}" if count else "nothing to join")
+            return 0
+        if args.command == "released":
+            released(args.root, args.version)
             return 0
         paths = note_paths(args.root)
         problems = check(paths)
