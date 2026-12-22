@@ -125,6 +125,34 @@ class ChangelogNotesTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(sum(f"'{name}'" in line for line in lines), 1, output)
 
+    def test_released_and_the_list_mark(self) -> None:
+        done, open_ = "## 0.6.0 - 2026-01-03", "## 0.6.0 (unreleased)"
+        cases = (
+            # command, heading, note (None: no note left), exit code
+            (("released", "0.6.0"), done, NOTE_9, 1),
+            (("released", "0.6.0"), "## 0.6.0", NOTE_9, 1),
+            (("released", "0.6.0"), open_, NOTE_9, 0),
+            (("released", "0.6.0"), done, None, 0),
+            (("check",), open_, "- text\n", 1),
+            (("check",), open_, "* text\n", 1),
+            (("check",), open_, "+ text\n", 1),
+            (("check",), open_, "1. text\n", 1),
+            (("check",), open_, "**Bold.** text\n- text\n", 0),
+        )
+        for command, heading, note, expected in cases:
+            with self.subTest(command=command, heading=heading, note=note):
+                self.changelog.write_bytes(f"# Changelog\n\n{heading}\n\n- Item.\n".encode())
+                (self.folder / "9.md").unlink(missing_ok=True)
+                if note is not None:
+                    self.write("9.md", note)
+                before = self.files()
+                code, output = self.run_script(*command)
+                self.assertEqual(code, expected, output)
+                self.assertEqual(self.files(), before)
+                if expected:
+                    self.assertEqual(len(output.splitlines()), 1, output)
+                    self.assertIn("'9.md'", output)
+
     def test_usage_error(self) -> None:
         for args in ((), ("join",), ("other",)):
             with self.subTest(args):
