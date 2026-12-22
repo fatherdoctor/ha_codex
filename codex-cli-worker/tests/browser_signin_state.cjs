@@ -295,6 +295,28 @@ async function checkPageStates(browser) {
   }
 }
 
+// The attention mark on the ChatGPT part: a code that waits is no trouble; a known fault is.
+const MARK_CASES = [
+  {name: 'a code waits', auth: waiting, marked: false},
+  {name: 'a code waits beside a refused sign-in',
+    auth: {...waiting, codex_login: {...waiting.codex_login, has_auth_file: true, server_check: 'rejected'}}, marked: true},
+  {name: 'a failed code', auth: failed, marked: true},
+  {name: 'signed out', auth: signedOut, marked: true},
+];
+
+/** Each row of MARK_CASES, on the ChatGPT part and on the header of the section that holds it. */
+async function checkMarks(browser) {
+  for (const {name, auth, marked} of MARK_CASES) {
+    const {page, errors} = await openSettings(browser, VIEWPORTS[1], auth, githubBase);
+    await page.locator('#chatgpt-section .settings-status').filter({hasText: /\S/}).waitFor();
+    for (const id of ['chatgpt-section', 'accounts-section'])
+      assert.equal(await page.locator(`#${id}`).evaluate(section => section.classList.contains('needs-attention')), marked,
+        `${name}: the mark on #${id}`);
+    assert.deepEqual(errors, [], name);
+    await page.close();
+  }
+}
+
 /** Run every check in an open browser. */
 async function run(browser) {
   for (const viewport of VIEWPORTS) {
@@ -311,6 +333,7 @@ async function run(browser) {
     await page.close();
   }
   await checkOtherStates(browser);
+  await checkMarks(browser);
   await checkPageStates(browser);
   console.log(`PASS: the sign-in page and the line above the message box: ${PAGE_CASES.map(row => row.name).join('; ')}`);
   console.log('PASS: signing-in panels (ChatGPT and GitHub) at 360 and 1280 px show the link, the code with its timer, '

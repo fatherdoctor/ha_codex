@@ -757,8 +757,10 @@ function renderLogin(auth) {
   noteAttention("chatgpt", signedIn ? "signed-in" : "signed-out");
   const sectionStatus = signedIn ? "Signed in" : pending ? "Signing in: enter the code"
     : failed ? "Sign-in failed" : lapsed ? "Sign-in expired" : "Not signed in";
-  setSectionStatus("chatgpt-section", sectionStatus, !signedIn);
-  setAccountPart("chatgpt-section", sectionStatus.toLowerCase(), !signedIn);
+  // A code that waits is no trouble; a saved sign-in that OpenAI refused is, also while a new code waits.
+  const needsOwner = !signedIn && (!pending || lapsed);
+  setSectionStatus("chatgpt-section", sectionStatus, needsOwner);
+  setAccountPart("chatgpt-section", sectionStatus.toLowerCase(), needsOwner);
   setFootRow("codex-status-row", signedIn ? "ready" : failed ? "error" : "needs-owner",
     signedIn ? "Ready" : pending ? "Signing in" : sectionStatus);
   $("login").textContent = failed ? "Get a new code" : "Sign in";
@@ -787,6 +789,8 @@ function renderLogin(auth) {
  * kept in browser storage, and the pasted token is cleared from its field at once.
  */
 let githubStatus = null;
+let githubReached = true; // Whether the last read of the status worked.
+let githubReadAt = null; // When githubStatus was read, by this device's clock.
 let githubRevokeUrl = "";
 const GITHUB_BAD_STATES = ["expired", "revoked", "access_changed", "failed"];
 const GITHUB_STATE_TEXT = {
@@ -826,11 +830,15 @@ async function githubApi(path, body, signal) {
     throw workerError(data.error || data.text || `The worker returned HTTP ${response.status}.`, response.status);
   return data;
 }
-/** The address when it is https on github.com, else "": the page links to no other place. */
+/**
+ * The address when it is https on github.com, else "": the page links to no other place. A user name or a password
+ * can look like another account's page, and another port is not GitHub's web address. The browser drops port 443.
+ */
 function githubUrl(href) {
   try {
     const url = new URL(href);
-    return url.protocol === "https:" && url.hostname === "github.com" ? url.href : "";
+    return url.protocol === "https:" && url.hostname === "github.com" && !url.username && !url.password && !url.port
+      ? url.href : "";
   } catch (_) {
     return "";
   }
@@ -894,12 +902,17 @@ function githubStepItems(github, view) {
     return item;
   });
 }
-/** When the worker's last check ran, for example "Tested today at 4:12 PM."; "" for a time it did not send. */
-function githubTested(github) {
-  const date = new Date(github.last_check?.at || "");
+/** A day and a time inside a sentence, for example "today at 4:12 PM"; "" for a value that is not a date. */
+function dayAndTime(value) {
+  const date = new Date(value || "");
   if (Number.isNaN(date.getTime())) return "";
   const day = date.toDateString() === new Date().toDateString() ? "today" : `on ${dateLabel(date)}`;
-  return `Tested ${day} at ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+  return `${day} at ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+}
+/** When the worker's last check ran, for example "Tested today at 4:12 PM."; "" for a time it did not send. */
+function githubTested(github) {
+  const time = dayAndTime(github.last_check?.at);
+  return time && `Tested ${time}.`;
 }
 const GITHUB_HEADLINES = {
   start: "Connect GitHub", code: "Connect GitHub",
@@ -983,13 +996,13 @@ function githubWords(github, { view, waiting, connected, bad, install, retry }) 
 /** Other repositories shown at once; a broad token can open a thousand, so the rest are folded. */
 const GITHUB_OTHERS_SHOWN = 20;
 /**
- * One repository with what the worker's last good check says about it; after a check that was not good, only the
- * worker's word. The worker tests no write. It learns that one worked only from a push with a fine-grained token
- * (record_push); for the other sign-ins "Read and write" is what GitHub allows.
+ * One repository with what the worker's last good check says about it; after a check that was not good, or while the
+ * page does not reach the worker, only the worker's word. The worker tests no write. It learns that one worked only
+ * from a push with a fine-grained token (record_push); for the other sign-ins "Read and write" is what GitHub allows.
  */
 function githubRepositoryLine(github, repo, note = "") {
   const access = githubAccess(repo);
-  const tested = ["working", "reading"].includes(githubView(github));
+  const tested = githubReached && ["working", "reading"].includes(githubView(github));
   const write = {
     "Read and write": github.token_type === "fine_grained" ? "Test write worked." : "Changes are allowed.",
     "Read only": "Changes are not allowed.",
@@ -1041,11 +1054,18 @@ function githubRepositoryItems(github) {
   }
   return items;
 }
-/** Put the GitHub status on the card and the banner. Only the contract's fields are read. */
-function renderGithub(github) {
+/**
+ * Put the GitHub status on the card and the banner. Only the contract's fields are read. With reached false, github is
+ * the last status that was read: the buttons and a code that waits stay, and the card claims nothing about now.
+ */
+function renderGithub(github, reached = true) {
   githubStatus = github;
+  githubReached = reached;
   const state = String(github.state || "disconnected");
-  noteAttention("github", state);
+  if (reached) {
+    githubReadAt = new Date();
+    noteAttention("github", state);
+  }
   const flow = github.flow && typeof github.flow === "object" ? github.flow : { status: "idle" };
   const view = githubView(github);
   const waiting = view === "code";
@@ -1057,6 +1077,8 @@ function renderGithub(github) {
   $("github-headline").textContent = GITHUB_HEADLINES[view];
   $("github-headline").hidden = false;
   $("github-status").textContent = githubStatusText(github, view);
+  // A waiting code hides this line, but not the words of githubNotReached.
+  $("github-status").classList.toggle("signin-hide", reached);
   const steps = githubStepItems(github, view);
   $("github-steps").replaceChildren(...steps);
   $("github-steps").hidden = !steps.length;
@@ -1096,7 +1118,7 @@ function renderGithub(github) {
     if (flowArea.dataset.key !== key) {
       flowArea.dataset.key = key;
       flowArea.replaceChildren(githubFlowCard(flow));
-    } else {
+    } else if (reached) {
       followCodeTime("github", flow.expires_in);
     }
   } else {
@@ -1144,17 +1166,37 @@ function renderGithub(github) {
   $("github-local").hidden = !names.length;
   githubDefaultFolder();
   const bad = GITHUB_BAD_STATES.includes(state);
-  const needsOwner = bad || waiting || install || retry;
+  // A code that waits is no trouble; a stored sign-in that is bad is, also while a new code waits.
+  const needsOwner = bad || install || retry;
   const [header, word, ...foot] = githubWords(github, { view, waiting, connected, bad, install, retry });
   setSectionStatus("github-section", header, needsOwner);
   setAccountPart("github-section", word, needsOwner);
   setFootRow("github-status-row", ...foot);
   $("github-banner-text").textContent = `The add-on's GitHub sign-in needs attention: ${githubStateText(state, kind).replace(/\.$/, "")}.`;
   $("github-banner").hidden = !bad;
+  if (!reached) githubNotReachedWords(needsOwner);
+}
+/** The words of a card whose status could not be read now. A fault that was known before keeps its mark. */
+function githubNotReachedWords(needsOwner = false) {
+  const time = dayAndTime(githubReadAt);
+  $("github-headline").textContent = "Not reached";
+  $("github-headline").hidden = false;
+  $("github-status").textContent = `This page does not reach the app now.${time && ` The state shown here was read ${time}.`}`;
+  setSectionStatus("github-section", "Not reached", needsOwner);
+  setAccountPart("github-section", "not reached", needsOwner);
+  setFootRow("github-status-row", "error", "Unavailable");
+}
+/** Show that the status could not be read: the last known card without its claims, or the words alone. */
+function githubNotReached() {
+  if (githubStatus) return renderGithub(githubStatus, false);
+  githubReached = false;
+  githubNotReachedWords();
 }
 /** Show that this worker has no GitHub sign-in (an add-on before 0.3). */
 function githubUnavailable() {
   githubStatus = null;
+  githubReached = true;
+  githubReadAt = null;
   noteAttention("github", "");
   $("github-status").textContent = "Not available in this version of the add-on.";
   for (const id of ["github-headline", "github-steps", "github-choose", "github-add", "github-test",
@@ -1183,9 +1225,11 @@ async function readGithub() {
 }
 /**
  * Read and show the GitHub status. polls.github reads it every 5 seconds while the last known sign-in waits for the
- * code or for the App's installation, also after a failed read; else every 5 minutes, so a lost sign-in shows.
+ * code or for the App's installation, also after a failed read; else every 30 seconds after a failed read, and every
+ * 5 minutes after a good one, so a lost sign-in shows.
  */
 async function loadGithub() {
+  const order = githubSent + 1; // The number that githubApi gives this read.
   try {
     const data = await readGithub();
     if (!data.github) throw workerError("The worker returned no GitHub status.");
@@ -1193,12 +1237,14 @@ async function loadGithub() {
   } catch (error) {
     // A worker without the GitHub feature answers 404.
     if (error.status === 404) return githubUnavailable();
-    setFootRow("github-status-row", "error", "Unavailable");
+    // A newer request was answered while this read waited: the card is already true.
+    if (githubShown <= order) githubNotReached();
     throw error;
   }
 }
 poll("github", loadGithub,
-  () => (["waiting_for_user", "needs_install"].includes(githubStatus?.flow?.status) ? 5000 : 300000), { whileHidden: true });
+  () => (["waiting_for_user", "needs_install"].includes(githubStatus?.flow?.status) ? 5000 : githubReached ? 300000 : 30000),
+  { whileHidden: true });
 let githubReturning = false;
 /**
  * The owner comes back from GitHub's page: a phone may have stopped the timers,

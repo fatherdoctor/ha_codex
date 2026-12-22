@@ -83,6 +83,43 @@ async function checkRecovery(browser) {
   });
   await page.waitForTimeout(500);
   assert.equal(reads.length, next + 1, 'one return is one read');
+
+  // The network goes while the sign-in works: the card claims nothing about now, and keeps its buttons.
+  github = status('ok', {repositories: [repo('house', 'Read and write')]});
+  await page.evaluate(() => openAccountItem('github-section'));
+  await page.evaluate(() => loadGithub());
+  const before = await look(page);
+  assert.equal(before.headline, WORKS);
+  assert.equal(before.rows.length, 1);
+  answer = 'fail';
+  next = reads.length;
+  await page.evaluate(() => polls.github.run().catch(() => {}));
+  const lostAt = await readAt(next, 2000, 'the read that fails');
+  const lost = await look(page);
+  assert.equal(lost.headline, 'Not reached');
+  assert.doesNotMatch(lost.text, /\bConnected\b|worked|Tested/, 'the read fails: no claim');
+  assert.match(await page.locator('#github-status').textContent(), /\d:\d\d/, 'the read fails: when the shown state was read');
+  assert.equal(lost.rows.length, before.rows.length, 'the read fails: the repositories stay');
+  assert.deepEqual(lost.actions, before.actions, 'the read fails: the buttons stay');
+  assert.equal(lost.attention, false, 'the read fails: no attention mark');
+  assert.equal(await page.locator('#github-banner').isHidden(), true, 'the read fails: no banner');
+  answer = 'ok';
+  const again = await readAt(next + 1, 35000, 'a failed read with no code waiting is repeated');
+  assert.ok(again - lostAt > 25000, 'that repeat waits about 30 seconds');
+  await page.locator('#github-headline').filter({hasText: WORKS}).waitFor();
+  const back = await look(page);
+  assert.match(back.text, /Tested .*\d:\d\d/, "the read works again: the time of the worker's check");
+
+  // The network goes while a code waits: the code stays, and its time goes on from where it was.
+  github = status('connecting', {flow: waitingFlow});
+  await page.evaluate(() => loadGithub());
+  await flowShows('WXYZ-ABCD');
+  await flowShows('14:5[0-8]');
+  answer = 'fail';
+  await page.evaluate(() => loadGithub().catch(() => {}));
+  assert.equal(await page.locator('#github-headline').textContent(), 'Not reached');
+  assert.equal(await page.locator('#github-status').isVisible(), true, 'a code waits, the read fails: the reason shows');
+  assert.match(await page.locator('#github-flow').innerText(), /WXYZ-ABCD[^]*14:[0-5]\d/, 'a code waits, the read fails: code and time');
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -93,6 +130,7 @@ const waitingFlow = {status: 'waiting_for_user', user_code: 'WXYZ-ABCD', error: 
 const approvedFlow = {...idle, status: 'needs_install', error: 'SYNTHETIC'};
 const FAILED = 'GitHub answered HTTP 503 for the account.';
 const WORKS = 'Connected and working';
+const APP_PAGE = 'https://github.com/apps/codex-for-home-assistant';
 
 /** What the GitHub section shows now. `red` holds each shown text in the page's error color. */
 const look = page => page.locator('#github-section').evaluate(section => {
@@ -104,6 +142,7 @@ const look = page => page.locator('#github-section').evaluate(section => {
   probe.remove();
   return {
     text: section.innerText,
+    attention: section.classList.contains('needs-attention'),
     headline: document.querySelector('#github-headline').textContent,
     steps: [...document.querySelectorAll('#github-steps li')].filter(shown).map(line => ({
       mark: line.querySelector('.github-step-mark').textContent, text: line.innerText,
@@ -122,6 +161,7 @@ const STATUS_CASES = [
   {name: 'a code waits; the page is loaded again', github: status('connecting', {flow: waitingFlow}),
     check: async ({seen, page, context}, label) => {
       assert.deepEqual(seen.steps.map(step => step.bold), [true, false, false], `${label}: line 1 is bold`);
+      assert.equal(seen.attention, false, `${label}: no attention mark`);
       await page.reload();
       await page.evaluate(() => openAccountItem('github-section'));
       await page.locator('#github-flow .signin-code').filter({hasText: 'WXYZ-ABCD'}).waitFor();
@@ -133,17 +173,27 @@ const STATUS_CASES = [
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'WXYZ-ABCD', `${label}: the copied code`);
       assert.deepEqual((await look(page)).steps, seen.steps, `${label}: the lines after the press`);
     }},
+  {name: 'a code waits beside an expired stored sign-in', github: status('expired', {flow: waitingFlow}),
+    check: ({seen}, label) => {
+      assert.ok(seen.text.includes('WXYZ-ABCD'), `${label}: the code`);
+      assert.equal(seen.attention, true, `${label}: the attention mark`);
+    }},
   // The worker has no address of the installation yet, so the link goes to the App's own page.
   {name: 'GitHub said yes, no repository', github: status('disconnected', {flow: approvedFlow}),
-    check: ({seen}, label) => assertStopped(seen, 'https://github.com/apps/codex-for-home-assistant', label)},
+    check: ({seen}, label) => assertStopped(seen, APP_PAGE, label)},
   {name: 'GitHub said yes to an App of the owner, no repository',
     github: status('disconnected', {client_id_source: 'option', flow: approvedFlow}),
     check: ({seen}, label) => assertStopped(seen, 'https://github.com/settings/installations', label)},
   {name: 'the stored sign-in lost its repositories', github: status('access_changed', {repositories: [], working: []}),
     check: ({seen}, label) => assertStopped(seen, CONFIGURE, label)},
-  {name: 'an address that is not on github.com',
-    github: status('access_changed', {repositories: [], working: [], add_repositories_url: 'https://github.com.example/x'}),
-    check: ({seen}, label) => assertStopped(seen, 'https://github.com/apps/codex-for-home-assistant', label)},
+  ...[
+    ['an address that is not on github.com', 'https://github.com.example/x', APP_PAGE],
+    ['an address with a user name', 'https://synthetic-name@github.com/x', APP_PAGE],
+    ['an address with port 8443', 'https://github.com:8443/x', APP_PAGE],
+    ['an address with port 443', 'https://github.com:443/x', 'https://github.com/x'],
+  ].map(([name, address, shown]) => ({name,
+    github: status('access_changed', {repositories: [], working: [], add_repositories_url: address}),
+    check: ({seen}, label) => assertStopped(seen, shown, label)})),
   {name: 'one can be written, one is read only',
     github: status('ok', {repositories: [repo('house', 'Read and write'), repo('shed', 'Read only')],
       last_check: {at: new Date().toISOString(), state: 'ok', reason: ''}}),
