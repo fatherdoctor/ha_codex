@@ -1,0 +1,72 @@
+name: Codex pin
+
+# Weekly, and from the Actions tab: when the Codex version pinned in codex-cli-worker/Dockerfile is more than 14 days
+# behind OpenAI's stable releases, open one issue, or update its text when it is already open. The rule itself is in
+# scripts/check_codex_pin.py. This workflow changes no code: a person raises the pin.
+
+on:
+  schedule:
+    - cron: "41 11 * * 1"   # Mondays, 11:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: codex-pin
+  cancel-in-progress: false
+
+jobs:
+  codex-pin:
+    name: The bundled Codex is not behind
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Get the release list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Several pre-releases come out each day, so the first 100 releases can cover less than 14 days. 30 pages of
+          # 30 reach back months. The pages stay small because each release lists many files (about 10 MB a page).
+          # A failed request ends the run: a short list could hide a release.
+          rows="$RUNNER_TEMP/rows.json"; : > "$rows"
+          for page in $(seq 1 30); do
+            part=$(gh api "repos/openai/codex/releases?per_page=30&page=$page" \
+              --jq '.[] | {tag_name, published_at, prerelease, draft}')
+            [ -n "$part" ] || break
+            printf '%s\n' "$part" >> "$rows"
+          done
+          jq -s . "$rows" > "$RUNNER_TEMP/releases.json"
+      - name: Check the pin and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The bundled Codex is behind
+        run: |
+          set -euo pipefail
+          rc=0
+          line=$(python scripts/check_codex_pin.py --releases "$RUNNER_TEMP/releases.json") || rc=$?
+          printf '%s\n' "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 0 ]; then exit 0; fi
+          # Python also exits 1 when it crashes, but then it prints no result line: that is a failed run, not a finding.
+          if [ "$rc" != 1 ] || [ -z "$line" ]; then echo "The pin could not be checked."; exit 2; fi
+
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body=$(printf '%s\n\n%s\n\n%s' "$line" \
+            "To fix it, raise CODEX_VERSION in codex-cli-worker/Dockerfile, then close this issue." \
+            "Written by the Codex pin workflow: $run_url")
+          number=$(gh issue list --state open --limit 1000 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
