@@ -36,16 +36,22 @@
   }
   /**
    * The moment of a wall time, in seconds, as the worker works it out: the first of a repeated time, and null
-   * for a time that a clock change skips.
+   * for a time that a clock change skips. Null too for a date that Intl cannot read, and before the year 2000.
    */
   function momentOf(wall) {
     const utc = (text) => Date.parse(`${text}:00Z`) / 1000;
-    if (Number.isNaN(utc(wall))) return null; // A year of five digits, half typed.
-    // The zone's offset a day before and a day after covers a clock change on the day itself.
-    const moments = [-86400, 86400]
-      .map((shift) => utc(wall) - (utc(localParts(utc(wall) + shift)) - utc(wall) - shift))
-      .filter((moment) => localParts(moment) === wall);
-    return moments.length ? Math.min(...moments) : null;
+    // Not a number: a year of five digits, half typed. Before 2000: a year of four digits, half typed (0002).
+    if (!(utc(wall) >= utc("2000-01-01T00:00"))) return null;
+    try {
+      // The zone's offset a day before and a day after covers a clock change on the day itself.
+      const moments = [-86400, 86400]
+        .map((shift) => utc(wall) - (utc(localParts(utc(wall) + shift)) - utc(wall) - shift))
+        .filter((moment) => localParts(moment) === wall);
+      return moments.length ? Math.min(...moments) : null;
+    } catch (error) {
+      if (error instanceof RangeError) return null; // The last day of the year 9999: the day after has five digits.
+      throw error;
+    }
   }
   /** "07:05" as a person says it: "7:05 AM". */
   function clock(time) {
@@ -165,8 +171,11 @@
   function choose(value) {
     for (const choice of choices) choice.checked = choice.value === value;
   }
-  /** The saved timing in the editor and its fields as first shown; spec is null for a new schedule. */
-  let saved = { spec: null, fields: "" };
+  /**
+   * The saved timing in the editor and its fields as first shown; spec is null for a new schedule. off is true
+   * for a saved schedule that is paused or not approved: it runs only after a save, which turns it on.
+   */
+  let saved = { spec: null, fields: "", off: false };
   function timingFields() {
     return JSON.stringify([chosen(), ...["weekday", "date", "time", "kind", "value"].map((name) => el(`schedule-${name}`).value)]);
   }
@@ -215,7 +224,7 @@
       text = "This time has passed or does not exist.";
       if (next !== null) {
         const [day, time] = spoken(next);
-        text = `Next run: ${/^To/.test(day) ? day.toLowerCase() : day} at ${time}`;
+        text = `${saved.off ? "After you save" : "Next run"}: ${/^To/.test(day) ? day.toLowerCase() : day} at ${time}`;
       }
     }
     el("schedule-next").textContent = text;
@@ -365,7 +374,8 @@
     const shown = triggerOf(schedule?.spec || { kind: "cron", expression: "0 7 * * *" });
     choose(shown.when);
     for (const name of ["weekday", "date", "time", "kind", "value"]) el(`schedule-${name}`).value = shown[name];
-    saved = { spec: schedule?.spec || null, fields: timingFields() };
+    const off = Boolean(schedule) && !(schedule.approved && schedule.enabled);
+    saved = { spec: schedule?.spec || null, fields: timingFields(), off };
     showTrigger();
     el("schedule-approval").hidden = !schedule || schedule.approved;
     // A masked prompt is not the real one: saving it would replace the prompt with the mask.

@@ -192,6 +192,35 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // The line under "When?" promises a next run only for a schedule that is on, also right after the button.
+      const line=()=>page.locator('#schedule-next').textContent();
+      const runsNext=/^Next run/, afterSave=/after you save/i;
+      for (const [label,state,first,then,second] of [
+        ['on',{approved:true,enabled:true},runsNext,'Resume',afterSave],
+        ['paused',{approved:true,enabled:false},afterSave,'Pause',runsNext],
+        ['a proposal',{approved:false,enabled:false},afterSave,'Pause',runsNext],
+      ]) {
+        schedules=[{...base,...state,spec:{kind:'cron',expression:'0 7 * * *'}}];
+        await openFromTitle();
+        assert.match(await line(),first,label);
+        await openMore();
+        await page.locator('#schedule-toggle').click();
+        await page.locator('#schedule-toggle').getByText(then,{exact:true}).waitFor();
+        assert.match(await line(),second,`${label}, after the button`);
+        await closeEditor();
+      }
+
+      // A half-typed year has no next run and throws nothing; typing on gives one.
+      schedules=[];
+      await openFromTitle();
+      await choice('Once').check();
+      for (const [date,next] of [['0002-03-12',false],['2030-03-12',true]]) {
+        await page.locator('#schedule-date').fill(date);
+        assert.equal(runsNext.test(await line()),next,date);
+        assert.deepEqual(errors,[],date);
+      }
+      await closeEditor();
+
       // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
       await page.route('**/tasks/sample-moved', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-moved',title:'Sample newer chat',turns:[]}}}));
       schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:'sample-moved'}];
