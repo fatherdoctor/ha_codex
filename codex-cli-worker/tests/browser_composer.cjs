@@ -91,10 +91,10 @@ function cutText(page) {
   });
 }
 
-/** Check a touch phone at the middle text size, with the usual choices and with long ones. */
-async function checkWholeWords(browser, theme) {
-  const context = await browser.newContext({viewport: {width: 390, height: 844}, colorScheme: theme, hasTouch: true, isMobile: true});
-  await context.addInitScript(() => localStorage.setItem('codex-text-size', 'larger'));
+/** Check a touch phone at one text size, with the usual choices and with long ones. */
+async function checkWholeWords(browser, theme, width, size) {
+  const context = await browser.newContext({viewport: {width, height: 844}, colorScheme: theme, hasTouch: true, isMobile: true});
+  await context.addInitScript(value => localStorage.setItem('codex-text-size', value), size);
   const page = await context.newPage();
   await page.goto(base);
   await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
@@ -107,8 +107,8 @@ async function checkWholeWords(browser, theme) {
       state.chatSettings.set(state.id, settings);
       controls();
     }, [mode, settings]);
-    assert.deepEqual(await cutText(page), [], `${theme} phone, ${mode}: cut text`);
-    await page.locator('#composer').screenshot({path: path.join(SHOTS, `composer-words-${mode}-${theme}.png`)});
+    assert.deepEqual(await cutText(page), [], `${theme} phone of ${width} px, ${size}, ${mode}: cut text`);
+    await page.locator('#composer').screenshot({path: path.join(SHOTS, `composer-words-${mode}-${theme}-${width}.png`)});
   }
   await context.close();
 }
@@ -117,7 +117,9 @@ async function checkWholeWords(browser, theme) {
   fs.mkdirSync(SHOTS, {recursive: true});
   const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   try {
-    for (const theme of ['light', 'dark']) await checkWholeWords(browser, theme);
+    for (const theme of ['light', 'dark'])
+      for (const [width, size] of [[390, 'larger'], [390, 'largest'], [320, 'larger'], [320, 'largest']])
+        await checkWholeWords(browser, theme, width, size);
     for (const [width, height] of [[390, 844], [1280, 900]]) for (const theme of ['light', 'dark']) {
       const context = await browser.newContext({viewport: {width, height}, colorScheme: theme});
       const page = await context.newPage();
