@@ -74,6 +74,7 @@ jobs:
           node codex-cli-worker/tests/browser_owner_view.cjs
           node codex-cli-worker/tests/browser_model_remember.cjs
           node codex-cli-worker/tests/browser_remote_paused.cjs
+          node codex-cli-worker/tests/browser_terminal.cjs
 
   supervisor-socket:
     name: Supervisor socket (Core 2026.12.0)

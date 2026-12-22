@@ -12,6 +12,7 @@
     <link rel="icon" type="image/svg+xml" href="assets/brand/dark_icon.svg" media="(prefers-color-scheme: dark)" />
     <link rel="stylesheet" href="assets/chat.css" />
     <link rel="stylesheet" href="assets/studio.css" />
+    <link rel="stylesheet" href="assets/terminal.css" />
     <script src="assets/text-size.js"></script>
     <!-- The chat keeps its place but does not show until the first answer of the sign-in status, for 3 seconds at most,
          so that the sign-in page never takes the place of a greeting. A device that was signed in last time does not
@@ -42,6 +43,7 @@
     <script src="assets/full_access.js" defer></script>
     <script src="assets/update_banner.js" defer></script>
     <script src="assets/keyboard.js" defer></script>
+    <script src="assets/terminal.js" defer></script>
   </head>
   <body>
     <div class="app">
@@ -109,6 +111,10 @@
           </div>
           <p id="usage-plan" class="usage-plan">Plan unknown</p>
           <p id="usage-note" class="usage-note" role="status">Loading quota…</p>
+          <button id="terminal-row" class="foot-row" type="button" hidden>
+            <span class="mdi-icon terminal-icon" aria-hidden="true"></span
+            ><span class="foot-label">Terminal</span>
+          </button>
           <button id="settings-button" class="foot-row" type="button" aria-label="Open settings" aria-describedby="attention-label">
             <span class="mdi-icon mdi-cog" aria-hidden="true"></span
             ><span class="foot-label">Settings</span>
@@ -334,6 +340,25 @@
           </form>
 
         </div>
+        <!-- The terminal, over the chat (terminal.js). Its frame is made only after "Open the terminal". -->
+        <section id="terminal-section" class="terminal-section" aria-labelledby="terminal-title" hidden>
+          <div class="terminal-bar">
+            <button id="terminal-back" type="button" class="icon icon-back" aria-label="Back to the chat"></button>
+            <h2 id="terminal-title" tabindex="-1">Terminal</h2>
+            <button id="terminal-help" type="button" class="subtle" aria-expanded="false" aria-controls="terminal-about" hidden>What can the terminal do?</button>
+          </div>
+          <div id="terminal-about" class="terminal-text">
+            <p>The terminal is a shell in the app's container. Codex in the terminal follows the permission mode that you choose there. A command that you type yourself, or that you let Codex run outside its sandbox, runs as the app. It can read and change every file the app can reach: your Home Assistant configuration, shared files, media, and the app's own folder with the ChatGPT and GitHub sign-ins. Answers on the chat page do not cover the terminal. Turn the option off when you do not use it.</p>
+            <button id="terminal-open" type="button">Open the terminal</button>
+          </div>
+          <p id="terminal-windows" class="terminal-note" role="status" hidden>Another window shows this terminal. Both type into the same session.</p>
+          <p id="terminal-opening" class="terminal-text muted" role="status" hidden>Opening the terminal…</p>
+          <div id="terminal-problem" class="terminal-text" role="alert" hidden>
+            <p><strong>The terminal is not available.</strong> <span id="terminal-reason"></span></p>
+            <button id="terminal-retry" type="button">Try again</button>
+          </div>
+          <div id="terminal-frame" class="terminal-frame"></div>
+        </section>
       </main>
     </div>
     <button

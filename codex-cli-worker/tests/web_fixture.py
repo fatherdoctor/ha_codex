@@ -36,6 +36,42 @@ def preview_png(width=320, height=200):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
 
 
+class TerminalStandIn:
+    """Answers for terminal/ and terminal/status in place of the app's own routes, which need ttyd and tmux.
+
+    The modes: "off" is the option off (404), "on" works, "busy" works while another window looks at the terminal,
+    "refused" is a person who is no administrator (403), and "page-fails" has a status but no page (503).
+    """
+
+    MODES = ("off", "on", "busy", "refused", "page-fails")
+    # Like ttyd's page, it takes the keyboard by itself and asks before the browser loads another page in its place.
+    PAGE = """<!doctype html><html lang="en"><title>Terminal stand-in</title>
+<body style="margin:0;background:#111;color:#eee"><textarea aria-label="Terminal input"></textarea>
+<script>document.querySelector("textarea").focus();
+addEventListener("beforeunload", event => { event.preventDefault(); event.returnValue = "Close?"; });</script></body></html>"""
+
+    def __init__(self, mode):
+        self.choose(mode)
+
+    def choose(self, mode):
+        """Use another mode from the next request on."""
+        if mode not in self.MODES:
+            raise ValueError(f"the terminal's mode is one of {', '.join(self.MODES)}")
+        self.mode = mode
+
+    def answer(self, name):
+        """Return the answer for one path below terminal/, in the form terminal_door.py gives it."""
+        if self.mode == "off" or name not in ("", "status"):
+            return Response("Not Found", status=404, mimetype="text/html")
+        if self.mode == "refused":
+            return Response("Only a Home Assistant administrator can open the terminal.", status=403, mimetype="text/plain")
+        if name == "status":
+            return Response(json.dumps({"running": True, "windows": int(self.mode == "busy")}), mimetype="application/json")
+        if self.mode == "page-fails":
+            return Response("The terminal is not available. The app's log says why.", status=503, mimetype="text/plain")
+        return Response(self.PAGE, mimetype="text/html")
+
+
 def main():
     """Serve the chat UI with simulated conversations under an Ingress-style prefix."""
     spec = importlib.util.spec_from_file_location("web_fixture_server", Path(__file__).resolve().parents[1] / "server.py")
@@ -418,18 +454,33 @@ def main():
             server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
 
+        # CODEX_FIXTURE_TERMINAL names the first mode of the terminal's stand-in; POST fixture/terminal changes it.
+        # Without the variable the app's own routes answer 404, because the option is off, and the page has no row.
+        terminal_mode = os.environ.get("CODEX_FIXTURE_TERMINAL")
+        terminal = TerminalStandIn(terminal_mode) if terminal_mode else None
+        if terminal:
+            @server.app.post("/fixture/terminal")
+            def fixture_terminal():
+                """Choose how the terminal answers, from the "mode" of the JSON body."""
+                terminal.choose((server.request.get_json(silent=True) or {}).get("mode"))
+                return {"ok": True}
+
         # A prefix checks that every browser URL works under Home Assistant Ingress.
-        mounted = DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
+        mounted =DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
 
         def ingress(environ, start_response):
             """Mark every request as if it arrived through Home Assistant Ingress."""
+            before, below, name = environ.get("PATH_INFO", "").partition("/preview/terminal/")
+            if terminal and below and not before:
+                return terminal.answer(name)(environ, start_response)
             environ["HTTP_X_INGRESS_PATH"] = "/preview"
             environ["REMOTE_ADDR"] = server.INGRESS_PROXY_IP
             # Supervisor names the signed-in user; the preview's user is an administrator.
             environ["HTTP_X_REMOTE_USER_ID"] = "preview-admin"
             return mounted(environ, start_response)
 
-        run_simple("127.0.0.1", 9137, ingress, threaded=True, use_reloader=False)
+        # A browser test that needs a fixture of its own starts it on another port.
+        run_simple("127.0.0.1", int(os.environ.get("CODEX_FIXTURE_PORT", "9137")), ingress, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":
