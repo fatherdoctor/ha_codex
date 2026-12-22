@@ -5,6 +5,7 @@ worker keeps no check of its own on those settings. These tests hold the exact s
 access switch, the managed requirements written for it, and what the chat shows of each Auto-review decision.
 """
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -59,6 +60,21 @@ class ModeTableTests(unittest.TestCase):
         for mode in ("", "never", "danger-full-access", "Full access"):
             with self.subTest(mode=mode):
                 self.assertEqual(policy.mode_settings(mode), EXPECTED_MODES["default"])
+
+    def test_unknown_mode_error_names_the_current_choices(self):
+        with self.assertRaisesRegex(ValueError, "Ask for approval, Approve for me, Read only or Full access"):
+            server.parse_permission_mode({"permission_mode": "not-a-mode"})
+
+    def test_shipped_files_do_not_use_old_mode_descriptions(self):
+        repo = ROOT.parent
+        result = subprocess.run(
+            # A copy of the files without git holds shipped files only.
+            ["git", "grep", *([] if (repo / ".git").exists() else ["--no-index"]), "-n", "-i", "-e", "four modes of the ChatGPT app",
+             "-e", "Choose Default, Auto-review", "--", ":!**/CHANGELOG.md",
+             ":!**/tests/**", ":!**/test_*.py"],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout or result.stderr)
 
     def test_the_removed_checks_are_gone(self):
         """No add-on check of its own on the mode settings is left (plan section 3)."""
@@ -254,7 +270,7 @@ class SessionTests(unittest.TestCase):
         return {"method": method, "params": {
             "threadId": thread, "turnId": turn, "startedAtMs": 1, "reviewId": "review-1", "targetItemId": "item",
             "review": {"status": "inProgress", "riskLevel": None, "userAuthorization": None, "rationale": None, **review},
-            "action": {"type": "command", "source": "shell", "command": "ls", "cwd": "/config"}}}
+            "action": {"type": "command", "source": "shell", "command": "ls", "cwd": "/homeassistant"}}}
 
     def auto_review_session(self):
         settings = {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review"}
@@ -555,9 +571,9 @@ class DeviceCallContractTests(unittest.TestCase):
         self.setUp_launch()
         self.fake = ha_calls.FakeHomeAssistant(answer=[])
         self.stack.enter_context(patch.object(ha_call.requests, "post", self.fake.post))
-        self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token: {
+        self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token, timeout=None: {
             "entity_id": path[8:], "state": "off", "attributes": {}}))
-        self.calls = ha_call.HomeAssistantCall(ha_calls.call_worker())
+        self.calls = ha_calls.chat_calls()
         tool_threads.CHATS.bind("t1", ha_calls.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "t1")
         self.key = self.calls.begin("t1")
@@ -655,7 +671,7 @@ class PageTests(unittest.TestCase):
         start = html.index('id="permissions-dialog"')
         dialog = html[start:html.index("</dialog>", start)]
         modes = [part.split('"', 1)[0] for part in dialog.split('data-mode="')[1:]]
-        self.assertEqual(modes, ["default", "auto-review", "full-access", "read-only"])
+        self.assertEqual(modes, ["default", "auto-review", "read-only", "full-access"])
         self.assertNotIn("Coming", dialog)
         self.assertIn("It does not ask you.", dialog)
         self.assertNotIn("Administrators only", dialog)

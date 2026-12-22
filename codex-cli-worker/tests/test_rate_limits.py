@@ -1,4 +1,4 @@
-"""Usage from Codex's own rate-limit read (`account/rateLimits/read`), with the status screen as an estimated fallback."""
+"""Usage from Codex's own rate-limit read, and usage unavailable with the reason when that read fails."""
 
 from __future__ import annotations
 
@@ -79,8 +79,8 @@ class ReadRateLimitsTests(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return str(path)
 
-    def read(self, answer: str) -> dict:
-        """Run the read against the stand-in in a temporary working folder."""
+    def read(self, answer: str, limit: float = 5) -> dict:
+        """Run the read against the stand-in in a temporary working folder, with a read limit in seconds."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         real_popen = server.subprocess.Popen
@@ -90,7 +90,7 @@ class ReadRateLimitsTests(unittest.TestCase):
 
         with (patch.object(server, "codex_env", return_value=dict(os.environ)),
               patch.object(server.subprocess, "Popen", side_effect=popen),
-              patch.object(server, "RATE_LIMITS_TIMEOUT_SECONDS", 5)):
+              patch.object(server, "RATE_LIMITS_TIMEOUT_SECONDS", limit)):
             return server.read_codex_rate_limits(self.fake_codex(answer))
 
     def test_initialize_then_read_returns_the_result(self) -> None:
@@ -112,51 +112,79 @@ class ReadRateLimitsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not signed in"):
             self.read('print(json.dumps({"id": message["id"], "error": {"message": "not signed in"}}), flush=True)')
         with self.assertRaises((TimeoutError, RuntimeError)):
-            self.read("pass")
+            # The silent stand-in waits out the whole read limit (patched RATE_LIMITS_TIMEOUT_SECONDS): 1 s, not 5 s.
+            self.read("pass", limit=1)
 
 
 class FetchCodexUsageTests(unittest.TestCase):
-    """Which read wins, and the estimated note on the fallback."""
+    """The account's read is the only source: a failure leaves usage unavailable with the reason."""
 
-    SCREEN = {"status": "ok", "error": "", "weekly_percent": "70", "weekly_limit": "weekly 70%"}
-
-    def fetch(self, read=None, screen=None, active=None):
-        """Run fetch_codex_usage with a signed-in CLI and stand-ins for both reads."""
+    def fetch(self, read=None, active=None, codex=server.CODEX_BINARY, signed_in=True):
+        """Run fetch_codex_usage with stand-ins for the CLI, its sign-in and the read; no process may start."""
         with (patch.object(server, "active_task_id", return_value=active),
-              patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
-              patch.object(server, "codex_login_status", return_value={"status_ok": True}),
+              patch.object(server, "codex_binary_path", return_value=codex),
+              patch.object(server, "codex_login_status", return_value={"status_ok": signed_in}),
               patch.object(server, "read_codex_rate_limits", **(read or {"return_value": CAPTURED["result"]})),
-              patch.object(server, "fetch_codex_usage_status", return_value=screen or dict(self.SCREEN)) as screen_read):
-            return server.fetch_codex_usage(), screen_read
+              patch.object(server.subprocess, "Popen") as popen):
+            usage = server.fetch_codex_usage()
+        # No terminal session is started to read a screen, on any path.
+        popen.assert_not_called()
+        return usage
 
-    def test_the_accounts_read_is_used_first(self) -> None:
-        """A good read sets the fields with source rate_limits, no note, and never opens the status screen."""
-        usage, screen_read = self.fetch()
+    def assert_unavailable(self, usage, category):
+        """The usage has no figures, no source and no note, and names the reason for the category."""
+        reason = server.USAGE_FAILURE_MESSAGES[category]
+        self.assertEqual((usage["status"], usage["source"], usage["note"]), ("unavailable", "", ""))
+        self.assertEqual((usage["rate_limits_error"], usage["rate_limits_error_category"]), (reason, category))
+        self.assertEqual(usage["error"], f"Codex usage is unavailable. {reason}")
+        for key in ("five_hour_limit", "five_hour_percent", "weekly_limit", "weekly_percent", "weekly_reset_at",
+                    "raw_excerpt"):
+            self.assertEqual(usage[key], "", key)
+
+    def test_the_accounts_read_is_used(self) -> None:
+        """A good read sets the fields with source rate_limits and no note."""
+        usage = self.fetch()
         self.assertEqual((usage["status"], usage["source"], usage["note"]), ("ok", "rate_limits", ""))
         self.assertEqual(usage["weekly_percent"], "100")
-        screen_read.assert_not_called()
+        self.assertEqual((usage["error"], usage["rate_limits_error"]), ("", ""))
 
-    def test_a_failed_read_falls_back_marked_estimated(self) -> None:
-        """A failure, or a reply with no window, uses the status screen and says the figures are estimated."""
-        for read in ({"side_effect": TimeoutError("slow")}, {"return_value": {"rateLimits": {}}}):
-            with self.subTest(read=read):
-                usage, screen_read = self.fetch(read=read)
-                screen_read.assert_called_once()
-                self.assertEqual((usage["source"], usage["weekly_percent"]), ("status_screen", "70"))
-                self.assertEqual(usage["note"], server.ESTIMATED_NOTE)
-                self.assertTrue(usage["rate_limits_error"])
+    def test_a_failed_read_leaves_usage_unavailable_with_the_reason(self) -> None:
+        """A failure, or a reply with no window, gives no estimate: usage is unavailable and says why."""
+        cases = (({"side_effect": TimeoutError("slow")}, "unavailable"),
+                 ({"return_value": {"rateLimits": {}}}, "missing_window"))
+        for read, category in cases:
+            with self.subTest(category=category):
+                self.assert_unavailable(self.fetch(read=read), category)
 
-    def test_no_note_when_the_fallback_also_failed(self) -> None:
-        """When the status screen fails too, its error stands and no estimate is claimed."""
-        usage, _ = self.fetch(read={"side_effect": RuntimeError("x")}, screen={"status": "error", "error": "no panel"})
-        self.assertEqual((usage["status"], usage["note"]), ("error", ""))
-
-    def test_a_running_task_defers_without_reading(self) -> None:
-        """While a task runs the deferred answer is returned, keeping the last source and note."""
+    def test_a_missing_or_signed_out_cli_says_so(self) -> None:
+        """With no CLI, or no sign-in, the read is not made and the reason says which."""
         with patch.object(server, "read_codex_rate_limits") as read:
-            usage, _ = self.fetch(active="task", screen={"status": "deferred"})
+            self.assert_unavailable(self.fetch(codex=""), "no_codex")
+            self.assert_unavailable(self.fetch(signed_in=False), "signed_out")
             read.assert_not_called()
-        self.assertEqual(usage, {"status": "deferred"})
+
+    def test_the_payload_keeps_only_the_fixed_reasons(self) -> None:
+        """The state the page and the sensors read carries the fixed reason text, never other error text."""
+        with patch.dict(server.usage_state):
+            server._update_usage_state(**server.usage_unavailable("signed_out"))
+            self.assertEqual(server.usage_status_payload()["error"], "Codex usage is unavailable. Codex is not signed in.")
+            server._update_usage_state(error="raw upstream text", rate_limits_error="raw upstream text",
+                                       rate_limits_error_category="something new")
+            payload = server.usage_status_payload()
+            self.assertEqual(payload["error"], "Codex usage is unavailable. Codex usage could not be read.")
+            self.assertEqual(payload["rate_limits_error"], "Codex usage could not be read.")
+
+    def test_a_running_task_defers_and_keeps_the_last_figures(self) -> None:
+        """While a task runs the read is not made; only the status and its message change, so the figures stay."""
+        with patch.object(server, "read_codex_rate_limits") as read:
+            usage = self.fetch(active="task")
+            read.assert_not_called()
+        self.assertEqual(usage, {"status": "deferred", "error": server.USAGE_DEFERRED})
+        with patch.dict(server.usage_state, {"weekly_percent": "70", "source": "rate_limits"}):
+            server._update_usage_state(**usage)
+            payload = server.usage_status_payload()
+        self.assertEqual((payload["status"], payload["weekly_percent"], payload["source"]),
+                         ("deferred", "70", "rate_limits"))
 
 
 if __name__ == "__main__":

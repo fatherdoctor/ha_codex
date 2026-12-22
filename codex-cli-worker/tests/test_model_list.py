@@ -25,20 +25,23 @@ server.dismiss_wait_notice_async = lambda task_id: None
 LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
 
 
-def entry(model: str, label: str | None = None, levels=LEVELS, hidden=False, default=False) -> dict:
+def entry(model: str, label: str | None = None, levels=LEVELS, hidden=False, default=False,
+          tiers=(), default_tier=None) -> dict:
     """Return one `model/list` entry in the shape of app-server-protocol rust-v0.166.0 (invented models)."""
     return {
         "id": model, "model": model, "displayName": label or model.upper(), "description": "",
         "hidden": hidden, "isDefault": default, "defaultReasoningEffort": "medium",
         "supportedReasoningEfforts": [{"reasoningEffort": level, "description": ""} for level in levels],
+        "serviceTiers": [{"id": tier, "name": tier.title(), "description": ""} for tier in tiers],
+        "defaultServiceTier": default_tier,
     }
 
 
 # An invented model the built-in list does not have, as a new release of Codex would add.
 NEW_MODEL = "gpt-9.9-nova"
 LIVE = (
-    (NEW_MODEL, "GPT-9.9 Nova", ("low", "medium", "high", "turbo")),
-    ("gpt-6-astra", "GPT-6 Astra", LEVELS),
+    server.ChatModel(NEW_MODEL, "GPT-9.9 Nova", ("low", "medium", "high", "turbo")),
+    server.ChatModel("gpt-6-astra", "GPT-6 Astra", LEVELS),
 )
 
 FAKE_APP_SERVER = textwrap.dedent('''\
@@ -89,10 +92,25 @@ class ParseCodexModelsTests(unittest.TestCase):
             entry("gpt-6-luna", "GPT-6-Luna", LEVELS[:5]),
         ])
         self.assertEqual(models, (
-            (NEW_MODEL, "GPT-9.9 Nova", ("low", "medium", "turbo")),
-            ("gpt-6-astra", "GPT-6-Astra", LEVELS),
-            ("gpt-6-luna", "GPT-6-Luna", LEVELS[:5]),
+            server.ChatModel(NEW_MODEL, "GPT-9.9 Nova", ("low", "medium", "turbo")),
+            server.ChatModel("gpt-6-astra", "GPT-6-Astra", LEVELS),
+            server.ChatModel("gpt-6-luna", "GPT-6-Luna", LEVELS[:5]),
         ))
+
+    def test_fast_comes_from_the_service_tiers(self):
+        odd_tiers = entry("gpt-odd-tiers")
+        odd_tiers["serviceTiers"] = "priority"
+        models = server.parse_codex_models([
+            entry("gpt-fast-offered", tiers=("priority",)),
+            entry("gpt-fast-default", tiers=("priority",), default_tier="priority"),
+            entry("gpt-other-tier", tiers=("flex",), default_tier="flex"),
+            entry("gpt-tier-not-listed", default_tier="priority"),
+            odd_tiers,
+        ])
+        self.assertEqual({model.id: model.fast for model in models}, {
+            "gpt-fast-offered": False, "gpt-fast-default": True, "gpt-other-tier": None,
+            "gpt-tier-not-listed": None, "gpt-odd-tiers": None,
+        })
 
     def test_leaves_out_hidden_retired_unsafe_and_malformed_entries(self):
         bad_levels = entry("gpt-bad-levels")
@@ -102,7 +120,7 @@ class ParseCodexModelsTests(unittest.TestCase):
         models = server.parse_codex_models([
             entry("gpt-hidden", hidden=True),
             no_hidden_field,
-            entry("gpt-5.5"),  # retired: runs gpt-5.6-sol, so the picker never offers it
+            *(entry(model) for model in server.RETIRED_MODELS),  # Each runs its replacement; the picker never offers it.
             entry("--config=x"),
             entry("../../etc"),
             entry("gpt with space"),
@@ -113,12 +131,12 @@ class ParseCodexModelsTests(unittest.TestCase):
             entry("gpt-6-astra"),
             entry("gpt-6-astra", "Second copy"),
         ])
-        self.assertEqual([model for model, _, _ in models], ["gpt-6-astra"])
+        self.assertEqual([model.id for model in models], ["gpt-6-astra"])
 
     def test_label_falls_back_to_the_id_and_levels_are_not_repeated(self):
         odd = entry("gpt-6-sol", levels=("low", "low", "high"))
         odd["displayName"] = "bad\nlabel"
-        self.assertEqual(server.parse_codex_models([odd]), (("gpt-6-sol", "gpt-6-sol", ("low", "high")),))
+        self.assertEqual(server.parse_codex_models([odd]), (server.ChatModel("gpt-6-sol", "gpt-6-sol", ("low", "high")),))
 
     def test_the_list_is_bounded(self):
         many = [entry(f"gpt-{index}") for index in range(server.MODEL_LIST_MAX_MODELS + 20)]
@@ -136,7 +154,7 @@ class ReadCodexModelsTests(unittest.TestCase):
             real_popen = subprocess.Popen
 
             def popen(command, **kwargs):
-                # The worker runs Codex in /config; the stand-in runs in the temporary folder.
+                # The worker runs Codex in /homeassistant; the stand-in runs in the temporary folder.
                 self.assertEqual(command[1:], ["app-server", "--config", "check_for_update_on_startup=false"])
                 return real_popen(command, **{**kwargs, "cwd": folder, "env": dict(os.environ)})
 
@@ -175,7 +193,7 @@ class LiveListTests(ModelListStateMixin, unittest.TestCase):
             patch.object(server, "read_codex_models", return_value=[entry(NEW_MODEL, "GPT-9.9 Nova")]),
         ):
             server.refresh_models()
-        self.assertEqual(server.chat_models(), ((NEW_MODEL, "GPT-9.9 Nova", LEVELS),))
+        self.assertEqual(server.chat_models(), (server.ChatModel(NEW_MODEL, "GPT-9.9 Nova", LEVELS),))
 
     def test_an_empty_answer_keeps_the_built_in_list(self):
         with (
@@ -210,7 +228,34 @@ class ChatSettingsTests(ModelListStateMixin, unittest.TestCase):
             settings = server.parse_chat_settings({"chat_settings": {"model": NEW_MODEL, "reasoning_effort": "turbo"}})
             self.assertEqual(settings["model"], NEW_MODEL)
             run = server.resolve_chat_settings(settings, {})
-        self.assertEqual(run, {"model": NEW_MODEL, "reasoning_effort": "turbo"})
+        self.assertEqual(run, {"model": NEW_MODEL, "reasoning_effort": "turbo", "fast": None})
+
+    def test_fast_follows_the_model_unless_the_chat_chose(self):
+        self.use_live((
+            server.ChatModel("gpt-offers-fast", "Offers Fast", LEVELS, False),
+            server.ChatModel("gpt-fast-default", "Fast Default", LEVELS, True),
+            server.ChatModel("gpt-no-fast", "No Fast", LEVELS),
+        ))
+        cases = (("gpt-offers-fast", None, False), ("gpt-offers-fast", True, True),
+                 ("gpt-fast-default", None, True), ("gpt-fast-default", False, False),
+                 ("gpt-no-fast", True, None), ("gpt-no-fast", None, None))
+        with patch.object(server, "read_options", return_value={}):
+            for model, choice, runs in cases:
+                with self.subTest(model=model, choice=choice):
+                    settings = server.parse_chat_settings({"chat_settings": {"model": model, "fast": choice}})
+                    self.assertEqual(settings["fast"], choice)
+                    self.assertIs(server.resolve_chat_settings(settings, {})["fast"], runs)
+
+    def test_fast_must_be_true_false_or_null(self):
+        with patch.object(server, "read_options", return_value={}):
+            for value in (1, 0, "on", "true", [], {}):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    server.parse_chat_settings({"chat_settings": {"model": None, "fast": value}})
+
+    def test_settings_saved_before_fast_existed_still_parse(self):
+        with patch.object(server, "read_options", return_value={}):
+            settings = server.parse_chat_settings({"chat_settings": {"model": None, "reasoning_effort": None}})
+        self.assertIsNone(settings["fast"])
 
     def test_a_level_the_live_model_lacks_is_refused(self):
         self.use_live()
@@ -247,10 +292,14 @@ class ChatSettingsTests(ModelListStateMixin, unittest.TestCase):
             self.use_live()
             live = client.get("/chat-options", headers=headers).json
         self.assertEqual(built_in["models_source"], "built-in")
-        self.assertEqual([model["id"] for model in built_in["models"]], [model for model, _, _ in server.CHAT_MODELS])
+        self.assertEqual([model["id"] for model in built_in["models"]], [model.id for model in server.CHAT_MODELS])
         self.assertEqual(live["models_source"], "codex")
         self.assertEqual(live["models"][0], {"id": NEW_MODEL, "label": "GPT-9.9 Nova",
-                                             "efforts": ["low", "medium", "high", "turbo"], "default_effort": "medium"})
+                                             "efforts": ["low", "medium", "high", "turbo"], "fast": None,
+                                             "default_effort": "medium"})
+        # The built-in list follows the pinned CLI's catalog: every model offers Fast, two run on it by default.
+        self.assertEqual({model["id"]: model["fast"] for model in built_in["models"]}["gpt-6-sol"], True)
+        self.assertIs(built_in["default_fast"], False)
 
 
 class ReasoningEffortOptionTests(ModelListStateMixin, unittest.TestCase):
@@ -276,23 +325,82 @@ class ReasoningEffortOptionTests(ModelListStateMixin, unittest.TestCase):
         self.assertEqual(server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, options)["reasoning_effort"], "max")
 
 
+class ReasoningEffortChoiceTests(ModelListStateMixin, unittest.TestCase):
+    """The Reasoning effort drop-down (reasoning_effort_choice) and the free-text level it falls back to."""
+
+    def run_effort(self, options, settings=server.DEFAULT_CHAT_SETTINGS):
+        return server.resolve_chat_settings(settings, options)["reasoning_effort"]
+
+    def test_a_listed_level_applies_to_every_model_that_offers_it(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        for level in ("high", "xhigh", "max"):
+            with self.subTest(level=level):
+                options = {"reasoning_effort_choice": level}
+                self.assertEqual(self.run_effort(options), level)
+                self.assertEqual(self.run_effort(dict(options, codex_model="gpt-6-astra")), level)
+
+    def test_medium_chosen_in_the_list_is_the_owners_and_overrides_the_account_level(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "medium"}), "medium")
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "Account default"}), "low")
+
+    def test_custom_reads_the_free_text_level_even_at_medium(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        options = {"reasoning_effort_choice": "custom", "model_reasoning_effort": "ultra"}
+        self.assertEqual(self.run_effort(options), "ultra")
+        options["model_reasoning_effort"] = "medium"
+        self.assertEqual(self.run_effort(options), "medium")
+        options["model_reasoning_effort"] = "--flag"
+        self.assertEqual(self.run_effort(options), "medium")
+
+    def test_a_saved_free_text_level_still_applies_at_account_default(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        options = {"reasoning_effort_choice": "Account default", "model_reasoning_effort": "high"}
+        self.assertEqual(self.run_effort(options), "high")
+        self.assertEqual(self.run_effort({"model_reasoning_effort": "high"}), "high")
+
+    def test_a_level_the_model_lacks_runs_on_medium(self):
+        options = {"codex_model": "gpt-6-luna", "reasoning_effort_choice": "ultra"}
+        self.assertEqual(self.run_effort(options), "medium")
+
+    def test_the_chats_own_level_and_the_pin_still_win(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        settings = {"model": "gpt-6-astra", "reasoning_effort": "low"}
+        self.assertEqual(self.run_effort({"reasoning_effort_choice": "xhigh"}, settings), "low")
+        run = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS,
+                                           {"model_pin": "gpt-6-astra", "reasoning_effort_choice": "xhigh"})
+        self.assertEqual(run["model"], "gpt-6-astra")
+        self.assertEqual(run["reasoning_effort"], "xhigh")
+
+    def test_an_unknown_value_follows_the_account(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        for value in ("", None, "a b", "--model=x"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_effort({"reasoning_effort_choice": value}), "low")
+
+    def test_chat_options_show_the_chosen_level_as_each_models_default(self):
+        self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
+        with (
+            patch.object(server, "read_options", return_value={"reasoning_effort_choice": "high"}),
+            patch.object(server, "api_token", return_value="test-token"),
+        ):
+            options = server.app.test_client().get(
+                "/chat-options", headers={"Authorization": "Bearer test-token"}).json
+        self.assertEqual(options["defaults"]["reasoning_effort"], "high")
+        self.assertEqual({model["default_effort"] for model in options["models"]}, {"high"})
+
+
 # The live list of an account whose default is a Sol newer than the built-in list knows (invented ids).
 SOL_LIVE = (
-    ("gpt-6.1-sol", "GPT-6.1 Sol", LEVELS),
-    ("gpt-7.10-sol", "GPT-7.10 Sol", LEVELS),
-    ("gpt-7.9-sol", "GPT-7.9 Sol", LEVELS),
-    ("gpt-6-astra", "GPT-6 Astra", LEVELS),
+    server.ChatModel("gpt-6.1-sol", "GPT-6.1 Sol", LEVELS),
+    server.ChatModel("gpt-7.10-sol", "GPT-7.10 Sol", LEVELS),
+    server.ChatModel("gpt-7.9-sol", "GPT-7.9 Sol", LEVELS),
+    server.ChatModel("gpt-6-astra", "GPT-6 Astra", LEVELS),
 )
 
 
 class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
     """A chat on default runs on the account's default model and level, with a fallback for each missing source."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        patcher = patch.object(server, "seen_default_model", return_value="")
-        self.seen = patcher.start()
-        self.addCleanup(patcher.stop)
 
     def test_the_entry_marked_default_gives_the_model_and_its_level(self):
         entries = [entry("gpt-6-astra"), entry(NEW_MODEL, default=True)]
@@ -319,16 +427,28 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
         self.assertEqual(server.live_default(), server.CodexDefault(NEW_MODEL, "medium"))
 
     def test_the_live_default_comes_first(self):
-        self.seen.return_value = "gpt-6-astra"
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
         self.assertEqual(server.default_model({}), "gpt-6.1-sol")
         self.assertEqual(server.turn_model("default"), {"model": "gpt-6.1-sol"})
 
-    def test_then_the_model_status_named(self):
-        self.seen.return_value = "gpt-6-astra"
-        self.use_live(SOL_LIVE)
-        self.assertEqual(server.default_model({}), "gpt-6-astra")
-        self.assertEqual(server.turn_model("default"), {"model": "gpt-6-astra"})
+    def test_without_a_pick_only_the_chats_own_fast_choice_reaches_the_turn(self):
+        # The turn names no model, so the Fast default of the assumed model would be a guess: None, not False.
+        for choice in (None, True, False):
+            with self.subTest(choice=choice):
+                settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
+                self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
+        # Once Codex named a known pick, a chat that chose nothing follows that model's default again.
+        with patch.object(server, "codex_default_model", return_value="gpt-6-sol"):
+            self.assertIs(server.resolve_chat_settings({"model": None, "fast": None}, {})["fast"], True)
+
+    def test_a_pick_the_worker_does_not_know_keeps_the_chats_own_fast_choice(self):
+        # A pick that is not a model id the worker knows: the turn names no model, so the choice goes through unchanged.
+        with patch.object(server, "codex_default_model", return_value="Invented Display Name"):
+            self.assertEqual(server.turn_model("default"), {})
+            for choice in (None, True, False):
+                with self.subTest(choice=choice):
+                    settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
+                    self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
 
     def test_then_the_newest_sol_in_the_live_list(self):
         self.use_live(SOL_LIVE)
@@ -338,15 +458,35 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
 
     def test_then_the_first_built_in_model(self):
         self.assertEqual(server.default_model({}), "gpt-6.2-sol")
-        self.assertEqual(server.CLI_DEFAULT_MODEL, server.CHAT_MODELS[0][0])
+        self.assertEqual(server.CLI_DEFAULT_MODEL, server.CHAT_MODELS[0].id)
         # Without a pick from Codex the turn names no model and Codex chooses, as before.
         self.assertEqual(server.turn_model("default"), {})
 
     def test_configuration_choices_match_the_built_in_models(self):
         config = server.yaml.safe_load((SERVER_PATH.parent / "config.yaml").read_text())
-        models = [model for model, _, _ in server.CHAT_MODELS]
-        self.assertEqual(config["schema"]["model_choice"], "list(" + "|".join(["Account default", *models, "custom"]) + ")")
+        models = [model.id for model in server.CHAT_MODELS]
+        choices = config["schema"]["model_choice"].removeprefix("list(").removesuffix(")").split("|")
+        self.assertEqual(choices, ["Account default", *models, "gpt-5.6-sol", "gpt-5.6-terra", "custom"])
         self.assertEqual(config["options"]["model_choice"], "Account default")
+        # The Supervisor does not start the app when a saved value is missing from the list. These are the values of 0.5.1.
+        saved = {"gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+                 "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "custom", "Account default"}
+        self.assertEqual(saved - set(choices), set())
+
+    def test_the_start_log_names_a_retired_model_in_the_options_once(self):
+        for options, words in (
+            ({"model_choice": "gpt-5.6-terra"}, ("gpt-5.6-terra", "gpt-6.1-terra", "Configuration")),
+            ({"model_choice": "custom", "codex_model": " gpt-5.5 "}, ("gpt-5.5", "gpt-6.2-sol", "Configuration")),
+            ({"model_pin": "gpt-5.6-sol"}, ("runs on gpt-5.6-sol", "gpt-6.2-sol", "Configuration")),
+            ({"model_choice": "gpt-5.6-terra", "model_pin": "gpt-6-astra"}, ("gpt-5.6-terra", "runs on gpt-6-astra")),
+            ({"model_choice": "gpt-6-astra", "model_pin": "off"}, None),
+            (server.DEFAULT_OPTIONS, None),
+        ):
+            with self.subTest(options=options), patch("builtins.print") as log:
+                server.log_retired_models(options)
+                self.assertEqual(log.call_count, 1 if words else 0)
+                for word in words or ():
+                    self.assertIn(word, log.call_args.args[0])
 
     def test_configuration_choice_for_display_and_for_a_turn(self):
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
@@ -383,12 +523,12 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
         self.assertEqual(server.default_model({"codex_model": "gpt-6-astra"}), "gpt-6-astra")
         run = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, {"model_pin": "gpt-6-astra"})
-        self.assertEqual(run, {"model": "gpt-6-astra", "reasoning_effort": "medium"})
+        self.assertEqual(run, {"model": "gpt-6-astra", "reasoning_effort": "medium", "fast": None})
 
     def test_a_chat_on_default_takes_the_account_level_at_the_shipped_option(self):
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
         run = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, {})
-        self.assertEqual(run, {"model": "default", "reasoning_effort": "low"})
+        self.assertEqual(run, {"model": "default", "reasoning_effort": "low", "fast": None})
         # The owner's own level wins, and a chat that chose a model keeps the option's level.
         run = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, {"model_reasoning_effort": "high"})
         self.assertEqual(run["reasoning_effort"], "high")
@@ -407,7 +547,7 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
             options = server.app.test_client().get(
                 "/chat-options", headers={"Authorization": "Bearer test-token"}).json
         self.assertEqual(options["default_model"], "gpt-6.1-sol")
-        self.assertEqual(options["defaults"], {"model": "default", "reasoning_effort": "low"})
+        self.assertEqual(options["defaults"], {"model": "default", "reasoning_effort": "low", "fast": None})
         self.assertEqual({model["default_effort"] for model in options["models"]}, {"medium"})
 
     def test_a_sign_out_forgets_the_account_default(self):

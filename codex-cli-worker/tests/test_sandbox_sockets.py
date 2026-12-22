@@ -47,6 +47,7 @@ from test_live_proofs import (
     ScriptedModel,
     allow_local_sockets,
     needs_cli,
+    needs_network_namespace,
 )
 
 REQUIREMENTS = Path("/etc/codex/requirements.toml")
@@ -283,16 +284,19 @@ class SandboxSockets(unittest.TestCase):
         self.assertEqual(set(result.values()), {"connected"}, result)
         self.assertEqual(self.accepted(before + len(self.paths)) - before, len(self.paths))
 
+    @needs_network_namespace
     def test_read_only_reaches_no_socket(self) -> None:
         self.sandboxed("Read only", {"sandbox": "read-only"},
                        {"sandboxPolicy": {"type": "readOnly", "networkAccess": False},
                         "approvalPolicy": "on-request", "approvalsReviewer": "user"})
 
+    @needs_network_namespace
     def test_default_reaches_no_socket(self) -> None:
         self.sandboxed("Default", {"sandbox": "workspace-write"},
                        {"sandboxPolicy": self.workspace_policy(), "approvalPolicy": "on-request",
                         "approvalsReviewer": "user"})
 
+    @needs_network_namespace
     def test_auto_review_reaches_no_socket(self) -> None:
         self.sandboxed("Auto-review", {"sandbox": "workspace-write", "approvalsReviewer": "auto_review"},
                        {"sandboxPolicy": self.workspace_policy(), "approvalPolicy": "on-request",

@@ -86,15 +86,14 @@ class SessionIdParsingTests(unittest.TestCase):
                     final_file.write_text(json.dumps(stale_payload), encoding="utf-8")
 
                 with (
-                    patch.object(server, "get_task_dir", return_value=task_dir),
-                    patch.object(server, "save_task_index"),
+                    patch.object(server.store, "task_dir", return_value=task_dir),
+                    patch.object(server.store, "save_index"),
                     patch.object(
                         server,
                         "read_options",
                         return_value={
                             "codex_sandbox": "workspace-write",
                             "task_timeout_seconds": 30,
-                            "auto_save_lovelace": False,
                         },
                     ),
                     patch.object(
@@ -223,7 +222,8 @@ class CodexBinaryTests(unittest.TestCase):
 
     def test_app_server_uses_fixed_binary(self) -> None:
         """The Codex command line starts with the fixed path /usr/local/bin/codex and the app-server subcommand."""
-        self.assertEqual(server.build_app_server_args()[:2], ["/usr/local/bin/codex", "app-server"])
+        with patch.object(server, "CODEX_BINARY", "/usr/local/bin/codex"):  # conftest.py hides the real path
+            self.assertEqual(server.build_app_server_args()[:2], ["/usr/local/bin/codex", "app-server"])
 
 
 class RuntimeDiagnosticsTests(unittest.TestCase):
@@ -299,227 +299,6 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         probe.assert_not_called()
 
 
-# What the usage check captures from the bundled CLI: the startup banner, then the
-# /status panel, which names the model by its display name.
-STATUS_PANEL = """\
-╭────────────────────────────────────────────╮
-│ >_ OpenAI Codex (v0.160.0)                 │
-│ model:     loading   /model to change      │
-│ directory: /config                         │
-╰────────────────────────────────────────────╯
-/status
-
-  >_ OpenAI Codex (v0.160.0)
-
-  Visit https://chatgpt.com/codex/settings/usage for up-to-date
-  information on rate limits and credits
-
-  Model:           GPT-6.1-Sol (reasoning low, summaries auto)
-  Model provider:  openai
-  Directory:       /config
-  Permissions:     Custom (workspace with network access, Ask for approval)
-  Agents.md:       <none>
-
-  Token usage:     2K total  (1.4K input + 600 output)
-  Context window:  100% left (2.2K used / 272K)
-  5h limit:        [███████████░░░░░░░░░] 55% left (resets 09:25)
-  Weekly limit:    [██████████████░░░░░░] 70% left (resets 09:55)
-"""
-
-
-class UsageParsingTests(unittest.TestCase):
-    """Reading the quota limits and the model from the CLI's /status output."""
-
-    def test_weekly_only_status_is_valid_and_redacts_identifiers(self) -> None:
-        """A status with only a weekly limit is valid, and account identifiers are kept out of the excerpt."""
-        session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        output = "\n".join(
-            [
-                "Account: John Doe (Plus)",
-                "Email: person@example.com",
-                f"Session ID: sess-secret-123-{session_id}",
-                "Weekly limit: [####################] 87% left (resets 14:36 on 9 Aug)",
-            ]
-        )
-
-        parsed = server._parse_usage_output(output)
-
-        self.assertEqual(parsed["five_hour_percent"], "")
-        self.assertEqual(parsed["weekly_percent"], "87")
-        self.assertNotIn("John Doe", parsed["raw_excerpt"])
-        self.assertNotIn("person@example.com", parsed["raw_excerpt"])
-        self.assertNotIn(session_id, parsed["raw_excerpt"])
-        self.assertNotIn("sess-secret", parsed["raw_excerpt"])
-        self.assertIn("Weekly limit", parsed["raw_excerpt"])
-
-    def test_five_hour_and_weekly_status_remain_supported(self) -> None:
-        """A status with both a 5h limit and a weekly limit gives both percentages."""
-        parsed = server._parse_usage_output(
-            "5h limit 64% left (resets 19:20) weekly limit 91% left (resets 12:00 on 8 Aug)"
-        )
-
-        self.assertEqual(parsed["five_hour_percent"], "64")
-        self.assertEqual(parsed["weekly_percent"], "91")
-
-    def test_reset_time_survives_a_status_line_on_the_same_line(self) -> None:
-        """A limit's reset time is kept when the CLI's status line repeats the limit later on the same line."""
-        # As captured from CLI 0.160.0: the redrawn status line follows the panel's last line.
-        output = "\n".join(
-            [
-                "5h limit: [███████████████████░] 95% left (resets 17:22)",
-                "Weekly limit: [████████████████████] 98% left (resets 07:01 on 10 Oct) › Ask Codex to do anything "
-                "GPT-6.1-Sol default · Context 100% left · 5h 94% left · weekly 97% left",
-            ]
-        )
-
-        parsed = server._parse_usage_output(output)
-
-        self.assertEqual(parsed["weekly_reset"], "07:01 on 10 Oct")
-        self.assertTrue(parsed["weekly_reset_at"])
-        self.assertEqual(parsed["five_hour_reset"], "17:22")
-        # The percentage is still the last one on the line, the freshest the CLI printed.
-        self.assertEqual((parsed["five_hour_percent"], parsed["weekly_percent"]), ("94", "97"))
-        # The same for the 5-hour limit when it is the panel's last line.
-        parsed = server._parse_usage_output("5h limit: [###] 95% left (resets 17:22) › Ask Codex · 5h 95% left")
-        self.assertEqual(parsed["five_hour_reset"], "17:22")
-
-    def test_status_panel_names_the_model_the_cli_picks(self) -> None:
-        """The /status panel names the model the CLI picked; a model the worker offers is returned as its id.
-
-        The startup banner, a panel that is still loading and cut-off output give no model.
-        """
-        # The panel shows the display name; a model the worker offers is returned as its id.
-        self.assertEqual(server._parse_status_model(STATUS_PANEL), "gpt-6.1-sol")
-        # The limits are still read from the same panel.
-        self.assertEqual(server._parse_usage_output(STATUS_PANEL)["weekly_percent"], "70")
-        lines = {
-            "Model:           gpt-6-luna\n": "gpt-6-luna",
-            # A model the worker does not offer keeps the name the CLI gives it.
-            "Model:           Luna Reserve (reasoning low, summaries auto)\n": "Luna Reserve",
-            # The startup banner, which can still say "loading".
-            "model:     GPT-6-Sol medium   /model to change\n": "",
-            # /status before the session is ready.
-            "Model:           loading (reasoning none, summaries auto)\n": "",
-            "Model provider:  openai\n": "",
-            # Output cut off in the middle of the name.
-            "Model:           GPT-6.1-S": "",
-        }
-        for text, model in lines.items():
-            with self.subTest(text=text):
-                self.assertEqual(server._parse_status_model(text), model)
-
-
-class UsageProcessCleanupTests(unittest.TestCase):
-    """The throwaway CLI process behind the usage check: its start, its prompts, its cleanup, and the model it names."""
-
-    def fetch_usage(self, **capture):
-        """Run the usage check against a fake pty and CLI; `capture` sets what reading /status does."""
-        fake_pty = types.ModuleType("pty")
-        fake_pty.openpty = lambda: (10, 11)
-        fake_fcntl = types.ModuleType("fcntl")
-        fake_fcntl.ioctl = lambda *_args: None
-        fake_termios = types.ModuleType("termios")
-        fake_termios.TIOCSWINSZ = 0
-        proc = object()
-
-        with (
-            patch.dict(
-                sys.modules,
-                {"pty": fake_pty, "fcntl": fake_fcntl, "termios": fake_termios},
-            ),
-            patch.object(server, "active_task_id", return_value=None),
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
-            patch.object(server, "codex_login_status", return_value={"status_ok": True}),
-            patch.object(server, "codex_env", return_value={}),
-            patch.object(server.os, "close"),
-            patch.object(server.os, "write"),
-            patch.object(server.subprocess, "Popen", return_value=proc) as popen,
-            patch.object(server, "_capture_status_from_tui", **capture),
-            patch.object(server, "terminate_and_reap_process") as reap,
-        ):
-            result = server.fetch_codex_usage_status()
-        return result, proc, popen, reap
-
-    def test_usage_pty_process_uses_bounded_reap_helper(self) -> None:
-        """The usage probe runs with --no-daemon and is reaped with bounded timeouts, even if reading /status fails."""
-        result, proc, popen, reap = self.fetch_usage(side_effect=RuntimeError("stop"))
-
-        self.assertEqual(result["status"], "error")
-        reap.assert_called_once_with(proc, terminate_timeout=3, kill_timeout=2)
-        # The throwaway probe must not start or attach to Codex's shared background server.
-        self.assertIn("--no-daemon", popen.call_args.args[0])
-
-    def test_usage_check_remembers_the_model_the_cli_picks(self) -> None:
-        """The usage check remembers the model the CLI picks as the default model, outside the reported quota."""
-        options = {"codex_model": "default"}
-        with patch.dict(server.usage_state):
-            self.assertEqual(server.default_model(options), server.CLI_DEFAULT_MODEL)
-            # The probe starts the CLI without a model, so /status names the CLI's own pick.
-            result, _proc, popen, _reap = self.fetch_usage(
-                return_value=STATUS_PANEL.replace("GPT-6.1-Sol", "GPT-6-Luna")
-            )
-            self.assertEqual(result["status"], "ok")
-            self.assertNotIn("--model", popen.call_args.args[0])
-            self.assertEqual(server.default_model(options), "gpt-6-luna")
-            # It is not part of the quota the worker reports.
-            self.assertNotIn("_default_model", server.usage_status_payload())
-            # A later check that sees no model keeps the last one.
-            self.fetch_usage(return_value="5h limit: 10% left  weekly limit: 20% left")
-            self.assertEqual(server.default_model(options), "gpt-6-luna")
-            # A model named in the add-on options is not left to the CLI.
-            self.assertEqual(server.default_model({"codex_model": "gpt-6-sol"}), "gpt-6-sol")
-            self.assertEqual(server.default_model({"codex_model": "gpt-5.5"}), "gpt-5.6-sol")
-
-    def test_a_change_of_account_forgets_the_model_the_cli_picked(self) -> None:
-        """Signing out forgets the remembered model, and a usage check that was running meanwhile does not restore it."""
-        options = {"codex_model": "default"}
-        luna_panel = STATUS_PANEL.replace("GPT-6.1-Sol", "GPT-6-Luna")
-        with patch.dict(server.usage_state):
-            self.fetch_usage(return_value=luna_panel)
-            self.assertEqual(server.default_model(options), "gpt-6-luna")
-            with (
-                patch.object(server, "active_task_id", return_value=None),
-                patch.object(server.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")),
-                patch.object(server, "codex_env", return_value={}),
-                patch.object(server, "codex_login_status", return_value={"status_ok": False}),
-                patch.object(server, "dismiss_persistent_notification"),
-                patch.object(server, "notify"),
-                patch.object(server, "refresh_usage_status_async"),
-            ):
-                self.assertTrue(server.logout_codex()["ok"])
-            self.assertEqual(server.default_model(options), server.CLI_DEFAULT_MODEL)
-
-            def sign_out_during_the_check(_fd: int) -> str:
-                """Forget the model while /status is being read, then return the previous account's panel."""
-                server.forget_default_model()
-                return luna_panel
-
-            self.fetch_usage(side_effect=sign_out_during_the_check)
-            self.assertEqual(server.default_model(options), server.CLI_DEFAULT_MODEL)
-            # The next check, with the new account, is remembered again.
-            self.fetch_usage(return_value=STATUS_PANEL.replace("GPT-6.1-Sol", "GPT-6-Astra"))
-            self.assertEqual(server.default_model(options), "gpt-6-astra")
-
-    def test_status_probe_answers_both_folder_trust_prompts(self) -> None:
-        """The status probe accepts the folder trust prompt of CLI 0.154 and of CLI 0.157 before it sends /status."""
-        prompts = {
-            "0.154": "Do you trust the contents of this directory?\n1. Yes, continue\n2. No, quit",
-            "0.157": "Folder access\n/config\nTrust this folder?\n\u203a 1. Trust and continue\n2. Quit",
-        }
-        for version, prompt in prompts.items():
-            with self.subTest(version=version):
-                reads = iter([prompt, "", "5h limit: 10% used  weekly limit: 20% used"])
-                with (
-                    patch.object(server, "_read_pty", side_effect=lambda *_args: next(reads, "")),
-                    patch.object(server.os, "write") as write,
-                    patch.object(server.time, "sleep"),
-                ):
-                    server._capture_status_from_tui(10)
-
-                sent = [call.args[1] for call in write.call_args_list]
-                self.assertEqual(sent[:3], [b"1\r", b"/status", b"\r"])
-
-
 class ModelSelectionTests(unittest.TestCase):
     """Which model reaches app-server for default, legacy, retired and named add-on options."""
 
@@ -574,7 +353,7 @@ class ModelSelectionTests(unittest.TestCase):
         """A retired model saved in the add-on options runs on the model that replaces it."""
         session = self.session_for_model("gpt-5.5")
 
-        self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+        self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
 
     def test_retired_models_are_not_offered_and_lead_to_an_offered_model(self) -> None:
         """Every retired model is not offered in chats, and leads to a model that is."""
@@ -608,7 +387,7 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_explicit_model_is_passed_to_codex(self) -> None:
         """A model named in the options is passed to app-server on new and resumed sessions."""
-        for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra"):
+        for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-6.3-astra"):
             for session_id in (None, "019fc242-910a-7c92-a17d-54c014e19fc4"):
                 with self.subTest(model=model, session_id=session_id):
                     session = self.session_for_model(model, session_id)
@@ -665,7 +444,7 @@ class HealthRouteTests(unittest.TestCase):
                 return_value={"status_ok": True, "message": "logged in"},
             ),
             patch.object(server, "auth_status_payload", return_value={"status": "authenticated"}),
-            patch.object(server, "task_root", return_value=Path("/config/codex_tasks")),
+            patch.object(server, "task_root", return_value=Path("/homeassistant/codex_tasks")),
         ):
             response = server.app.test_client().get(
                 "/health",
@@ -699,7 +478,10 @@ class TaskLaunchFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             task_dir = Path(temp_dir) / "task"
             with (
-                patch.object(server, "get_task_dir", return_value=task_dir),
+                # Beginning an exchange saves the chat through the store: its folders and chats are the test's own.
+                isolated_app_folders(server, Path(temp_dir)),
+                patch.dict(server.tasks, {}, clear=True),
+                patch.object(server.store, "task_dir", return_value=task_dir),
                 patch.object(server, "update_task", side_effect=lambda _task_id, **values: updates.append(values)),
                 patch.object(server, "read_options", return_value={"task_timeout_seconds": 30}),
                 patch.object(
@@ -773,8 +555,9 @@ class TaskLaunchFailureTests(unittest.TestCase):
                     return True
 
                 with (
-                    patch.object(server, "tasks", {task_id: task}),
-                    patch.object(server, "get_task_dir", return_value=task_dir),
+                    isolated_app_folders(server, Path(temp_dir)),
+                    patch.dict(server.tasks, {task_id: task}, clear=True),
+                    patch.object(server.store, "task_dir", return_value=task_dir),
                     patch.object(
                         server,
                         "update_task",
@@ -851,8 +634,8 @@ class BackgroundStartFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             with (
-                patch.object(server, "get_task_dir", side_effect=lambda task_id: root / task_id),
-                patch.object(server, "save_task_index"),
+                patch.object(server.store, "task_dir", side_effect=lambda task_id: root / task_id),
+                patch.object(server.store, "save_index"),
                 patch.object(server, "api_token", return_value="test-token"),
                 patch.object(server.threading.Thread, "start", side_effect=RuntimeError("thread unavailable")),
                 patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
@@ -891,9 +674,9 @@ class BackgroundStartFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             with (
-                patch.object(server, "get_task_dir", side_effect=lambda value: root / value),
+                patch.object(server.store, "task_dir", side_effect=lambda value: root / value),
                 patch.object(server, "session_available", return_value=True),
-                patch.object(server, "save_task_index"),
+                patch.object(server.store, "save_index"),
                 patch.object(server, "api_token", return_value="test-token"),
                 patch.object(server.threading.Thread, "start", side_effect=RuntimeError("thread unavailable")),
                 patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
@@ -962,8 +745,8 @@ class TaskCancellationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
-                patch.object(server, "get_task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server, "save_task_index"),
+                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
+                patch.object(server.store, "save_index"),
                 patch.object(server, "api_token", return_value="test-token"),
                 patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
                 patch.object(server, "notify"),
@@ -995,8 +778,8 @@ class TaskCancellationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
-                patch.object(server, "get_task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server, "save_task_index"),
+                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
+                patch.object(server.store, "save_index"),
                 patch.object(server, "api_token", return_value="test-token"),
                 patch.object(server, "page_message", return_value="prompt"),
                 patch.object(
@@ -1064,8 +847,8 @@ class TaskCancellationTests(unittest.TestCase):
         proc = FakeProcess()
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
-                patch.object(server, "get_task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server, "save_task_index"),
+                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
+                patch.object(server.store, "save_index"),
                 patch.object(server, "api_token", return_value="test-token"),
                 patch.object(server, "page_message", return_value="prompt"),
                 patch.object(
@@ -1074,7 +857,6 @@ class TaskCancellationTests(unittest.TestCase):
                     return_value={
                         "codex_sandbox": "workspace-write",
                         "task_timeout_seconds": 30,
-                        "auto_save_lovelace": False,
                     },
                 ),
                 patch.object(
@@ -1211,28 +993,6 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertIs(server.running_processes[task_id], proc)
         self.assertEqual(server.active_task_id(), task_id)
         self.assertEqual(server.active_task_count(), 1)
-
-
-class WorkerNoteTests(unittest.TestCase):
-    """The notes the worker adds to a task's details."""
-
-    def test_notes_keep_file_names_as_inline_code(self) -> None:
-        """Paths in the worker's notes are Markdown inline code, so the chat shows their underscores and asterisks."""
-        self.assertEqual(server.code_span("custom_components/foo/__init__.py"), "`custom_components/foo/__init__.py`")
-        # A backtick in a name gets a longer fence, and padding when it is at an end.
-        self.assertEqual(server.code_span("odd`name.yaml"), "``odd`name.yaml``")
-        self.assertEqual(server.code_span("`quoted`"), "`` `quoted` ``")
-        self.assertEqual(
-            server.unsaved_note(["__pycache__/a.yaml", "b.yaml"]),
-            "No copy of the previous version was saved for: `__pycache__/a.yaml`, `b.yaml`. "
-            "Use a Home Assistant backup to restore such a file.",
-        )
-        self.assertIn(", and 2 more", server.unsaved_note([f"file_{n}.yaml" for n in range(12)]))
-        # A message from the configuration check names no file and is left as it is.
-        self.assertEqual(
-            server.validation_details(["packages/__init__.yaml: bad", "Home Assistant configuration check failed: x"], {}, []),
-            "Validation errors: `packages/__init__.yaml`: bad; Home Assistant configuration check failed: x",
-        )
 
 
 if __name__ == "__main__":

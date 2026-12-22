@@ -130,7 +130,7 @@ class WorkerTests(unittest.TestCase):
              patch.object(server, "fire_ha_event", return_value=(True, "")) as event, \
              patch.object(server, "notify", REAL_NOTIFY), \
              patch.object(server, "call_ha_service", return_value=(True, "")) as service, \
-             patch.object(server, "assess_changes", wraps=server.assess_changes) as review:
+             patch.object(server, "diff_manifests", wraps=server.diff_manifests) as review:
             server.run_task("task", "Read history")
         return copy.deepcopy(server.tasks["task"]), launch, event, service, review, process, harness
 

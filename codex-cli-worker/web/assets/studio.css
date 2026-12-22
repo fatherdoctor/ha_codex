@@ -13,7 +13,9 @@
   --text: var(--primary-text-color, var(--studio-text));
   --muted: var(--secondary-text-color, var(--studio-muted));
   --line: var(--divider-color, color-mix(in srgb, var(--text) 12%, transparent));
-  --accent: var(--primary-color, #009ac7);
+  /* White on the light theme's blue is 5.6 to 1; haTheme() darkens a theme color that does not reach 4.5 to 1. */
+  --accent: var(--primary-color, #00708f);
+  --on-accent: var(--text-light-primary-color, #fff);
   --hover: color-mix(in srgb, var(--accent) 8%, var(--sidebar));
   --error: var(--error-color, #db4437);
   --sidebar-width: 260px;
@@ -25,6 +27,8 @@
   --studio-secondary: #282828;
   --studio-text: #e1e1e1;
   --studio-muted: #9b9b9b;
+  --accent: var(--primary-color, #009ac7);
+  --on-accent: var(--text-light-primary-color, #212121);
 }
 :root[data-theme="light"] { color-scheme: light; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -49,7 +53,7 @@ main { min-width: 0; background: var(--bg); }
 .permission-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 20px; padding: 7px 8px 7px 10px; font-size: calc(12px * var(--text-scale)); white-space: nowrap; }
 #chat-picker { margin-left: auto; min-width: 0; }
 .picker-pill { border: 0; background: transparent; font-size: calc(12px * var(--text-scale)); }
-#send { background: var(--accent); color: var(--text-light-primary-color, #212121); border-radius: 50%; width: 34px; height: 34px; padding: 0; }
+#send { background: var(--accent); color: var(--on-accent); border-radius: 50%; width: 34px; height: 34px; padding: 0; }
 #plus-menu { left: 0; bottom: 50px; width: 210px; padding: 8px; }
 #plus-menu button { display: block; width: 100%; background: transparent; color: var(--text); text-align: left; }
 #plus-menu button:hover { background: var(--hover); }
@@ -87,9 +91,12 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
 #status-details dd { margin: 0; overflow-wrap: anywhere; }
 #remote-control-section > h3 { display: none; }
 #remote-control-card { text-align: center; }
-.pairing-continue { display: block; background: var(--accent); color: var(--text-light-primary-color, #212121); text-decoration: none; border-radius: 10px; padding: 14px; margin: 16px 0; font-weight: 600; }
+.pairing-continue { display: block; background: var(--accent); color: var(--on-accent); text-decoration: none; border-radius: 10px; padding: 14px; margin: 16px 0; font-weight: 600; }
 .pairing-qr { display: block; background: white; padding: 12px; width: min(260px, 100%); height: auto; margin: 16px auto; }
 .pairing-code { overflow-wrap: anywhere; }
+/* The built-in layer: read-only, so muted italic text on a tinted ground, unlike the editor below it. */
+#builtin-label { color: var(--muted); font-size: calc(12px * var(--text-scale)); margin: 0 0 6px; }
+#builtin-text { margin: 0 0 16px; max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-style: italic; color: var(--muted); background: color-mix(in srgb, var(--text) 6%, var(--sidebar)); border: 1px dashed var(--line); border-radius: 10px; padding: 12px; font-size: calc(12px * var(--text-scale)); }
 #agents { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); padding: 12px; border-radius: 10px; }
 @media (max-width: 1050px) and (min-width: 701px) {
   .compose-area { padding: 12px 20px 22px; }
@@ -108,17 +115,46 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
   #chat-picker { margin-left: auto; flex-shrink: 1; }
   .permission-pill { padding: 6px 8px; font-size: calc(11px * var(--text-scale)); }
   .picker-pill { min-width: 0; padding: 4px 5px; gap: 4px; font-size: calc(11px * var(--text-scale)); }
-  #picker-model { max-width: 82px; }
   .compose-tools #attach { width: 28px; height: 28px; }
   .studio-sheet, #settings { padding: 20px; width: calc(100vw - 20px); max-height: 90dvh; border-radius: 18px; }
 }
 
-/* The permissions control opens a small pop-up right above its button (placed by studio.js), not a sheet. */
+/* The permissions control opens a small pop-up right above its button (placed by studio.js); on a phone, a sheet. */
 #permissions-dialog.studio-sheet {
-  position: fixed; margin: 0; inset: auto auto 0 0; padding: 6px; border-radius: 18px; max-height: min(420px, 70dvh);
+  position: fixed; margin: 0; inset: auto auto 0 0; padding: 12px; border-radius: 18px;
   overflow-y: auto; box-shadow: 0 5px 22px #00000026, 0 1px 4px #00000014; background: var(--bg); z-index: 20;
 }
-#permissions-dialog .dialog-header, #permissions-dialog > p.muted { display: none; }
-#permissions-dialog .permission-option { padding: 10px; border-radius: 12px; border-color: transparent; }
+#permissions-dialog .permission-option { padding: 10px; margin: 4px 0; border-radius: 12px; border-color: transparent; }
 #permissions-dialog .permission-option[aria-pressed="true"] { border-color: var(--accent); }
 #permissions-dialog #permission-result:empty { display: none; }
+
+/* On a touch screen the mode and model pills are a finger high (chat.css sets the other buttons). */
+@media (pointer: coarse) {
+  .permission-pill, .picker-pill { min-width: 44px; min-height: 44px; }
+}
+.sheet-scrim { display: none; }
+@media (max-width: 700px) {
+  /* When the row is too narrow, the mode, the model and the level go on a second line between words; none is cut. */
+  .permission-pill, .picker-pill { white-space: normal; text-align: left; line-height: 1.25; max-width: none; }
+  .permission-pill, #chat-picker { min-width: min-content; }
+  .picker-text { flex-wrap: wrap; column-gap: 4px; }
+  #effort-label { white-space: nowrap; }
+
+  /* The mode and model panels are sheets at the bottom edge, above an open keyboard (keyboard.js gives the height). */
+  .sheet-scrim { display: block; position: fixed; inset: 0; z-index: 25; background: #0006; }
+  .model-popover, #permissions-dialog.studio-sheet {
+    position: fixed; inset: auto 0 calc(100dvh - var(--visible-height, 100dvh)) 0; width: 100%; max-width: 100%;
+    max-height: calc(var(--visible-height, 100dvh) - 24px); padding: 14px 12px max(12px, env(safe-area-inset-bottom));
+    border-width: 1px 0 0; border-radius: 18px 18px 0 0; z-index: 26;
+  }
+  .model-option-help { display: none; }
+}
+/* On a very narrow phone the arrows give their place to the words, and the words of this one row stop at 13 px. */
+@media (max-width: 359px) {
+  #chat-picker { min-width: 44px; }
+  .picker-pill { max-width: 100%; }
+  .permission-pill, .picker-pill { font-size: min(calc(11px * var(--text-scale)), 13px); }
+  .permission-pill { padding: 6px 5px; }
+  .compose-tools { gap: 2px; }
+  .compose-tools .picker-chevron { display: none; }
+}

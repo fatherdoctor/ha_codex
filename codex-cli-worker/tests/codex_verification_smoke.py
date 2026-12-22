@@ -10,10 +10,9 @@ import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verification import Verification
+from chat_stores import chat_store, plain_verification
 from ha_data import HomeAssistantData
 from server import data_mcp_args, verification_mcp_args
 from approvals import AppServerSession
@@ -91,8 +90,9 @@ def bind_reported_thread(event):
 
 def run_exec_binding_its_thread(args, workspace, environment):
     """Run `codex exec --json`, bind its thread as soon as Codex reports it, and return the finished process."""
-    proc = subprocess.Popen(args, cwd=workspace, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, bufsize=1)
+    # `codex exec` waits for an open standard input to end before it starts the turn.
+    proc = subprocess.Popen(args, cwd=workspace, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, bufsize=1)
     timer = threading.Timer(90, proc.kill)
     timer.start()
     stderr = []
@@ -116,9 +116,9 @@ def run_exec_binding_its_thread(args, workspace, environment):
 def main():
     """Run both CLI transports: private MCP reads work while shell networking stays sandboxed."""
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.166.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
     # Private files must be outside both the workspace and writable /tmp, just
-    # like /data/ha-data is outside /config in the app container.
+    # like /data/ha-data is outside /homeassistant in the app container.
     cache = Path.home() / ".cache"
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ha-mcp-test-", dir=cache) as root:
@@ -126,24 +126,23 @@ def main():
         workspace = root / "workspace"
         workspace.mkdir()
         checks = []
-        worker = SimpleNamespace(
-            lock=threading.RLock(), tasks={"task": {"status": "running", "current_turn_id": "turn"}},
-            task_cancellation_requested=lambda _: False, utc_now=lambda: "fixture", redact=lambda value: value,
-            ha_token=lambda: "private-supervisor-token", api_token=lambda: "private-worker-token", read_options=lambda: {},
-        )
-        def update(task_id, **fields):
+        store = chat_store({"task": {"status": "running", "current_turn_id": "turn"}})
+        tokens = {"ha_token": lambda: "private-supervisor-token", "api_token": lambda: "private-worker-token"}
+        def update(task_id, fields, *, touch):
             """Apply the fields to the fixture task and collect the verification checks among them."""
-            worker.tasks[task_id].update(fields)
+            store.tasks[task_id].update(fields)
             checks.extend(fields.get("verification", []))
-        worker.update_task = update
-        engine = Verification(worker)
+            return True
+        store.update = update
+        engine = plain_verification(store, **tokens)
         # The exchange ids stay in the worker; Codex's tool calls name the chat by its thread id, which the
         # fixture binds when Codex reports it, as run_task does.
         engine.capabilities["task"] = "fixture-exchange"
         engine.core = lambda *_args, **_kwargs: {"state": "on", "attributes": {}}
         path = str(root / "verification.sock")
         service = engine.serve(path)
-        data = HomeAssistantData(worker, root / "exports")
+        data = HomeAssistantData(store, root / "exports", **tokens, read_options=lambda: {},
+                                 redact=lambda value: value)
         data.begin("task")
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)
         data.history = lambda query: data.result("history", query, {

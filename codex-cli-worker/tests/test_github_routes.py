@@ -5,17 +5,19 @@ All values are invented; no request leaves the test.
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
-from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers
+from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers, listing, repo_item
 
-CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "missing",
+CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "working", "missing",
             "extra", "permissions", "permission_problem", "expires_at", "connected_at", "last_check", "last_test",
-            "revoke_url", "flow"}
+            "revoke_url", "add_repositories_url", "flow", "token_type", "repository_count", "repositories_capped",
+            "usable_repositories", "can_accept", "next_step"}
 WRITES = ("/github/connect", "/github/cancel", "/github/token", "/github/test", "/github/check", "/github/accept",
           "/github/disconnect", "/github/repos/clone", "/github/repos/link")
 
@@ -103,13 +105,31 @@ class GitHubRouteTests(unittest.TestCase):
         self.assertNotIn("synthetic-device-code", json.dumps(response.json))
         self.assertEqual(self.ingress("POST", "/github/cancel").json["github"]["flow"]["status"], "canceled")
 
+    def test_the_qr_code_shows_only_while_a_sign_in_waits(self):
+        self.assertEqual(self.client.get("/github/qr.svg").status_code, 401)
+        self.assertEqual(self.client.get("/github/qr.svg", headers=self.worker).status_code, 404)
+        self.http.posts = [Response(200, {"device_code": "synthetic-device-code", "user_code": "WXYZ-1234",
+                                          "verification_uri": "https://github.com/login/device",
+                                          "expires_in": 900, "interval": 5})]
+        self.assertEqual(self.ingress("POST", "/github/connect").status_code, 200)
+        # The qrcode package is in the app image only; the ChatGPT sign-in's tests cover the drawing itself.
+        with patch.object(server.github_page, "login_qr_svg", return_value=b"<svg>synthetic</svg>") as make_qr:
+            response = self.client.get("/github/qr.svg?flow=synthetic", headers=self.worker)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/svg+xml")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.data, b"<svg>synthetic</svg>")
+        make_qr.assert_called_once_with("https://github.com/login/device")
+        self.ingress("POST", "/github/cancel")
+        self.assertEqual(self.client.get("/github/qr.svg", headers=self.worker).status_code, 404)
+
     def test_status_carries_github_without_the_token(self):
         self.service._complete_app(APP_TOKEN)
         quiet = {name: patch.object(server, name, return_value={}) for name in (
             "codex_login_status", "auth_status_payload", "model_pin", "usage_status_payload",
             "integration_status", "remote_control_summary", "refresh_usage_status_async")}
         quiet["account_access"] = patch.object(server.account_access, "snapshot", return_value={})
-        quiet["tasks"] = patch.object(server, "tasks", {})
+        quiet["tasks"] = patch.dict(server.tasks, {}, clear=True)
         for item in quiet.values():
             item.start()
             self.addCleanup(item.stop)
@@ -124,7 +144,7 @@ class GitHubRouteTests(unittest.TestCase):
 
     def test_disconnect_waits_for_a_running_task(self):
         self.service._complete_app(APP_TOKEN)
-        with patch.object(server, "active_task_id", return_value="task-running"):
+        with patch.object(server.github_page, "active_task_id", return_value="task-running"):
             self.assertEqual(self.ingress("POST", "/github/disconnect").status_code, 409)
         self.assertIsNotNone(self.service.store.read_token())
         response = self.ingress("POST", "/github/disconnect")
@@ -138,6 +158,19 @@ class GitHubRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertNotIn(pasted, response.get_data(as_text=True))
 
+    def test_a_token_needs_no_repository_name(self):
+        pasted = "ghp_" + "Q1w2E3r4T5" * 4
+        self.http.gets = listing(repo_item(REPO), repo_item("example-owner/garage"), scopes="repo")
+        response = self.ingress("POST", "/github/token", body={"token": pasted, "repository": ""})
+        self.assertEqual(response.status_code, 200, response.json)
+        github = response.json["github"]
+        self.assertEqual((github["state"], github["repository_count"], github["usable_repositories"]), ("ok", 2, []))
+        self.assertNotIn(pasted, response.get_data(as_text=True))
+        # Link on the page picks the repository, here with a path that is then refused.
+        response = self.ingress("POST", "/github/repos/link", body={"repository": REPO, "path": "/nowhere"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["github"]["usable_repositories"], [REPO])
+
     def test_clone_and_link_refuse_with_a_sentence_and_the_status(self):
         self.service._complete_app(APP_TOKEN)
         for path, body in (("/github/repos/clone", {"repository": REPO, "folder": ".."}),
@@ -149,6 +182,44 @@ class GitHubRouteTests(unittest.TestCase):
                 self.assertFalse(response.json["ok"])
                 self.assertIn("github", response.json)
                 self.assertNotIn(APP_TOKEN, response.get_data(as_text=True))
+
+    def local_roots(self):
+        """Point the runner at temporary /share and configuration folders holding one invented work tree."""
+        share, config = self.root / "share", self.root / "homeassistant"
+        config.mkdir()
+        house = share / "house"
+        house.mkdir(parents=True)
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
+        secret = "synthetic" + "-secret-" + "1" * 8
+        for args in (("init", "-q"), ("remote", "add", "origin",
+                                      f"https://example-user:{secret}@github.com/{REPO}.git")):
+            subprocess.run(["git", "-C", str(house), *args], env=env, check=True, capture_output=True)
+        for name, value in (("share_root", share), ("config_root", config)):
+            item = patch.object(self.service.runner, name, value)
+            item.start()
+            self.addCleanup(item.stop)
+        return house, secret
+
+    def test_the_local_list_needs_ingress_and_an_administrator(self):
+        self.local_roots()
+        self.assertEqual(self.client.get("/github/repos/local").status_code, 401)
+        self.assertEqual(self.client.get("/github/repos/local", headers=self.worker).status_code, 403)
+        self.assertEqual(self.ingress("GET", "/github/repos/local", user="synthetic-user").status_code, 403)
+        self.assertEqual(self.ingress("GET", "/github/repos/local", user="").status_code, 403)
+
+    def test_the_local_list_names_the_origin_and_never_its_url(self):
+        house, secret = self.local_roots()
+        response = self.ingress("GET", "/github/repos/local")
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json["repositories"], [
+            {"name": "house", "path": str(house), "origin_host": "github.com", "origin_repository": REPO,
+             "linked": False}])
+        self.assertNotIn(secret, response.get_data(as_text=True))
+        self.service._complete_app(APP_TOKEN)
+        item = self.ingress("GET", "/github/repos/local").json["repositories"][0]
+        self.assertTrue(item["linked"])
+        self.assertNotIn(APP_TOKEN, json.dumps(item))
 
     def test_a_state_change_notifies_under_its_own_id(self):
         self.service._complete_app(APP_TOKEN)

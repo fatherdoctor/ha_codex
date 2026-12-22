@@ -1,21 +1,47 @@
 """Let the paired worker read bounded Core logs, never other apps' logs."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 import hmac
 import json
 import os
-from collections.abc import Iterator
 from typing import Any
 
-from aiohttp import web
-
+from aiohttp import ClientError, ClientSession, web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from yarl import URL
 
 from .const import DOMAIN
+
+# This import, _supervisor_logs and the failed-request answer in DiagnosticView.post are adapted from
+# https://github.com/moryoav/home-assistant-codex (custom_components/codex_cli/browser_auth.py),
+# commit 2baae5b68b95, MIT License.
+try:
+    from homeassistant.components.hassio.handler import get_supervisor_connection
+except ImportError:  # Home Assistant before 2026.12
+    get_supervisor_connection = None
+
+
+def _supervisor_logs(hass: HomeAssistant) -> tuple[ClientSession, URL, dict[str, str]]:
+    """Return the session, the Core log address and the headers for Supervisor.
+
+    Home Assistant's own connection is used when this version has one, so the Supervisor token stays out of this code.
+    Raises HTTPServiceUnavailable when Home Assistant has no Supervisor.
+    """
+    if get_supervisor_connection is not None:
+        try:
+            connection = get_supervisor_connection(hass)
+        except LookupError:
+            raise web.HTTPServiceUnavailable from None
+        return connection.session, connection.base_url.with_path("/core/logs"), connection.auth_headers
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        raise web.HTTPServiceUnavailable
+    return async_get_clientsession(hass), URL("http://supervisor/core/logs"), {"Authorization": f"Bearer {token}"}
 
 
 def loaded_runtime_data(hass: HomeAssistant) -> Iterator[Any]:
@@ -47,38 +73,38 @@ class DiagnosticView(HomeAssistantView):
         tokens = [getattr(runtime, "worker_token", None) for runtime in loaded_runtime_data(self.hass)]
         worker_token = next((token for token in tokens if isinstance(token, str) and token), None)
         if worker_token is None:
-            raise web.HTTPServiceUnavailable()
+            raise web.HTTPServiceUnavailable
         supplied = data.get("worker_token", "")
         if not isinstance(supplied, str) or not request[KEY_HASS_USER].is_admin or not hmac.compare_digest(
             supplied.encode(), worker_token.encode()
         ):
-            raise web.HTTPForbidden()
+            raise web.HTTPForbidden
 
     async def post(self, request: web.Request) -> web.Response:
         """Return the last 100 Core log lines from Supervisor, cut off at 32768 bytes, to the paired worker.
 
-        Only the "core" target is accepted. A Supervisor answer other than HTTP 200 is reported as HTTP 502.
+        Only the "core" target is accepted. A Supervisor answer other than HTTP 200, or a failed request, is
+        reported as HTTP 502.
         """
         data = await self.payload(request)
         self.check_caller(request, data)
         target = data.get("target") if isinstance(data, dict) else None
         if target != "core":
-            raise web.HTTPBadRequest()
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
-            raise web.HTTPServiceUnavailable()
-        async with async_get_clientsession(self.hass).get(
-            "http://supervisor/core/logs", params={"lines": 100},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=15, allow_redirects=False,
-        ) as response:
-            if response.status != 200:
-                return self.json({"error": f"Log read returned HTTP {response.status}"}, status_code=502)
-            content = bytearray()
-            async for chunk in response.content.iter_chunked(4096):
-                content.extend(chunk)
-                if len(content) > 32768:
-                    break
+            raise web.HTTPBadRequest
+        session, url, headers = _supervisor_logs(self.hass)
+        content = bytearray()
+        try:
+            async with session.get(
+                url, params={"lines": 100}, headers=headers, timeout=15, allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    return self.json({"error": f"Log read returned HTTP {response.status}"}, status_code=502)
+                async for chunk in response.content.iter_chunked(4096):
+                    content.extend(chunk)
+                    if len(content) > 32768:
+                        break
+        except (ClientError, TimeoutError):
+            return self.json({"error": "Could not read Core logs from Supervisor"}, status_code=502)
         # Final redaction is applied by the worker before persistence or model access.
         return self.json({"text": bytes(content[:32768]).decode("utf-8", "replace"),
                           "truncated": len(content) > 32768}, headers={"Cache-Control": "no-store"})
@@ -88,18 +114,18 @@ class DiagnosticView(HomeAssistantView):
         # The Supervisor proxy only forwards selected headers, so pairing travels
         # in the authenticated JSON body, never a URL/query string.
         if request.content_length is not None and request.content_length > 4096:
-            raise web.HTTPBadRequest()
+            raise web.HTTPBadRequest
         content = bytearray()
         async for chunk in request.content.iter_chunked(1024):
             content.extend(chunk)
             if len(content) > 4096:
-                raise web.HTTPBadRequest()
+                raise web.HTTPBadRequest
         try:
             data = json.loads(content)
         except (ValueError, UnicodeError) as exc:
-            raise web.HTTPBadRequest() from exc
+            raise web.HTTPBadRequest from exc
         if not isinstance(data, dict):
-            raise web.HTTPBadRequest()
+            raise web.HTTPBadRequest
         return data
 
 

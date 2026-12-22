@@ -1,4 +1,4 @@
-"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, run against the pinned Codex CLI.
+"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 and P12, run against the pinned Codex CLI.
 
 The design keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
@@ -18,7 +18,12 @@ it. Before any of that is built, these tests check what the design assumes about
 - P9: each tool program receives `_meta.threadId` in `tools/call`, equal to the chat's thread id, and the id of a
   new thread is known before its first tool call. A sub-agent's call carries the sub-agent's own thread id.
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
-  own tool programs, and `turn/interrupt` of one does not stop the other.
+  own required tool programs and shares the one that is not required (GitHub), and `turn/interrupt` of one does
+  not stop the other.
+- P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
+  network request: the same command does not ask again in that thread, and a different command does.
+- P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through
+  the links at its old places, and Codex's settings beside it stay read-only.
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
@@ -28,7 +33,8 @@ each behind a small relay that writes every line Codex sends it to a log. Their 
 tool call returns an error to Codex; the proofs read only what Codex sent.
 
 The tests skip when the pinned CLI is not present, and fail instead when HA_TEST_REQUIRE_CODEX=1 (the
-Verification checks container job sets it). Run them by hand with HA_TEST_CODEX=<path to the codex binary of the
+Verification checks container job sets it). A proof that runs a sandboxed command also skips, with Bubblewrap's own
+message, on a computer where Bubblewrap cannot make a network namespace; that job never skips it. Run them by hand with HA_TEST_CODEX=<path to the codex binary of the
 pinned package> (SANDBOX_TESTING.md).
 """
 
@@ -56,10 +62,11 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-PINNED_VERSION = "0.166.0"
+PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
+STARTUP_WAIT = 40  # seconds Codex waits for a tool program to answer; it must stay under WAIT
 
 
 def pinned_cli_present() -> bool:
@@ -84,6 +91,31 @@ def needs_cli(test_class: type) -> type:
         raise RuntimeError(f"HA_TEST_REQUIRE_CODEX=1, but {reason}")
     return unittest.skip(reason)(test_class)
 
+
+def no_network_namespace() -> str:
+    """Return why Bubblewrap cannot make a network namespace on this computer, or "" when it can.
+
+    Codex starts each sandboxed command in a new network namespace, and Bubblewrap needs a netlink socket to set
+    up its loopback. A test runner that is itself in a sandbox can refuse that socket; then no sandboxed command
+    runs, and a proof that needs one cannot be made there. Only a Bubblewrap that ran and failed counts. With
+    HA_TEST_REQUIRE_CODEX=1 the answer is always "", so in the container job such a proof fails and never skips.
+    """
+    if os.environ.get("HA_TEST_REQUIRE_CODEX") == "1":
+        return ""
+    # Codex takes the bwrap on PATH, else the one in its package.
+    bwrap = shutil.which("bwrap") or str(Path(CODEX).resolve().parents[1] / "codex-resources" / "bwrap")
+    try:
+        probe = subprocess.run([bwrap, "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"],
+                               capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if probe.returncode == 0:
+        return ""
+    return f"Bubblewrap cannot make a network namespace on this computer: {probe.stderr.strip()}"
+
+
+NO_NETWORK_NAMESPACE = no_network_namespace()
+needs_network_namespace = unittest.skipIf(bool(NO_NETWORK_NAMESPACE), NO_NETWORK_NAMESPACE)
 
 
 def allow_local_sockets() -> None:
@@ -349,6 +381,11 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
             continue
         rewritten.append(flag)
         index += 1
+    # Codex gives each program 10 seconds to answer its first message (the worker's startup_timeout_sec). On a busy
+    # test runner a Python program can take longer: a required one then fails the thread, and GitHub's never reports
+    # ready. These proofs are about threads, turns and processes, not about the speed of the host, so they wait longer.
+    for name in names:
+        rewritten += ["--config", f"mcp_servers.{name}.startup_timeout_sec={STARTUP_WAIT}"]
     return rewritten, names
 
 
@@ -453,7 +490,7 @@ def accept_everything(method: str, _params: dict[str, Any]) -> dict[str, Any]:
     """Accept every request from Codex, in the form the worker's own session answers it (approvals.py)."""
     from approvals import TOOL_APPROVAL, decision_result
 
-    return decision_result("tool" if method == TOOL_APPROVAL else "command", True)
+    return decision_result("tool" if method == TOOL_APPROVAL else "command", "allow")
 
 
 class AppServer:
@@ -701,6 +738,28 @@ class SandboxWorkbook(unittest.TestCase):
 
 
 
+class NetworkNamespaceProbe(unittest.TestCase):
+    """The probe gives a reason only when Bubblewrap ran and failed, and never in the container job."""
+
+    def probe(self, script: str | None, required: str = "") -> str:
+        """Run the probe with a stand-in bwrap that holds `script`, or with none."""
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "bwrap"
+            if script is not None:
+                program.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+                program.chmod(0o755)
+            with (patch.dict(os.environ, {"PATH": folder, "HA_TEST_REQUIRE_CODEX": required}),
+                  patch.dict(globals(), {"CODEX": f"{folder}/bin/codex"})):
+                return no_network_namespace()
+
+    def test_only_a_failed_bubblewrap_gives_a_reason(self) -> None:
+        refused = "echo 'bwrap: loopback: Failed to create NETLINK_ROUTE socket' >&2; exit 1"
+        self.assertIn("NETLINK_ROUTE", self.probe(refused))
+        self.assertEqual(self.probe(refused, required="1"), "")
+        self.assertEqual(self.probe("exit 0"), "")
+        self.assertEqual(self.probe(None), "")
+
+
 class CloseWaitsForChildren(unittest.TestCase):
     """AppServer.close ends what the app-server started, so tearDown can remove the folder.
 
@@ -715,8 +774,18 @@ class CloseWaitsForChildren(unittest.TestCase):
         program.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         program.chmod(0o755)
         model = type("Model", (), {"base_url": "http://127.0.0.1:9/v1"})()
-        with patch.dict(globals(), {"CODEX": str(program)}):
-            app = AppServer(root, model)
+        # The stand-in's writers never end on their own, so close always waits out the first grace period of
+        # end_processes (5 s by default) before it sends SIGTERM. Give that period 0.3 s here.
+        real_end_processes = end_processes
+
+        def quick_end_processes(processes: set[tuple[int, str]]) -> None:
+            real_end_processes(processes, timeout=0.3)
+
+        # The patch stays on until the test ends, because close runs after the constructor.
+        patcher = patch.dict(globals(), {"CODEX": str(program), "end_processes": quick_end_processes})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        app = AppServer(root, model)
         pids = root / "codex-home" / "pids"
         deadline = time.monotonic() + WAIT
         while not pids.exists() and time.monotonic() < deadline:
@@ -732,6 +801,48 @@ class CloseWaitsForChildren(unittest.TestCase):
 
 THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user",
           "model": MODEL}
+
+
+@needs_cli
+@needs_network_namespace
+class MemoryFolder(unittest.TestCase):
+    def test_p12_the_memory_folder_is_writable_and_codex_settings_are_not(self) -> None:
+        import memory_home
+
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ha-memory-proof-", dir=cache) as folder:
+            root = Path(folder)
+            config, workdir, home = root / "homeassistant", root / "media" / ".agents" / "codex", root / "codex-home"
+            for path in (config / "memory", workdir, home):
+                path.mkdir(parents=True)
+            (config / "memory" / memory_home.INDEX_NAME).write_text("index", encoding="utf-8")
+            memory_home.prepare(config)
+            memory_home.move_old(config, workdir)
+            before = [str(config), str(root / "media"), str(workdir.parent)]  # the order of TASK_WRITABLE_ROOTS
+            memory = memory_home.home(config)
+
+            def write(path: Path, roots: list[str]) -> bool:
+                """Write one file from a sandboxed command; return whether it is there."""
+                subprocess.run(
+                    [CODEX, "sandbox", "--config", 'sandbox_mode="workspace-write"',
+                     "--config", "sandbox_workspace_write.writable_roots=" + json.dumps(roots),
+                     "--", "sh", "-c", 'echo note > "$1"', "sh", str(path)],
+                    cwd=workdir, env={**os.environ, "CODEX_HOME": str(home)}, capture_output=True, text=True, timeout=30,
+                    check=False)
+                return path.exists()
+
+            roots = [*before, *memory_home.root(config)]
+            for path, extra, expected in (
+                (config / "control.md", before, True),
+                (memory / "refused.md", before, False),
+                (memory / "own.md", roots, True),
+                (config / "memory" / "old-config.md", roots, True),
+                (workdir / "memory" / "old-media.md", roots, True),
+                (config / ".codex" / "config.toml", roots, False),
+            ):
+                with self.subTest(path=path.relative_to(root).as_posix(), roots=len(extra)):
+                    self.assertEqual(write(path, extra), expected)
 
 
 @needs_cli
@@ -848,7 +959,8 @@ class LiveProofs(unittest.TestCase):
         mark = app.mark()
         resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": str(self.root / "workspace")})
         self.assertEqual(resumed["thread"]["id"], thread_id)
-        wait_ready(app, self.names, mark)
+        # Codex starts a program that is not required once per process and reports it ready to the first thread only.
+        wait_ready(app, self.required_names(), mark)
         turns = resumed["thread"].get("turns") or []
         self.assertGreaterEqual(len(turns), 1, resumed)
         self.model.scripts["p3b"] = [{"final": "second"}]
@@ -860,6 +972,7 @@ class LiveProofs(unittest.TestCase):
               "and the next request to the model holds the earlier turn.")
 
     # P4 -------------------------------------------------------------------------------------------------------
+    @needs_network_namespace
     def test_p4_turn_with_another_mode_starts_no_tool_program(self) -> None:
         app = self.start()
         mark = app.mark()
@@ -1074,10 +1187,47 @@ class LiveProofs(unittest.TestCase):
                    and (m.get("params") or {}).get("threadId") not in {first, second}]
         self.assertFalse(unnamed, unnamed)
         programs = tool_processes(self.root, self.names)
-        self.assertTrue(all(len(pids) == 2 for pids in programs.values()), programs)
+        expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1}
+        self.assertEqual({name: len(pids) for name, pids in programs.items()}, expected, programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
-              "notice names its thread; each thread has its own tool programs (2 of each); turn/interrupt of one "
-              "left the other to complete.")
+              "notice names its thread; each thread has its own required tool programs (2 of each) and both share "
+              "one codex_github; turn/interrupt of one left the other to complete.")
+
+    # P11 ------------------------------------------------------------------------------------------------------
+    def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:
+        """The page's "Allow for this chat" on a plain command (approvals.py, _chat_offer).
+
+        Codex lists acceptForSession for a network request only, and the worker sends it for a plain command too.
+        This proves that the pinned Codex takes it there: the same command, run again in the same thread, does not
+        ask again, and a different command still asks.
+        """
+        app = self.start(tools=False)
+        asked: list[dict[str, Any]] = []
+
+        def allow_for_the_chat(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            from approvals import COMMAND_APPROVAL, decision_result
+
+            asked.append(params)
+            return decision_result("command" if method == COMMAND_APPROVAL else "tool",
+                                   "allow_chat" if method == COMMAND_APPROVAL else "deny")
+
+        app.approve = allow_for_the_chat
+        thread_id = self.thread(app)
+        target = self.root / "workspace" / "p11.txt"
+        escalate = {"sandbox_permissions": "require_escalated", "justification": "Append one letter"}
+        same, other = f"printf x >> {target}", f"printf y >> {target}"
+        self.model.scripts["p11"] = [{"shell": same, **escalate}, {"shell": same, **escalate},
+                                     {"shell": other, **escalate}, {"final": "P11"}]
+        done = app.turn(thread_id, "[script:p11] run the command twice, then another")
+        self.assertEqual(done["params"]["turn"]["status"], "completed", done)
+        self.assertEqual(target.read_text(), "xxy", "a command did not run")
+        # One question for each command: the second run of the same command took the session answer.
+        self.assertEqual(len(asked), 2, asked)
+        self.assertIn("printf x", str(asked[0].get("command")), asked)
+        self.assertIn("printf y", str(asked[1].get("command")), asked)
+        print("\nP11 holds: after acceptForSession on a plain command, the same command ran again without a "
+              "question and a different command asked. Codex listed for it: "
+              f"{json.dumps(asked[0].get('availableDecisions'))}.")
 
 
 if __name__ == "__main__":

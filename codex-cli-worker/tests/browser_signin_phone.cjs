@@ -1,5 +1,4 @@
-// Sign-in on a phone: the ChatGPT banner above the chat and the ChatGPT and GitHub sign-in cards in Settings scroll
-// at phone width, so a person can reach the sign-in link and read the whole code; the QR code starts folded on a
+// Sign-in on a phone: the ChatGPT sign-in page and the ChatGPT and GitHub sign-in cards in Settings scroll at phone width, so a person can reach the sign-in link and read the whole code; the QR code starts folded on a
 // phone and open on a desktop. browser_settings_phone.cjs runs this file; it also runs alone. Run with
 // tests/web_fixture.py serving the page. Every code, name and address is synthetic.
 const {chromium} = require('playwright');
@@ -11,7 +10,7 @@ const DESKTOP = {width: 1280, height: 800};
 // A plain white square stands in for the worker's QR code.
 const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/></svg>';
 const waiting = {
-  status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'TEST-0000',
+  status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'WXYZ-ABCD',
   verification_url: 'https://auth.openai.com/codex/device', qr_path: 'auth/qr.svg?login=L1', expires_in: 900,
   expires_at: '2026-11-16T13:15:00Z', codex_login: {status_ok: false, has_auth_file: false, message: ''},
 };
@@ -19,11 +18,11 @@ const github = {
   state: 'connecting', kind: null, account: null, client_id_source: 'built_in', repositories: [],
   expected_repositories: [], missing: [], extra: [], permissions: null, permission_problem: null, expires_at: null,
   connected_at: null, last_check: null, last_test: null, revoke_url: 'https://github.com/settings/apps/authorizations',
-  flow: {status: 'waiting_for_user', user_code: 'TEST-0001', verification_uri: 'https://github.com/login/device',
+  flow: {status: 'waiting_for_user', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device',
     expires_at: '2026-11-16T13:15:00Z', expires_in: 900, error: ''},
 };
 
-/** A page with a ChatGPT sign-in and a GitHub sign-in that both wait for their codes. */
+/** A page with no saved chat, and a ChatGPT sign-in and a GitHub sign-in that both wait for their codes. */
 async function openPage(browser, viewport) {
   const page = await browser.newPage({viewport});
   const errors = [];
@@ -31,8 +30,10 @@ async function openPage(browser, viewport) {
   await page.route('**/auth/status', route => route.fulfill({json: {ok: true, auth: waiting}}));
   await page.route('**/auth/qr.svg*', route => route.fulfill({contentType: 'image/svg+xml', body: QR}));
   await page.route('**/github', route => route.fulfill({json: {ok: true, github}}));
+  await page.route(/\/tasks\?/, route => route.fulfill({json: {ok: true, tasks: [], total: 0, next_offset: null,
+    active_task_id: null, queue: []}}));
   await page.goto(PAGE);
-  await page.locator('#signin-banner .signin-code').waitFor();
+  await page.locator('#signin-page .signin-code').waitFor();
   return {page, errors};
 }
 
@@ -72,27 +73,38 @@ async function codeWhole(page, selector, label) {
   assert.ok(whole, `${label}: the code ${selector} is cut at the side`);
 }
 
-/** The QR code starts folded (phone) or open (desktop), and "Show QR code" opens it. */
+/** The code is on one line: its box holds one line box. */
+async function codeOnOneLine(page, selector, label) {
+  const lines = await page.locator(selector).evaluate(code => {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    return range.getClientRects().length;
+  });
+  assert.equal(lines, 1, `${label}: the code is on one line`);
+}
+
+/** The QR code starts folded (phone) or open (desktop), and a press on its line opens it. */
 async function checkQr(page, card, phone, label) {
   const fold = page.locator(`${card} .signin-qr-fold`);
   assert.equal(await fold.evaluate(details => details.open), !phone, `${label}: QR code open on start`);
   assert.equal(await page.locator(`${card} .signin-qr`).isVisible(), !phone, `${label}: QR code shown on start`);
   if (!phone) return;
   await fold.locator('summary').click();
-  assert.equal(await page.locator(`${card} .signin-qr`).isVisible(), true, `${label}: Show QR code opens it`);
+  assert.equal(await page.locator(`${card} .signin-qr`).isVisible(), true, `${label}: a press opens the QR code`);
 }
 
 /** Run every check in an open browser. */
 async function run(browser) {
   for (const viewport of PHONES) {
     const label = `${viewport.width}x${viewport.height}`;
-    // The banner above the chat: the code, then the link and the Cancel button by a wheel turn.
+    // The sign-in page: the code, the large link and the links under the QR code, by a wheel turn.
     const {page, errors} = await openPage(browser, viewport);
-    await codeWhole(page, '#signin-banner .signin-code', `${label} banner`);
-    await wheelTo(page, '#signin-banner', '#signin-banner .signin-code', `${label} banner`);
-    await wheelTo(page, '#signin-banner', '#signin-banner a[href^="https://auth.openai.com/"]', `${label} banner`);
-    await wheelTo(page, '#signin-banner', '#banner-cancel', `${label} banner`);
-    await checkQr(page, '#signin-banner', true, `${label} banner`);
+    await codeWhole(page, '#signin-page .signin-code', `${label} page`);
+    await codeOnOneLine(page, '#signin-page .signin-code', `${label} page`);
+    await wheelTo(page, '#signin-page', '#signin-page .signin-code', `${label} page`);
+    await wheelTo(page, '#signin-page', '#signin-page a[href^="https://auth.openai.com/"]', `${label} page`);
+    await checkQr(page, '#signin-page', true, `${label} page`);
+    await wheelTo(page, '#signin-page', '#signin-page .signin-links button', `${label} page`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
       `${label}: the page scrolls sideways`);
 
@@ -110,20 +122,26 @@ async function run(browser) {
       await wheelTo(page, '#settings', target, `${label} settings`);
       if (target.endsWith('.signin-code')) await codeWhole(page, target, `${label} settings`);
     }
+    // GitHub's code sits in its box on one line, under the three steps, and its QR code starts folded too.
+    await codeOnOneLine(page, '#github-flow .signin-code', `${label} settings`);
+    assert.equal(await page.locator('#github-steps li:visible').count(), 3, `${label}: the three steps stay in view`);
+    assert.equal(await page.locator('#github-flow .signin-qr').isVisible(), false, `${label}: GitHub's QR code is folded`);
     assert.equal(await page.locator('#settings').evaluate(d => d.scrollWidth <= d.clientWidth), true,
       `${label}: the settings panel scrolls sideways`);
     assert.deepEqual(errors, []);
     await page.close();
   }
 
-  // A desktop window shows the QR code open, as before.
+  // A desktop window shows the QR code open, and the page is a column of 640 px at most.
   const {page, errors} = await openPage(browser, DESKTOP);
-  await checkQr(page, '#signin-banner', false, 'desktop banner');
-  assert.ok(await inView(page, '#signin-banner', '#signin-banner a[href^="https://auth.openai.com/"]'),
+  await checkQr(page, '#signin-page', false, 'desktop page');
+  assert.ok(await inView(page, '#signin-page', '#signin-page a[href^="https://auth.openai.com/"]'),
     'desktop: the sign-in link is off the screen');
+  const column = await page.locator('#signin-body').boundingBox();
+  assert.ok(column.width <= 640, `desktop: the page is ${column.width} px wide`);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log('PASS: sign-in at 360 and 390 px: the banner and the Settings cards scroll to the code and the link, '
+  console.log('PASS: sign-in at 360 and 390 px: the sign-in page and the Settings cards scroll to the code and the link, '
     + 'the QR code starts folded; at 1280 px the QR code starts open');
 }
 

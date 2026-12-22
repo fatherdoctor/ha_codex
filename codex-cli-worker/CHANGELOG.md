@@ -1,20 +1,203 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 - 2026-12-22
 
-- **GitHub connected sensor.** The integration shows the GitHub access state, account login, and number of accessible
-  repositories. Use the sensor in Home Assistant automations that need to know when GitHub access changes.
-- **The on-screen keyboard no longer covers the message box.** On an iPad, the Home Assistant app does not always
-  make the page shorter when the keyboard opens, so the keyboard could cover the message box or a text field in
-  Settings, such as the GitHub token. While a keyboard is open, the page and an open dialog now fit in the part of
-  the screen above it, and the field in use scrolls into that part. A pinch zoom does not change the page size.
-- **An `AGENTS.md` that another tool keeps in `/config` stays there.** On its first start, 0.4 to 0.5.1 moved any
-  `/config/AGENTS.md` into the app's own folder when that folder had none, so another agent tool lost its
-  instructions. Now the app moves a file only when it holds the sentence that this app's older starter text
-  wrote ("The app wrote this starter text once"). Any other file stays in `/config`, and a new install still gets
-  its own starter text. The chat page shows a notice that names the file and says that the app did not write it.
-  When an earlier start moved a file, the notice gives the path of the backup copy, so an owner can put another
-  tool's text back. Dismiss hides a notice in that browser.
+### Before you update
+
+- **Turn on the backup in the update window.** Do this first. An automatic backup of Home Assistant may not hold this
+  app. The app's backup leaves out the GitHub sign-in and SSH keys; only a backup of the whole machine has those.
+- **Look at your schedules.** A scheduled run no longer waits for your permission. A step that needs it is refused at
+  once, the run finishes what it can, and it shows **Stopped early**. If a run of yours showed a permission card
+  before, change its prompt so that it does not need that step, or do that step yourself with **Do it now**.
+- **Check your own text for `/config/`.** Inside the app, Home Assistant's configuration folder is now
+  `/homeassistant`. Codex knows the old name in your prompts and instructions, but change it there too. A script that
+  Codex wrote with `/config/` in it stops working until you change the path, and the app's notice about old paths does
+  not look in scripts. Leave `/config/` inside Home Assistant's own YAML as it is.
+- **Codex's notes move.** Its memory moves from `memory/` to `/homeassistant/.codex/memory/`, where a backup of Home
+  Assistant's configuration holds it. The old folder stays as `memory.moved-0.6`; delete it when you have looked at it.
+- **Restart Home Assistant once after the update.** The integration changed too, and Home Assistant loads the new
+  one only at a restart. If you installed the integration yourself, update it too, before the restart.
+- Stored data: Codex 0.179.0 upgrades its own chat files. In a test, the Codex of 0.5.1 still continued such chats, but
+  the whole app was not tested that way. To go back to 0.5.1, restore the backup from before the update, restart Home
+  Assistant and connect GitHub again. What you did after that backup is not in it. Codex can still read its
+  moved notes in 0.5.1, but it asks for permission each time it writes one.
+
+### What is new
+
+- **New models and Codex 0.179.0.** GPT-6.3 Astra and GPT-6.2 Astra are in the model list. Chats and schedules on
+  GPT-5.6 Sol or Terra move to a newer model by themselves.
+- **One panel for the model.** The model, how long it thinks and the switch **Fast** are in one panel. **Fast** runs a
+  chat at about twice the speed and uses more of your plan.
+- **New chats start on your last choice.** A new chat takes the model, reasoning level and Fast setting you chose
+  last, on every device.
+- **Allow for this chat.** A permission card for a command or a file change has a third button. The same command or
+  the same files then run without a new question in that chat.
+- **Math shows as math.** Equations in an answer are typeset, with fractions, roots and matrices.
+- **Copy on code blocks.** One press puts the code on the clipboard.
+- **Easier on a phone or tablet.** Text and buttons are larger on a touch screen, and the on-screen keyboard no longer
+  covers the message box.
+- **A schedule in three choices.** Say what, choose when, press **Done**. A run never waits for you: it stops early and
+  tells you which step needs your yes. A one-time wakeup that Codex sets is on at once, with the same rule.
+- **GitHub in three steps.** The page shows which step is next and says **Connected and working** only after a test.
+  Extra repositories or permissions are no problem.
+- **The real state after a change.** After Codex switches a device, the answer gives the state that Home Assistant
+  reports, also when the change is not confirmed.
+- **A clearer ChatGPT sign-in.** The page says to allow sign-in with a code first, then shows the code, which stays
+  while you switch apps.
+- **No check by the app after each turn.** Codex checks the configuration and saves dashboards itself. The options
+  **Check configuration after edits** and **Save dashboards after edits** are gone.
+
+### All changes
+
+Models and answers
+
+- **Codex 0.179.0** is in the app, from 0.166.0.
+- **Models.** GPT-6.3 Astra and GPT-6.2 Astra are in the list. A chat, schedule or option on GPT-5.6 Sol or Terra
+  moves to GPT-6.2 Sol or GPT-6.1 Terra, with nothing to change by hand; only a **Model pin** stays as you typed it.
+- **One panel for the model.** Press the model name under the message box to choose the model, **How long it thinks**
+  and **Fast** in one place; the panel stays open while you choose. **Use the default** returns all three to the
+  default. On a phone, this panel and the one for the permission mode open as a sheet at the bottom of the screen.
+- **Fast mode works.** The switch **Fast** turns Codex's Fast service tier on or off for a chat, and the chip shows a
+  bolt while it is on. A chat that never chose follows the model's default; the switch is dimmed for a model without
+  Fast.
+- **New chats start on your last choice** of model, reasoning level and Fast, kept by the app for every device; **Use
+  the default** goes back. The `model_pin`, **Model** and **Reasoning effort** options still win, and chats
+  started by actions or the API do not change the choice.
+- **Reasoning effort** is a drop-down next to **Model**: **Account default**, `minimal` to `ultra`, or `custom` for the
+  free-text field, now named **Custom reasoning effort**. A level saved in that field keeps working.
+- **The answer states the device's real state after a change.** The app reads the entity for up to 3 seconds until the
+  requested state shows, and ends the answer with a **Readback:** line. When the state is not confirmed, or Codex's
+  words disagree with it, the line replaces the answer.
+- **The checks list says what it means.** Only a check that proves a failure reads **Failed**, in red; one that could
+  not confirm reads **Not confirmed**, in a calm color. The summary lines use the same words.
+- **Faster follow-up messages.** Codex reads a chat's details once and reads them again only when it needs to, for
+  example before it changes a file. Each turn's log has a line with the time spent in the app's tools.
+- **Usage shows unavailable instead of an estimate** when the account's usage cannot be read, with the reason; the
+  usage sensors' `source` attribute is then empty. **Account default** now takes the model from Codex's own model list.
+
+Chat page
+
+- **Allow for this chat.** The same command in the same folder, or the same files, run without a new question until the
+  chat is paused or the app restarts. A tool request keeps only **Allow once** and **Deny**.
+- **Math shows as math.** LaTeX between `\( \)`, `\[ \]` or `$$ $$` is typeset with the bundled KaTeX 0.19.1 and Noto
+  Sans Math, so nothing loads from another server. A formula the page cannot typeset shows as code, as before.
+- **Copy a code block.** Each code block has a **Copy** button at its top left. Where the clipboard is not available,
+  it selects the code instead.
+- **The on-screen keyboard no longer covers the message box** or a text field in Settings on an iPad. The page and an
+  open dialog fit in the part of the screen above it.
+- **Text and buttons are easier to read and to press.** On a touch screen, a device where you never chose a text size
+  now starts at **Larger**, which makes normal text about 16 px; **Settings** > **Text size** > **Normal** brings the
+  old size back, for that device only. Every button is at least 44 by 44 px on a touch screen. In the light theme, a
+  button color from your Home Assistant theme that is too light for white text is shown darker on this page.
+- **Signing in to ChatGPT has its own page, in three steps.** While you are signed out and have no saved chat, the
+  page takes the place of the chat: first turn on device code authorization in ChatGPT, then enter the code, then it
+  says **Signed in**. **Copy code and open ChatGPT** does both in one press, and the code stays while you switch apps.
+  If you have saved chats, they stay in view with your draft, and a line above the message box offers **Sign in
+  again**.
+- **Permission mode names.** The menu, error messages and documentation use the current names, and tell the three
+  ChatGPT desktop app modes from Read only.
+- **Signing in with another ChatGPT account** no longer shows the first account's plan and quota for up to a minute.
+  They are cleared and read again at once.
+
+Schedules
+
+- **A scheduled run never waits for your answer.** A step that needs a permission is refused at once; Codex finishes
+  what it can, the run log says that the run stopped early, and you get one notification. The run's chat shows the
+  refused steps: **Do it now** sends a step as your own message, which asks for permission as usual, and **Leave it**
+  hides the card. Check your schedules: one that relied on your **Allow once** during the run now stops early each
+  time, so take that step out of its prompt or start it yourself from the card.
+- **A schedule asks only what to do and when.** Under **When?** you choose **Every day**, **Weekdays**, **Every week**
+  or **Once**, and the window shows the next run before you press **Done**. The name, the model, the chat, the
+  permissions and the other timings (every N minutes or hours, or a cron line) are under **More options**. Your saved
+  schedules keep their timing.
+- **Run history stays short.** New runs keep the newest five chats of a schedule; chats from before this update do not
+  count and are not cleared for it. The age limit for chats is as before. A chat also stays if a person wrote in it, a
+  schedule continues it, it is pinned or it is in use.
+- **The schedule editor says where the runs go.** **Runs in** names the chat a schedule continues, or **A new chat each
+  run**, and lines below say what happens when that chat is gone or busy, and which reasoning level a run uses.
+- **Settings > Scheduled runs links to each schedule's chat** by name, or says that the next run starts a new one.
+- **One-time wakeups.** A wakeup that Codex proposes is on when saved, runs once in its chat and shows **Set by
+  Codex**. A step in it that needs a permission is refused, as in any scheduled run, and a run cannot set the next
+  wakeup by itself. A repeating proposal still waits for an administrator, and a one-time schedule that ran no longer
+  counts against the 100 approved schedules.
+- **Times in your time zone.** Codex's list of schedules names the Home Assistant time zone and each next run in it, and
+  Codex is told to give you times in that zone, never in UTC. (#344)
+- **Active schedules come first.** Schedules that are on, paused or waiting come before wakeups that already ran, on the
+  page and in Codex's list, so old wakeups cannot hide a live schedule.
+- **The yellow Settings icon** lights as soon as a schedule proposal waits, instead of up to a minute later.
+
+GitHub
+
+- **Connecting GitHub takes three steps, and the card shows where you are.** You enter a code at GitHub, choose what
+  Codex may open, and the app tests it. If GitHub shared no repository, the card says **Not connected yet** and
+  **Choose on GitHub** opens the right page. **Connected and working** shows only after a good test with a repository
+  that Codex can read and write; each repository has its own result, and **Test again** repeats the test when you
+  want.
+- **The check asks for the minimum.** It passes while the sign-in can read and write at least one repository; more
+  repositories or permissions raise no notice and do not stop GitHub work. Codex uses only repositories you chose or
+  accepted, and a connection from before 0.6 keeps the ones it had.
+- **Accept this access** also stops watching a repository that is gone or became read only. Each repository is judged
+  by its own App installation, a new sign-in keeps only the repositories it still reaches, and Codex's `repos` list
+  shows only those it can use.
+- **QR code for the sign-in.** The GitHub sign-in card shows a QR code of GitHub's page, drawn by the app; on a phone
+  it is under **Show QR code**.
+- **Add repositories.** For an App sign-in, **Add a repository** opens the App's page on GitHub, where
+  you add more.
+- **Clearer help.** The card no longer mentions the removed **Check now** button. It says when to press **Accept this
+  access**, and a failed read test points to the repository list.
+- **Link suggests the git folders on this box**: `/homeassistant` and the git folders directly under `/share` and
+  `/homeassistant`, each with its GitHub repository. A user name or token in an origin URL never reaches the page.
+  (#375)
+- **GitHub connected sensor.** It gives the access state, the account and the number of repositories, for use in your
+  automations.
+
+Files and instructions
+
+- **Home Assistant's configuration folder is now `/homeassistant` inside the app**; `/config` no longer exists there.
+  Your files do not move. Codex is told that an old `/config/...` path means the new folder. Change `/config/...` to
+  `/homeassistant/...` in your workspace instructions, notes and scheduled prompts; the app tells you once where it
+  found such a line. After a rollback to 0.5, change it back.
+- **The app no longer checks the configuration after a turn**, because it could not tell who changed a file. Codex runs
+  the check after a YAML change and saves a dashboard it edited; the options `config_check` and `auto_save_lovelace` are
+  removed. The per-file copies stay, and the check fields in the task API and the `codex_cli_task_result` event stay,
+  empty.
+- **Built-in instructions.** The app sends its own rules on folders, tools, logs, secrets and GitHub with every chat,
+  and an update of the app updates them. **Settings** > **Workspace instructions** shows them; your `AGENTS.md` takes
+  priority.
+- **Codex's memory is in the backup.** Codex keeps its notes in `/homeassistant/.codex/memory/` and writes them
+  without a question, also in a scheduled run. Notes from before the update move there once: the app copies and
+  compares them, keeps the old folder as `memory.moved-0.6`, and leaves a link in its place. A notice tells you, and
+  names a note that had two versions.
+- **A shorter starter `AGENTS.md`** for new installs; an existing file is never changed. You may remove the secrets and
+  GitHub lines that now ship with the app; the app reference, "From 0.5 to 0.6", lists the rules that do not ship, so
+  you can keep them.
+- **An `AGENTS.md` that another tool keeps in `/homeassistant` stays there.** The app moves only a file that holds its
+  own starter text. A notice names the file, and the backup copy when an earlier version moved it.
+- **The local Home Assistant documentation refreshes weekly**, as well as after a Home Assistant Core update. Codex is
+  told which Core version you run and which version the copy came from.
+
+Integration
+
+- **Connection to the Supervisor.** The integration uses Home Assistant's own connection, as 2026.12 asks. Restart Home
+  Assistant after the update.
+- **No false failed login.** Finding Home Assistant's address no longer counts as a failed login. (#354)
+- **Attributes that every user could read are removed**: the sign-in code and its addresses on **Auth status**,
+  `title` and `summary` on **Last task**, and `raw_excerpt` on the usage sensors. For the summary, use the
+  `codex_cli_task_result` event; for the title, the `codex_cli.get_task` action; for the sign-in code and addresses,
+  the `codex_cli.get_login_status` action. Nothing replaces the text of `raw_excerpt`; its figures are in `limit` and
+  `reset_text` of the same sensors.
+- **Last task** and **Auth status** are enum sensors with translated states. **Last task** is truly `unknown` when there
+  is no task.
+- **Actions that take a `task_id`** refuse an id that is not in the app's form, so a wrong template cannot reach another
+  address of the app.
+- **No "Visit" link** on the device page; it pointed at an address that no browser opens.
+
+Other
+
+- **Internal changes**, with no effect for you: one Home Assistant client (`ha_client.py`) with one strict login; a
+  chat store of its own (`task_store.py`); tools that name what they use from `server.py`; a run function in small
+  steps, with tests for each way a run can end; one scheduler for the chat page's checks, and its script cut into
+  smaller files; unused parts removed from the integration, and its actions in one table.
 
 ## 0.5.1 - 2026-11-24
 
@@ -83,6 +266,9 @@
   they cannot do it. The one exception is the API call that the **Home Assistant access token** option allows.
   Codex now gets `HA_URL`, Home Assistant's address, only when that option is set; before, it got the address
   without the token too.
+- A reply that arrives after Settings closes no longer restarts the sign-in or remote-control check: `poll()` now
+  ends its repeats when `stop()` is called while a check is still working. The page test also checks that the quota
+  check repeats every minute and the chat list at its working or idle pace.
 
 ## 0.5.0 - 2026-11-23
 
@@ -224,7 +410,7 @@ These are the checks for the installed release.
   another model from **Select model**; you return to the panel. Esc or a press outside closes it. It works on a phone
   and on a desktop. The desktop app's fast mode switch is left out: the Codex CLI has no setting for it.
 - **Fast mode is hidden until it works.** The chat page shows no lightning (fast mode) toggle and no `/fast` command;
-  both return in 0.6 with a working toggle.
+  a working toggle returns in 0.6.0 (see that entry).
 - **Home Assistant MCP, on by default.** The new option **Enable Home Assistant MCP** gives Codex the tools of the
   bundled Home Assistant MCP server (hass-mcp 0.6.0, as in the Claude Code app). Codex can find entities by name, area
   or domain and read automations, dashboards, history, statistics and the error log without asking. It can also

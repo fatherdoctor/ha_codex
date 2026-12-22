@@ -30,36 +30,40 @@ Before you start:
   below are in the chat's **Settings**, not in Home Assistant's Settings or GitHub's.
 - You do not register an App or enter a Client ID. The built-in **Codex for Home Assistant** GitHub App does this.
 
-Connect:
+Connect in **Settings** > **Accounts and connections** > **GitHub**. Choose **Connect GitHub**. The card has three
+steps:
 
-1. Open the [App's page](https://github.com/apps/codex-for-home-assistant) on GitHub and choose **Install**. Choose
-   your account, then **Only select repositories**, and pick only the repository you made. Do not choose **All
-   repositories**. Come back to the chat afterward. You can change the set later on GitHub. The App asks for
-   Contents read and write, and GitHub adds Metadata read.
-2. In the chat, choose **Settings** > **Accounts and connections** > **GitHub**, then **Connect GitHub**. The card
-   shows a code in large letters and a link to `github.com/login/device`.
-3. Open the link, type the code and approve the App. The card checks every few seconds and shows your account and
-   the repositories it reaches as soon as GitHub confirms. The code works for 15 minutes. After that, choose
-   **Connect GitHub** again for a new one. If the card says to install the App, do step 1 first.
-4. Check that the card lists your repository. This shows only that GitHub lets the app see it. It does not copy
-   files or test a push, so setup is not complete yet. Continue with **Clone** or **Link** below.
+1. **Enter this code at GitHub**: choose **Copy code and open GitHub**, or scan the QR code with a phone. Enter the
+   code and approve the App. The code works for 15 minutes. After that, choose **Get a new code**.
+2. **Choose what Codex may open**: on the [App's page](https://github.com/apps/codex-for-home-assistant), install
+   the App on your account with **Only select repositories**, and pick only the repository you made, not **All
+   repositories**. The App asks for Contents read and write, and GitHub adds Metadata read.
+3. **We test it**: check that the card lists your repository. No push is tested; continue with **Clone** or **Link**.
+
+You can do step 2 first or after the code. After the code, **Not connected yet** means that GitHub approved you but
+has shared no repository that Codex can use. Choose **Choose on GitHub** and pick it; the sign-in then completes by
+itself. **Test again** checks at once. If the card says **Sign-in did not finish**, choose **Get a new code**.
 
 Use a token instead (only if your organization does not allow the App):
 
 1. On github.com, choose **Settings** > **Developer settings** > **Fine-grained tokens** > **Generate new token**.
-2. Set **Resource owner** to the account that owns the repository. Under **Repository access**, choose **Only select
-   repositories** and pick **one**. Under **Permissions**, set **Contents** to **Read and write**. Set an expiry of
-   90 days or less. Choose **Generate token** and copy it.
-3. In the chat, choose **Use a token instead**. Paste the token. Type the repository as `owner/repository`, for
-   example `myname/home-config`. Choose **Use this token**. The page clears the field and never shows the token again.
-4. Check that the card lists your repository, then continue as above.
+2. Set **Resource owner** to the account that owns the repository. Under **Repository access**, pick your repository.
+   Under **Permissions**, set **Contents** to **Read and write**. Choose **Generate token** and copy it. One
+   repository, nothing more than Contents and an expiry of 90 days or less is the safest choice. It is advice, not a
+   condition: a token that opens more works too, and so does a classic token with the `repo` scope.
+3. In the chat, choose **Use a token instead**. Paste the token. To choose a repository now, type it as
+   `owner/repository`, for example `myname/home-config`; or leave that field empty. Choose **Use this token**. The page
+   clears the field and never shows the token again.
+4. The card lists all repositories the token opens, up to the inventory limit of 1,000. When the sign-in opens several repositories,
+   Codex may use one only after you choose it with **Clone** or **Link**. **Not tested** beside a repository of a
+   fine-grained token means that GitHub does not say whether the token may push; the first push shows it.
 
 Put the repository on this box, under **Repositories on this box** on the same card:
 
 - **Clone** copies a connected repository to `/share/<repository>`. Select the repository and keep the folder name
   the page suggests. The card shows a message when the copy is done. The copy does not keep your live configuration in sync by itself.
-- **Link** is for a folder that is already a git repository under `/share` or `/config`. It changes where that
-  folder's `origin` sends its changes, so check the destination first. It does not turn an ordinary folder into a
+- **Link** is for a folder that is already a git repository under `/share` or `/homeassistant`. It changes where that
+  folder's `origin` sends its changes, so check the destination first. Its path field suggests the git folders it finds there. It does not turn an ordinary folder into a
   repository and does not upload its files. If you only have a normal folder, use **Clone** instead.
 
 What to know:
@@ -71,13 +75,12 @@ What to know:
   another computer.
 - If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
 - **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
-- A restore from a Home Assistant backup does not bring the sign-in back. If you used the App, choose **Connect
-  GitHub** again; install the App first if GitHub no longer has it. If you used a token, make a new token as above
-  and choose **Use a token instead**. Then check that the card lists your repository.
+- A restore from a Home Assistant backup does not bring the sign-in back. Choose **Connect GitHub** again, or make a
+  new token and choose **Use a token instead**. Then check that the card lists your repository.
 
-When the sign-in needs attention (expired, revoked, changed access, or cannot be checked), the app sends one
+When the sign-in needs attention (expired, revoked, no writable repository, or cannot be checked), the app sends one
 notification, or a persistent notification when no notify service is set, Home Assistant shows a repair, and the
-chat shows a banner. A recovery clears them. The card names the next step: **Connect GitHub** for the App, a new token
+chat shows a banner. A recovery clears them. The card names the next step: **Sign in** for the App, a new token
 for a token, or restoring the repository selection on GitHub. If GitHub could not be reached, wait for the hourly
 check. Choose **Accept this access** only when you meant to change the repositories; it is
 not a way to dismiss a warning. For phone alerts, see the app reference. More:
@@ -112,57 +115,86 @@ mode: single
 
 ## Permission modes
 
-Each chat uses one of four modes. Pick it with the **Permissions** button.
+Each chat uses one of the three modes of the ChatGPT desktop app, and Read only. Pick it with the **Permissions** button.
 
 | Mode | What happens |
 |---|---|
-| Ask for approval | Codex edits files in your configuration folder. It asks you before anything that needs more access. |
-| Approve for me | Like Ask for approval, but Codex's own reviewer answers the requests instead of you. |
-| Read only | Codex reads files. Any change asks you first. |
+| Ask for approval | Codex edits Home Assistant's files. It asks you before anything that needs more access. |
+| Approve for me | Like Ask for approval, but Codex's own reviewer decides the requests. It does not ask you. |
+| Read only | Codex looks at your files. It asks you before every change. |
 | Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
 
 A request shows a card with the full command or change and two buttons, **Allow once** and **Deny**. Only a Home
 Assistant administrator can answer. Read each card before you allow it.
+
+A command or a file change also has **Allow for this chat**. Codex then runs the same command in the same folder, or
+changes the same files, without a new question. A different command or file still asks. The answer lasts until the
+chat is paused or the app restarts; Codex then asks again. The app pauses an idle chat when you use three others. If
+the app runs a message in its own Codex process (warm start off, or the live process could not take it), the button
+reads **Allow for this message** and lasts for that message only. A change of mode does not end the answer: to end
+it, pause the chat or start a new one. A tool request has no such button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
 ## Your files
 
-- Your Home Assistant configuration is at `/config`, and `/share` is shared with other apps.
+- Inside the app your Home Assistant configuration is at `/homeassistant`, as in the Claude add-on (before 0.6 it was
+  `/config`; Home Assistant itself still calls it `/config`), and `/share` is shared with other apps.
 - Codex starts each chat in its working folder, `/media/.agents/codex`, for its notes and drafts. It may write in
-  `/config`, `/share`, `/media` and `/addon_config` (the app's own folder) without a request. The automatic backup
-  leaves `/media` out unless you include it.
+  `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder) without a request. The automatic
+  backup leaves `/media` out unless you include it.
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
   short starter file once. It is yours to change or delete.
+- The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
+  them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
-  `/config`. Attachments are removed after 7 days or with the chat.
+  `/homeassistant`. Attachments are removed after 7 days or with the chat.
 - Keep your own Home Assistant backups. The app's saved copies of changed files can be missing, and `secrets.yaml`
-  and `.storage` are never copied. Codex can read and change both, like the rest of `/config`; the starter
-  `AGENTS.md` tells it when to leave them alone.
+  and `.storage` are never copied. Codex can read and change both, like the rest of `/homeassistant`; the built-in
+  instructions tell it to keep secrets out of chat, other files and commits.
 
 More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#backups).
 
 ## Scheduled runs
 
-A scheduled run sends a chat's message again on a timetable, such as every morning at 7. Open a chat's menu and choose
-**Schedule**, pick **Hourly**, **Daily**, **Weekly** or **Custom**, and choose **Create schedule**. Each run is the
-next message in that chat, so Codex remembers everything said before. If the chat was deleted or archived, or Codex
-cannot resume it, the run starts a new chat.
+A scheduled run sends a message on a timetable, such as every morning at 7. Press the **⋯** button in the chat's
+title row or in the chat list, choose **Schedule**, say what it should do, pick **Every day**, **Weekdays**, **Every
+week** or **Once** with a time, and choose **Done**. **Every N minutes**, **Every N hours** and **Cron line** are
+under **More options**. Each run is the next message in that chat, so Codex remembers what was said. If the chat was
+deleted or archived, or cannot continue, the run starts a new chat. For a new chat every time, set **Runs in** to
+**A new chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own.
 
-- Codex can **propose** a schedule, but a proposal stays off until an administrator approves it under **Settings** >
-  **Scheduled runs**.
-- A scheduled run still asks before a step that needs more access. Open its chat to answer with **Allow once** or
-  **Deny**. The run waits for your answer only until its **Time limit for a task** (one hour by default) ends. Then
-  the run stops, and the step it asked about does not run.
-  If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
-- Times follow your Home Assistant time zone. A run waits while another chat is working.
+- A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
+  log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
+  it**. **Do it now** sends it as your own message, which asks permission as usual. **Leave it** hides the card.
+- Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
+  **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
+  same chat. Pause or delete it in the same place.
+- If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
+  Times follow your Home Assistant time zone. A run waits while another chat is working.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).
 
+## Local Home Assistant documentation
+
+The app keeps a copy of the Home Assistant documentation in its private storage, and Codex searches it before it
+uses web search. The app downloads a new copy when Home Assistant Core updates and when the copy is a week old. The
+note that points Codex at the copy also says which Core version your house runs, so Codex knows when the pages can
+describe a newer release. Turn the copy off with **Local Home Assistant documentation** in the app's **Configuration**
+tab.
+
+More: [Local Home Assistant documentation](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
+
+## Math in answers
+
+When Codex writes an equation in LaTeX (between `\( \)`, `\[ \]` or `$$ $$`), the chat shows it as typeset math.
+A formula the page cannot typeset shows as code, as before.
+More: [Math](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#math).
+
 ## Backups and old chats
 
-- Before Codex changes, moves or deletes a file under `/config`, it copies the file. These copies are a safety net,
+- Before Codex changes, moves or deletes a file under `/homeassistant`, it copies the file. These copies are a safety net,
   not a check, and a copy can be missing. Keep your own Home Assistant backups.
 - `secrets.yaml` and everything under `.storage` are never copied. To undo a change to one of them, restore a Home
   Assistant backup.
@@ -176,9 +208,11 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 
 ## Model and usage
 
-On the **Configuration** tab, **Model** sets the model for new chats. **Account default** lets Codex choose for your
-account. A chat can also pick its own model and reasoning level with the model button. Which models you see depends
-on your account.
+On the **Configuration** tab, **Model** sets the model for new chats, and **Reasoning effort** sets how much it thinks.
+**Account default** lets Codex choose either one for your account. A chat can also pick its own model and reasoning
+level with the model button. A new chat starts on the model and level you chose last, unless an option above sets
+them; the reset button in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
+bundled model supports it yet, so it runs as medium.
 
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it
 resets. Plans differ, so some accounts show only the weekly figure.
@@ -202,8 +236,8 @@ read-only. **Allow once** on a card gets past each of them for that one action.
   the remote control and GitHub sign-ins and the schedule database. The rest of `/data` is read-only, except the
   chat's backup and files folders. Why: these tokens can answer the app's own permission cards or call Home
   Assistant directly, so a task that reads them could get around the cards. They are the app's state, not your files.
-- **A `.git`, `.codex` or `.agents` folder directly in `/config`, `/share` or `/media` is read-only.** For example,
-  `/config/.git` needs a card, but `/share/<repository>/.git` does not. Why: this is Codex's own sandbox rule, not
+- **A `.git`, `.codex` or `.agents` folder directly in `/homeassistant`, `/share` or `/media` is read-only.** For example,
+  `/homeassistant/.git` needs a card, but `/share/<repository>/.git` does not. Why: this is Codex's own sandbox rule, not
   the app's. In a project, these folders hold history, settings or skills that Codex loads, so a change there could
   change what Codex does next. `/media/.agents` is a writable place of its own, so Codex's working folder is not
   affected.

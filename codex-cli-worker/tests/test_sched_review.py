@@ -145,7 +145,7 @@ class ReviewApiTests(unittest.TestCase):
 
     def test_f7_masked_prompt_flag_and_edit_rejection(self):
         item=self.request_owner('POST','/schedules',proposal(prompt='hidden sample')).json['schedule']
-        with patch.object(server,'redact',side_effect=lambda s:s.replace('hidden','[redacted]')):
+        with patch.object(server.schedule_service.worker,'redact',side_effect=lambda s:s.replace('hidden','[redacted]')):
             row=self.request_owner('GET','/schedules').json['schedules'][0]
         self.assertTrue(row['prompt_redacted'])
         self.assertEqual(self.request_owner('PATCH','/schedules/'+item['id'],proposal(prompt=row['prompt'])).status_code,400)

@@ -1,5 +1,6 @@
 """A schedule made from a chat: the owner's chat and model fields, and who may set or read them."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -134,7 +135,7 @@ class OwnerFieldApiTests(unittest.TestCase):
     def test_a_run_says_why_when_a_later_model_pin_refuses_the_model_of_its_schedule(self):
         self.request_owner('POST', '/schedules', proposal(model=MODEL))
         pinned = {**server.read_options(), 'model_pin': OTHER_MODEL}
-        with patch.object(server, 'read_options', return_value=pinned), self.assertRaises(ValueError):
+        with patch.object(self.service.worker, 'read_options', return_value=pinned), self.assertRaises(ValueError):
             self.service.engine().tick(NOW + 10 ** 9)
         run = self.service.engine().store.runs()[0]
         self.assertEqual(run['status'], 'failed')
@@ -147,6 +148,31 @@ class OwnerFieldApiTests(unittest.TestCase):
         thread = fixtures.open_exchange(self, CHAT)
         self.service.dispatch({'operation': 'propose_schedule', 'arguments': proposal(), 'thread_id': thread})
         self.assertEqual(self.service.engine().store.schedules()[0]['chat_id'], CHAT)
+
+    def test_an_unattended_run_cannot_set_the_next_wakeup(self):
+        """A wakeup is on when saved: a person must have asked for it in the exchange that sets it."""
+        self.add_chat()
+        wakeup = proposal(spec={'kind': 'once', 'at': time.time() + 3600})
+        run = {'turn_id': 'run', 'task_source': 'schedule'}
+        for what, turns, item, saved in (
+            ('the owner asks', [{'turn_id': 'own'}], wakeup, True),
+            ('a scheduled run', [run], wakeup, False),
+            ('a run in the chat of the owner', [{'turn_id': 'own'}, run], wakeup, False),
+            ('the owner writes after a run', [run, {'turn_id': 'own'}], wakeup, True),
+            ('a scheduled run proposes a repeating one', [run], proposal(), True),
+        ):
+            with self.subTest(what):
+                server.tasks[CHAT].update(status='running', turns=turns, current_turn_id=turns[-1]['turn_id'])
+                thread = fixtures.open_exchange(self, CHAT)
+                store = self.service.engine().store
+                before = len(store.schedules())
+                request = {'operation': 'propose_schedule', 'arguments': item, 'thread_id': thread}
+                if saved:
+                    self.service.dispatch(request)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'cannot set a one-time wakeup'):
+                        self.service.dispatch(request)
+                self.assertEqual(len(store.schedules()), before + saved)
 
     def test_codex_cannot_read_the_chat_and_the_model(self):
         self.add_chat()

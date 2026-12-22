@@ -134,8 +134,17 @@ fs.mkdirSync(output,{recursive:true});
    await page.locator('#workspace-section .settings-toggle').click();
    await page.locator('#workspace-open').click();
    await page.waitForFunction(()=>!document.getElementById('agents').disabled);
+   // The built-in layer: the text the worker sends, shown read-only above the editor, never in the saved text.
+   const builtin=(await (await page.request.get(base+'agents')).json()).builtin;
+   assert.ok(builtin.includes("The owner's AGENTS.md takes priority"));
+   assert.equal(await page.locator('#builtin-text').textContent(),builtin);
+   assert.equal(await page.locator('#builtin-text').evaluate(e=>getComputedStyle(e).fontStyle),'italic');
+   const above=await page.evaluate(()=>document.getElementById('builtin-text').getBoundingClientRect().bottom<=document.getElementById('agents').getBoundingClientRect().top);
+   assert.ok(above);
+   const saved=page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/agents'));
    await page.locator('#agents').fill('Synthetic workspace rules.');
    await page.locator('#save-agents').click();
+   assert.deepEqual((await saved).postDataJSON(),{content:'Synthetic workspace rules.'});
    await page.locator('#workspace-result').filter({hasText:'saved'}).waitFor();
    await page.locator('[data-close="workspace-dialog"]').click();
    // Five real state shapes, all from a synthetic intercepted status response.
@@ -175,7 +184,25 @@ fs.mkdirSync(output,{recursive:true});
   await hostPage.evaluate(()=>{const h=document.querySelector('home-assistant');h.hass.themes.darkMode=false;h.style.setProperty('--primary-background-color','#edf2f7');});
   await frame.waitForFunction(()=>document.documentElement.dataset.theme==='light');
   assert.equal(await frame.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(237, 242, 247)');
-  console.log('PASS same-origin HA theme tokens and dark-mode changes cross the iframe boundary');
+  // White text needs 4.5 to 1 on both filled colors: the light theme darkens one that fails, and its text is white.
+  // Each case changes the color, so the page sees a style change every time.
+  for (const [dark,color,fill,text] of [
+   [false,'#009ac7','#00708f','#ffffff'],
+   [false,'#6344ff','#6344ff','#212121'],
+   [false,'#03a9f4','rgb(2, 118, 171)','#ffffff'],
+   [false,'not-a-color','not-a-color','#212121'],
+   [true,'#009ac7','#009ac7','#212121'],
+  ]) {
+   await hostPage.evaluate(([dark,color])=>{
+    const h=document.querySelector('home-assistant');h.hass.themes.darkMode=dark;
+    for(const name of ['--text-light-primary-color','--ha-color-on-primary-loud']) h.style.setProperty(name,'#212121');
+    for(const name of ['--primary-color','--ha-color-fill-primary-loud-resting']) h.style.setProperty(name,color);
+   },[dark,color]);
+   await frame.waitForFunction(theme=>document.documentElement.dataset.theme===theme,dark?'dark':'light');
+   assert.deepEqual(await frame.evaluate(()=>['--primary-color','--text-light-primary-color','--ha-color-fill-primary-loud-resting','--ha-color-on-primary-loud']
+    .map(name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim())),[fill,text,fill,text],`${color} in the ${dark?'dark':'light'} theme`);
+  }
+  console.log('PASS same-origin HA theme tokens and dark-mode changes cross the iframe boundary; the light theme darkens a color that white text cannot be read on');
   await hostContext.close();
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -183,7 +183,7 @@ async def test_actual_discovery_to_setup_preserves_auth_failure(hass, errors, ex
     client = AsyncMock()
     client.status.side_effect = failures
     with (
-        patch.object(discovery, "_async_worker_addons", return_value=[{"slug": "fixture_worker"}]),
+        patch.object(discovery, "_async_worker_addons", return_value=[SimpleNamespace(slug="fixture_worker")]),
         patch.object(discovery, "_async_provision_worker_token", new_callable=AsyncMock),
         patch.object(discovery, "_candidate_urls_from_addon", return_value=["http://one", "http://two"]),
         patch.object(discovery, "CodexCliApiClient", return_value=client),
@@ -198,7 +198,7 @@ async def test_discovery_accepts_later_success_after_auth_rejection(hass):
     client = AsyncMock()
     client.status.side_effect = [discovery.CodexCliAuthError("fixture auth"), {}]
     with (
-        patch.object(discovery, "_async_worker_addons", return_value=[{"slug": "fixture_worker"}]),
+        patch.object(discovery, "_async_worker_addons", return_value=[SimpleNamespace(slug="fixture_worker")]),
         patch.object(discovery, "_async_provision_worker_token", new_callable=AsyncMock),
         patch.object(discovery, "_candidate_urls_from_addon", return_value=["http://one", "http://two"]),
         patch.object(discovery, "CodexCliApiClient", return_value=client),
@@ -211,10 +211,8 @@ def test_sign_in_force_metadata_matches_action_default():
     """The visible field explains both cases that otherwise look like a no-op."""
     import json
     import yaml
-    source = json.loads((ROOT / "strings.json").read_text())
     english = json.loads((ROOT / "translations/en.json").read_text())
-    action = source["services"]["start_login"]
-    assert english["services"]["start_login"] == action
+    action = english["services"]["start_login"]
     field = action["fields"]["force"]["description"]
     assert "false" in field and "already signed in" in field
     assert "running" in field and "restart" in field

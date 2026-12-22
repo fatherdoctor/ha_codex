@@ -11,7 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
+from chat_scripts import CHAT_SCRIPTS
 from test_server import server
+from chat_stores import own_runners
 
 
 class ConversationTests(unittest.TestCase):
@@ -22,8 +24,9 @@ class ConversationTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        for name, value in (("tasks", {}), ("active_task_runners", set()), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
@@ -113,7 +116,7 @@ class ConversationTests(unittest.TestCase):
         server.tasks.clear()
         server.load_task_index()
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
-        self.assertEqual(task["chat_settings"], settings)
+        self.assertEqual(task["chat_settings"], {**settings, "fast": None})
         self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
         session = self.codex_session(task_id, self.session_id)
         self.assertEqual(session.thread_params["model"], "gpt-5.6-luna")
@@ -123,52 +126,106 @@ class ConversationTests(unittest.TestCase):
 
     def test_settings_inherit_defaults_without_leaking_between_chats(self):
         """A chat with no selection of its own follows the add-on options, and chats never share a selection."""
-        options = {"codex_model": "gpt-5.6-sol", "model_reasoning_effort": "high"}
+        options = {"codex_model": "gpt-6.2-sol", "model_reasoning_effort": "high"}
         with patch.object(server, "read_options", return_value=options):
             task_id = self.create()
-            self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"], {"model": "gpt-5.6-sol", "reasoning_effort": "high"})
+            self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"],
+                             {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             # An option edit after queuing must not change the queued run.
-            options["codex_model"] = "gpt-5.6-terra"
+            options["codex_model"] = "gpt-6.1-terra"
             session = self.codex_session(task_id)
-            self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+            self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
             self.finish(task_id)
             self.post(f"/tasks/{task_id}/settings", {"chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "max"}})
             other = self.create("Separate chat")
             self.assertEqual(server.tasks[other]["chat_settings"], server.DEFAULT_CHAT_SETTINGS)
-            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-5.6-terra")
+            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-6.1-terra")
             self.finish(other)
             response = self.post(f"/tasks/{task_id}/continue", {"message": "Reset", "chat_settings": {"model": None, "reasoning_effort": None}})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], {"model": "gpt-5.6-terra", "reasoning_effort": "high"})
-            self.assertEqual(options, {"codex_model": "gpt-5.6-terra", "model_reasoning_effort": "high"})
+            self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"],
+                             {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": False})
+            self.assertEqual(options, {"codex_model": "gpt-6.1-terra", "model_reasoning_effort": "high"})
 
     def test_retired_model_continues_on_the_next_model_up(self):
         """A chat or add-on option still set to a retired model runs on the next model up instead of failing."""
         task_id = self.create()
         self.finish(task_id)
         server.tasks[task_id]["chat_settings"] = {"model": "gpt-5.5", "reasoning_effort": "xhigh"}
-        bumped = {"model": "gpt-5.6-sol", "reasoning_effort": "xhigh"}
+        bumped = {"model": "gpt-6.2-sol", "reasoning_effort": "xhigh"}
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(task["chat_settings"], bumped)
         # Home Assistant actions continue a chat without sending its settings.
         self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], bumped)
-        self.assertEqual(server.tasks[task_id]["chat_settings"], bumped)
+        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], {**bumped, "fast": False})
+        self.assertEqual(server.tasks[task_id]["chat_settings"], {**bumped, "fast": None})
         session = self.codex_session(task_id, self.session_id)
-        self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+        self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # A page that was open during the update still sends the old model.
         response = self.post(f"/tasks/{task_id}/continue", {"message": "Again", "chat_settings": {"model": "gpt-5.5"}})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-5.6-sol")
+        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # The add-on option keeps accepting the old model, and new chats run on the next one up.
         with patch.object(server, "read_options", return_value={"codex_model": "gpt-5.5", "model_reasoning_effort": "high"}):
             other = self.create("Separate chat")
-            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"], {"model": "gpt-5.6-sol", "reasoning_effort": "high"})
+            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"],
+                             {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             catalog = self.client.get("/chat-options", headers=self.headers).json
-            self.assertEqual(catalog["defaults"]["model"], "gpt-5.6-sol")
+            self.assertEqual(catalog["defaults"]["model"], "gpt-6.2-sol")
             self.assertEqual(catalog["default_efforts"], ["low", "medium", "high", "xhigh", "max", "ultra"])
+
+    def test_each_retired_model_runs_its_replacement_wherever_it_is_saved(self):
+        """An option, a saved chat, the remembered choice and a schedule all run the replacement at standard speed."""
+        (self.root / "data").mkdir()
+        remembered = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        for retired, replacement in (("gpt-5.5", "gpt-6.2-sol"), ("gpt-5.6-sol", "gpt-6.2-sol"),
+                                     ("gpt-5.6-terra", "gpt-6.1-terra")):
+            expected = {"model": replacement, "reasoning_effort": "medium", "fast": False}
+            for option in ("model_choice", "codex_model"):
+                with self.subTest(retired=retired, saved_as=option), \
+                        patch.object(server, "read_options", return_value={option: retired}):
+                    task_id = self.create()
+                    self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"], expected)
+                    self.finish(task_id)
+            with self.subTest(retired=retired, saved_as="chat"):
+                server.tasks[task_id]["chat_settings"] = {"model": retired, "reasoning_effort": None}
+                self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
+                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], expected)
+                self.finish(task_id)
+            with self.subTest(retired=retired, saved_as="remembered choice"):
+                remembered.write_text(json.dumps({"model": retired}), encoding="utf-8")
+                response = self.post("/tasks", {"prompt": "Review", "chat_settings": self.new_chat_settings()})
+                self.assertEqual(response.status_code, 200)
+                new_chat = response.json["task_id"]
+                self.assertEqual(server.tasks[new_chat]["turns"][0]["execution_settings"], expected)
+                self.finish(new_chat)
+            worker = server.schedule_service.worker
+            with (self.subTest(retired=retired, saved_as="schedule"),
+                  patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+                  patch.object(worker, "start_background_task")):
+                run_id = f"scheduled-{retired}"
+                server.schedule_service.runner.submit(run_id, "Check", "default", "Morning check", "c" * 32, model=retired)
+                self.assertEqual(server.tasks[run_id]["turns"][0]["execution_settings"], expected)
+                self.finish(run_id)
+
+    def test_a_retired_model_pin_still_runs_the_chats_saved_on_it(self):
+        """The pin stays as typed; a chat on that same model runs on it with its level and Fast choice."""
+        for pin in ("gpt-5.6-sol", "gpt-5.6-terra"):
+            saved = {"model": pin, "reasoning_effort": "max", "fast": True}
+            with self.subTest(pin=pin), patch.object(server, "read_options", return_value={"model_pin": pin}):
+                task_id = self.create()
+                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"]["model"], pin)
+                self.finish(task_id)
+                server.tasks[task_id]["chat_settings"] = saved
+                self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
+                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], saved)
+                self.finish(task_id)
+                # Any other model is still refused.
+                refused = self.post(f"/tasks/{task_id}/continue",
+                                    {"message": "Next", "chat_settings": {"model": "gpt-6-astra"}})
+                self.assertEqual(refused.status_code, 400)
 
     def test_retired_models_follow_the_chain_and_drop_an_unsupported_level(self):
         """A retired model resolves through the whole chain, and a reasoning level its replacement lacks is dropped."""
@@ -238,17 +295,102 @@ class ConversationTests(unittest.TestCase):
                 catalog = self.client.get("/chat-options", headers=self.headers).json
                 self.assertEqual(catalog["defaults"]["reasoning_effort"], "medium")
 
+    def new_chat_settings(self):
+        """Return the settings the catalog offers a new chat in the page."""
+        return self.client.get("/chat-options", headers=self.headers).json["new_chat_settings"]
+
+    def test_new_chats_start_on_the_last_picker_choice(self):
+        """A choice made in the picker, for a new chat or a saved one, is what the next new chat starts on."""
+        (self.root / "data").mkdir()
+        nothing = {"model": None, "reasoning_effort": None, "fast": None}
+        self.assertEqual(self.new_chat_settings(), nothing)
+        self.assertEqual(self.client.post("/chat-options/new-chat", json={"chat_settings": {}}).status_code, 401)
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        response = self.post("/chat-options/new-chat", {"chat_settings": luna})
+        self.assertEqual((response.status_code, response.json["chat_settings"]), (200, luna))
+        self.assertEqual(self.new_chat_settings(), luna)
+        # Choosing for a chat that is not sent yet starts nothing.
+        self.assertFalse(server.tasks)
+        self.runner.assert_not_called()
+        # A chat made by Home Assistant or the API with its own settings is not a picker choice.
+        response = self.post("/tasks", {"prompt": "Review", "chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "low"}})
+        self.assertEqual(self.new_chat_settings(), luna)
+        task_id = response.json["task_id"]
+        self.finish(task_id)
+        terra = {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": None}
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": terra}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), terra)
+        # Changing only the permission mode is not a model choice.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"permission_mode": "default"}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), terra)
+        # The reset button saves no selection, so new chats follow the add-on default again.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": nothing}).status_code, 200)
+        self.assertEqual(self.new_chat_settings(), nothing)
+
+    def test_model_pin_and_model_option_win_over_the_last_choice(self):
+        """While model_pin or the Model option sets the model, the catalog offers new chats no remembered choice."""
+        (self.root / "data").mkdir()
+        self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-6-luna", "reasoning_effort": "max"}})
+        for options in ({"model_pin": "gpt-6.1-sol"}, {"codex_model": "gpt-6-astra"},
+                        {"model_choice": "gpt-6-astra"}):
+            with self.subTest(options=options), patch.object(server, "read_options", return_value=options):
+                self.assertIsNone(self.new_chat_settings())
+        for options in ({"model_pin": "off"}, {"codex_model": "default"}, {"model_choice": "Account default"}):
+            with self.subTest(options=options), patch.object(server, "read_options", return_value=options):
+                self.assertEqual(self.new_chat_settings()["model"], "gpt-6-luna")
+                self.assertEqual(self.new_chat_settings()["reasoning_effort"], "max")
+        # The Reasoning effort option sets the level; the remembered model still applies.
+        with patch.object(server, "read_options", return_value={"reasoning_effort_choice": "low"}):
+            self.assertEqual(self.new_chat_settings(), {"model": "gpt-6-luna", "reasoning_effort": None, "fast": None})
+
+    def test_last_choice_that_is_no_longer_offered(self):
+        """A remembered model that is retired moves up, one that is gone or unreadable gives the default."""
+        (self.root / "data").mkdir()
+        path = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        nothing = {"model": None, "reasoning_effort": None, "fast": None}
+        cases = (
+            ('{"model": "gpt-5.5", "reasoning_effort": "high"}', {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": None}),
+            ('{"model": "gpt-0-gone", "reasoning_effort": "high"}', nothing),
+            # The model stays; a level it does not offer is dropped.
+            ('{"model": "gpt-6-luna", "reasoning_effort": "ultra"}', {"model": "gpt-6-luna", "reasoning_effort": None, "fast": None}),
+            ('{"model": null, "reasoning_effort": "turbo"}', nothing),
+            ('{"model": null, "reasoning_effort": null, "fast": true}', {**nothing, "fast": True}),
+            ('{"model": null, "reasoning_effort": null, "fast": "yes"}', nothing),
+            ('["gpt-6-luna"]', nothing),
+            ("{not json", nothing),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(self.new_chat_settings(), expected)
+
+    def test_a_choice_that_cannot_be_kept(self):
+        """A bad choice is refused; when the file cannot be written, a saved chat still keeps its choice."""
+        self.assertEqual(self.post("/chat-options/new-chat", {}).status_code, 400)
+        response = self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-0-gone"}})
+        self.assertEqual(response.status_code, 400)
+        # No data folder: the choice for new chats cannot be written.
+        response = self.post("/chat-options/new-chat", {"chat_settings": {"model": "gpt-6-luna"}})
+        self.assertEqual(response.status_code, 500)
+        task_id = self.create()
+        self.finish(task_id)
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna})
+        self.assertEqual((response.status_code, server.tasks[task_id]["chat_settings"]), (200, luna))
+        self.assertEqual(self.new_chat_settings(), {"model": None, "reasoning_effort": None, "fast": None})
+
     def test_chats_without_a_model_are_named_after_the_one_they_run_on(self):
         """The catalog names the model that chats without a selection run on, and they get that model's levels."""
         levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
-        # The add-on leaves the choice to the CLI: the bundled CLI's pick, until its /status names one.
+        # The add-on leaves the choice to Codex: the bundled CLI's pick, until the live list marks a default.
         catalog = self.client.get("/chat-options", headers=self.headers).json
         self.assertEqual(catalog["defaults"]["model"], "default")
         self.assertEqual(catalog["default_model"], server.CLI_DEFAULT_MODEL)
         self.assertEqual(catalog["default_efforts"], levels)
         # A model the worker has no entry for gets the common levels.
-        for model, highest in (("gpt-6-luna", "max"), ("gpt-7-nova", "xhigh")):
-            with self.subTest(model=model), patch.dict(server.usage_state, {"_default_model": model}):
+        # gpt-6-luna runs on Fast by default (the built-in list); the worker knows nothing of gpt-7-nova's tiers.
+        for model, highest, fast in (("gpt-6-luna", "max", True), ("gpt-7-nova", "xhigh", None)):
+            with self.subTest(model=model), patch.object(server, "codex_default_model", return_value=model):
                 catalog = self.client.get("/chat-options", headers=self.headers).json
                 self.assertEqual(catalog["default_model"], model)
                 self.assertEqual(catalog["default_efforts"], levels[:levels.index(highest) + 1])
@@ -264,12 +406,12 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 task_id = response.json["task_id"]
                 self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"],
-                                 {"model": "default", "reasoning_effort": highest})
+                                 {"model": "default", "reasoning_effort": highest, "fast": fast})
                 self.assertNotIn("model", self.codex_session(task_id).thread_params)
                 self.finish(task_id)
         # A model named in the add-on options is the one, whatever the CLI would pick.
         with (patch.object(server, "read_options", return_value={"codex_model": "gpt-6-sol"}),
-              patch.dict(server.usage_state, {"_default_model": "gpt-6-luna"})):
+              patch.object(server, "codex_default_model", return_value="gpt-6-luna")):
             catalog = self.client.get("/chat-options", headers=self.headers).json
             self.assertEqual(catalog["default_model"], "gpt-6-sol")
             self.assertEqual(catalog["default_efforts"], levels)
@@ -280,7 +422,7 @@ class ConversationTests(unittest.TestCase):
         task_id = self.create()
         self.finish(task_id)
         before = copy.deepcopy(server.tasks[task_id])
-        with patch.object(server, "atomic_json_write", side_effect=OSError("disk full")):
+        with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
             response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": {"model": "gpt-6-astra"}})
         self.assertEqual(response.status_code, 500)
         self.assertEqual(server.tasks[task_id], before)
@@ -529,7 +671,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(task["title"], "x" * 200)
         summary = self.client.get("/tasks?summary=true", headers=self.headers).json["tasks"][0]
         self.assertEqual(summary["title"], "x" * 200)
-        with patch.object(server, "atomic_json_write", side_effect=OSError("disk full")):
+        with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
             self.assertEqual(self.post(f"/tasks/{task_id}/title", {"title": "Lost"}).status_code, 500)
             self.assertEqual(self.post(f"/tasks/{task_id}/pin", {"pinned": True}).status_code, 500)
         self.assertEqual(server.tasks[task_id]["title"], "x" * 200)
@@ -547,7 +689,7 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue((task_dir / "task.json").exists())
         self.assertEqual(self.client.delete(f"/tasks/{task_id}").status_code, 401)
         self.assertEqual(self.client.delete("/tasks/missing", headers=self.headers).status_code, 404)
-        with patch.object(server, "active_task_runners", {task_id}):
+        with own_runners(server, {task_id}):
             self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 409)
         self.assertIn(task_id, server.tasks)
         with patch.object(server.shutil, "rmtree", side_effect=OSError("busy")):
@@ -574,13 +716,26 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.client.get("/assets/index.html").status_code, 404)
         response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/test"}, environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b'assets/chat.js', response.data)
-        # The Markdown parser is bundled, so the chat never loads a script from another server.
+        self.assertNotIn(b'assets/chat.js', response.data)
+        # The Markdown parser and the math typesetter are bundled, so the chat never loads a script from another server.
         scripts = re.findall(rb'<script src="([^"]+)"', response.data)
-        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/markdown.js", b"assets/chat.js", b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js", b"assets/keyboard.js"])
-        for name in ("text-size.js", "keyboard.js", "chat.js", "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md"):
+        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/vendor/katex.min.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js", b"assets/keyboard.js"])
+        for name in ("text-size.js", "keyboard.js", *CHAT_SCRIPTS, "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md", "vendor/katex.min.js", "vendor/katex.LICENSE.txt", "vendor/noto-sans-math.woff2", "vendor/noto-sans-math.LICENSE.txt"):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
+
+    def test_chat_scripts_load_in_order_before_the_page_extensions(self):
+        """The cut chat script shares one scope: each file may use only earlier files while it loads (CX-RF-JS)."""
+        response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/test"}, environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
+        scripts = [name.decode() for name in re.findall(rb'<script src="assets/([^"]+)" defer>', response.data)]
+        first = scripts.index(CHAT_SCRIPTS[0])
+        self.assertEqual(scripts[first:first + len(CHAT_SCRIPTS)], list(CHAT_SCRIPTS))
+        self.assertLess(first + len(CHAT_SCRIPTS) - 1, scripts.index("studio.js"))
+        for name in CHAT_SCRIPTS:
+            with self.client.get("/assets/" + name) as asset:
+                self.assertEqual(asset.status_code, 200)
+                self.assertTrue(asset.data.startswith(b'"use strict";\n'), name)
+                self.assertLess(len(asset.data.splitlines()), 1500, name)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import threading
 import unittest
 from contextlib import ExitStack
 from itertools import pairwise
@@ -18,6 +17,8 @@ from typing import ClassVar
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+from app_folders import isolated_app_folders
+from chat_stores import chat_store
 
 # isort: split
 import ha_call
@@ -48,10 +49,14 @@ class FakeHomeAssistant:
         return SimpleNamespace(status_code=self.status, json=lambda: self.answer, text=json.dumps(self.answer))
 
 
-def call_worker(status="running"):
-    """A worker with one chat, t1, in the given status."""
-    return SimpleNamespace(lock=threading.RLock(), tasks={"t1": {"task_id": "t1", "status": status}},
-                           task_cancellation_requested=lambda task_id: False, ha_token=lambda: WORKER_TOKEN)
+def call_store(status="running"):
+    """A chat store with one chat, t1, in the given status."""
+    return chat_store({"t1": {"task_id": "t1", "status": status}})
+
+
+def chat_calls(status="running"):
+    """The chat's call tool over call_store, with the worker's token."""
+    return HomeAssistantCall(call_store(status), lambda: WORKER_TOKEN)
 
 
 class CallTestCase(unittest.TestCase):
@@ -67,11 +72,11 @@ class CallTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         # The read-back after a call reads one state; the fake answers it without a network.
         reader = patch.object(ha_call, "fetch_states",
-                              lambda path, token: {"entity_id": path[8:], "state": "off", "attributes": {}})
+                              lambda path, token, timeout=None: {"entity_id": path[8:], "state": "off", "attributes": {}})
         reader.start()
         self.addCleanup(reader.stop)
-        self.worker = call_worker()
-        self.calls = HomeAssistantCall(self.worker)
+        self.calls = chat_calls()
+        self.store = self.calls.store
         tool_threads.CHATS.bind("t1", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "t1")
         self.calls.begin("t1")
@@ -162,17 +167,17 @@ class NothingSentTests(CallTestCase):
         """begin runs when run_task starts an exchange: a bound thread without it sends nothing."""
         tool_threads.CHATS.bind("t2", "22222222-2222-4333-8444-555555555555")
         self.addCleanup(tool_threads.CHATS.release, "t2")
-        self.worker.tasks["t2"] = {"status": "running"}
+        self.store.tasks["t2"] = {"status": "running"}
         self.assert_nothing_sent(self.call({"service": "light.turn_off"}, thread="22222222-2222-4333-8444-555555555555"))
 
     def test_a_chat_that_is_not_running_sends_nothing(self):
         for status in ("completed", "failed", "queued"):
             with self.subTest(status=status):
-                self.worker.tasks["t1"]["status"] = status
+                self.store.tasks["t1"]["status"] = status
                 self.assert_nothing_sent(self.call({"service": "light.turn_off"}))
 
     def test_a_cancelled_chat_sends_nothing(self):
-        self.worker.task_cancellation_requested = lambda task_id: True
+        self.store.tasks["t1"]["cancellation_requested"] = True
         self.assert_nothing_sent(self.call({"service": "light.turn_off"}))
 
     def test_malformed_requests_send_nothing(self):
@@ -390,7 +395,7 @@ class ByNameTests(CallTestCase):
         super().setUp()
         self.reads = []
 
-        def fetch(path, token):
+        def fetch(path, token, timeout=None):
             self.reads.append((path, token))
             if path == "/states":
                 return self.house
@@ -414,7 +419,11 @@ class ByNameTests(CallTestCase):
         self.assertEqual(self.reads[0], ("/states", WORKER_TOKEN))
 
     def test_the_domain_comes_from_the_service(self):
-        self.call({"service": "switch.turn_off", "name": "kitchen ceiling"})
+        # The fake house keeps the switch on, so the readback for "off" polls up to READBACK_TIMEOUT_SECONDS
+        # (3 s). A short limit and poll interval keep the wait small; the request sent is what is checked.
+        with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
+             patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
+            self.call({"service": "switch.turn_off", "name": "kitchen ceiling"})
         self.assertEqual(self.sent(), [("/api/services/switch/turn_off", {"entity_id": "switch.kitchen_ceiling"})])
 
     def test_several_or_no_match_sends_nothing_and_lists_the_candidates(self):
@@ -443,11 +452,16 @@ class ByNameTests(CallTestCase):
         self.assertEqual(self.reads, [])
 
     def test_read_back_leaves_out_credential_like_entities(self):
-        self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
+        def fetch_locked(path, token, timeout=None):
+            self.reads.append((path, token))
+            return {"entity_id": path[8:], "state": "locked", "attributes": {"friendly_name": "Front Door"}}
+
+        with patch.object(ha_call, "fetch_states", fetch_locked):
+            self.call({"service": "lock.lock", "target": {"entity_id": ["lock.front_door", "lock.door_code"]}})
         self.assertEqual([path for path, _ in self.reads], ["/states/lock.front_door"])
 
     def test_read_back_leaves_out_password_mode_text(self):
-        def fetch(path, token):
+        def fetch(path, token, timeout=None):
             self.reads.append((path, token))
             return {"entity_id": path[8:], "state": "words", "attributes": {"mode": self.mode}}
 
@@ -498,7 +512,7 @@ class LaunchTests(unittest.TestCase):
 
     def launches(self):
         task = {"task_id": "t", "turns": [], "chat_settings": server.DEFAULT_CHAT_SETTINGS}
-        with patch.object(server, "tasks", {"t": task}), patch.object(server, "read_options", return_value={}):
+        with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
             return {"page": server.build_app_server_args()}
 
     def test_the_chat_launch_gets_the_tool_without_a_key(self):
@@ -569,15 +583,19 @@ class RunTaskLaunchTests(unittest.TestCase):
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (temp / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         replaced = {
-            "tasks": {"t": task}, "ha_call": HomeAssistantCall(call_worker()), "get_run_dir": temp,
+            "tasks": {"t": task}, "ha_call": chat_calls(), "get_run_dir": temp,
             "read_options": {}, "task_options": {}, "codex_backup_dir": None, "model_pin_error": "",
             "sandbox_readiness": {"required": False, "ready": True},
         }
         quiet = ("record_diagnostic", "write_task_log", "update_task", "note_task_sign_in", "start_activity",
                  "refresh_core_address", "start_phase", "prepare_ha_docs")
         with ExitStack() as stack:
+            # Beginning an exchange saves the chat through the store, so the store's folders are the test's own.
+            stack.enter_context(isolated_app_folders(server, temp))
             for name, value in replaced.items():
-                if name in ("tasks", "ha_call"):
+                if name == "tasks":
+                    stack.enter_context(patch.dict(server.tasks, value, clear=True))
+                elif name == "ha_call":
                     stack.enter_context(patch.object(server, name, value))
                 else:
                     stack.enter_context(patch.object(server, name, return_value=value))
@@ -603,13 +621,13 @@ class RunTaskLaunchTests(unittest.TestCase):
                 self.assertTrue(started["begun"])
 
     def test_the_calls_end_when_the_exchange_ends(self):
-        calls = HomeAssistantCall(call_worker())
+        calls = chat_calls()
 
         def run_task(task_id, *_):
             calls.begin(task_id)
 
         with patch.object(server, "ha_call", calls), patch.object(server, "run_task", side_effect=run_task), \
-                patch.object(server, "record_diagnostic"), patch.object(server, "tasks", {"t": {"task_id": "t"}}), \
+                patch.object(server, "record_diagnostic"), patch.dict(server.tasks, {"t": {"task_id": "t"}}, clear=True), \
                 patch.object(server, "running_processes", {}):
             server._run_background_task("t", "Turn off the kitchen ceiling.", None, None)
         self.assertNotIn("t", calls.begun)
@@ -618,7 +636,7 @@ class RunTaskLaunchTests(unittest.TestCase):
     def test_every_exchange_is_told_to_use_the_tool(self):
         for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
             task = {"task_id": "t", "turns": [], "task_source": source}
-            with self.subTest(task_source=source), patch.object(server, "tasks", {"t": task}), \
+            with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
                     patch.object(server, "read_options", return_value={"HA_TOKEN": "invented-token"}):
                 text = server.exchange_info("t", None)["home_assistant_api"]
             self.assertEqual("home_assistant_call" in text, has_tool)

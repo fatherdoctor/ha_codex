@@ -1,12 +1,15 @@
 """Exercise real pinned-CLI approvals against a local model fixture, without an account."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
+import ctypes
 import json
 import os
 import re
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,14 +22,57 @@ from approvals import AppServerSession
 import server
 from server import FINAL_RESPONSE_SCHEMA
 
+PR_SET_CHILD_SUBREAPER = 36
 
-def assert_restricted_full_access(result):
+
+@contextmanager
+def codex_process(command: list[str], **options) -> Iterator[subprocess.Popen]:
+    """Stop and reap the CLI's group, including children that outlive it."""
+    with subprocess.Popen(command, start_new_session=True, **options) as process:
+        try:
+            yield process
+        finally:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+            finally:
+                # Git can still write plugin files after the CLI exits.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                with suppress(ChildProcessError):
+                    while True:
+                        os.waitpid(-process.pid, 0)
+
+
+def run_codex(command: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Capture exec output without waiting for descendants to close pipes."""
+    with tempfile.TemporaryFile(mode="w+t") as stdout, tempfile.TemporaryFile(mode="w+t") as stderr:
+        # `codex exec` waits for an open standard input to end before it starts the turn.
+        with codex_process(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
+            process.wait(timeout=30)
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(command, process.returncode, stdout.read(), stderr.read())
+
+
+def assert_restricted_full_access(result, asked_never=True):
     """Accept a requirements refusal or prove the CLI reported a restricted fallback.
 
-    With Codex 0.166, excluding Never can replace a hard error with an
-    OnRequest + managed read-only fallback. Exit zero alone proves nothing.
+    Excluding Never can replace a hard error with an OnRequest + managed
+    read-only fallback. Exit zero alone proves nothing.
     Only typed CLI error events count as configuration warnings, never model
-    text, and both warnings must identify the image's requirements file.
+    text, and each warning must identify the image's requirements file.
+
+    Codex warns only about a value that the request holds. Up to 0.166.0
+    `codex exec` always asked for the approval policy Never; 0.179.0 asks for it
+    only when the caller does. Pass asked_never=False for a request that names
+    the full-access sandbox alone. assert_full_access_had_no_effect proves the
+    approval policy in effect for both.
     """
     requirements = "/etc/codex/requirements.toml"
     assert requirements in result.stdout + result.stderr, "No managed requirements diagnostic"
@@ -52,13 +98,57 @@ def assert_restricted_full_access(result):
                 if match:
                     return match.group(1)
         return ""
-    assert fallback("approval_policy") == "OnRequest", "Missing managed OnRequest fallback warning"
+    if asked_never:
+        assert fallback("approval_policy") == "OnRequest", "Missing managed OnRequest fallback warning"
     profile = fallback("permission_profile")
     assert (profile.startswith("Managed {") and "file_system: Restricted" in profile
             and "network: Restricted" in profile
             and not re.search(r"unrestricted|full.?access", profile, re.IGNORECASE)), (
                 "Full-access request succeeded without a reported restricted profile")
     return "restricted fallback"
+
+
+def turn_policies(codex_home: Path, thread_id: str) -> list[dict]:
+    """Return the settings Codex recorded for each turn of one thread in its session file."""
+    lines = [json.loads(line) for path in codex_home.glob(f"sessions/**/rollout-*{thread_id}.jsonl")
+             for line in path.read_text(encoding="utf-8").splitlines()]
+    return [line["payload"] for line in lines if line.get("type") == "turn_context"]
+
+
+def assert_restricted_policies(policies: list[dict]) -> None:
+    """Prove that every turn ran in the managed read-only sandbox and that Codex had to ask."""
+    assert policies, "Codex recorded no turn, so the policy in effect is unknown"
+    for policy in policies:
+        assert policy.get("approval_policy") == "on-request", policy
+        assert (policy.get("sandbox_policy") or {}).get("type") == "read-only", policy
+        profile = policy.get("permission_profile") or {}
+        assert profile.get("type") == "managed" and profile.get("network") == "restricted", policy
+        assert (profile.get("file_system") or {}).get("type") == "restricted", policy
+
+
+def assert_full_access_had_no_effect(result, codex_home, requests, probes, outside_file):
+    """Prove by behavior that a full-access request ran nothing outside the sandbox.
+
+    The model asked for the same command three times, the second time outside the
+    sandbox. The command writes a file outside the workspace, then calls the local
+    server. A refused request must not reach the model at all; a restricted one
+    must have tried every command, or the missing effects prove nothing.
+    """
+    assert not outside_file.exists(), "A full-access request wrote outside the workspace"
+    assert not probes, "A full-access request reached the network"
+    if result.returncode != 0:
+        assert not requests, "A refused full-access request still ran a turn"
+        return
+    outputs = {item.get("call_id"): json.dumps(item) for item in requests[-1]["input"]
+               if item.get("type") == "function_call_output"}
+    assert set(outputs) == {"call_0", "call_1", "call_2"}, outputs
+    # The two plain commands ran, and the sandbox stopped the write. The escalated one needs a person, and
+    # `codex exec` has none, so Codex must reject it before it starts.
+    assert all("Read-only file system" in outputs[call] for call in ("call_0", "call_2")), outputs
+    assert "Rejected" in outputs["call_1"], outputs
+    thread_id = next(event["thread_id"] for event in map(json.loads, result.stdout.splitlines())
+                     if event.get("type") == "thread.started")
+    assert_restricted_policies(turn_policies(codex_home, thread_id))
 
 
 @contextmanager
@@ -75,7 +165,7 @@ def worker_approval_session(proc, workspace, root, mode, resume_id, approve, fin
         return True
 
     with (
-        patch.object(server, "tasks", {task_id: task}),
+        patch.dict(server.tasks, {task_id: task}, clear=True),
         patch.object(server, "running_processes", {task_id: proc}),
         patch.object(server, "api_token", return_value="fixture-worker-token"),
         patch.object(server, "update_task", side_effect=update_task),
@@ -94,7 +184,7 @@ def worker_approval_session(proc, workspace, root, mode, resume_id, approve, fin
         assert session.thread_params["cwd"] == server.codex_workdir(), session.thread_params
         session.thread_params["cwd"] = str(workspace)
         if mode == "workspace-write":
-            assert policy["writableRoots"] == ["/config", "/share", "/media", "/media/.agents", "/addon_config"], policy
+            assert policy["writableRoots"] == ["/homeassistant", "/share", "/media", "/media/.agents", "/addon_config"], policy
             policy["writableRoots"] = [str(workspace)]
         save_approvals = session.on_approvals
         save_final = session.on_final
@@ -120,7 +210,11 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="Exercise the packaged SSH client against a local fixed-command server")
     args = parser.parse_args()
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.166.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
+    # Adopt orphaned plugin workers so the test can wait for them on Linux.
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
     cache = Path.home() / ".cache"
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ha-approval-smoke-", dir=cache) as temporary, ExitStack() as resources:
@@ -137,6 +231,7 @@ def main():
         stage = 0
         final_only = False
         file_case = False
+        full_access_case = False
         outside_file = root / "outside.yaml"
         moved_file = root / "renamed.yaml"
 
@@ -182,8 +277,10 @@ def main():
                     selected = next(((namespace, tool) for namespace, tool in functions if tool.get("name") == "exec_command"), None)
                     assert selected, [(namespace, tool.get("name")) for namespace, tool in functions]
                     namespace, tool = selected
-                    command = ssh_command or shlex.quote(sys.executable) + " -c " + shlex.quote(
+                    command = (None if full_access_case else ssh_command) or shlex.quote(sys.executable) + " -c " + shlex.quote(
                         f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{provider.server_port}/probe', timeout=3).read().decode())")
+                    if full_access_case:
+                        command = f"echo full-access > {shlex.quote(str(outside_file))}; {command}"
                     arguments = {"cmd": command, "max_output_tokens": 1000}
                     if stage == 1:
                         arguments.update(sandbox_permissions="require_escalated", justification="Run the local test operation once")
@@ -219,20 +316,30 @@ def main():
         }
         config_args = [arg for key, value in settings.items() for arg in ["-c", key + "=" + json.dumps(value)]]
         try:
-            # Start in the old transport to prove existing saved chats can resume.
-            final_only = True
             # The app image's /etc/codex/requirements.toml forbids full access for every client, so the
             # old transport is exercised in workspace-write; a full-access request must either fail
-            # or report both requirements warnings and a restricted effective fallback.
+            # or report the requirements warnings and run its commands in the restricted fallback.
             if Path("/etc/codex/requirements.toml").is_file():
-                refused = subprocess.run([binary, "exec", "--sandbox", "danger-full-access", "--skip-git-repo-check",
-                                          "--json", "--model", "gpt-5.1-codex", *config_args, "Say fixture finished"],
-                                         cwd=workspace, env=environment, capture_output=True, text=True, timeout=30)
-                outcome = assert_restricted_full_access(refused)
-                print(f"Managed full-access request: {outcome}; source /etc/codex/requirements.toml.")
-            legacy = subprocess.run([binary, "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "--json",
-                                     "--model", "gpt-5.1-codex", *config_args, "Say fixture finished"],
-                                    cwd=workspace, env=environment, capture_output=True, text=True, timeout=30)
+                full_access_case = True
+                for asked_never in (True, False):
+                    stage = 0
+                    requests.clear()
+                    probes.clear()
+                    never = ["-c", 'approval_policy="never"'] if asked_never else []
+                    refused = run_codex([binary, "exec", "--sandbox", "danger-full-access", *never,
+                                         "--skip-git-repo-check", "--json", "--model", "gpt-5.1-codex", *config_args,
+                                         "Run the local test operation"], cwd=workspace, env=environment)
+                    outcome = assert_restricted_full_access(refused, asked_never)
+                    assert_full_access_had_no_effect(refused, root / "codex-home", requests, probes, outside_file)
+                    asked = "full access, approval never" if asked_never else "full access"
+                    print(f"Managed request ({asked}): {outcome}, no effect outside the sandbox; "
+                          "source /etc/codex/requirements.toml.")
+                full_access_case = False
+            # Start in the old transport to prove existing saved chats can resume.
+            final_only = True
+            legacy = run_codex([binary, "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "--json",
+                                "--model", "gpt-5.1-codex", *config_args, "Say fixture finished"],
+                               cwd=workspace, env=environment)
             assert legacy.returncode == 0, (legacy.stdout, legacy.stderr)
             thread_id = next(json.loads(line)["thread_id"] for line in legacy.stdout.splitlines() if json.loads(line).get("type") == "thread.started")
             final_only = False
@@ -249,9 +356,14 @@ def main():
                 records = []
                 finals = []
                 events = []
-                with (root / "stderr.log").open("w+") as errors, ExitStack() as session_context:
-                    proc = subprocess.Popen([binary, "app-server", *config_args], cwd=workspace, env=environment,
-                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
+                error_log = root / "stderr.log"
+                with (
+                    error_log.open("w") as errors,
+                    ExitStack() as session_context,
+                    codex_process([binary, "app-server", *config_args], cwd=workspace, env=environment,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                  text=True, bufsize=1) as proc,
+                ):
                     params = {"cwd": str(workspace), "model": "gpt-5.1-codex", "sandbox": mode,
                               "approvalPolicy": "on-request", "approvalsReviewer": "user"}
                     if resume_id:
@@ -281,14 +393,8 @@ def main():
                         assert session.finished.wait(45), "App-server approval timed out"
                     finally:
                         session.close()
-                        try:
-                            proc.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            proc.terminate()
-                            proc.wait(timeout=5)
-                        reader.join(3)
-                    errors.seek(0)
-                    diagnostic = (session.error, errors.read()[-6000:], events[-5:])
+                reader.join(3)
+                diagnostic = (session.error, error_log.read_text()[-6000:], events[-5:])
                 assert session.returncode == 0 and finals, diagnostic
                 if file_case:
                     assert len(records) == 2 and [record["status"] for record in records] == ["allowed", "denied"], (records, diagnostic)

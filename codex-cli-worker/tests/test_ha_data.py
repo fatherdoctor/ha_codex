@@ -8,15 +8,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from app_folders import isolated_app_folders
 from test_server import server
+from chat_stores import chat_store
 import tool_threads
-from ha_data import HomeAssistantData, MAX_EXPORT_BYTES, MAX_QUERIES, MAX_SOURCE_BYTES, MAX_TURN_BYTES
+from ha_data import DataError, HomeAssistantData, MAX_EXPORT_BYTES, MAX_QUERIES, MAX_SOURCE_BYTES, MAX_TURN_BYTES
 from ha_data_mcp import MAX_RESPONSE_BYTES, STATISTIC_TYPES, TOOLS, respond
 
 START = "2026-01-01T00:00:00+00:00"
@@ -24,12 +23,15 @@ END = "2026-01-02T00:00:00+00:00"
 START_MS = 1767225600000
 
 
-def data_worker():
-    """Supply one active turn and private credentials without an HA installation."""
-    return SimpleNamespace(
-        lock=threading.RLock(), tasks={"chat": {"status": "running", "current_turn_id": "turn"}},
-        ha_token=Mock(return_value="supervisor-secret"), api_token=lambda: "worker-secret",
-        read_options=lambda: {"HA_TOKEN": "configured-secret"}, redact=lambda value: value,
+def data_engine(export_root, store=None, ha_token=None, diagnostics=None):
+    """Return the data tool with one active turn and private credentials, without an HA installation.
+
+    A restarted tool takes the store and the token of the one it replaces.
+    """
+    return HomeAssistantData(
+        store or chat_store({"chat": {"status": "running", "current_turn_id": "turn"}}), export_root,
+        ha_token=ha_token or Mock(return_value="supervisor-secret"), api_token=lambda: "worker-secret",
+        read_options=lambda: {"HA_TOKEN": "configured-secret"}, redact=lambda value: value, diagnostics=diagnostics,
     )
 
 
@@ -41,10 +43,9 @@ class HistoricalDataTests(unittest.TestCase):
 
     def setUp(self):
         """Begin an isolated turn with its own data capability."""
-        self.worker = data_worker()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.engine = HomeAssistantData(self.worker, Path(temporary.name) / "exports")
+        self.engine = data_engine(Path(temporary.name) / "exports")
         self.addCleanup(self.engine.end, "chat")
         tool_threads.CHATS.bind("chat", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
@@ -83,6 +84,22 @@ class HistoricalDataTests(unittest.TestCase):
         ]]
         return ws
 
+    def read_with_reply_at(self, elapsed):
+        """Run ws_read on a clock where the read starts at 100, the login comes at once and the reply at 100 + elapsed."""
+        ws = self.ws_response([], {})
+        clock = iter([100.0, 100.0, 100.0, 100.0 + elapsed])
+        with patch("ha_client.websocket.create_connection", return_value=ws), \
+                patch("ha_client.time.monotonic", side_effect=lambda: next(clock)):
+            return ws, self.engine.ws_read([{"type": "recorder/get_statistics_metadata", "statistic_ids": ["sensor.x"]}])
+
+    def test_statistics_read_stops_at_45_seconds(self):
+        """The whole read is bounded: a reply due at 45 seconds is not read, and the agent sees the timeout."""
+        ws, results = self.read_with_reply_at(44)
+        self.assertEqual(results, [[]])
+        self.assertEqual([call.args[0] for call in ws.settimeout.call_args_list], [15, 15, 1])
+        with self.assertRaisesRegex(DataError, "^Statistics query timed out$"):
+            self.read_with_reply_at(45)
+
     def test_untrusted_arguments_fail_before_network_access(self):
         """Reject unscoped queries, arbitrary operations, malformed windows and oversized work."""
         invalid = [
@@ -98,7 +115,7 @@ class HistoricalDataTests(unittest.TestCase):
             {"operation": "call_service"}, {"operation": "sql"},
             {"end_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
         ]
-        with patch("ha_data.requests.get") as rest, patch("ha_data.websocket.create_connection") as ws:
+        with patch("ha_client.requests.request") as rest, patch("ha_client.websocket.create_connection") as ws:
             for fields in invalid:
                 with self.subTest(fields=fields):
                     self.assertEqual(self.engine.dispatch(self.payload(**fields))["status"], "unavailable")
@@ -130,18 +147,18 @@ class HistoricalDataTests(unittest.TestCase):
         """Refuse stale credentials before HA reads, even when an old task id is reused."""
         for outcome in ("ended", "cancelled", "completed", "new_turn", "restarted"):
             with self.subTest(outcome=outcome):
-                self.worker.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
+                self.engine.store.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
                 self.capability = self.engine.begin("chat")
                 if outcome == "ended":
                     self.engine.end("chat")
                 elif outcome == "cancelled":
-                    self.worker.tasks["chat"]["cancellation_requested"] = True
+                    self.engine.store.tasks["chat"]["cancellation_requested"] = True
                 elif outcome == "completed":
-                    self.worker.tasks["chat"]["status"] = "completed"
+                    self.engine.store.tasks["chat"]["status"] = "completed"
                 elif outcome == "new_turn":
-                    self.worker.tasks["chat"]["current_turn_id"] = "replacement"
+                    self.engine.store.tasks["chat"]["current_turn_id"] = "replacement"
                 else:
-                    self.engine = HomeAssistantData(self.worker, self.engine.export_root)
+                    self.engine = data_engine(self.engine.export_root, self.engine.store, self.engine.ha_token)
                 with patch.object(self.engine, "history") as read, self.assertRaises(ValueError):
                     self.engine.dispatch(self.payload())
                 read.assert_not_called()
@@ -179,18 +196,18 @@ class HistoricalDataTests(unittest.TestCase):
         """Prevent a completed read from returning data to a task that ceased to own the capability."""
         for outcome in ("cancelled", "replaced", "ended", "completed"):
             with self.subTest(outcome=outcome):
-                self.worker.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
+                self.engine.store.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
                 self.capability = self.engine.begin("chat")
                 def late_result(_query):
                     """End the active exchange while its backend read is in progress."""
                     if outcome == "cancelled":
-                        self.worker.tasks["chat"]["cancellation_requested"] = True
+                        self.engine.store.tasks["chat"]["cancellation_requested"] = True
                     elif outcome == "replaced":
                         self.engine.begin("chat")
                     elif outcome == "ended":
                         self.engine.end("chat")
                     else:
-                        self.worker.tasks["chat"]["status"] = "completed"
+                        self.engine.store.tasks["chat"]["status"] = "completed"
                     return {"status": "observed", "private": "old-turn-data"}
                 with patch.object(self.engine, "history", side_effect=late_result):
                     result = self.engine.dispatch(self.payload())
@@ -210,6 +227,16 @@ class HistoricalDataTests(unittest.TestCase):
             self.assertEqual(self.engine.dispatch(self.payload())["status"], "observed")
         self.assertEqual(MAX_QUERIES, 64)
 
+    def test_history_read_limits_and_http_error(self):
+        with patch("ha_client.read_limited", return_value=(503, b"[]")) as read:
+            with self.assertRaisesRegex(DataError, "^Home Assistant history returned HTTP 503; check Recorder and API access$"):
+                self.engine.history(self.payload(entity_ids=["sensor.kitchen"], max_points=100))
+        read.assert_called_once()
+        limits = read.call_args.kwargs
+        self.assertEqual(limits["max_bytes"], 1024 * 1024)
+        self.assertEqual(limits["timeout"], (5, 20))
+        self.assertEqual(limits["deadline"], 45)
+
     def test_history_uses_only_supervisor_get_with_all_state_changes(self):
         """Normalize minimal REST history, retaining initial/unknown states and excluding attributes and other IDs."""
         raw = [[
@@ -219,10 +246,10 @@ class HistoricalDataTests(unittest.TestCase):
             {"last_changed": "2026-01-01T02:00:00+00:00", "state": "unavailable"},
         ], [{"entity_id": "sensor.unrequested", "last_changed": START, "state": "private"}]]
         response = self.rest_response(raw)
-        with patch("ha_data.requests.get", return_value=response) as get:
+        with patch("ha_client.requests.request", return_value=response) as get:
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["sensor.kitchen", "sensor.empty"])))
         call = get.call_args
-        self.assertEqual(call.args, ("http://supervisor/core/api/history/period/2026-01-01T00%3A00%3A00%2B00%3A00",))
+        self.assertEqual(call.args, ("GET", "http://supervisor/core/api/history/period/2026-01-01T00%3A00%3A00%2B00%3A00",))
         self.assertEqual(call.kwargs["params"], {"filter_entity_id": "sensor.kitchen,sensor.empty", "end_time": END,
                                                "minimal_response": "1", "no_attributes": "1", "significant_changes_only": "0"})
         self.assertEqual(call.kwargs["headers"], {"Authorization": "Bearer supervisor-secret"})
@@ -240,7 +267,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Preserve source order and allocate points to both sensors instead of silently losing one."""
         raw = [[{"entity_id": entity, "last_changed": START, "state": str(index)} for index in range(3)]
                for entity in ("sensor.a", "sensor.b")]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["sensor.a", "sensor.b"], max_points=4)))
         self.assertTrue(result["truncated"])
         for item in result["series"].values():
@@ -258,7 +285,7 @@ class HistoricalDataTests(unittest.TestCase):
                     (START, "heat"), ("2025-12-31T23:00:00Z", "heat"),
                     ("2026-01-01T01:00:00Z", "off"), ("2026-01-01T02:00:00Z", "heat"),
                 ])]]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             result = self.saved_result(self.engine.dispatch(self.payload(entity_ids=["climate.kitchen"])))
         item = result["series"]["climate.kitchen"]
         self.assertEqual([point["state"] for point in item["points"]], ["heat", "off", "heat"])
@@ -273,7 +300,7 @@ class HistoricalDataTests(unittest.TestCase):
         oversized.iter_content.return_value = [b"x" * (MAX_SOURCE_BYTES + 1)]
         responses.append(oversized)
         for response in responses:
-            with self.subTest(response=response), patch("ha_data.requests.get", return_value=response):
+            with self.subTest(response=response), patch("ha_client.requests.request", return_value=response):
                 result = self.engine.dispatch(self.payload())
             self.assertEqual(result["status"], "unavailable")
             self.assertNotIn("private", json.dumps(result))
@@ -289,7 +316,7 @@ class HistoricalDataTests(unittest.TestCase):
                                     "sum": 134.6, "change": 1.2, "state": None, "last_reset": START_MS,
                                     "unrequested": "private"}], "sensor.other": [{"private": "hidden"}]}
         ws = self.ws_response(metadata, raw)
-        with patch("ha_data.websocket.create_connection", return_value=ws) as connect:
+        with patch("ha_client.websocket.create_connection", return_value=ws) as connect:
             result = self.saved_result(self.engine.dispatch(self.payload(
                 "statistics", statistic_ids=["sensor.kitchen", "sensor.empty", "external:missing"],
                 types=["mean", "sum", "change", "state", "last_reset"])))
@@ -322,7 +349,7 @@ class HistoricalDataTests(unittest.TestCase):
             with self.subTest(replies=replies):
                 ws = self.ws_response([], {})
                 ws.recv.side_effect = [json.dumps(reply) for reply in replies]
-                with patch("ha_data.websocket.create_connection", return_value=ws):
+                with patch("ha_client.websocket.create_connection", return_value=ws):
                     result = self.engine.dispatch(self.payload("statistics"))
                 self.assertEqual(result["status"], "unavailable")
                 self.assertNotIn("private", json.dumps(result))
@@ -332,7 +359,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Count UTF-8 bytes rather than characters when bounding a metadata frame."""
         ws = self.ws_response([], {})
         ws.recv.side_effect = ['{"type":"auth_required","padding":"' + "א" * (MAX_SOURCE_BYTES // 2) + '"}']
-        with patch("ha_data.websocket.create_connection", return_value=ws):
+        with patch("ha_client.websocket.create_connection", return_value=ws):
             result = self.engine.dispatch(self.payload("statistics"))
         self.assertEqual(result["status"], "unavailable")
         self.assertIn("query limit", result["message"])
@@ -352,8 +379,8 @@ class HistoricalDataTests(unittest.TestCase):
 
     def test_absent_credentials_do_not_open_any_network_connection(self):
         """Fail locally when automatic HA authentication is unavailable."""
-        self.worker.ha_token.return_value = ""
-        with patch("ha_data.requests.get") as rest, patch("ha_data.websocket.create_connection") as ws:
+        self.engine.ha_token.return_value = ""
+        with patch("ha_client.requests.request") as rest, patch("ha_client.websocket.create_connection") as ws:
             for operation in ("history", "statistics"):
                 self.assertIn("authentication", self.engine.dispatch(self.payload(operation))["message"])
         rest.assert_not_called()
@@ -363,7 +390,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Protect bare configured credentials and temporary capabilities even inside ordinary sensor values."""
         for value in ("supervisor-secret", "worker-secret", "configured-secret", self.capability, 'secret"\nvalue'):
             with self.subTest(value=value):
-                self.worker.ha_token.return_value = value
+                self.engine.ha_token.return_value = value
                 with patch.object(self.engine, "history", return_value={"status": "observed", "state": "prefix " + value}):
                     result = self.saved_result(self.engine.dispatch(self.payload()))
                 self.assertEqual(result, {"status": "observed", "state": "prefix [redacted]"})
@@ -385,7 +412,7 @@ class HistoricalDataTests(unittest.TestCase):
         """Keep the middle of a large series accessible without sending it through CLI output truncation."""
         raw = [[{"entity_id": "sensor.kitchen", "last_changed": (datetime.fromisoformat(START) + timedelta(seconds=index)).isoformat(),
                  "state": str(index)} for index in range(1000)]]
-        with patch("ha_data.requests.get", return_value=self.rest_response(raw)):
+        with patch("ha_client.requests.request", return_value=self.rest_response(raw)):
             receipt = self.engine.dispatch(self.payload())
         result = self.saved_result(receipt)
         self.assertLess(len(json.dumps(receipt).encode()), 2000)
@@ -404,7 +431,7 @@ class HistoricalDataTests(unittest.TestCase):
                 for index in range(5000)]
         ws = self.ws_response([{"statistic_id": "sensor.kitchen", "display_unit_of_measurement": "kWh"}],
                               {"sensor.kitchen": rows})
-        with patch("ha_data.websocket.create_connection", return_value=ws):
+        with patch("ha_client.websocket.create_connection", return_value=ws):
             receipt = self.engine.dispatch(self.payload("statistics", max_points=5000, types=STATISTIC_TYPES,
                                                         end_time="2026-09-01T00:00:00Z"))
         result = self.saved_result(receipt)
@@ -459,7 +486,7 @@ class HistoricalDataTests(unittest.TestCase):
                     elif outcome == "replaced":
                         self.engine.begin("chat")
                     else:
-                        restarted = HomeAssistantData(self.worker, self.engine.export_root)
+                        restarted = data_engine(self.engine.export_root, self.engine.store, self.engine.ha_token)
                         restarted.cleanup()
                     self.assertFalse(path.exists())
                     self.assertFalse(path.parent.exists())
@@ -554,7 +581,7 @@ class HistoricalDataTests(unittest.TestCase):
         def cancelled_replace(path, target):
             """Publish the file, then simulate cancellation before the final capability check."""
             result = replace(path, target)
-            self.worker.tasks["chat"]["cancellation_requested"] = True
+            self.engine.store.tasks["chat"]["cancellation_requested"] = True
             return result
 
         with patch.object(self.engine, "history", return_value={"status": "observed"}), \
@@ -618,7 +645,7 @@ class DataMcpTests(unittest.TestCase):
             self.assertNotIn(key, environment)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        engine = HomeAssistantData(data_worker(), Path(temporary.name) / "exports")
+        engine = data_engine(Path(temporary.name) / "exports")
         self.addCleanup(engine.end, "chat")
         capability = engine.begin("chat")
         with patch.object(server, "ha_data", engine):
@@ -630,7 +657,7 @@ class DataMcpTests(unittest.TestCase):
             with self.subTest(failure=failure), ExitStack() as stack:
                 temporary = stack.enter_context(tempfile.TemporaryDirectory())
                 stack.enter_context(isolated_app_folders(server, Path(temporary) / "app"))
-                engine = HomeAssistantData(data_worker(), Path(temporary) / "exports")
+                engine = data_engine(Path(temporary) / "exports")
                 tool_threads.CHATS.bind("chat", THREAD)
                 stack.callback(tool_threads.CHATS.release, "chat")
                 capability = engine.begin("chat")
