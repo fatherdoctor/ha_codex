@@ -161,8 +161,7 @@ def _service_confirmation(domain: str, service: str, targets: list[str]) -> dict
 
 # The most characters of a command, of a tool's arguments or of a path in the words of a refused step.
 STEP_LIMIT = 300
-_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
-                     r"[\s\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]*")
+_BREAKS = re.compile(r"(?:[\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]\s*)+")
 
 def _one_line(text: str) -> str:
     """The text on one line, cut; line ends, control characters and invisible direction marks become a space."""
@@ -288,8 +287,7 @@ def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]
     if server == hass_mcp.SERVER_NAME:
         words = _hass_mcp_confirmation(name, parsed)
         if words:
-            # A dashboard tool names no Home Assistant action, so alone its words need the tool and its arguments.
-            if alone and name in _DASHBOARD_WORDS:
+            if alone and name in _DASHBOARD_WORDS:  # A dashboard tool names no Home Assistant action.
                 words["what"] = f"Run the tool {tool} with {_one_line(arguments)}."
             return words
     service = parsed.get("service") if isinstance(parsed, dict) else None
