@@ -1,9 +1,9 @@
-"""The door of the terminal: who may pass, and what can never pass.
+"""The routes of the terminal, and the check in front of every one of them.
 
 The option `terminal` adds a terminal with the Codex command line to the app. A terminal is a root shell in the
-app's container, with no sandbox, so it is a new way in. This module is only the door in front of it. It starts
-no terminal and adds no route to the running app; server.py hands over its own functions later (`read_options`
-and `ingress_admin`), and this module never imports server.py.
+app's container, with no sandbox. This module says who may pass and which routes there are; terminal_session.py
+runs ttyd and tmux, and terminal_bridge.py passes the bytes on. server.py hands over its own functions
+(`read_options`, `ingress_admin` and what to start), and this module never imports server.py.
 
 Who may pass: a person whom Home Assistant confirms as an active administrator, on a request that came through
 Ingress, started by the app's own page, while the option is on. Nobody else:
@@ -26,17 +26,29 @@ and every command in Full access, can reach FOLDER. Such a command is root in th
 terminal gives it nothing it does not have.
 
 The check is the blueprint's `before_request`, so a route that is added to the blueprint later cannot forget it.
+
+A GET below /terminal changes nothing and starts nothing. This must stay so, because a plain page load without an
+Origin passes the check, and a page of another site can cause one. The one thing that the page itself may start is
+ttyd, which only waits on its private socket. The shell, tmux and Codex start with the WebSocket upgrade, and an
+upgrade without the page's own origin never passes.
+
+The terminal starts only while FOLDER is a private folder of the worker's user. When it is not, the log says why,
+and the page and the upgrade answer 503.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from flask import Blueprint, Response, abort, request
+from flask import Blueprint, Response, abort, jsonify, request
+
+import terminal_bridge
+from terminal_session import Launch, TerminalSession
 
 FOLDER = Path("/run/codex-terminal")
 # ttyd listens on a UNIX socket only when the name ends in .sock (`-i <path>`).
@@ -48,6 +60,8 @@ PREFIX = "/terminal"
 # The catch-all route takes every method, so that no method reaches Flask's own "method not allowed" answer
 # before the check has run.
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT")
+READ_METHODS = ("GET", "HEAD")
+NOT_AVAILABLE = "The terminal is not available. The app's log says why."
 
 Options = Callable[[], Any]
 Admin = Callable[[str], tuple[dict[str, str] | None, str]]
@@ -85,6 +99,46 @@ def prepare_folder(folder: Path = FOLDER) -> Path:
     finally:
         os.close(handle)
     return folder
+
+
+def folder_problem(folder: Path) -> str:
+    """Return why the folder cannot hold the sockets now, or "" when it can; this only looks and repairs nothing."""
+    try:
+        info = os.lstat(folder)
+    except OSError as error:
+        return f"{folder} cannot be used: {error.strerror}"
+    if not stat.S_ISDIR(info.st_mode):
+        return f"{folder} is not a folder of its own"
+    if info.st_uid != os.geteuid():
+        return f"{folder} belongs to another user"
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        return f"{folder} has the mode {stat.S_IMODE(info.st_mode):o}, not 700"
+    return ""
+
+
+class Terminal:
+    """The private folder, and the session whose two sockets are in it."""
+
+    def __init__(self, folder: Path, launch: Launch) -> None:
+        self.folder = folder
+        self.ttyd_socket = folder / TTYD_SOCKET.name
+        self.session = TerminalSession(self.ttyd_socket, folder / TMUX_SOCKET.name, launch)
+
+    def ensure(self) -> bool:
+        """Start ttyd unless it runs, and return whether it answers; refuse, with a log line, a folder that is not private."""
+        problem = folder_problem(self.folder)
+        if problem:
+            print(f"The terminal does not start: {problem}", flush=True)
+            return False
+        return self.session.ensure()
+
+    def status(self) -> dict[str, bool | int]:
+        """Return whether ttyd runs and how many browsers look at it; this starts neither."""
+        return self.session.status()
+
+    def close(self) -> None:
+        """End ttyd, tmux and the Codex in it."""
+        self.session.close()
 
 
 def netloc(value: str) -> str:
@@ -130,8 +184,11 @@ def refusal(read_options: Options, admin: Admin) -> Response | None:
     return None
 
 
-def door(read_options: Options, admin: Admin) -> Blueprint:
-    """Return the blueprint for /terminal with the check in front of every route, present and later."""
+def door(read_options: Options, admin: Admin, terminal: Callable[[], Terminal] | None = None) -> Blueprint:
+    """Return the blueprint for /terminal with the check in front of every route, present and later.
+
+    `terminal` gives the terminal behind the door at each request; without it the door has no route of its own.
+    """
     blueprint = Blueprint("terminal", __name__, url_prefix=PREFIX)
 
     @blueprint.before_request
@@ -143,12 +200,47 @@ def door(read_options: Options, admin: Admin) -> Blueprint:
         """Answer 404 for a path no route has, after the check, so it tells a stranger no more than a known one."""
         abort(404)
 
+    if terminal is not None:
+        add_routes(blueprint, terminal, lambda: still_open(read_options, admin))
     # Werkzeug matches a WebSocket upgrade only against a rule marked websocket, and answers 400 by itself when
     # there is none. So each catch-all rule is there twice: a path gets the check first, upgrade or not.
     for number, rule in enumerate(("", "/", "/<path:rest>")):
-        blueprint.add_url_rule(rule, f"unknown_{number}", unknown, methods=METHODS)
+        # Two rules for one path never share a method: a newer Werkzeug may refuse equal rules.
+        taken = READ_METHODS if terminal is not None and rule == "/" else ()
+        methods = [method for method in METHODS if method not in taken]
+        blueprint.add_url_rule(rule, f"unknown_{number}", unknown, methods=methods)
         blueprint.add_url_rule(rule, f"unknown_upgrade_{number}", unknown, websocket=True)
     return blueprint
+
+
+def add_routes(blueprint: Blueprint, terminal: Callable[[], Terminal], may_stay: Callable[[], bool]) -> None:
+    """Add the page, its token answer, the WebSocket and the status; `may_stay` is asked while a WebSocket is open."""
+
+    def not_available() -> Response:
+        """Answer 503 when ttyd does not run and could not be started."""
+        return Response(NOT_AVAILABLE, status=503, mimetype="text/plain")
+
+    def page() -> Response:
+        """Show ttyd's page, and start ttyd when it does not run."""
+        here = terminal()
+        return terminal_bridge.page(here.ttyd_socket, "") if here.ensure() else not_available()
+
+    def token() -> Response:
+        """Pass on ttyd's token answer; the page asks for it, so ttyd runs already."""
+        return terminal_bridge.page(terminal().ttyd_socket, "token")
+
+    def upgrade() -> Response:
+        """Connect the page's WebSocket to ttyd, and start ttyd when it ended since the page was loaded."""
+        here = terminal()
+        return terminal_bridge.tunnel(here.ttyd_socket, may_stay) if here.ensure() else not_available()
+
+    def status() -> Response:
+        """Say whether ttyd runs and how many browsers look at it."""
+        return jsonify(terminal().status())
+
+    for rule, view in (("/", page), ("/token", token), ("/status", status)):
+        blueprint.add_url_rule(rule, view.__name__, view, methods=["GET"], provide_automatic_options=False)
+    blueprint.add_url_rule("/ws", "upgrade", upgrade, websocket=True)
 
 
 def still_open(read_options: Options, admin: Admin) -> bool:
