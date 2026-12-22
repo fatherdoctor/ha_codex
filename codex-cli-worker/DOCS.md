@@ -30,19 +30,19 @@ Before you start:
   below are in the chat's **Settings**, not in Home Assistant's Settings or GitHub's.
 - You do not register an App or enter a Client ID. The built-in **Codex for Home Assistant** GitHub App does this.
 
-Connect:
+Connect in **Settings** > **Accounts and connections** > **GitHub**. Choose **Connect GitHub**. The card has three
+steps:
 
-1. Open the [App's page](https://github.com/apps/codex-for-home-assistant) on GitHub and choose **Install**. Choose
-   your account, then **Only select repositories**, and pick only the repository you made. Do not choose **All
-   repositories**. Come back to the chat afterward. You can change the set later on GitHub. The App asks for
-   Contents read and write, and GitHub adds Metadata read.
-2. In the chat, choose **Settings** > **Accounts and connections** > **GitHub**, then **Connect GitHub**. The card
-   shows a code in large letters, a link to `github.com/login/device` and a QR code of that page.
-3. Open the link, or scan the QR code with a phone, type the code and approve the App. The card checks every few seconds and shows your account and
-   the repositories it reaches as soon as GitHub confirms. The code works for 15 minutes. After that, choose
-   **Connect GitHub** again for a new one. If the card says to install the App, do step 1 first.
-4. Check that the card lists your repository. This shows only that GitHub lets the app see it. It does not copy
-   files or test a push, so setup is not complete yet. Continue with **Clone** or **Link** below.
+1. **Enter this code at GitHub**: choose **Copy code and open GitHub**, or scan the QR code with a phone. Enter the
+   code and approve the App. The code works for 15 minutes. After that, choose **Get a new code**.
+2. **Choose what Codex may open**: on the [App's page](https://github.com/apps/codex-for-home-assistant), install
+   the App on your account with **Only select repositories**, and pick only the repository you made, not **All
+   repositories**. The App asks for Contents read and write, and GitHub adds Metadata read.
+3. **We test it**: check that the card lists your repository. No push is tested; continue with **Clone** or **Link**.
+
+You can do step 2 first or after the code. After the code, **Not connected yet** means that GitHub approved you but
+has shared no repository that Codex can use. Choose **Choose on GitHub** and pick it; the sign-in then completes by
+itself. **Test again** checks at once. If the card says **Sign-in did not finish**, choose **Get a new code**.
 
 Use a token instead (only if your organization does not allow the App):
 
@@ -75,13 +75,12 @@ What to know:
   another computer.
 - If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
 - **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
-- A restore from a Home Assistant backup does not bring the sign-in back. If you used the App, choose **Connect
-  GitHub** again; install the App first if GitHub no longer has it. If you used a token, make a new token as above
-  and choose **Use a token instead**. Then check that the card lists your repository.
+- A restore from a Home Assistant backup does not bring the sign-in back. Choose **Connect GitHub** again, or make a
+  new token and choose **Use a token instead**. Then check that the card lists your repository.
 
 When the sign-in needs attention (expired, revoked, no writable repository, or cannot be checked), the app sends one
 notification, or a persistent notification when no notify service is set, Home Assistant shows a repair, and the
-chat shows a banner. A recovery clears them. The card names the next step: **Connect GitHub** for the App, a new token
+chat shows a banner. A recovery clears them. The card names the next step: **Sign in** for the App, a new token
 for a token, or restoring the repository selection on GitHub. If GitHub could not be reached, wait for the hourly
 check. Choose **Accept this access** only when you meant to change the repositories; it is
 not a way to dismiss a warning. For phone alerts, see the app reference. More:
@@ -120,9 +119,9 @@ Each chat uses one of the three modes of the ChatGPT desktop app, and Read only.
 
 | Mode | What happens |
 |---|---|
-| Ask for approval | Codex edits files in your configuration folder. It asks you before anything that needs more access. |
-| Approve for me | Like Ask for approval, but Codex's own reviewer answers the requests instead of you. |
-| Read only | Codex reads files. Any change asks you first. |
+| Ask for approval | Codex edits Home Assistant's files. It asks you before anything that needs more access. |
+| Approve for me | Like Ask for approval, but Codex's own reviewer decides the requests. It does not ask you. |
+| Read only | Codex looks at your files. It asks you before every change. |
 | Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
@@ -159,20 +158,21 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 
 ## Scheduled runs
 
-A scheduled run sends a chat's message again on a timetable, such as every morning at 7. Open a chat's menu and choose
-**Schedule**, pick **Hourly**, **Daily**, **Weekly** or **Custom**, and choose **Create schedule**. Each run is the
-next message in that chat, so Codex remembers everything said before. If the chat was deleted or archived, or Codex
-cannot resume it, the run starts a new chat. To start a new chat for each run instead, set **Runs in** to **A new
-chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own settings.
+A scheduled run sends a message on a timetable, such as every morning at 7. Press the **⋯** button in the chat's
+title row or in the chat list, choose **Schedule**, say what it should do, pick **Every day**, **Weekdays**, **Every
+week** or **Once** with a time, and choose **Done**. **Every N minutes**, **Every N hours** and **Cron line** are
+under **More options**. Each run is the next message in that chat, so Codex remembers what was said. If the chat was
+deleted or archived, or cannot continue, the run starts a new chat. For a new chat every time, set **Runs in** to
+**A new chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own.
 
+- A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
+  log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
+  it**. **Do it now** sends it as your own message, which asks permission as usual. **Leave it** hides the card.
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
   same chat. Pause or delete it in the same place.
-- A scheduled run still asks before a step that needs more access. Open its chat to answer with **Allow once** or
-  **Deny**. The run waits for your answer only until its **Time limit for a task** (one hour by default) ends. Then
-  the run stops, and the step it asked about does not run.
-  If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
-- Times follow your Home Assistant time zone. A run waits while another chat is working.
+- If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
+  Times follow your Home Assistant time zone. A run waits while another chat is working.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).
 
