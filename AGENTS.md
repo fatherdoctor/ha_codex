@@ -43,6 +43,7 @@ the version.
 | `codex-cli-worker/policy/` | the permission policy built into the image (`policy.json`) |
 | `codex-cli-worker/web/` | the chat page (plain JavaScript and CSS, no build step) |
 | `codex-cli-worker/tests/` | every test: `test_*.py`, the Home Assistant tests in `ha/`, browser checks `browser_*.cjs` |
+| `tests/compat/` | the compatibility drivers: one script per step of an upgrade check on a lab, run by a compatibility runner (its README) |
 | `custom_components/codex_cli/` | the integration; `manifest.json` holds its version |
 | `scripts/` | `build_hacs_release.py`, `fork_release.py` (tag after a lab pass, rollback), `check_unreferenced_images.py`, `code_checks.py` (file size, globals by name) |
 | `docs/` | `app-reference.md`, `updates-and-rollback.md`, design notes under `design/` |
@@ -70,9 +71,19 @@ lands a clean module adds one line here; code that misses the standard is never 
 - A commit may end with a `Co-Authored-By:` line for the agent; never a session link or other URL back to an
   agent session, in a commit or a pull request.
 - US English in code, comments, documentation and commit messages.
+- Every bug fix and new feature has an open issue. Claim it (assign yourself, or comment "working this") only when
+  you start the work, and only after you check it has no assignee and no claim comment from someone else. If someone
+  else has claimed it, do not start. An unclaimed issue is open to anyone. The pull request names the issue.
 - A pull request follows `.github/pull_request_template.md` and stays a draft until it is ready for review.
 - Every pull request gets an independent adversarial review before it merges; each finding is fixed, or declined
   in writing with the reason.
+- A review fails a pull request only for a blocker. Its verdict line then starts `FAIL <CLASS>:` with exactly one
+  class: `MAIN-PATH` (a wrong result in normal use), `DATA-LOSS`, `SECURITY` (the strict bar only where an outside
+  party can reach the app), `GUARD` (a guard or permission weakened), `LIVE-SAFETY` (harm to a running home),
+  `BUILD` (the build or tests broken), `CONFLICT` (it does not merge) or `SECRET-MSG` (it can leak a secret or
+  send something to a person). Wording, stale text, documentation mismatches, test-only findings and style never
+  fail a review: the verdict is `PASS WITH FOLLOW-UPS`, the pull request merges, and each follow-up is one line
+  `severity | finding | pull request` for a later issue.
 - A change to permissions, approvals, sign-in, the sandbox, remote control or writes under `/homeassistant` states its
   safety reasoning in the pull request and comes with tests that fail without it.
 - No directory restriction (a folder hidden, read-only or not writable in the sandbox) unless it has been checked

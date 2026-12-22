@@ -1,4 +1,4 @@
-// The text messages Codex writes along the way (narration) stay out of the final answer (CX-BLEED-FIX).
+// The text messages Codex writes along the way (narration) stay out of the final answer.
 // Called from browser_smoke.cjs against web_fixture.py. The chat's saved record and steps are replaced in the
 // browser with invented transcripts shaped like four owner reports:
 //   steps-between: narration, tool steps, narration, a step, then an answer of three paragraphs;

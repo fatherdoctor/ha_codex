@@ -199,7 +199,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
             self.assertEqual(store.capacity, 25)
 
     def test_a_restart_after_an_interrupted_task_keeps_the_option_number(self):
-        # Review CX-FB2-ALL.pr F1: 80 finished rows and one left running, the option says 100, no number saved on
+        # A review case: 80 finished rows and one left running, the option says 100, no number saved on
         # the page. The startup repair wrote the rows back at 25 before the option applied, so 56 rows were lost.
         path = self.root / 'restart.json'
         with patch.object(server, 'interaction_logs', RollingDiagnostics(path, repair=False)) as store:

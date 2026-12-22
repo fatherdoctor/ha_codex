@@ -1,5 +1,5 @@
 // Every interim text message of a finished Codex turn shows in the chat, in order, inside its "Worked for" list,
-// between the step groups (CX-04-SHOW-TEXT, moved into the list by CX-BLEED-FIX). Run with tests/web_fixture.py
+// between the step groups (since moved into the list). Run with tests/web_fixture.py
 // serving the page on port 9137.
 // 1. The saved first chat has two interim messages and an activity copy of the final answer: with the list closed,
 //    no interim message shows and the answer follows the closed line and shows once.

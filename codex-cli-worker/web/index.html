@@ -25,6 +25,7 @@
     <script src="assets/schedules.js" defer></script>
     <script src="assets/full_access.js" defer></script>
     <script src="assets/update_banner.js" defer></script>
+    <script src="assets/keyboard.js" defer></script>
   </head>
   <body>
     <div class="app">
@@ -170,6 +171,11 @@
             <p><strong>No workspace instructions yet.</strong> Codex works without an AGENTS.md file. Write one to tell it the rules of your home.</p>
             <div class="settings-actions"><button id="agents-hint-open">Write instructions</button
               ><button id="agents-hint-dismiss" class="subtle">Dismiss</button></div>
+          </section>
+          <section id="agents-notice" class="page-banner" role="status" hidden>
+            <p><strong>About AGENTS.md in /homeassistant.</strong> <span id="agents-notice-text"></span></p>
+            <div class="settings-actions"><button id="agents-notice-open">Open instructions</button
+              ><button id="agents-notice-dismiss" class="subtle">Dismiss</button></div>
           </section>
           <p id="notice" role="status" hidden></p>
           <p id="error" role="alert" hidden></p>

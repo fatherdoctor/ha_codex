@@ -1,4 +1,4 @@
-"""CX-RC-START regressions using disposable configuration and fake transports."""
+"""Remote-control start regressions using disposable configuration and fake transports."""
 import subprocess
 import sys
 import tempfile

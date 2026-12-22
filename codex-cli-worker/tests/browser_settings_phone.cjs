@@ -1,6 +1,6 @@
 // Settings on a phone (400 px) in light and dark: collapsed sections with a status line, button rows that fit,
 // and the ChatGPT code countdown. On a phone and a desktop: one window size, one arrow size, even spacing. The Home
-// Assistant look (CX-FB2-THEME): inside a host window that sets theme variables, the fields, buttons and font
+// Assistant look: inside a host window that sets theme variables, the fields, buttons and font
 // take them; with no host window, each part falls back to the page's own palette. Run with tests/web_fixture.py
 // serving the page. Every code, name and color is synthetic.
 // Screenshots go to SETTINGS_SHOTS (default /tmp/codex-settings-qa).
