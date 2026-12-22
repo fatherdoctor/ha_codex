@@ -18,7 +18,8 @@ it. Before any of that is built, these tests check what the design assumes about
 - P9: each tool program receives `_meta.threadId` in `tools/call`, equal to the chat's thread id, and the id of a
   new thread is known before its first tool call. A sub-agent's call carries the sub-agent's own thread id.
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
-  own tool programs, and `turn/interrupt` of one does not stop the other.
+  own required tool programs and shares the one that is not required (GitHub), and `turn/interrupt` of one does
+  not stop the other.
 - P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
   network request: the same command does not ask again in that thread, and a different command does.
 
@@ -58,7 +59,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-PINNED_VERSION = "0.166.0"
+PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
@@ -860,7 +861,8 @@ class LiveProofs(unittest.TestCase):
         mark = app.mark()
         resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": str(self.root / "workspace")})
         self.assertEqual(resumed["thread"]["id"], thread_id)
-        wait_ready(app, self.names, mark)
+        # Codex starts a program that is not required once per process and reports it ready to the first thread only.
+        wait_ready(app, self.required_names(), mark)
         turns = resumed["thread"].get("turns") or []
         self.assertGreaterEqual(len(turns), 1, resumed)
         self.model.scripts["p3b"] = [{"final": "second"}]
@@ -1086,10 +1088,11 @@ class LiveProofs(unittest.TestCase):
                    and (m.get("params") or {}).get("threadId") not in {first, second}]
         self.assertFalse(unnamed, unnamed)
         programs = tool_processes(self.root, self.names)
-        self.assertTrue(all(len(pids) == 2 for pids in programs.values()), programs)
+        expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1}
+        self.assertEqual({name: len(pids) for name, pids in programs.items()}, expected, programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
-              "notice names its thread; each thread has its own tool programs (2 of each); turn/interrupt of one "
-              "left the other to complete.")
+              "notice names its thread; each thread has its own required tool programs (2 of each) and both share "
+              "one codex_github; turn/interrupt of one left the other to complete.")
 
     # P11 ------------------------------------------------------------------------------------------------------
     def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:

@@ -52,7 +52,8 @@ def codex_process(command: list[str], **options) -> Iterator[subprocess.Popen]:
 def run_codex(command: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Capture exec output without waiting for descendants to close pipes."""
     with tempfile.TemporaryFile(mode="w+t") as stdout, tempfile.TemporaryFile(mode="w+t") as stderr:
-        with codex_process(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr) as process:
+        # `codex exec` waits for an open standard input to end before it starts the turn.
+        with codex_process(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
             process.wait(timeout=30)
         stdout.seek(0)
         stderr.seek(0)
@@ -159,7 +160,7 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="Exercise the packaged SSH client against a local fixed-command server")
     args = parser.parse_args()
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.166.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
     # Adopt orphaned plugin workers so the test can wait for them on Linux.
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         error = ctypes.get_errno()
