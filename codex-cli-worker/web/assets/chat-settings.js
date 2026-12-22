@@ -339,7 +339,8 @@ const TEXT_SIZE_KEY = "codex-text-size";
  * Show the page at one of the three text sizes and tick that choice in
  * Settings. The stylesheet multiplies every font size by --text-scale,
  * which the data-text-size attribute on the root sets.
- * With save, remember the choice on this device for the next visit.
+ * With save, remember the choice on this device for the next visit. Normal
+ * is saved too: with nothing saved, a touch screen starts at Larger.
  */
 function setTextSize(value, save = false) {
   const size = TEXT_SIZES.includes(value) ? value : "normal";
@@ -350,12 +351,12 @@ function setTextSize(value, save = false) {
   setSectionStatus("text-size-section", size[0].toUpperCase() + size.slice(1));
   if (!save) return;
   try {
-    if (size === "normal") localStorage.removeItem(TEXT_SIZE_KEY);
-    else localStorage.setItem(TEXT_SIZE_KEY, size);
+    localStorage.setItem(TEXT_SIZE_KEY, size);
   } catch (_) {
     /* Storage may be disabled: the size lasts until the page is reloaded. */
   }
 }
+// text-size.js has already set the size of this visit on the root, from the saved choice or the device.
 setTextSize(document.documentElement.dataset.textSize);
 for (const input of document.querySelectorAll("input[data-text-size-choice]"))
   input.addEventListener("change", () => setTextSize(input.value, true));

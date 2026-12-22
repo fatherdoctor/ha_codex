@@ -325,9 +325,44 @@ const haThemeTokens = [
   // Font and type scale.
   "ha-font-family-body", "ha-font-size-s", "ha-font-size-m",
 ];
+/** The filled colors that carry text, each with the variable of the text on it. */
+const haFillTokens = [
+  ["primary-color", "text-light-primary-color"],
+  ["ha-color-fill-primary-loud-resting", "ha-color-on-primary-loud"],
+];
+/** The least contrast of white text on a filled color (WCAG 2, level AA). */
+const MIN_CONTRAST = 4.5;
+// A canvas turns any opaque CSS color into #rrggbb; nothing is drawn on it.
+const colorReader = document.createElement("canvas").getContext("2d");
+/** The WCAG contrast of white text on a color, given as red, green and blue from 0 to 255. */
+function whiteContrast(channels) {
+  const [red, green, blue] = channels.map((channel) => {
+    const part = channel / 255;
+    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+  });
+  return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05);
+}
+/**
+ * A darker form of a color on which white text is easy to read, or "" when the color can stay: it passes
+ * already, or it cannot be read. Home Assistant's own blue has a fixed darker blue; any other color loses 5 %
+ * of its light at a time until it passes.
+ */
+function darkerFill(color) {
+  colorReader.fillStyle = "#000000"; // The canvas keeps this black when it cannot read the color; black passes.
+  colorReader.fillStyle = color;
+  const hex = colorReader.fillStyle;
+  if (!/^#[0-9a-f]{6}$/.test(hex)) return "";
+  if (hex === "#009ac7") return "#00708f";
+  const channels = [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
+  let darker = channels;
+  for (let percent = 95; whiteContrast(darker) < MIN_CONTRAST; percent -= 5)
+    darker = channels.map((channel) => Math.round((channel * percent) / 100));
+  return darker === channels ? "" : `rgb(${darker.join(", ")})`;
+}
 /**
  * Follow Home Assistant's theme: copy its variables to this page's root and set data-theme to light or dark. A
- * variable the theme does not set is removed, so a theme change never leaves an old color behind. With no parent
+ * variable the theme does not set is removed, so a theme change never leaves an old color behind. In the light
+ * theme, a filled color too light for white text is made darker on this page, with white text on it. With no parent
  * window (the standalone preview) or one the page may not read, the page keeps its own palette and the system's
  * light or dark setting.
  */
@@ -344,6 +379,12 @@ function haTheme() {
         const value = style.getPropertyValue("--" + token).trim();
         if (value) document.documentElement.style.setProperty("--" + token, value);
         else document.documentElement.style.removeProperty("--" + token);
+      }
+      for (const [fill, text] of dark ? [] : haFillTokens) {
+        const darker = darkerFill(style.getPropertyValue("--" + fill).trim());
+        if (!darker) continue;
+        document.documentElement.style.setProperty("--" + fill, darker);
+        document.documentElement.style.setProperty("--" + text, "#ffffff");
       }
     }
   } catch (_error) { /* A cross-origin parent: keep the page's own palette. */ }
