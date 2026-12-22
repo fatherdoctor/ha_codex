@@ -6894,7 +6894,41 @@ def load_message_queue() -> None:
             )
             if started or (task is None) != bool(entry.get("new_chat")):
                 continue
+            if entry.get("sent_during_turn_id") and task is not None and task.get("status") == "cancelled":
+                # The worker ended after Stop was saved and before the stored queue let go of the message.
+                discard_queued_files(entry)
+                continue
             message_queue.append(entry)
+
+
+def held_by_question(entry: dict[str, Any]) -> bool:
+    """Whether a queued message is older than the question its chat asks now; call with the lock held.
+
+    Such a message is no answer to the question, so it stays in the queue
+    until the question is answered, and the messages behind it go first.
+    """
+    task = tasks.get(entry["task_id"])
+    return bool(entry.get("sent_during_turn_id")) and task is not None and task.get("status") == "waiting_for_input"
+
+
+def message_ready_locked() -> bool:
+    """Whether a queued message waits only for the worker, so a new request belongs behind it."""
+    return any(not held_by_question(entry) for entry in message_queue)
+
+
+def take_back_messages(task_id: str) -> str:
+    """Remove a stopped chat's waiting message with its files and return its text, or "" when none waits.
+
+    Call with the lock held, in the same step that stops the chat, so the message cannot start in between.
+    """
+    returned = [entry for entry in message_queue if entry["task_id"] == task_id]
+    if not returned:
+        return ""
+    message_queue[:] = [entry for entry in message_queue if entry["task_id"] != task_id]
+    sync_message_queue()
+    for entry in returned:
+        discard_queued_files(entry)
+    return "\n\n".join(entry["message"] for entry in returned)
 
 
 def queue_payload_locked(task_id: str | None = None) -> list[dict[str, Any]]:
@@ -6934,13 +6968,15 @@ def discard_queued_files(entry: dict[str, Any]) -> None:
 def enqueue_message(
     task_id: str, title: str, message: str, settings: dict[str, Any],
     uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
-    permission_mode: str = "default",
+    permission_mode: str = "default", sent_during_turn_id: str = "",
 ) -> tuple[Response, int]:
     """Hold a message until the running task and the messages queued before it finish.
 
     The caller holds the lock, so the task that is running cannot finish
     between its check and the message joining the queue. An answer keeps the
     turn whose question it answers, and is sent only while that question waits.
+    A message sent while its own chat works keeps the turn that ran then, so it
+    is never taken for the answer to a question asked later (held_by_question).
     """
     if len(message_queue) >= QUEUE_MAX_MESSAGES:
         return jsonify({"ok": False, "error": f"The queue is full ({QUEUE_MAX_MESSAGES} messages). Remove a queued message or wait for one to start."}), 409
@@ -6953,6 +6989,8 @@ def enqueue_message(
     }
     if answers_turn_id:
         entry["answers_turn_id"] = answers_turn_id
+    if sent_during_turn_id:
+        entry["sent_during_turn_id"] = sent_during_turn_id
     try:
         entry["prompt_attachments"] = store_uploads(task_id, entry["turn_id"], uploads)
         message_queue.append(entry)
@@ -7031,7 +7069,7 @@ def start_queued_message(entry: dict[str, Any]) -> Exception | None:
 
 
 def start_next_queued(release: str | None = None) -> None:
-    """Start the oldest queued message once no task is active.
+    """Start the oldest queued message once no task is active, passing over those held by a question.
 
     `release` names the runner that just ended. It is freed in the same step
     that picks the next message, so a direct request cannot start in between.
@@ -7043,9 +7081,12 @@ def start_next_queued(release: str | None = None) -> None:
             if release is not None:
                 active_task_runners.discard(release)
                 release = None
-            if not message_queue or _active_task_ids_locked():
+            if _active_task_ids_locked():
                 return
-            entry = message_queue.pop(0)
+            index = next((index for index, item in enumerate(message_queue) if not held_by_question(item)), None)
+            if index is None:
+                return
+            entry = message_queue.pop(index)
             failure = start_queued_message(entry)
         if failure is not None:
             record_background_start_failure(entry["task_id"], failure)
@@ -7536,7 +7577,7 @@ def create_task() -> Response:
     turn["execution_settings"] = execution
     with lock:
         active = _active_task_id_locked()
-        if payload.get("queue") is True and (active or message_queue):
+        if payload.get("queue") is True and (active or message_ready_locked()):
             return enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
         if active:
             return jsonify(
@@ -7859,8 +7900,15 @@ def get_attachment(task_id: str, attachment_id: str) -> Response:
 @app.post("/tasks/<task_id>/cancel")
 @require_auth
 def cancel_task(task_id: str) -> Response:
-    """Cancel a queued or running task, stop its Codex process, and publish the cancelled result."""
-    accepted, proc, error = request_task_cancellation(task_id)
+    """Cancel a queued or running task, stop its Codex process, and publish the cancelled result.
+
+    A message that waited for this chat goes back to the person as `returned_message` instead of starting.
+    """
+    with lock:
+        # A repeated Stop on a chat that no longer works leaves a message sent after the first one alone.
+        working = task_id in _active_task_ids_locked()
+        accepted, proc, error = request_task_cancellation(task_id)
+        returned_message = take_back_messages(task_id) if accepted and working else ""
     if not accepted:
         status_code = 404 if error == "task not found" else 409
         return jsonify({"ok": False, "error": error}), status_code
@@ -7881,7 +7929,10 @@ def cancel_task(task_id: str) -> Response:
             write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
     publish_cancelled_task_outcome(task_id, proc.returncode if proc is not None else None)
     start_next_queued()
-    return jsonify({"ok": True, "task_id": task_id, "status": "cancelled"})
+    result = {"ok": True, "task_id": task_id, "status": "cancelled"}
+    if returned_message:
+        result["returned_message"] = returned_message
+    return jsonify(result)
 
 
 ADMIN_CACHE_SECONDS = 60
@@ -8381,7 +8432,7 @@ def reply_task(task_id: str) -> Response:
 @app.post("/tasks/<task_id>/continue")
 @require_auth
 def continue_task(task_id: str) -> Response:
-    """Send a new message to a chat whose last exchange has ended, as a new exchange."""
+    """Send a new message to a chat as a new exchange; with `queue`, a chat that still works takes one to wait."""
     return continue_task_request(task_id, "message")
 
 
@@ -8423,17 +8474,20 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
             if not 0 <= choice < len(choices):
                 return jsonify({"ok": False, "error": "choice is not one of the choices this question offers"}), 400
             message = choices[choice]
-        if task.get("status") not in CONTINUABLE_STATUSES:
+        working = task.get("status") not in CONTINUABLE_STATUSES
+        if working and payload.get("queue") is not True:
             return jsonify({"ok": False, "error": "task is still active"}), 409
         session_id = str(task.get("session_id") or "")
-        if not session_id or not session_available(session_id):
+        # A new chat has no session in its first seconds; start_queued_message checks it when the message starts.
+        if not working and (not session_id or not session_available(session_id)):
             return jsonify({"ok": False, "error": SESSION_UNAVAILABLE}), 409
         active = _active_task_id_locked()
-        wait = payload.get("queue") is True and bool(active or message_queue)
+        wait = payload.get("queue") is True and bool(active or message_ready_locked())
         if active and not wait:
             return jsonify({"ok": False, "error": "another task is already running", "active_task_id": active}), 409
         # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.
-        if queue_payload_locked(task_id):
+        # Only the answer to a question goes ahead of a message that the question holds.
+        if any(entry["task_id"] == task_id and not held_by_question(entry) for entry in message_queue):
             return jsonify({"ok": False, "error": "This chat already has a message in the queue. Edit or remove it first."}), 409
         try:
             settings = parse_chat_settings(payload, task)
@@ -8446,6 +8500,7 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
             return enqueue_message(
                 task_id, str(task.get("title") or ""), message, settings, uploads,
                 new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
+                sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "",
             )
         turn = new_turn(message)
         turn["permission_mode"] = permission_mode
@@ -8456,11 +8511,13 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
             open_turn(task_id, task, turn, settings)
         except Exception as exc:
             record_background_start_failure(task_id, exc)
+            start_next_queued()  # The question no longer holds the chat's older message.
             return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
     try:
         start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
     except Exception as exc:
         record_background_start_failure(task_id, exc)
+        start_next_queued()
         return jsonify({"ok": False, "task_id": task_id, "error": "Could not start the task worker"}), 500
     return jsonify({"ok": True, "task_id": task_id, "turn_id": turn["turn_id"], "status": "queued"})
 
@@ -8495,7 +8552,8 @@ def edit_queued_message(queue_id: str) -> Response:
         except OSError:
             entry.update(previous)
             return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
-        result = queue_payload_locked(entry["task_id"])[0]
+        # A chat can have two entries: a message its question holds, and the answer to that question.
+        result = next(item for item in queue_payload_locked() if item["queue_id"] == queue_id)
     return jsonify({"ok": True, "queued_message": result})
 
 
