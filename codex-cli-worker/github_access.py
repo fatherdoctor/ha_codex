@@ -46,6 +46,8 @@ TOKEN_REVOKE_URL = "https://github.com/settings/tokens"
 # repositories; the page links to it only when GitHub gave an address on github.com.
 GITHUB_WEB = "https://github.com/"
 HTTP_TIMEOUT = 10
+# An approved sign-in that cannot be stored yet is tried again until its code expires, and at least this long.
+APPROVAL_HOLD_SECONDS = 120
 GIT_TIMEOUT_SECONDS = 300
 GIT_STALL_SECONDS = 60
 REPLY_LIMIT = 8000
@@ -117,7 +119,8 @@ CONFIG_OVERRIDES = (
     ("http.curloptResolve", ""),
 )
 GUARD_ADVICE_RE = re.compile(r"^push_guard: \d+ finding\(s\); push refused\..*$", re.M)
-GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}")
+# The same least lengths as TOKEN_RE, so every token the worker accepts is also one it removes from a text.
+GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}")
 
 # Scans exactly what the guard's --push route will read (its own hook_lines/pushed_ranges/changes), in a child
 # process with the worker's git environment, and counts added lines that carry an allow mark (F3).
@@ -147,6 +150,14 @@ class Revoked(GitHubError):
 
 class Unreachable(GitHubError):
     pass
+
+
+class NeedsInstall(GitHubError):
+    """GitHub approved the sign-in, and the App is not installed on a repository yet."""
+
+
+class TryAgain(GitHubError):
+    """The new sign-in could not be checked now (network or HTTP error); a later try may work."""
 
 
 def utc_now() -> datetime:
@@ -268,6 +279,14 @@ class Store:
         if not value or not isinstance(value.get("token"), str) or value.get("kind") not in ("app", "token"):
             return None
         return value
+
+    def restore_credential(self, credential: dict[str, Any] | None) -> None:
+        """Put back what read_credential gave, after a new sign-in could not be stored completely."""
+        with self.lock:
+            if credential:
+                self._write(self.credential_path, credential)
+            else:
+                self.credential_path.unlink(missing_ok=True)
 
     def read_token(self) -> str | None:
         credential = self.read_credential()
@@ -410,12 +429,20 @@ def add_repositories_url(state: dict[str, Any]) -> str:
 
 def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | None, token_repository: str | None,
                    watched: list[str]) -> dict[str, Any]:
-    """List the token inventory, keeping individually checked repositories beyond the page limit."""
+    """List the token inventory, keeping individually checked repositories beyond the page limit.
+
+    live["unread"] names the ones GitHub gave no verdict on (a 5xx or 429): only a 403 or 404 says that the token
+    does not reach a repository.
+    """
+    unread: dict[str, int] = {}
+
     def read(name: str) -> tuple[Any, dict[str, Any] | None]:
         response = http.get(f"{API}/repos/{name}", token)
         if response.status_code == 401:
             raise Revoked("GitHub refused the stored sign-in.")
         if response.status_code != 200:
+            if response.status_code not in (403, 404):
+                unread[name] = response.status_code
             return response, None
         return response, _token_entry(_json(response) or {}, scopes) or {
             "full_name": name, "private": True, "push": False, "access": READ_ONLY}
@@ -444,6 +471,7 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
                 if entry:
                     found[entry["full_name"].lower()] = entry
     live["repositories"] = sorted(found.values(), key=lambda r: r["full_name"].lower())
+    live["unread"] = {name: code for name, code in unread.items() if name.lower() not in found}
     if not any(entry["push"] for entry in found.values()):
         live["permission_problem"] = NO_REPO_SCOPE if scopes is not None and "repo" not in scopes else problem
     return live
@@ -626,9 +654,14 @@ def judge(live: dict[str, Any], expected: dict[str, Any], working: list[str],
 
 
 class DeviceFlow:
-    """GitHub's device sign-in for a GitHub App: only the public Client ID is used."""
+    """GitHub's device sign-in for a GitHub App: only the public Client ID is used.
 
-    def __init__(self, http, client_id: str, on_success: Callable[[str], None],
+    GitHub gives the token once. The flow holds it, in memory only, until on_success stored it or refused it for
+    good; on NeedsInstall and TryAgain it tries again at each interval, up to the deadline. on_success also gets
+    the `cancelled` event, to look at it once more just before it stores.
+    """
+
+    def __init__(self, http, client_id: str, on_success: Callable[[str, threading.Event], None],
                  sleep: Callable[[float], bool] | None = None):
         self.http = http
         self.client_id = client_id
@@ -636,6 +669,7 @@ class DeviceFlow:
         self.cancelled = threading.Event()
         self.sleep = sleep or (lambda seconds: self.cancelled.wait(seconds))
         self.device_code = ""
+        self.token = ""  # held after the approval; never in `public`, a log or a file
         self.interval = 5
         self.deadline = 0.0
         self.public: dict[str, Any] = {"status": "idle", "user_code": "", "verification_uri": "", "expires_at": None,
@@ -662,7 +696,10 @@ class DeviceFlow:
         return dict(self.public)
 
     def finish(self, status: str, error: str = "") -> None:
+        if self.cancelled.is_set() and status != "completed":  # what a canceled flow ran into no longer matters
+            status, error = "canceled", ""
         self.device_code = ""
+        self.token = ""
         self.public = {**self.public, "status": status, "user_code": "" if status != "waiting_for_user" else
                        self.public.get("user_code", ""), "error": error}
 
@@ -671,32 +708,35 @@ class DeviceFlow:
         if self.cancelled.is_set():
             self.finish("canceled")
             return False
-        if time.monotonic() >= self.deadline:
-            self.finish("expired", "The code expired before it was entered on GitHub.")
+        try:
+            return self._use_token() if self.token else self._ask_token()
+        except Exception:  # for example a store that cannot write; its text could quote a path or a value
+            self.finish("failed", "The add-on could not finish the sign-in. Get a new code to try again.")
             return False
+
+    def _ask_token(self) -> bool:
+        """Ask GitHub whether the code was approved; the poll after the deadline is the last one."""
+        last = time.monotonic() >= self.deadline
         try:
             response = self.http.post(ACCESS_TOKEN_URL, {"client_id": self.client_id, "device_code": self.device_code,
                                                          "grant_type": DEVICE_GRANT})
             body = _json(response)
         except Exception:
-            return True  # a network hiccup: keep polling until the code expires
+            body = None  # a network hiccup: keep polling until the code expires
         body = body if isinstance(body, dict) else {}
         token = body.get("access_token")
         if isinstance(token, str) and token:
-            try:
-                self.on_success(token)
-            except GitHubError as exc:
-                self.finish("failed", str(exc))
-                return False
-            self.finish("completed")
-            return False
+            self.token = token
+            self.deadline = max(self.deadline, time.monotonic() + APPROVAL_HOLD_SECONDS)
+            return self._use_token()
         error = body.get("error")
-        if error == "authorization_pending":
-            return True
         if error == "slow_down":
             self.interval += 5
+        # No error and no token is not an answer of the sign-in (a 5xx page), so it says nothing about the code.
+        waiting = not error or error in ("authorization_pending", "slow_down")
+        if waiting and not last:
             return True
-        if error == "expired_token":
+        if waiting or error == "expired_token":
             self.finish("expired", "The code expired before it was entered on GitHub.")
         elif error == "access_denied":
             self.finish("failed", "The sign-in was refused on GitHub.")
@@ -704,6 +744,24 @@ class DeviceFlow:
             self.finish("failed", "The GitHub App does not allow device sign-in.")
         else:
             self.finish("failed", "GitHub did not complete the sign-in.")
+        return False
+
+    def _use_token(self) -> bool:
+        """Check and store the held token; the try after the deadline is the last one."""
+        last = time.monotonic() >= self.deadline
+        try:
+            self.on_success(self.token, self.cancelled)
+        except (NeedsInstall, TryAgain) as exc:
+            if last:
+                self.finish("failed", str(exc))
+                return False
+            if isinstance(exc, NeedsInstall) and not self.cancelled.is_set():
+                self.public = {**self.public, "status": "needs_install", "user_code": "", "error": str(exc)}
+            return True
+        except GitHubError as exc:
+            self.finish("failed", str(exc))
+            return False
+        self.finish("completed")
         return False
 
     def run(self) -> None:
@@ -1149,15 +1207,22 @@ class GitHubService:
                 "credential in your shell.\n\n")
 
     # -- connecting ----------------------------------------------------------------------------------------
-    def _save_connection(self, kind: str, token: str, live: dict[str, Any], token_repository: str | None) -> None:
+    def _stored_works(self) -> bool:
+        """Whether the stored sign-in can write to a repository, by its last check."""
+        return self.current_state() in KEPT_STATES and bool(writable_names(stored_repositories(self.store.read_state())))
+
+    def _save_connection(self, kind: str, token: str, live: dict[str, Any], token_repository: str | None,
+                         cancelled: threading.Event | None = None) -> None:
         """Store the sign-in, also one that can write nowhere (its state and next_step then say so), except when
-        it would replace one that works.
+        it would replace one that works, or when `cancelled` is set.
 
         Codex may use the repository named with the token, the ones it could use before, or the only writable
         one. With several, the owner picks: Clone and Link on the page do it (pick).
         """
         names = [repo["full_name"] for repo in live.get("repositories") or []]
         writable = writable_names(live.get("repositories") or [])
+        if not writable and self._stored_works():
+            self.check()  # the stored one may have died since the last check; no lock is held while GitHub answers
         if token_repository:
             token_repository = next((name for name in names if name.lower() == token_repository.lower()),
                                     token_repository)
@@ -1186,29 +1251,46 @@ class GitHubService:
             "last_check": {"at": now, "state": result["state"], "reason": result["reason"]},
             "expected": {"repositories": names, "permissions": live.get("permissions")},
         }
-        with self.store.lock:
+        # Cancel, Connect and Disconnect hold self.lock, so none of them can come between this test and the write.
+        with self.lock, self.store.lock:
+            if cancelled is not None and cancelled.is_set():
+                raise GitHubError("The sign-in was canceled.")
             # Read again: a check can end while the new sign-in is judged. A working sign-in stays, also one that a
             # previous version marked access_changed and one whose last check could not reach GitHub.
-            stored = self.store.read_state() if self.store.read_credential() else {}
-            if not writable and self.current_state() in KEPT_STATES and writable_names(stored_repositories(stored)):
+            credential = self.store.read_credential()
+            stored = self.store.read_state() if credential else {}
+            if not writable and self._stored_works():
                 raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps "
-                                  "the one it has. " + next_step(state, {"kind": kind, "token": token}))
-            previous = stored.get("last_check", {}).get("state") if self.store.read_credential() else "disconnected"
+                                  "the one it has. " + next_step(state, {"kind": kind, "token": token})
+                                  + " To use the new one anyway, disconnect first with Sign out (Disconnect).")
+            previous = stored.get("last_check", {}).get("state") if credential else "disconnected"
             self.store.write_credential(kind, token, live.get("expires_at"))
-            self.store.write_state(state)
-        self.failures = 0
+            try:
+                self.store.write_state(state)
+            except Exception:
+                self.store.restore_credential(credential)  # a stored sign-in stays when a new one fails
+                raise
+            self.failures = 0
+            if kind == "token" and self.flow and (self.flow.public.get("status") != "waiting_for_user" or self.flow.token):
+                # The result of an earlier App sign-in no longer describes the connection, so the page stops showing
+                # it; one that GitHub approved already must not replace this token later.
+                self.flow.cancel()
+                self.flow = None
         self.next_check = time.monotonic() + GITHUB_CHECK_SECONDS
         self._announce(previous or "disconnected", state)
 
-    def _complete_app(self, token: str) -> None:
+    def _complete_app(self, token: str, cancelled: threading.Event | None = None) -> None:
+        """Check and store an approved App sign-in. NeedsInstall and TryAgain may work later; any other error is final."""
         try:
             live = inspect_access(self.http, token, "app")
+        except Revoked:
+            raise GitHubError("GitHub refused the new sign-in.") from None
         except GitHubError as exc:
-            raise GitHubError("The new sign-in could not be checked: " + str(exc)) from None
+            raise TryAgain("The new sign-in could not be checked: " + str(exc)) from None
         if not live.get("repositories"):
-            raise GitHubError("The GitHub App is not installed on any repository you can reach. Install it on "
-                              "the repositories of your choice, then sign in again.")
-        self._save_connection("app", token, live, None)
+            raise NeedsInstall("The GitHub App is not installed on any repository you can reach. Install it on "
+                               "the repositories of your choice.")
+        self._save_connection("app", token, live, None, cancelled)
         self.log("GitHub sign-in connected (app).")
 
     def connect(self) -> dict[str, Any]:
@@ -1218,6 +1300,8 @@ class GitHubService:
             client_id = self.client_id_value()[0]
             flow = DeviceFlow(self.http, client_id, self._complete_app)
             flow.start()
+            if self.flow:  # one that waits for the App's installation; it stays when GitHub gave no new code
+                self.flow.cancel()
             self.flow = flow
             self.flow_thread = threading.Thread(target=flow.run, daemon=True, name="github-device-flow")
             self.flow_thread.start()
@@ -1225,7 +1309,7 @@ class GitHubService:
 
     def cancel(self) -> dict[str, Any]:
         with self.lock:
-            if self.flow:
+            if self.flow and self.flow.public.get("status") in ("waiting_for_user", "needs_install"):
                 self.flow.cancel()
                 self.flow.finish("canceled")
         return self.status()
@@ -1242,11 +1326,9 @@ class GitHubService:
             raise GitHubError("GitHub refused this token.") from None
         except GitHubError as exc:
             raise GitHubError(str(exc)) from None
+        for name, code in live["unread"].items():
+            raise GitHubError(f"GitHub could not answer for {name} (HTTP {code}). Try again later.")
         self._save_connection("token", token, live, repository)
-        with self.lock:
-            # The result of an earlier App sign-in no longer describes the connection, so the page stops showing it.
-            if self.flow and self.flow.public.get("status") != "waiting_for_user":
-                self.flow = None
         self.log("GitHub sign-in connected (token).")
         return self.status()
 
@@ -1301,31 +1383,35 @@ class GitHubService:
         now = utc_now()
         live: dict[str, Any] = {}
         result = None
+        unreachable = False
         try:
             live = inspect_access(self.http, credential["token"], credential["kind"], state.get("token_repository"),
                                   watched_repositories(state))
         except Revoked:
             result = {"state": "revoked", "reason": "GitHub refused the stored sign-in", "missing": [], "extra": []}
-            self.failures = 0
         except Unreachable:
-            self.failures += 1
+            unreachable = True
+        except GitHubError as exc:
+            result = {"state": "failed", "reason": str(exc)[:200], "missing": [], "extra": []}
+        with self.lock, self.store.lock:
+            if self.store.read_credential() != credential:  # a Disconnect or a new sign-in during the check wins
+                return self.status()
+            self.failures = self.failures + 1 if unreachable else 0
             if self.failures >= FAILURES_BEFORE_FAILED:
                 result = {"state": "failed", "reason": "GitHub could not be reached three times in a row",
                           "missing": [], "extra": []}
-        except GitHubError as exc:
-            self.failures = 0
-            result = {"state": "failed", "reason": str(exc)[:200], "missing": [], "extra": []}
-        else:
-            self.failures = 0
-        with self.store.lock:
-            if self.store.read_credential() != credential:  # a Disconnect or a new sign-in during the check wins
-                return self.status()
             # Read again: a repository git used, the owner picked or a push tested while GitHub answered stays.
             state = self.store.read_state()
             previous = str(state.get("last_check", {}).get("state") or "ok")
             if live:
                 if credential.get("expires_at") and not live.get("expires_at"):
                     live["expires_at"] = credential["expires_at"]
+                if live.get("unread"):  # GitHub gave no verdict on these, so what was known about them stays
+                    unread = {name.lower() for name in live["unread"]}
+                    live["repositories"] = sorted(
+                        [*live["repositories"], *(repo for repo in stored_repositories(state)
+                                                  if repo["full_name"].lower() in unread)],
+                        key=lambda repo: repo["full_name"].lower())
                 if token_type(credential) == "fine_grained":
                     live["repositories"] = with_pushes(live["repositories"], state.get("pushes") or {})
                 if state.get("token_repository") and not isinstance(state.get("picked"), list):
