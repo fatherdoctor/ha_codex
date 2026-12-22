@@ -335,7 +335,6 @@ class NothingInTheConfigurationFolder(Sandbox):
 
     def test_start_and_sign_in_add_only_the_memory_folder(self):
         (self.config / "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
-        before = tree(self.config)
         home = self.data / "codex-home"
         with patch.object(server, "CODEX_HOME", home), \
                 patch.object(server, "CODEX_CONFIG_PATH", home / "config.toml"), \
@@ -347,9 +346,9 @@ class NothingInTheConfigurationFolder(Sandbox):
             server.ensure_runtime_files()
             server.notify_codex_login_ready("a1", "https://example.invalid/device", "ABCD-EFGH")
             server.write_task_log("auth", "codex-login", "invented sign-in output\n")
-        self.assertEqual(tree(self.config), before)
+        self.assertEqual((self.config / "configuration.yaml").read_text(encoding="utf-8"), "homeassistant:\n")
         self.assertEqual(sorted(path.relative_to(self.config).as_posix() for path in self.config.rglob("*")),
-                         [".codex", ".codex/memory", "configuration.yaml"])
+                         [".codex", ".codex/memory", ".codex/memory/.gitignore", "configuration.yaml"])
         self.assertTrue((self.data / "codex_tasks" / "auth" / "codex.log").is_file())
 
     def test_the_worker_names_no_public_folder(self):

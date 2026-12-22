@@ -13,11 +13,14 @@
   `/homeassistant`. Codex knows the old name in your prompts and instructions, but change it there too. A script that
   Codex wrote with `/config/` in it stops working until you change the path, and the app's notice about old paths does
   not look in scripts. Leave `/config/` inside Home Assistant's own YAML as it is.
+- **Codex's notes move.** Its memory moves from `memory/` to `/homeassistant/.codex/memory/`, where a backup of Home
+  Assistant's configuration holds it. The old folder stays as `memory.moved-0.6`; delete it when you have looked at it.
 - **Restart Home Assistant once after the update.** The integration changed too, and Home Assistant loads the new
   one only at a restart. If you installed the integration yourself, update it too, before the restart.
 - Stored data: Codex 0.179.0 upgrades its own chat files. In a test, the Codex of 0.5.1 still continued such chats, but
   the whole app was not tested that way. To go back to 0.5.1, restore the backup from before the update, restart Home
-  Assistant and connect GitHub again. What you did after that backup is not in it.
+  Assistant and connect GitHub again. What you did after that backup is not in it. Codex can still read its
+  moved notes in 0.5.1, but it asks for permission each time it writes one.
 
 ### What is new
 

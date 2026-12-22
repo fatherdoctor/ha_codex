@@ -246,6 +246,7 @@ class Supervisor:
         tool_args_factory: Callable[[], list[str]] = lambda: [],
         launch_env_factory: Callable[[], dict[str, str]] | None = None,
         workdir_factory: Callable[[], str] = lambda: CONFIG_ROOT.as_posix(),
+        keep_folders: Callable[[], Any] = lambda: None,
     ) -> None:
         """Keep the factories and fakes the process needs.
 
@@ -254,6 +255,8 @@ class Supervisor:
         only; it may start the launch's read session, because a probe or a second Start never calls it.
         Without it, env_factory serves both. workdir_factory gives the folder the process starts in: the same
         working folder as the chat page's Codex, so its instructions and the folder it works in agree.
+        keep_folders runs at each look at the process: it makes a writable folder again that Codex was given at the
+        start and that is gone since, because Codex starts no command without it.
         """
         self.control_factory = control_factory
         self.instructions_factory = instructions_factory
@@ -264,6 +267,7 @@ class Supervisor:
         self.env_factory = env_factory
         self.launch_env_factory = launch_env_factory or env_factory
         self.workdir_factory = workdir_factory
+        self.keep_folders = keep_folders
         self.name_factory = name_factory
         self.popen = popen
         self.run = run
@@ -495,6 +499,7 @@ class Supervisor:
         enabled = False
         while not cancelled():
             try:
+                self.keep_folders()
                 client = self.control_factory(path)
                 reply = client.status(cancelled=cancelled) if enabled else client.enable(cancelled=cancelled)
                 enabled = True

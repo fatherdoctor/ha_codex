@@ -2,6 +2,8 @@
 import contextlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,7 +45,7 @@ class MemoryHomeTests(unittest.TestCase):
 
     def notes(self, folder):
         return {path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
-                for path in folder.rglob("*") if path.is_file()}
+                for path in folder.rglob("*") if path.is_file() and path.name != ".gitignore"}
 
     def test_what_a_start_leaves(self):
         index, other = {INDEX: "one", "rooms/hall.md": "hall"}, {INDEX: "two", "pets.md": "cat"}
@@ -85,6 +87,22 @@ class MemoryHomeTests(unittest.TestCase):
         (config / "memory" / "x.md").symlink_to(config / "secrets.yaml")
         self.assertIn("is not copied", self.start(config, media)[1])
         self.assertEqual(self.notes(home), {INDEX: "one"})
+
+    def test_git_stages_no_note(self):
+        """An ignore line of the owner names neither the kept folder nor, when it is anchored, the new one."""
+        config, media, home = self.layout("git", {INDEX: "one"})
+        (config / ".gitignore").write_text("/memory/\n", encoding="utf-8")
+        self.start(config, media)
+        (home / "later.md").write_text("two", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(config)], check=True)
+        subprocess.run(["git", "add", "-A"], cwd=config, check=True)
+        staged = subprocess.run(["git", "ls-files"], cwd=config, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(sorted(staged.splitlines()), [".gitignore", "memory"])  # "memory" is only the link
+        # An ignore file that the owner keeps among the notes stays as it is, in both places.
+        config, media, home = self.layout("own ignore file", {INDEX: "one", ".gitignore": "drafts/\n"})
+        self.start(config, media)
+        for folder in (config / KEPT, home):
+            self.assertEqual((folder / ".gitignore").read_text(encoding="utf-8"), "drafts/\n")
 
     def test_a_start_that_stopped_is_completed_by_the_next_one(self):
         old = {"a.md": "a", INDEX: "one", "z.md": "z"}
@@ -150,7 +168,13 @@ class MemoryHomeTests(unittest.TestCase):
 
         with patch.object(server, "CONFIG_ROOT", config):
             self.assertEqual(relay_roots(), [*server.TASK_WRITABLE_ROOTS, str(home)])
-            home.rmdir()
+            # A folder that is gone comes back, for a turn and at a look at remote control's process.
+            for look in (relay_roots, server.remote_control_supervisor.keep_folders):
+                shutil.rmtree(home.parent)
+                look()
+                self.assertTrue(home.is_dir())
+            shutil.rmtree(home)
+            home.symlink_to(media)
             self.assertEqual(relay_roots(), list(server.TASK_WRITABLE_ROOTS))
 
     def test_the_start_moves_the_notes_and_tells_the_owner(self):

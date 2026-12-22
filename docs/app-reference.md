@@ -809,8 +809,8 @@ with or without them. To get the starter on an older install, copy the text from
 question in Ask for approval and Approve for me. Only that folder is open: Codex's settings beside it in `.codex` stay
 read-only. Notes from before 0.6 move there once, from `memory/` in the configuration folder (when it holds a
 `MEMORY.md`) and from `memory/` in the working folder. The app copies each note, compares the copies, renames the old
-folder to `memory.moved-0.6` and puts a link in its place, so old instructions still work. It deletes nothing. When a
-note has other text in both places, both are kept, the second as `<name>.from-media.md`; a notice names them.
+folder to `memory.moved-0.6` and puts a link in its place, so old instructions still work. It deletes nothing. An
+ignore file in the new and in the kept folder keeps the notes out of a git repository. When a note has other text in both places, both are kept, the second as `<name>.from-media.md`; a notice names them.
 
 **From 0.5 to 0.6.** Most of the secrets rules and the Git and GitHub rules of the 0.5 starter now ship with the app
 as built-in instructions. Two do not: "Open secret files only when the owner asks" (rule 2), and never to stage

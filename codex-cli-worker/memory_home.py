@@ -19,6 +19,9 @@ from typing import NamedTuple
 OLD_NAME = "memory"
 INDEX_NAME = "MEMORY.md"
 MOVED_NAME = "memory.moved-0.6"
+IGNORE_ALL = "# Codex's notes are private; git ignores this folder.\n*\n"
+PARENT_MODE = 0o755
+HOME_MODE = 0o700
 
 
 class Move(NamedTuple):
@@ -40,25 +43,32 @@ def is_real_folder(path: Path) -> bool:
 
 
 def root(config_root: Path) -> list[str]:
-    """Return the memory folder as an extra writable root, or [] when it is not a real folder now.
+    """Return the memory folder as an extra writable root, made again when it is gone, or [] when it cannot be used.
 
-    Codex cannot start any command when a writable root is missing, so this looks at each turn.
+    Codex cannot start any command when a writable root is missing. The chat page calls this for each turn. Remote
+    control gives its roots to Codex once, when its process starts, so it calls this at each look at that process:
+    a folder that was deleted, or lost when a backup was restored, is back before the next command.
     """
     folder = home(config_root)
-    return [str(folder)] if is_real_folder(folder.parent) and is_real_folder(folder) else []
+    try:
+        for path, mode in ((folder.parent, PARENT_MODE), (folder, HOME_MODE)):
+            if not os.path.lexists(path):
+                path.mkdir()
+                path.chmod(mode)
+            elif not is_real_folder(path):
+                return []
+    except OSError:
+        return []
+    return [str(folder)]
 
 
 def prepare(config_root: Path) -> bool:
     """Make the memory folder when it is missing; return False, with a log line, when a link or a file is in its place."""
-    folder = home(config_root)
-    for path, mode in ((folder.parent, 0o755), (folder, 0o700)):
-        if not os.path.lexists(path):
-            path.mkdir()
-            path.chmod(mode)
-        elif not is_real_folder(path):
-            print(f"Codex's memory folder is not used: {path} is a link or not a folder.", flush=True)
-            return False
-    return True
+    if root(config_root):
+        return True
+    print(f"Codex's memory folder is not used: {home(config_root)} or the folder above it is a link, is not a folder or "
+          "cannot be made.", flush=True)
+    return False
 
 
 def move_old(config_root: Path, workdir: Path | None) -> list[Move]:
@@ -78,13 +88,28 @@ def move_old(config_root: Path, workdir: Path | None) -> list[Move]:
                 doubles = copy_notes(old, target, label)
                 kept = free_name(old.with_name(MOVED_NAME))
                 old.rename(kept)
+                keep_out_of_git(kept)
                 moves.append(Move(old, kept, doubles))
                 print(f"Codex's memory moved from {old} to {target}; the old folder is kept as {kept}.", flush=True)
             if not os.path.lexists(old) and (label == "media" or os.path.lexists(old.with_name(MOVED_NAME))):
                 old.symlink_to(link, target_is_directory=True)
         except OSError as error:
             print(f"Codex's memory in {old} was not moved completely; the next start tries again: {error}", flush=True)
+    try:
+        keep_out_of_git(target)  # Last, so that an ignore file among the old notes is copied under its own name.
+    except OSError as error:
+        print(f"Codex's memory in {target} has no ignore file for git: {error}", flush=True)
     return moves
+
+
+def keep_out_of_git(folder: Path) -> None:
+    """Make git ignore every note in folder, unless the folder has an ignore file of its own.
+
+    An owner's configuration can be a git repository whose ignore line `memory/` names neither the kept old folder nor,
+    when it is written as `/memory/`, the new one.
+    """
+    if not os.path.lexists(folder / ".gitignore"):
+        (folder / ".gitignore").write_text(IGNORE_ALL, encoding="utf-8")
 
 
 def copy_notes(old: Path, target: Path, label: str) -> tuple[str, ...]:
