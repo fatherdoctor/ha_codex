@@ -80,6 +80,8 @@ class ScheduleWorker:
     schedule_timezone: Callable[[], str | None]
     # (task_id, prompt, session_id, reply) -> the runner thread.
     start_background_task: Callable[..., threading.Thread]
+    # (task) -> whether nobody attends the chat's current exchange. Call under the store's lock.
+    unattended_run: Callable[[dict[str, Any]], bool]
     update_task: Callable[..., bool]
 
 
@@ -299,6 +301,12 @@ class Service:
             if not isinstance(args, dict):
                 raise ValueError('Arguments must be an object.')
             if operation == 'propose_schedule':
+                spec = args.get('spec')
+                if (isinstance(spec, dict) and spec.get('kind') == 'once'
+                        and self.worker.unattended_run(self.worker.store.tasks[task_id])):
+                    # A wakeup is on when saved, so runs that set the next one would go on with no person's yes.
+                    raise ValueError('A scheduled run cannot set a one-time wakeup. Say in your answer what should run '
+                                     'later and when, so that the owner can ask for it.')
                 item = store.save(args, owner=False, author='codex', now=time.time(), made_in=task_id)
                 return proposal_answer(item, store.timezone)
             if operation == 'list_schedules':

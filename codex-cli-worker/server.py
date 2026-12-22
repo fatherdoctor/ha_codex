@@ -8665,7 +8665,8 @@ schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
     new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
     read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
     session_available=session_available, require_auth=require_auth, resolve_chat_settings=resolve_chat_settings,
-    schedule_timezone=schedule_timezone, start_background_task=start_background_task, update_task=update_task,
+    schedule_timezone=schedule_timezone, start_background_task=start_background_task,
+    unattended_run=unattended_run, update_task=update_task,
 ))
 
 

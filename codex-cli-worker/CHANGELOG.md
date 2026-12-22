@@ -117,8 +117,9 @@ Schedules
   run**, and lines below say what happens when that chat is gone or busy, and which reasoning level a run uses.
 - **Settings > Scheduled runs links to each schedule's chat** by name, or says that the next run starts a new one.
 - **One-time wakeups.** A wakeup that Codex proposes is on when saved, runs once in its chat and shows **Set by
-  Codex**. A step in it that needs a permission is refused, as in any scheduled run. A repeating proposal still waits
-  for an administrator, and a one-time schedule that ran no longer counts against the 100 approved schedules.
+  Codex**. A step in it that needs a permission is refused, as in any scheduled run, and a run cannot set the next
+  wakeup by itself. A repeating proposal still waits for an administrator, and a one-time schedule that ran no longer
+  counts against the 100 approved schedules.
 - **Times in your time zone.** Codex's list of schedules names the Home Assistant time zone and each next run in it, and
   Codex is told to give you times in that zone, never in UTC. (#344)
 - **Active schedules come first.** Schedules that are on, paused or waiting come before wakeups that already ran, on the
