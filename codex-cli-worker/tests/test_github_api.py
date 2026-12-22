@@ -1,18 +1,20 @@
-"""The reading operations of the github_git tool: pull requests, issues and the results of checks.
+"""The operations of the github_git tool on GitHub's API: pull requests, issues and the results of checks.
 
 Every account, repository and text here is invented, and no request leaves the test.
 """
 from __future__ import annotations
 
 import json
+import secrets
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    OTHER, REPO, THREAD, Response, ServiceCase, app_answers,
+    OTHER, REPO, THREAD, WORKER, FakeHttp, Response, ServiceCase, app_answers,
 )
 
 import github_access as gh  # noqa: E402
@@ -191,6 +193,137 @@ class ReadingTests(ServiceCase):
                     self.assertNotIn("raw answer", answer["text"])
                     self.assertEqual(self.service.store.state_path.read_bytes(), before)
         self.assertEqual((self.events, self.notices), ([], []))
+
+
+class WritingHttp(FakeHttp):
+    """Also takes the JSON POSTs; self.made is the answer to each one, or the error to raise."""
+
+    made = None
+
+    def post_json(self, url, token, value):
+        self.calls.append(("POST", url, value))
+        if isinstance(self.made, Exception):
+            raise self.made
+        return self.made
+
+
+ADDRESS = "https://github.com/" + REPO + "/made/9"
+TEXTS = {"title": "Dim the lamp", "body": "First line\nSecond line"}
+BRANCHES = {"head": "feature/lamp", "base": "main"}
+# Each writing operation with good arguments, the address it posts to and what it sends there.
+WRITING = {
+    "pr_open": ({**BRANCHES, **TEXTS}, BASE + "/pulls", {**BRANCHES, **TEXTS, "draft": True}),
+    "pr_comment": ({"number": 5, "body": "Good"}, BASE + "/issues/5/comments", {"body": "Good"}),
+    "issue_open": (TEXTS, BASE + "/issues", TEXTS),
+    "issue_comment": ({"number": 8, "body": "Good"}, BASE + "/issues/8/comments", {"body": "Good"}),
+}
+
+
+class WritingTests(ServiceCase):
+    ask = ReadingTests.ask
+
+    def setUp(self):
+        super().setUp()
+        self.http = self.service.http = WritingHttp({
+            **app_answers(permissions=GRANTED),
+            BASE + "/pulls/5": Response(200, pull()),
+            BASE + "/issues/5": Response(200, written(5, pull_request={"url": "x"})),
+            BASE + "/issues/8": Response(200, written(8)),
+        })
+        self.http.made = Response(201, {"number": 9, "html_url": ADDRESS})
+        self.service.runner.guard = str(WORKER / "push_guard.py")
+        self.connect_app()
+        self.switch(True)
+
+    def switch(self, on):
+        for option in ("pull_requests", "issues"):
+            self.service.set_option(option, on)
+        self.http.calls.clear()
+
+    def posts(self):
+        return [call for call in self.http.calls if call[0] == "POST"]
+
+    def test_each_operation_posts_once_and_answers_with_the_address(self):
+        for operation, (arguments, url, sent) in WRITING.items():
+            with self.subTest(operation=operation):
+                self.http.calls.clear()
+                answer = self.ask(operation, **arguments)
+                self.assertTrue(answer["ok"], answer["text"])
+                self.assertEqual(json.loads(answer["text"])["address"], ADDRESS)
+                self.assertEqual(self.posts(), [("POST", url, sent)])
+        self.http.calls.clear()
+        self.assertTrue(self.ask("pr_open", **WRITING["pr_open"][0], draft=False)["ok"])
+        self.assertIs(self.posts()[0][2]["draft"], False)
+
+    def test_what_is_refused_before_any_request(self):
+        opening = WRITING["pr_open"][0]
+        cases = [(name, {"repository": OTHER, **arguments}, True) for name, (arguments, _, _) in WRITING.items()]
+        cases += [(name, arguments, False) for name, (arguments, _, _) in WRITING.items()]
+        cases += [("pr_open", {**opening, key: value}, True) for key, value in (
+            ("head", "other:branch"), ("base", "other:main"), ("draft", "no"), ("title", "t" * 201), ("title", " "),
+            ("body", "b" * 20001), ("body", None))]
+        cases += [("issue_comment", {"number": 0, "body": "Good"}, True), ("issue_open", {"title": "Lamp"}, True)]
+        for operation, arguments, on in cases:
+            with self.subTest(operation=operation, arguments=str(arguments)[:80], on=on):
+                self.switch(on)
+                self.assertFalse(self.ask(operation, **arguments)["ok"])
+                self.assertEqual(self.http.calls, [])
+
+    def test_private_text_is_refused_by_line_and_kind(self):
+        token, long_hex = "ghp_" + "x" * 40, secrets.token_hex(24)
+        phone, word = "-".join(("555", "010", "0199")), "Q" + secrets.token_hex(4)
+        block = "wifi_" + "password: |-\n  "
+        mark = "guard: " + "allow because it is a sample"
+        for operation, (arguments, _, _) in WRITING.items():
+            cases = [("body", "Fine\n" + token, "line 2", token), ("body", long_hex, "line 1", long_hex),
+                     ("body", block + word, "line 2", word), ("body", f"Fine\nFine\n{phone} {mark}", "line 3", phone)]
+            if "title" in arguments:
+                cases.append(("title", "Call " + phone, "line 1", phone))
+            for field, text, line, value in cases:
+                with self.subTest(operation=operation, field=field, line=line):
+                    self.http.calls.clear()
+                    answer = self.ask(operation, **{**arguments, field: text})
+                    self.assertFalse(answer["ok"])
+                    self.assertIn(f"{field}, {line}", answer["text"])
+                    self.assertNotIn(value, answer["text"])
+                    self.assertEqual(self.http.calls, [])
+
+    def test_nothing_is_sent_when_the_text_cannot_be_checked(self):
+        self.service.runner.guard = str(self.root / "missing.py")
+        self.assertFalse(self.ask("issue_open", **TEXTS)["ok"])
+        self.assertEqual(self.http.calls, [])
+
+    def test_a_comment_goes_only_to_its_own_kind(self):
+        for operation, number in (("issue_comment", 5), ("pr_comment", 8)):
+            with self.subTest(operation=operation):
+                self.assertFalse(self.ask(operation, number=number, body="Good")["ok"])
+                self.assertEqual(self.posts(), [])
+
+    def test_a_post_that_fails_is_sent_once(self):
+        for problem, words in ((TimeoutError("raw answer"), "not known"), (Response(502, None), "not known"),
+                               (Response(401, {}), "refused the stored sign-in"),
+                               (Response(403, {"message": "raw answer"}), "(write)"),
+                               (Response(422, {"message": "raw answer"}), "HTTP 422"),
+                               (Response(307, None), "HTTP 307")):
+            for operation, (arguments, _, _) in WRITING.items():
+                with self.subTest(operation=operation, words=words):
+                    self.http.calls.clear()
+                    self.http.made = problem
+                    answer = self.ask(operation, **arguments)
+                    self.assertFalse(answer["ok"])
+                    self.assertIn(words, answer["text"])
+                    self.assertNotIn("raw answer", answer["text"])
+                    self.assertEqual(len(self.posts()), 1)
+
+    def test_the_json_post_has_the_headers_of_get_and_follows_no_redirect(self):
+        session = Mock()
+        http, value = gh.Http(session), "x" * 40
+        http.get(BASE, value)
+        http.post_json(BASE, value, TEXTS)
+        sent = session.post.call_args.kwargs
+        self.assertIn(value, str(sent["headers"]))
+        self.assertEqual(sent["headers"], session.get.call_args.kwargs["headers"])
+        self.assertEqual((sent["json"], sent["allow_redirects"]), (TEXTS, False))
 
 
 if __name__ == "__main__":

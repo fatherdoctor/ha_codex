@@ -9,6 +9,7 @@ Nothing here runs a model. Only state names and HTTP status codes are logged, ne
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -62,7 +63,16 @@ READS = {
     "issue_list": ("issues", {"repository"}), "issue_view": ("issues", {"repository", "number"}),
     "checks": ("actions_read", {"repository", "ref"}),
 }
-OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link", *READS)
+# The operations that write a text on GitHub, in the same form; pr_open also takes draft.
+WRITES = {
+    "pr_open": ("pull_requests", {"repository", "head", "base", "title", "body"}),
+    "pr_comment": ("pull_requests", {"repository", "number", "body"}),
+    "issue_open": ("issues", {"repository", "title", "body"}),
+    "issue_comment": ("issues", {"repository", "number", "body"}),
+}
+OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link", *READS, *WRITES)
+# All that a Read only chat can use. A new operation is refused there until it is added here.
+READ_ONLY_OPERATIONS = ("repos", "fetch", *READS)
 BAD_STATES = ("near_expiry", "expired", "revoked", "access_changed", "failed")
 STATE_WORDS = {
     "ok": "working", "near_expiry": "expires within 7 days", "expired": "expired",
@@ -328,10 +338,19 @@ class Http:
             self._session.trust_env = False
         return self._session
 
+    @staticmethod
+    def _api_headers(token):
+        return {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                "Authorization": "Bearer " + token, "User-Agent": "codex-for-home-assistant"}
+
     def get(self, url, token, params=None):
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-                   "Authorization": "Bearer " + token, "User-Agent": "codex-for-home-assistant"}
-        return self.session().get(url, headers=headers, params=params, timeout=HTTP_TIMEOUT, allow_redirects=False)
+        return self.session().get(url, headers=self._api_headers(token), params=params, timeout=HTTP_TIMEOUT,
+                                  allow_redirects=False)
+
+    def post_json(self, url, token, value):
+        """A POST to GitHub's API with the sign-in; post below is for the device sign-in and sends no token."""
+        return self.session().post(url, headers=self._api_headers(token), json=value, timeout=HTTP_TIMEOUT,
+                                   allow_redirects=False)
 
     def post(self, url, data):
         headers = {"Accept": "application/json", "User-Agent": "codex-for-home-assistant"}
@@ -1073,6 +1092,17 @@ def reply(ok: bool, text: str) -> dict[str, Any]:
     return {"ok": bool(ok), "text": redact_token(str(text))[:REPLY_LIMIT]}
 
 
+def load_guard(path: str):
+    """The push guard as a module, from its own path: in the image it is not in the folder of the worker's modules."""
+    try:
+        spec = importlib.util.spec_from_file_location("bundled_push_guard", path)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    except Exception as exc:
+        raise GitHubError("The text could not be checked; nothing was sent.") from exc
+    return guard
+
+
 class GitHubService:
     """The sign-in's state, the routes' actions, the hourly check and the socket the github_git tool uses."""
 
@@ -1080,6 +1110,7 @@ class GitHubService:
                  fire_event: Callable[[str, dict], Any] = lambda *_: None,
                  notify: Callable[[str, str], Any] = lambda *_: None,
                  find_task: Callable[[Any], str | None] = lambda _cap: None,
+                 may_write: Callable[[str], bool] = lambda _task_id: True,
                  runner: GitRunner | None = None, log: Callable[[str], Any] | None = None):
         self.store = Store(root)
         self.client_id = client_id
@@ -1087,6 +1118,7 @@ class GitHubService:
         self.fire_event = fire_event
         self.notify = notify
         self.find_task = find_task
+        self.may_write = may_write  # False while the chat's running turn is Read only
         self.log = log or (lambda text: print(text, flush=True))
         self.lock = threading.RLock()
         self.git_lock = threading.Lock()
@@ -1555,11 +1587,14 @@ class GitHubService:
         operation, args = payload["operation"], payload["arguments"]
         if operation not in OPERATIONS:
             raise GitHubError("The operations are " + ", ".join(OPERATIONS) + ".")
-        reads = {name: takes for name, (_, takes) in READS.items()}
+        if operation not in READ_ONLY_OPERATIONS and not self.may_write(task_id):
+            return reply(False, "This chat is Read only. Switch it to Ask for approval to do this.")
+        api = {name: takes for name, (_, takes) in {**READS, **WRITES}.items()}
         allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"}, "push": {"path", "branch"},
-                   "clone": {"repository", "folder"}, "link": {"repository", "path"}, **reads}[operation]
+                   "clone": {"repository", "folder"}, "link": {"repository", "path"}, **api,
+                   "pr_open": {*api["pr_open"], "draft"}}[operation]
         required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"},
-                    **reads}.get(operation, {"path"})
+                    **api}.get(operation, {"path"})
         if not isinstance(args, dict) or set(args) - allowed or required - set(args):
             raise GitHubError(f"{operation} takes " + (", ".join(sorted(allowed)) or "no arguments") + ".")
         if not self.can_work():
@@ -1568,8 +1603,8 @@ class GitHubService:
             status, usable = self.status(), {name.lower() for name in self.connected_repositories()}
             return reply(True, json.dumps({"account": (status["account"] or {}).get("login"), "repositories": [
                 repo for repo in status["repositories"] if repo["full_name"].lower() in usable]}))
-        if operation in READS:
-            return self.read(operation, args)
+        if operation in api:
+            return self.ask_api(operation, args)
         if operation in ("clone", "link"):
             return self.local(operation, args)
         if not self.git_lock.acquire(blocking=False):
@@ -1583,16 +1618,20 @@ class GitHubService:
         finally:
             self.git_lock.release()
 
-    def read(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
-        """One reading operation. It takes no git_lock, so it never waits for a push, and it changes no state."""
+    def ask_api(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
+        """One operation of GitHub's API. It takes no git_lock, so it never waits for a push, and it changes no state
+        here."""
         import github_api  # here, because github_api imports this module
 
         name = self.runner.connected_name(args["repository"])  # sends nothing; the switch depends on the repository
-        self.require(READS[operation][0], name)
+        self.require({**READS, **WRITES}[operation][0], name)
         token = self.store.read_token()
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
         values = {key: value for key, value in args.items() if key != "repository"}
+        if operation in WRITES:
+            guard = load_guard(self.runner.guard)
+            return reply(True, github_api.WRITERS[operation](self.http, token, name, guard, **values))
         return reply(True, github_api.READERS[operation](self.http, token, name, **values))
 
     def local(self, operation: str, args: dict[str, Any], owner: bool = False) -> dict[str, Any]:

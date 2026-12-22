@@ -1,8 +1,12 @@
-"""What Codex reads on GitHub through the worker: pull requests, issues and the results of checks.
+"""What Codex reads and writes on GitHub through the worker: pull requests, issues and the results of checks.
 
 Each function takes the HTTP wrapper (github_access.Http), the sign-in's token and a connected repository, and returns
-JSON text shorter than REPLY_LIMIT. This module holds no state and no sign-in: github_access.py checks the repository
-and the owner's switch before it calls one.
+JSON text shorter than REPLY_LIMIT. This module holds no state and no sign-in: github_access.py checks the repository,
+the chat's mode and the owner's switch before it calls one.
+
+The writing functions (WRITERS) open a pull request or an issue, or add a comment; nothing here merges, closes, edits
+or deletes. Each checks its values and reads its texts with the push guard before the first request, and sends its
+one POST once: after an answer that did not come, only a look at GitHub says whether it was done.
 
 Everything that GitHub sent is in the field `text_from_github`, because other people can write it: titles, texts,
 comments, and also the names of branches, files, labels and workflows. Lists are newest first, and `missing` says how
@@ -33,6 +37,10 @@ NAME_ROOM = 200
 LABEL_ROOM = 60
 LABELS = 5
 CUT = " [cut]"
+# The most characters a title and a text may have when Codex writes them.
+TITLE_LIMIT = 200
+BODY_LIMIT = 20000
+NOT_KNOWN = "The result is not known. Look with pr_list or issue_list first."
 COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,40}")
 FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -58,17 +66,21 @@ def _clip(value: Any, room: int) -> str:
     return text + CUT
 
 
+def _check_access(code: int, permission: str, level: str) -> None:
+    if code == 401:
+        raise Revoked("GitHub refused the stored sign-in.")
+    if code in (403, 404):
+        raise GitHubError(f"GitHub refused this. The sign-in may lack the permission {permission} ({level}), or what "
+                          f"you asked for does not exist (HTTP {code}).")
+
+
 def _get(http, token: str, url: str, permission: str, params: dict[str, Any] | None = None) -> Any:
     try:
         response = http.get(url, token, params=params)
     except Exception as exc:  # requests' connection and timeout errors, without their text
         raise Unreachable("GitHub could not be reached. Try again later.") from exc
     code = response.status_code
-    if code == 401:
-        raise Revoked("GitHub refused the stored sign-in.")
-    if code in (403, 404):
-        raise GitHubError(f"GitHub refused this. The sign-in may lack the permission {permission} (read), or what you "
-                          f"asked for does not exist (HTTP {code}).")
+    _check_access(code, permission, "read")
     if code == 422:
         raise GitHubError("GitHub does not know what you asked for (HTTP 422). Look at the name or the number.")
     if code != 200:
@@ -230,4 +242,100 @@ def checks(http, token: str, repository: str, ref: Any) -> str:
 
 READERS: dict[str, Callable[..., str]] = {
     "pr_list": pr_list, "pr_view": pr_view, "issue_list": issue_list, "issue_view": issue_view, "checks": checks,
+}
+
+
+def _post(http, token: str, url: str, permission: str, value: dict[str, Any], facts: dict[str, Any]) -> str:
+    """Send one POST, once, and answer with the address of what GitHub made."""
+    try:
+        response = http.post_json(url, token, value)
+    except Exception as exc:  # also a timeout after GitHub took the request, so it is never sent again here
+        raise Unreachable(NOT_KNOWN) from exc
+    code = response.status_code
+    if code >= 500:  # a gateway can answer this while the request still goes through
+        raise Unreachable(NOT_KNOWN)
+    _check_access(code, permission, "write")
+    if code == 422:
+        raise GitHubError("GitHub did not accept this (HTTP 422). For a pull request: both branches must be on GitHub, "
+                          "head needs commits that base does not have, there may be one open already, and some private "
+                          "repositories take no draft (then give draft as false).")
+    if not 200 <= code < 300:
+        raise GitHubError(f"GitHub answered HTTP {code}.")
+    made = _json(response)
+    made = made if isinstance(made, dict) else {}
+    address = made.get("html_url")
+    if not isinstance(address, str) or not address:
+        address = "GitHub took this and gave no address. Do not send it again."
+    return _encode({**facts, **({"number": made["number"]} if "number" not in facts and _count(made.get("number"))
+                                else {}), "address": address})
+
+
+def _text(name: str, value: Any, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise GitHubError(f"Give {name} as a text that is not empty.")
+    if len(value) > limit:
+        raise GitHubError(f"The {name} has {len(value)} characters; the most is {limit}.")
+    return value
+
+
+def _check_texts(guard, **texts: str) -> None:
+    """Refuse a text in which the push guard finds something, by its line and kind and never by its value.
+
+    guard: the push_guard module. It skips a line with an allow mark, so a mark refuses: it needs the owner.
+    """
+    names = guard.load_names(guard.__file__.rpartition("/")[0] + "/" + guard.NAMES_FILE) or ()
+    found = []
+    for name, text in texts.items():
+        lines = list(enumerate(guard.text_lines(text), 1))
+        found += [f"{name}, line {n}: an allow mark, which needs the owner" for n, line in lines
+                  if guard.ALLOW in guard.visible(guard.unescape(line))]
+        # A YAML block value is on the line after its key, so the guard also reads the two as one line.
+        lines += [(n, joined) for n, joined, _ in guard.block_values(text)]
+        found += [f"{name}, line {n}: {kind}" for _, n, kind in
+                  guard.scan(((name, n, line) for n, line in lines), names)]
+    if found:
+        raise GitHubError("The text check refused this; nothing was sent. Remove what it found:\n" + "\n".join(found))
+
+
+def pr_open(http, token: str, repository: str, guard, head: Any, base: Any, title: Any, body: Any,
+            draft: Any = True) -> str:
+    # A plain name has no colon, so GitHub looks for both branches in this repository and never in a fork's parent.
+    value = {"head": valid_branch(head), "base": valid_branch(base), "title": _text("title", title, TITLE_LIMIT),
+             "body": _text("body", body, BODY_LIMIT), "draft": draft}
+    if not isinstance(draft, bool):
+        raise GitHubError("Give draft as true or false.")
+    _check_texts(guard, title=title, body=body)
+    return _post(http, token, f"{API}/repos/{repository}/pulls", "Pull requests", value,
+                 {"repository": repository, "draft": draft})
+
+
+def issue_open(http, token: str, repository: str, guard, title: Any, body: Any) -> str:
+    value = {"title": _text("title", title, TITLE_LIMIT), "body": _text("body", body, BODY_LIMIT)}
+    _check_texts(guard, title=title, body=body)
+    return _post(http, token, f"{API}/repos/{repository}/issues", "Issues", value, {"repository": repository})
+
+
+def _comment(http, token: str, repository: str, guard, number: Any, body: Any, on_pull: bool) -> str:
+    """GitHub takes the comments of both at one address, and each has its own switch, so the number is read first."""
+    number, value = _number(number), {"body": _text("body", body, BODY_LIMIT)}
+    _check_texts(guard, body=body)
+    permission = "Pull requests" if on_pull else "Issues"
+    url = f"{API}/repos/{repository}/issues/{number}"
+    if on_pull:  # this address answers for a pull request only
+        _object(_get(http, token, f"{API}/repos/{repository}/pulls/{number}", permission))
+    elif "pull_request" in _object(_get(http, token, url, permission)):
+        raise GitHubError("That number is a pull request. Use pr_comment.")
+    return _post(http, token, url + "/comments", permission, value, {"repository": repository, "number": number})
+
+
+def pr_comment(http, token: str, repository: str, guard, number: Any, body: Any) -> str:
+    return _comment(http, token, repository, guard, number, body, True)
+
+
+def issue_comment(http, token: str, repository: str, guard, number: Any, body: Any) -> str:
+    return _comment(http, token, repository, guard, number, body, False)
+
+
+WRITERS: dict[str, Callable[..., str]] = {
+    "pr_open": pr_open, "pr_comment": pr_comment, "issue_open": issue_open, "issue_comment": issue_comment,
 }
