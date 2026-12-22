@@ -3442,26 +3442,39 @@ def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
                 change["diff"] = ""
 
 
-def find_lovelace_dashboard_refs(changes: dict[str, list[str]]) -> list[dict[str, str]]:
-    """Return the storage dashboards among the added and changed files, with their id, URL path, and storage file."""
+def find_lovelace_dashboard_refs() -> list[dict[str, str]]:
+    """Return the storage dashboards that Home Assistant uses, with their id, URL path, and storage file.
+
+    A lovelace.ID file counts only when the registry names ID with a URL path: a deleted dashboard can leave its
+    file behind, and an empty URL path means the default dashboard. The default file .storage/lovelace does not
+    count when the registry has a dashboard at "lovelace": Home Assistant then keeps that one in its own file.
+    Links are not followed, and a file that is no valid dashboard is left out.
+    """
     refs: list[dict[str, str]] = []
-    changed_paths = sorted(set(changes.get("added", []) + changes.get("changed", [])))
+    folder = CONFIG_ROOT / ".storage"
+    if folder.is_symlink():
+        return refs
     registry = read_lovelace_registry()
-    for rel in changed_paths:
-        if rel != ".storage/lovelace" and not rel.startswith(".storage/lovelace."):
+    default_moved = any(item.get("url_path") == "lovelace" for item in registry.values())
+    for path in [folder / "lovelace", *sorted(folder.glob("lovelace.*"))]:
+        if path.name == "lovelace":
+            if default_moved:
+                continue
+            dashboard_id, url_path = "lovelace", ""
+        else:
+            dashboard_id = path.name.removeprefix("lovelace.")
+            url_path = registry.get(dashboard_id, {}).get("url_path")
+            if not url_path:
+                continue
+        if path.is_symlink() or not path.is_file():
             continue
-        if rel in {".storage/lovelace_resources", ".storage/lovelace_dashboards"}:
-            continue
-        path = CONFIG_ROOT / rel
         try:
             storage = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(storage.get("data", {}).get("config", {}).get("views"), list):
                 continue
         except Exception:
             continue
-        dashboard_id = Path(rel).name.removeprefix("lovelace.")
-        url_path = registry.get(dashboard_id, {}).get("url_path", "")
-        refs.append({"dashboard_id": dashboard_id, "url_path": url_path, "storage_file": rel})
+        refs.append({"dashboard_id": dashboard_id, "url_path": url_path, "storage_file": f".storage/{path.name}"})
     return refs
 
 
@@ -8627,8 +8640,8 @@ verification = Verification(
     store, ha_token=ha_token, api_token=api_token, redact=redact, check_config=check_home_assistant_config,
     task_options=task_options,
     dashboards=DashboardFiles(
-        config_root=CONFIG_ROOT, build_manifest=build_manifest, diff_manifests=diff_manifests,
-        find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files, save=save_lovelace_dashboard,
+        config_root=CONFIG_ROOT, find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files,
+        save=save_lovelace_dashboard,
     ),
 )
 ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,

@@ -56,10 +56,10 @@ and says how many matched in all. Entities with a credential-like name and passw
 out. It is a read: it changes nothing and counts toward the message's check limit like any other check.
 
 `dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
-`save_pending: true` the worker first saves a storage dashboard edited since this turn's baseline and compares the
-readback with the edited file; this needs a writable permission mode. Without it, the readback reads the dashboard
-Home Assistant has loaded, and the edit stays unsaved. Omit
-`save_pending` for a dashboard this turn did not edit. Perform reloads/device actions only with the user's authorization,
+`save_pending: true` the worker first saves the dashboard's storage file to Home Assistant when the two differ, and
+compares the readback with the file; this needs a writable permission mode. Without it, the readback reads the
+dashboard Home Assistant has loaded, and the edit stays unsaved. The app cannot tell who edited the file, so leave
+`save_pending` out for a dashboard that this turn did not edit. Perform reloads/device actions only with the user's authorization,
 then use a fresh readback. Do not equate an accepted command with a verified outcome.
 
 ## Authentication

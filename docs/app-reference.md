@@ -1347,9 +1347,9 @@ Settings. Version 0.4.0 removed **Advanced** with its **Browser permissions** pa
 is not a link and says to open the Configuration tab from the Home Assistant settings.
 
 
-A chat's **Read only** choice also disables worker-mediated dashboard saves: both
-verification with `save_pending` and the end-of-turn automatic save use the current
-turn's effective options. A dashboard file changed by another actor during that turn
+A chat's **Read only** choice also disables worker-mediated dashboard saves:
+verification with `save_pending` uses the current turn's effective options, and the app
+saves no dashboard at the end of a turn. A dashboard file that differs from Home Assistant
 does not grant the chat permission to save it. The worker rechecks the mode immediately
 before saving; ordinary dashboard inspection remains available without `save_pending`.
 The direct **Status** button is available on tablet and desktop. On the phone, open
