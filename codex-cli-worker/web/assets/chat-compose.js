@@ -161,22 +161,83 @@ function renderChip() {
     ? "Model and reasoning (Ctrl+Shift+M)"
     : "Model and add-on default reasoning (Ctrl+Shift+M)";
 }
-/**
- * Show the open chat's model and reasoning level on the chip. The picker is
- * disabled and closed until the chat options are loaded, while the chat loads
- * or its task is queued or running, and while a message or a stop request is
- * being sent. While a selection is being saved the controls are disabled but
- * the picker stays open, so the owner sees the result in place.
- */
-function renderPicker() {
-  const disabled =
+/** Whether the choices for the next message are locked. A waiting message keeps the settings it was sent with. */
+function choiceLocked() {
+  return (
     !state.catalog ||
     state.loading ||
     state.busy ||
     state.settingsBusy ||
-    Boolean(state.task && ["queued", "running"].includes(state.task.status)) ||
-    // A waiting message keeps the settings it was sent with.
-    Boolean(state.task?.queued_message);
+    Boolean(state.task?.queued_message)
+  );
+}
+/**
+ * Say what the next message uses when that differs from the running answer, or
+ * "" when nothing differs, the chat does not work or a message waits already.
+ */
+function nextChoiceNote() {
+  const task = state.task;
+  if (!task || !chatWorking() || task.queued_message) return "";
+  const now = task.chat_settings || NO_SELECTION;
+  const next = selectedSettings();
+  const own = state.catalog?.default_model;
+  const parts = [];
+  if ((next.model || own) !== (now.model || own)) parts.push(modelLabel(next));
+  // Only a level or a Fast setting the person chose, not one that came with the other model.
+  const effort = effectiveEffort(next);
+  if (
+    (next.reasoning_effort ?? null) !== (now.reasoning_effort ?? null) &&
+    effort !== effectiveEffort(now)
+  )
+    parts.push(`thinking level ${effortLabels[effort] || effort}`);
+  const fast = effectiveFast(next);
+  if (
+    (next.fast ?? null) !== (now.fast ?? null) &&
+    fast !== null &&
+    fast !== effectiveFast(now)
+  )
+    parts.push(fast ? "Fast" : "no Fast");
+  const mode = selectedPermissionMode();
+  if (mode !== (task.permission_mode || "default"))
+    parts.push(
+      `“${document.querySelector(`[data-mode="${mode}"] strong`)?.textContent || mode}”`,
+    );
+  return parts.length ? `The next message uses ${parts.join(", ")}.` : "";
+}
+/**
+ * studio.js locks the mode button while the chat works. The mode chosen then
+ * is for the next message, so the button is opened again.
+ */
+function unlockMode() {
+  if (chatWorking() && !choiceLocked()) $("permission-button").disabled = false;
+}
+// studio.js also locks it outside controls(), for example when its panel opens or the window changes size.
+new MutationObserver(unlockMode).observe($("permission-button"), {
+  attributes: true,
+  attributeFilter: ["disabled"],
+});
+// While the chat works, a mode is held for the next message. Seen before the button's own action, which saves it.
+$("permissions-dialog").addEventListener(
+  "click",
+  (event) => {
+    const choice = event.target.closest("[data-mode]");
+    if (!choice || choice.disabled || !chatWorking()) return;
+    event.stopPropagation();
+    if (!choiceLocked()) state.permissionModes.set(state.id, choice.dataset.mode);
+    $("permissions-dialog").close();
+    controls();
+  },
+  true,
+);
+/**
+ * Show the open chat's model and reasoning level on the chip. The picker is
+ * disabled and closed until the chat options are loaded, while the chat loads
+ * or has a waiting message, and while a message or a stop request is being
+ * sent. While a selection is being saved the controls are disabled but the
+ * picker stays open, so the owner sees the result in place.
+ */
+function renderPicker() {
+  const disabled = choiceLocked();
   for (const id of ["picker-button", "effort-slider", "effort-reset"])
     $(id).disabled = disabled;
   if (disabled && !state.settingsBusy) closePicker();
@@ -191,14 +252,16 @@ function renderPicker() {
  * Store a model and reasoning selection for the open chat. A saved chat sends
  * it to the worker and keeps what the worker returns; a new chat sends it to
  * the worker only as the choice for new chats, and holds it in state until
- * its first message is sent. Either way the worker keeps it for new chats,
- * and the page reloads what the next new chat starts on, since an add-on
- * option can still set the model or the level. The open picker shows the
- * choice while it is sent, and the earlier one again if sending fails.
- * Errors show above the composer.
+ * its first message is sent. A chat that works does the same as a new chat:
+ * its choice goes with the next message, and the running answer keeps its own.
+ * Either way the worker keeps it for new chats, and the page reloads what the
+ * next new chat starts on, since an add-on option can still set the model or
+ * the level. The open picker shows the choice while it is sent, and the
+ * earlier one again if sending fails. Errors show above the composer.
  */
 async function saveSelection(settings) {
   const id = state.id;
+  const saved = Boolean(id) && !chatWorking();
   const previous = state.chatSettings.get(id);
   state.chatSettings.set(id, settings);
   state.settingsBusy = true;
@@ -206,13 +269,13 @@ async function saveSelection(settings) {
   showError(null);
   try {
     const data = await api(
-      id
+      saved
         ? `tasks/${encodeURIComponent(id)}/settings`
         : "chat-options/new-chat",
       { chat_settings: settings },
     );
     settings = data.chat_settings;
-    if (id && state.task) state.task.chat_settings = settings;
+    if (saved && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
     // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
     await loadChatOptions(true);
@@ -452,7 +515,7 @@ $("composer").addEventListener("submit", async (event) => {
         ...(attachments.length ? { attachments } : {}),
         chat_settings: selectedSettings(),
         permission_mode: selectedPermissionMode(),
-        // If another chat is working, the worker holds this message in its queue.
+        // If this chat or another one is working, the worker holds this message in its queue.
         queue: true,
       },
     );
@@ -463,7 +526,11 @@ $("composer").addEventListener("submit", async (event) => {
     $("message").value = "";
     if (result.status !== "in_queue") state.active = result.task_id;
     state.busy = false;
-    await selectChat(result.task_id);
+    if (result.status === "in_queue" && id && chatWorking()) {
+      // The answer runs on: add the message below it and keep its steps. A read already on its way is older.
+      state.generation++;
+      await fetchSelected(true);
+    } else await selectChat(result.task_id);
     await loadList();
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
@@ -755,8 +822,8 @@ const SLASH_COMMANDS = [
     name: "stop",
     icon: "■",
     description: "Stop the chat that is working",
-    available: () => !$("cancel").hidden && !$("cancel").disabled,
-    run: () => $("cancel").click(),
+    available: () => !stopButton.hidden && !stopButton.disabled,
+    run: () => stopButton.click(),
   },
   {
     name: "model",

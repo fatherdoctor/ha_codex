@@ -4,6 +4,7 @@
 // 2. The permissions button's chevron is an icon centered on its label, as on the reasoning-level button.
 // 3. The send button's arrow is an icon centered in its circle, not a text glyph on the font's baseline.
 // 4. On a phone at the middle text size, the row under the box and the hint in it cut no text.
+// 5. While a chat works, its next message can be written and sent, and Stop stands beside the running answer.
 // Screenshots go to COMPOSER_SHOTS (default: a folder in the system temporary directory).
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
@@ -113,6 +114,169 @@ async function checkWholeWords(browser, theme, width, size) {
   await context.close();
 }
 
+const NEXT = 'Then list the invented garden lights.';
+const DRAFT = 'And the invented hall lights.';
+
+/** What the worker holds now: the open chat and the whole queue. */
+function workerState(page) {
+  return page.evaluate(async () => {
+    const list = await (await fetch('tasks?summary=true&limit=1')).json();
+    const {task} = await (await fetch(`tasks/${state.id}`)).json();
+    return {task, queue: list.queue, active: list.active_task_id};
+  });
+}
+
+/** Send the next message while the chat works, and return what the page sent to the worker. */
+async function sendNext(page) {
+  await page.locator('#message').fill(NEXT);
+  const request = page.waitForRequest(item => /\/tasks\/[^/]+\/continue$/.test(item.url()));
+  await page.getByRole('button', {name: 'Add message to queue', exact: true}).click();
+  const sent = (await request).postDataJSON();
+  await page.locator('#messages .message.user.queued').waitFor();
+  return sent;
+}
+
+/** Press Stop and wait until the page shows the chat as stopped. */
+async function stop(page) {
+  await page.locator('#cancel').click();
+  await page.waitForFunction(() => state.task?.status === 'cancelled' && !state.busy);
+  assert.equal(await page.locator('#cancel').isHidden(), true);
+  assert.equal(await page.locator('#send').isVisible(), true);
+}
+
+/** The waiting message is below the running answer, its choices are locked and Stop is still there. */
+async function checkWaiting(page, label) {
+  const [answer, waiting] = [await page.locator('#activity').boundingBox(),
+    await page.locator('#messages .message.user.queued').boundingBox()];
+  assert.ok(waiting.y >= answer.y + answer.height, `${label}: the message waits below the answer`);
+  for (const id of ['#cancel', '#queued-edit-button', '#queued-remove'])
+    assert.equal(await page.locator(id).isEnabled(), true, `${label}: ${id} can be used`);
+  for (const id of ['#send', '#picker-button', '#permission-button'])
+    assert.equal(await page.locator(id).isDisabled(), true, `${label}: ${id} is locked`);
+}
+
+// What is pressed while the chat works, and what must come of it. "after" runs once the held answer may end.
+const WORKING_CASES = [
+  {
+    name: 'type and send',
+    async press(page, label) {
+      await sendNext(page);
+      await checkWaiting(page, label);
+    },
+    after: page => page.locator('#messages').getByText(`Preview response: ${NEXT}`, {exact: true}).waitFor({timeout: 15000}),
+  },
+  {
+    name: 'another model and mode, then send',
+    async press(page, label) {
+      const before = (await workerState(page)).task;
+      const saved = [];
+      page.on('request', item => { if (/\/tasks\/[^/]+\/settings$/.test(item.url())) saved.push(item.url()); });
+      await page.locator('#picker-button').click();
+      const model = await page.evaluate(() => [...document.querySelectorAll('.model-option[aria-pressed="false"]')]
+        .map(row => row.dataset.model).find(id => id !== state.catalog.default_model));
+      await page.locator(`.model-option[data-model="${model}"]`).click();
+      await page.locator(`.model-option[data-model="${model}"][aria-pressed="true"]:enabled`).waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#permission-button').click();
+      await page.locator('[data-mode="read-only"]').click();
+      await page.waitForFunction(() => document.getElementById('permission-button').getAttribute('aria-label') === 'Read only');
+      const name = await page.locator('#picker-model').textContent();
+      assert.ok((await page.locator('#notice').textContent()).includes(name), `${label}: a line names the next model`);
+      const sent = await sendNext(page);
+      assert.equal(sent.chat_settings.model, model, `${label}: the request has the model`);
+      assert.equal(sent.permission_mode, 'read-only', `${label}: the request has the mode`);
+      const {task} = await workerState(page);
+      assert.deepEqual([task.chat_settings, task.permission_mode, task.turns.at(-1).execution_settings],
+        [before.chat_settings, before.permission_mode, before.turns.at(-1).execution_settings], `${label}: the running turn is the same`);
+      assert.deepEqual(saved, [], `${label}: nothing is saved on the working chat`);
+    },
+    after: page => page.locator('#messages').getByText(`Preview response: ${NEXT}`, {exact: true}).waitFor({timeout: 15000}),
+  },
+  {
+    name: 'Stop with a waiting message and a draft',
+    async press(page, label) {
+      await sendNext(page);
+      await page.locator('#message').fill(DRAFT);
+      await stop(page);
+      assert.equal(await page.locator('#message').inputValue(), `${NEXT}\n\n${DRAFT}`, `${label}: both texts are in the box`);
+      assert.equal(await page.locator('#messages .queued').count(), 0, `${label}: nothing waits on the page`);
+      assert.deepEqual((await workerState(page)).queue, [], `${label}: nothing waits in the worker`);
+    },
+  },
+  {
+    name: 'Stop with a waiting file',
+    async press(page, label) {
+      await page.locator('#document-input').setInputFiles({name: 'invented.txt', mimeType: 'text/plain',
+        buffer: Buffer.from('An invented note.')});
+      await page.locator('.pending-file:not(.preparing)').waitFor();
+      await sendNext(page);
+      await stop(page);
+      assert.match(await page.locator('#error').textContent(), /files again/, `${label}: the files must be added again`);
+    },
+  },
+  {
+    name: 'Stop with nothing waiting',
+    async press(page, label) {
+      await page.locator('#message').fill(DRAFT);
+      await stop(page);
+      assert.equal(await page.locator('#message').inputValue(), DRAFT, `${label}: the draft stays`);
+    },
+  },
+];
+
+/** Start a chat that works until it is released, press what the case says, and check the result. */
+async function checkWorkingChat(browser, phone, {name, press, after}) {
+  const label = `${phone ? 'phone' : 'desktop'}, ${name}`;
+  const context = await browser.newContext(phone
+    ? {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true}
+    : {viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base);
+  await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
+  await page.locator('#message').fill('Take your time and list the invented porch lights.');
+  await page.locator('#send').click();
+  // Stop is in the line of the running answer, at its right end.
+  await page.locator('#activity #cancel').waitFor();
+  const [line, button] = [await page.locator('#activity').boundingBox(), await page.locator('#cancel').boundingBox()];
+  assert.ok(Math.abs(line.x + line.width - button.x - button.width) <= TOLERANCE, `${label}: Stop is at the right end`);
+  const middle = await center(page, '#activity .activity-toggle');
+  assert.ok(Math.abs(middle.y - button.y - button.height / 2) <= TOLERANCE, `${label}: Stop is on the line`);
+  if (phone) assert.ok(button.width >= 44 && button.height >= 44, `${label}: Stop is a finger high`);
+  await page.screenshot({path: path.join(SHOTS, `working-${phone ? 'phone' : 'desktop'}.png`)});
+
+  await press(page, label);
+  await page.evaluate(() => fetch('fixture/release', {method: 'POST'}));
+  if (after) await after(page);
+  // The next case needs a free worker.
+  await page.waitForFunction(async () => (await (await fetch('tasks?summary=true&limit=1')).json()).active_task_id === null);
+  assert.deepEqual(errors, [], `${label}: no page errors`);
+  await context.close();
+}
+
+/** A mode chosen while the chat works also goes with an answer button, when the running answer ends with a question. */
+async function checkModeOfChoice(browser) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  await page.goto(base);
+  await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
+  // The fixture plays this chat slowly, so there is time to choose before the question comes.
+  await page.evaluate(() => selectChat('preview-00'));
+  await page.locator('#message').fill('Ask me about the invented porch lights.');
+  await page.locator('#send').click();
+  await page.locator('#activity #cancel').waitFor();
+  await page.locator('#permission-button').click();
+  await page.locator('[data-mode="read-only"]').click();
+  const choice = page.locator('#messages .choice:enabled').first();
+  await choice.waitFor({timeout: 20000});
+  const request = page.waitForRequest(item => /\/tasks\/[^/]+\/continue$/.test(item.url()));
+  await choice.click();
+  assert.equal((await request).postDataJSON().permission_mode, 'read-only', 'the answer button sends the mode chosen before');
+  await page.waitForFunction(() => state.task?.status === 'completed' && !state.active);
+  await context.close();
+}
+
 (async () => {
   fs.mkdirSync(SHOTS, {recursive: true});
   const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
@@ -120,6 +284,9 @@ async function checkWholeWords(browser, theme, width, size) {
     for (const theme of ['light', 'dark'])
       for (const [width, size] of [[390, 'larger'], [390, 'largest'], [320, 'larger'], [320, 'largest']])
         await checkWholeWords(browser, theme, width, size);
+    for (const phone of [true, false])
+      for (const item of WORKING_CASES) await checkWorkingChat(browser, phone, item);
+    await checkModeOfChoice(browser);
     for (const [width, height] of [[390, 844], [1280, 900]]) for (const theme of ['light', 'dark']) {
       const context = await browser.newContext({viewport: {width, height}, colorScheme: theme});
       const page = await context.newPage();
