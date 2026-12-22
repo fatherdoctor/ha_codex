@@ -16,10 +16,7 @@ function renderUsage(usage, planType) {
   // An account can lack either limit, and the worker may have no quota data at all.
   usage = usage || {};
   // The worker's percentages already represent quota left, not quota used.
-  for (const [id, key] of [
-    ["usage-five-hour", "five_hour"],
-    ["usage-weekly", "weekly"],
-  ]) {
+  for (const [id, key] of [["usage-five-hour", "five_hour"], ["usage-weekly", "weekly"]]) {
     const raw = usage[`${key}_percent`];
     const percent =
       typeof raw === "number" || (typeof raw === "string" && raw.trim())
@@ -199,13 +196,7 @@ function renderIntegration(integration) {
       notice.append(
         `Some features are not available because the Codex integration ${reason}`,
       );
-      if (state === "not_installed") {
-        const link = textNode("a", "How to install it");
-        link.href = INTEGRATION_INSTALL_URL;
-        link.target = "_blank";
-        link.rel = "noreferrer noopener";
-        notice.append(" ", link);
-      }
+      if (state === "not_installed") notice.append(" ", outsideLink("How to install it", INTEGRATION_INSTALL_URL));
     }
   }
   notice.hidden = !reason;
@@ -379,7 +370,8 @@ function codeExpiry(secondsLeft, getNewCode, kind, words = clockWords) {
   const button = textNode("button", "Get a new code");
   button.type = "button";
   button.hidden = true;
-  button.onclick = () => busyAction(button, getNewCode);
+  // Only a ChatGPT request can fail here: newGithubCode shows its own errors.
+  button.onclick = () => busyAction(button, getNewCode, chatgptSignInError);
   const entry = { deadline: performance.now() + secondsLeft * 1000, button, kind, words };
   codeDeadlines.set(line, entry);
   showCodeTime(line, entry);
@@ -434,13 +426,8 @@ function chatgptSignInError(error) {
 }
 /** Replace a waiting ChatGPT sign-in with a new one, for a code that expired. */
 async function newChatgptCode() {
-  try {
-    await api("auth/cancel", {});
-    await api("auth/start", {});
-    await polls.login.run();
-  } catch (error) {
-    chatgptSignInError(error);
-  }
+  await api("auth/cancel", {});
+  await startChatgptSignIn();
 }
 // What the sign-in card shows now; the card is rebuilt only when this changes,
 // so a code being read or a QR being scanned never jumps under the user's thumb.
@@ -451,10 +438,10 @@ function chatgptSignInUrl(auth) {
   const url = new URL(auth.verification_url, location.href);
   return url.protocol === "https:" ? url.href : "";
 }
-/** The sign-in code in large letters, read out letter by letter. */
-function signInCode(auth) {
-  const code = textNode("p", auth.user_code, "signin-code");
-  code.setAttribute("aria-label", `Sign-in code ${auth.user_code.split("").join(" ")}`);
+/** A sign-in code in large letters, read out letter by letter after its name. */
+function signInCode(text, name = "Sign-in code") {
+  const code = textNode("p", text, "signin-code");
+  code.setAttribute("aria-label", `${name} ${text.split("").join(" ")}`);
   return code;
 }
 /** A link that opens a page outside the app in a new tab. */
@@ -462,7 +449,7 @@ function outsideLink(text, href, className) {
   const link = textNode("a", text, className);
   link.href = href;
   link.target = "_blank";
-  link.rel = "noreferrer";
+  link.rel = "noreferrer noopener";
   return link;
 }
 /**
@@ -479,7 +466,7 @@ function signInCard(auth) {
   const url = chatgptSignInUrl(auth);
   if (url) card.append(outsideLink("Open the ChatGPT sign-in page", url, "signin-link"));
   if (auth.user_code) {
-    card.append(signInCode(auth), ...codeExpiry(auth.expires_in, newChatgptCode, "chatgpt"));
+    card.append(signInCode(auth.user_code), ...codeExpiry(auth.expires_in, newChatgptCode, "chatgpt"));
   } else {
     card.append(textNode("p", "Waiting for the sign-in code…", "muted"));
   }
@@ -531,18 +518,13 @@ function setDeviceMark(key, on) {
   }
 }
 const signinPage = {
-  // The worker's last answer.
-  auth: null,
-  // Whether the worker has any chat, archived ones too; null until it was asked.
-  savedChats: null,
+  auth: null, // The worker's last answer.
+  savedChats: null, // Whether the worker has any chat, archived ones too; null until it was asked.
   settingDone: deviceMark(SIGNIN_SETTING_KEY),
   again: deviceMark(SIGNIN_AGAIN_KEY),
-  // Back was pressed on step 2: step 1 shows although a code waits.
-  back: false,
-  // What the page shows now, so that a poll never rebuilds a code being read or copied.
-  shown: "",
-  // A press asked for the next view, which then takes the focus.
-  focus: false,
+  back: false, // Back was pressed on step 2: step 1 shows although a code waits.
+  shown: "", // What the page shows now, so that a poll never rebuilds a code being read or copied.
+  focus: false, // A press asked for the next view, which then takes the focus.
   doneTimer: 0,
 };
 function setSigninSettingDone(done) {
@@ -683,7 +665,7 @@ function signinCodeView(auth) {
   const view = { step: 2, title: "Enter this code in ChatGPT", help: "The code stays here while you switch apps." };
   const links = signinLinks(signinBackButton(), signinButton("Get a new code", newChatgptCode, "signin-text-button signin-live"));
   if (!auth.user_code) return { ...view, body: [textNode("p", "Waiting for the sign-in code…", "muted"), links] };
-  const code = signInCode(auth);
+  const code = signInCode(auth.user_code);
   code.classList.add("signin-live");
   const body = [code];
   const url = chatgptSignInUrl(auth);
@@ -801,12 +783,8 @@ function renderChatgptDetails() {
   details.replaceChildren(...rows.flatMap(([term, value]) => [textNode("dt", term), textNode("dd", value)]));
   details.hidden = !rows.length;
 }
-poll(
-  "login",
-  loadLogin,
-  (auth) => (!auth || auth.codex_login?.status_ok ? 300000 : signInRuns(auth) ? 3000 : 30000),
-  { whileHidden: true },
-);
+poll("login", loadLogin,
+  (auth) => (!auth || auth.codex_login?.status_ok ? 300000 : signInRuns(auth) ? 3000 : 30000), { whileHidden: true });
 /*
  * A sign-out or a new sign-in clears the plan and quota of the account before
  * it, in Settings and in the side bar, and reads them again. A read already
@@ -851,20 +829,10 @@ function renderLogin(auth) {
   const sectionStatus = chatgptSectionStatus({ signedIn, pending, failed, lapsed });
   setSectionStatus("chatgpt-section", sectionStatus, !signedIn);
   setAccountPart("chatgpt-section", sectionStatus.toLowerCase(), !signedIn);
-  setFootRow(
-    "codex-status-row",
-    signedIn ? "ready" : failed ? "error" : "needs-owner",
-    signedIn ? "Ready" : pending ? "Signing in" : sectionStatus,
-  );
+  setFootRow("codex-status-row", signedIn ? "ready" : failed ? "error" : "needs-owner",
+    signedIn ? "Ready" : pending ? "Signing in" : sectionStatus);
   $("login").textContent = failed ? "Get a new code" : "Sign in";
-  const key = JSON.stringify([
-    signedIn,
-    lapsed,
-    pending,
-    auth.login_id,
-    auth.user_code,
-    auth.verification_url,
-  ]);
+  const key = JSON.stringify([signedIn, lapsed, pending, auth.login_id, auth.user_code, auth.verification_url]);
   if (key !== shownLogin) {
     shownLogin = key;
     $("login-card").replaceChildren(...(pending ? [signInCard(auth)] : []));
@@ -931,10 +899,7 @@ async function githubApi(path, body, signal) {
   }
   if (!data) throw workerError(`The worker returned HTTP ${response.status}.`, response.status);
   if (!response.ok || !data.ok)
-    throw workerError(
-      data.error || data.text || `The worker returned HTTP ${response.status}.`,
-      response.status,
-    );
+    throw workerError(data.error || data.text || `The worker returned HTTP ${response.status}.`, response.status);
   return data;
 }
 /** An https link on github.com only; anything else is not shown as a link. */
@@ -942,11 +907,7 @@ function githubLink(href, text) {
   try {
     const url = new URL(href);
     if (url.protocol !== "https:" || url.hostname !== "github.com") return null;
-    const link = textNode("a", text);
-    link.href = url.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    return link;
+    return outsideLink(text, url.href);
   } catch (_) {
     return null;
   }
@@ -974,17 +935,12 @@ function githubFlowCard(flow) {
     card.append(link);
   }
   if (flow.user_code) {
-    const code = textNode("p", flow.user_code, "signin-code");
-    code.setAttribute("aria-label", `GitHub code ${flow.user_code.split("").join(" ")}`);
-    card.append(code);
-  } else {
-    card.append(textNode("p", "Waiting for the GitHub code…", "muted"));
-  }
-  if (flow.user_code) {
-    card.append(...codeExpiry(flow.expires_in, newGithubCode, "github"));
     // The query names this code's expiry, so a new code never shows the QR image of the last one.
     const qr = `github/qr.svg?flow=${encodeURIComponent(flow.expires_at || "")}`;
-    card.append(signInQr(qr, "QR code that opens the GitHub sign-in page"));
+    card.append(signInCode(flow.user_code, "GitHub code"), ...codeExpiry(flow.expires_in, newGithubCode, "github"),
+      signInQr(qr, "QR code that opens the GitHub sign-in page"));
+  } else {
+    card.append(textNode("p", "Waiting for the GitHub code…", "muted"));
   }
   return card;
 }
@@ -1174,13 +1130,10 @@ function renderGithub(github) {
   githubDefaultFolder();
   const bad = GITHUB_BAD_STATES.includes(state);
   const repositoryCount = (github.working || []).length;
-  setSectionStatus(
-    "github-section",
-    githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }),
-    bad || waiting || install || retry,
-  );
-  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, install, retry }),
-    bad || waiting || install || retry);
+  const needsOwner = bad || waiting || install || retry;
+  setSectionStatus("github-section",
+    githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }), needsOwner);
+  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, install, retry }), needsOwner);
   setFootRow("github-status-row", ...githubFootRow({ waiting, connected, bad, install, retry }));
   $("github-banner-text").textContent = `The add-on's GitHub sign-in needs attention: ${githubStateText(state, kind).replace(/\.$/, "")}.`;
   $("github-banner").hidden = !bad;
@@ -1190,12 +1143,8 @@ function githubUnavailable() {
   githubStatus = null;
   noteAttention("github", "");
   $("github-status").textContent = "Not available in this version of the add-on.";
-  for (const id of ["github-connect", "github-cancel", "github-accept", "github-disconnect"])
-    $(id).hidden = true;
-  $("github-details").hidden = $("github-repositories").hidden = $("github-local").hidden = true;
-  $("github-add-repositories").hidden = true;
-  $("github-token").hidden = true;
-  $("github-banner").hidden = true;
+  for (const id of ["github-connect", "github-cancel", "github-accept", "github-disconnect", "github-details",
+    "github-repositories", "github-local", "github-add-repositories", "github-token", "github-banner"]) $(id).hidden = true;
   setSectionStatus("github-section", "Not available in this version");
   setAccountPart("github-section", "not available");
   setFootRow("github-status-row", "off", "Not available");
@@ -1519,12 +1468,8 @@ $("settings-button").onclick = async () => {
   $("settings-result").textContent = "";
   $("agents").disabled = true;
   $("save-agents").disabled = true;
-  const results = await Promise.allSettled([
-    polls.login.run(),
-    polls.github.run(),
-    polls.remote.run(),
-    loadAddonConfiguration(),
-  ]);
+  const results = await Promise.allSettled(
+    [polls.login.run(), polls.github.run(), polls.remote.run(), loadAddonConfiguration()]);
   for (const result of results)
     if (result.status === "rejected") settingsError(result.reason);
 };
