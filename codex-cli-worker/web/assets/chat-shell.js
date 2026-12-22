@@ -73,6 +73,9 @@ function controls() {
   $("cancel").disabled = state.busy;
   $("send").hidden = running;
   $("new-chat").disabled = state.busy || state.settingsBusy;
+  // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
+  for (const button of titleMenus)
+    button.hidden = !chatOf(state.id) || task?.status === "in_queue";
   $("message").readOnly = state.busy;
   $("attach").disabled =
     state.busy ||
@@ -104,6 +107,12 @@ function controls() {
 function chatById(id) {
   return state.chats.find((chat) => chat.task_id === id);
 }
+/** The chat of a menu: from the sidebar, or the open chat itself when the loaded list does not hold it. */
+function chatOf(id) {
+  return chatById(id) || (id && id === state.id ? state.task : null);
+}
+/** The buttons with three dots that open the open chat's menu, in the title row and in a phone's title row. */
+const titleMenus = [$("title-menu"), $("phone-title-menu")];
 /** Sort pinned chats first, then most recently updated, then by id for stability. */
 function chatOrder(a, b) {
   return (
@@ -247,7 +256,7 @@ function renderList() {
           : `[data-task-id="${CSS.escape(focusId)}"]`,
       )
       ?.focus();
-  if (menu.id) {
+  if (menu.id && !titleMenus.includes(menu.trigger)) {
     // Keep an open menu attached to the row that replaced its trigger.
     const trigger = list.querySelector(
       `[data-menu-for="${CSS.escape(menu.id)}"]`,
@@ -374,6 +383,8 @@ const menu = {
   trigger: null,
   point: null,
   returnId: null,
+  // The title row's button that opened the menu, for the focus after a dialog; null for a row's menu.
+  returnButton: null,
   longPress: null,
   pressStart: null,
   suppressClick: false,
@@ -430,7 +441,7 @@ function closeChatMenu(focus = false) {
 }
 /** Show the actions for one chat, anchored to its button or as a sheet on phones. */
 function openChatMenu(id, trigger, point = null) {
-  const chat = chatById(id) || (id === state.id ? state.task : null);
+  const chat = chatOf(id);
   if (id && !chat) return;
   if (id === menu.id && !$("chat-menu").hidden) return;
   closeChatMenu();
@@ -464,6 +475,9 @@ function openChatMenu(id, trigger, point = null) {
   panel.querySelector('[data-action="archive"]').textContent = chat?.archived ? "Restore chat" : "Archive";
   menuItems()[0]?.focus();
 }
+for (const button of titleMenus)
+  button.onclick = () =>
+    menu.trigger === button ? closeChatMenu(true) : openChatMenu(state.id, button);
 /** Stop a pending long-press timer and forget where the press started. */
 function cancelLongPress() {
   clearTimeout(menu.longPress);
@@ -543,7 +557,11 @@ $("chat-list").addEventListener("keydown", (event) => {
 });
 $("chat-list").addEventListener("scroll", () => {
   // Follow the row while it stays in view; close once it scrolls away.
-  if ($("chat-menu").hidden || $("chat-menu").classList.contains("sheet"))
+  if (
+    $("chat-menu").hidden ||
+    $("chat-menu").classList.contains("sheet") ||
+    titleMenus.includes(menu.trigger)
+  )
     return;
   const list = $("chat-list").getBoundingClientRect();
   const rect = menu.trigger?.getBoundingClientRect();
@@ -588,6 +606,7 @@ $("chat-menu").addEventListener("click", async (event) => {
   const id = menu.id;
   const action = button.dataset.action;
   menu.returnId = id;
+  menu.returnButton = titleMenus.find((item) => item === menu.trigger) || null;
   closeChatMenu(action === "close" || action === "pin");
   if (action === "pin") await togglePin(id);
   else if (action === "rename") openRename(id);
@@ -607,9 +626,11 @@ function markRead(id) {
 }
 /** Pin or unpin a chat through the worker API and re-sort the list. */
 async function togglePin(id) {
-  const chat = chatById(id);
+  const chat = chatOf(id);
   if (!chat) return;
-  sidebarError(null);
+  // The sidebar's error line is out of sight while a phone shows the chat.
+  const showFailure = $("sidebar").inert ? showError : sidebarError;
+  showFailure(null);
   try {
     const data = await api(`tasks/${encodeURIComponent(id)}/pin`, {
       pinned: !chat.pinned,
@@ -618,12 +639,12 @@ async function togglePin(id) {
     state.chats.sort(chatOrder);
     renderList();
   } catch (error) {
-    sidebarError(error);
+    showFailure(error);
   }
 }
 /** Open the rename dialog prefilled with the chat's current title. */
 function openRename(id) {
-  const chat = chatById(id);
+  const chat = chatOf(id);
   if (!chat) return;
   $("rename-dialog").dataset.chatId = id;
   $("rename-input").value = chat.title || "";
@@ -648,6 +669,7 @@ $("rename-form").addEventListener("submit", async (event) => {
     if (state.task?.task_id === id) state.task.title = data.title;
     if (state.id === id) $("chat-title").textContent = data.title;
     renderList();
+    controls(); // A phone's title row takes the new title.
     $("rename-dialog").close();
   }, (error) => dialogError("rename", error));
 });
@@ -690,7 +712,7 @@ $("share-form").addEventListener("submit", async (event) => {
 });
 /** Open the delete confirmation dialog for a chat. */
 function openDelete(id) {
-  const chat = chatById(id);
+  const chat = chatOf(id);
   if (!chat) return;
   $("delete-dialog").dataset.chatId = id;
   $("delete-text").textContent =
@@ -707,11 +729,13 @@ for (const name of ["rename", "share", "delete"])
     // put focus back in the box. This event comes later than the close, so a
     // move of focus here takes it away while the person types.
     if (!menu.returnId) return;
-    // The chat menu opened it: return focus to the row's menu button, or to
-    // New chat when the row is gone.
-    const trigger = $("chat-list").querySelector(
-      `[data-menu-for="${CSS.escape(menu.returnId)}"]`,
-    );
+    // The chat menu opened it: return focus to the button that opened the
+    // menu, or to New chat when the row is gone.
+    const trigger =
+      (menu.returnButton?.hidden ? null : menu.returnButton) ||
+      $("chat-list").querySelector(
+        `[data-menu-for="${CSS.escape(menu.returnId)}"]`,
+      );
     menu.returnId = null;
     (trigger || $("new-chat")).focus();
   });
