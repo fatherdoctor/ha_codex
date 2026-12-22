@@ -3276,6 +3276,29 @@ a.ha-nav-row:focus-visible {
   .step-meta {
     align-items: center;
   }
+  /* The thinking time slider takes a press on all of its 44 px (square corners, so none is cut off); the bar
+     stays 24 px. A swipe up or down on it scrolls the panel. */
+  .effort-track,
+  #effort-slider {
+    height: 44px;
+  }
+  #effort-slider {
+    border-radius: 0;
+    touch-action: pan-y;
+  }
+  #effort-slider::-webkit-slider-thumb {
+    width: 32px;
+    height: 32px;
+    margin-top: -4px;
+  }
+  #effort-slider::-moz-range-thumb {
+    width: 32px;
+    height: 32px;
+  }
+  /* The outer dots stay under the middle of the larger knob. */
+  #effort-dots {
+    inset: 0 14px;
+  }
 }
 /* The drawer's title keeps clear of the larger close button beside it. */
 @media (pointer: coarse) and (max-width: 700px) {
