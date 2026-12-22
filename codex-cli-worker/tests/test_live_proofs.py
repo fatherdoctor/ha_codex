@@ -18,7 +18,8 @@ it. Before any of that is built, these tests check what the design assumes about
 - P9: each tool program receives `_meta.threadId` in `tools/call`, equal to the chat's thread id, and the id of a
   new thread is known before its first tool call. A sub-agent's call carries the sub-agent's own thread id.
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
-  own tool programs, and `turn/interrupt` of one does not stop the other.
+  own required tool programs and shares the one that is not required (GitHub), and `turn/interrupt` of one does
+  not stop the other.
 - P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
   network request: the same command does not ask again in that thread, and a different command does.
 
@@ -30,7 +31,8 @@ each behind a small relay that writes every line Codex sends it to a log. Their 
 tool call returns an error to Codex; the proofs read only what Codex sent.
 
 The tests skip when the pinned CLI is not present, and fail instead when HA_TEST_REQUIRE_CODEX=1 (the
-Verification checks container job sets it). Run them by hand with HA_TEST_CODEX=<path to the codex binary of the
+Verification checks container job sets it). A proof that runs a sandboxed command also skips, with Bubblewrap's own
+message, on a computer where Bubblewrap cannot make a network namespace; that job never skips it. Run them by hand with HA_TEST_CODEX=<path to the codex binary of the
 pinned package> (SANDBOX_TESTING.md).
 """
 
@@ -58,7 +60,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-PINNED_VERSION = "0.166.0"
+PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
@@ -86,6 +88,31 @@ def needs_cli(test_class: type) -> type:
         raise RuntimeError(f"HA_TEST_REQUIRE_CODEX=1, but {reason}")
     return unittest.skip(reason)(test_class)
 
+
+def no_network_namespace() -> str:
+    """Return why Bubblewrap cannot make a network namespace on this computer, or "" when it can.
+
+    Codex starts each sandboxed command in a new network namespace, and Bubblewrap needs a netlink socket to set
+    up its loopback. A test runner that is itself in a sandbox can refuse that socket; then no sandboxed command
+    runs, and a proof that needs one cannot be made there. Only a Bubblewrap that ran and failed counts. With
+    HA_TEST_REQUIRE_CODEX=1 the answer is always "", so in the container job such a proof fails and never skips.
+    """
+    if os.environ.get("HA_TEST_REQUIRE_CODEX") == "1":
+        return ""
+    # Codex takes the bwrap on PATH, else the one in its package.
+    bwrap = shutil.which("bwrap") or str(Path(CODEX).resolve().parents[1] / "codex-resources" / "bwrap")
+    try:
+        probe = subprocess.run([bwrap, "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"],
+                               capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if probe.returncode == 0:
+        return ""
+    return f"Bubblewrap cannot make a network namespace on this computer: {probe.stderr.strip()}"
+
+
+NO_NETWORK_NAMESPACE = no_network_namespace()
+needs_network_namespace = unittest.skipIf(bool(NO_NETWORK_NAMESPACE), NO_NETWORK_NAMESPACE)
 
 
 def allow_local_sockets() -> None:
@@ -703,6 +730,28 @@ class SandboxWorkbook(unittest.TestCase):
 
 
 
+class NetworkNamespaceProbe(unittest.TestCase):
+    """The probe gives a reason only when Bubblewrap ran and failed, and never in the container job."""
+
+    def probe(self, script: str | None, required: str = "") -> str:
+        """Run the probe with a stand-in bwrap that holds `script`, or with none."""
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "bwrap"
+            if script is not None:
+                program.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+                program.chmod(0o755)
+            with (patch.dict(os.environ, {"PATH": folder, "HA_TEST_REQUIRE_CODEX": required}),
+                  patch.dict(globals(), {"CODEX": f"{folder}/bin/codex"})):
+                return no_network_namespace()
+
+    def test_only_a_failed_bubblewrap_gives_a_reason(self) -> None:
+        refused = "echo 'bwrap: loopback: Failed to create NETLINK_ROUTE socket' >&2; exit 1"
+        self.assertIn("NETLINK_ROUTE", self.probe(refused))
+        self.assertEqual(self.probe(refused, required="1"), "")
+        self.assertEqual(self.probe("exit 0"), "")
+        self.assertEqual(self.probe(None), "")
+
+
 class CloseWaitsForChildren(unittest.TestCase):
     """AppServer.close ends what the app-server started, so tearDown can remove the folder.
 
@@ -860,7 +909,8 @@ class LiveProofs(unittest.TestCase):
         mark = app.mark()
         resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": str(self.root / "workspace")})
         self.assertEqual(resumed["thread"]["id"], thread_id)
-        wait_ready(app, self.names, mark)
+        # Codex starts a program that is not required once per process and reports it ready to the first thread only.
+        wait_ready(app, self.required_names(), mark)
         turns = resumed["thread"].get("turns") or []
         self.assertGreaterEqual(len(turns), 1, resumed)
         self.model.scripts["p3b"] = [{"final": "second"}]
@@ -872,6 +922,7 @@ class LiveProofs(unittest.TestCase):
               "and the next request to the model holds the earlier turn.")
 
     # P4 -------------------------------------------------------------------------------------------------------
+    @needs_network_namespace
     def test_p4_turn_with_another_mode_starts_no_tool_program(self) -> None:
         app = self.start()
         mark = app.mark()
@@ -1086,10 +1137,11 @@ class LiveProofs(unittest.TestCase):
                    and (m.get("params") or {}).get("threadId") not in {first, second}]
         self.assertFalse(unnamed, unnamed)
         programs = tool_processes(self.root, self.names)
-        self.assertTrue(all(len(pids) == 2 for pids in programs.values()), programs)
+        expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1}
+        self.assertEqual({name: len(pids) for name, pids in programs.items()}, expected, programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
-              "notice names its thread; each thread has its own tool programs (2 of each); turn/interrupt of one "
-              "left the other to complete.")
+              "notice names its thread; each thread has its own required tool programs (2 of each) and both share "
+              "one codex_github; turn/interrupt of one left the other to complete.")
 
     # P11 ------------------------------------------------------------------------------------------------------
     def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:

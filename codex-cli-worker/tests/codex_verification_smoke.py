@@ -90,8 +90,9 @@ def bind_reported_thread(event):
 
 def run_exec_binding_its_thread(args, workspace, environment):
     """Run `codex exec --json`, bind its thread as soon as Codex reports it, and return the finished process."""
-    proc = subprocess.Popen(args, cwd=workspace, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, bufsize=1)
+    # `codex exec` waits for an open standard input to end before it starts the turn.
+    proc = subprocess.Popen(args, cwd=workspace, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, bufsize=1)
     timer = threading.Timer(90, proc.kill)
     timer.start()
     stderr = []
@@ -115,7 +116,7 @@ def run_exec_binding_its_thread(args, workspace, environment):
 def main():
     """Run both CLI transports: private MCP reads work while shell networking stays sandboxed."""
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.166.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
     # Private files must be outside both the workspace and writable /tmp, just
     # like /data/ha-data is outside /homeassistant in the app container.
     cache = Path.home() / ".cache"
