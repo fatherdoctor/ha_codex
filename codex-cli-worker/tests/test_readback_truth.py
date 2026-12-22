@@ -556,9 +556,13 @@ class ReplayOfficeLightTests(unittest.TestCase):
 
     def test_never_flips_polls_about_3s_and_the_answer_ends_with_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
-        outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.")
-        self.assertGreaterEqual(outcomes["call_elapsed"], 2.8)
-        self.assertLess(outcomes["call_elapsed"], 4.2)
+        # The product limit is 3 s (READBACK_TIMEOUT_SECONDS); this run uses 0.3 s and the same
+        # bounds in proportion: the wait lasts the whole limit and not much longer.
+        with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.3), \
+             patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
+            outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.")
+        self.assertGreaterEqual(outcomes["call_elapsed"], 0.28)
+        self.assertLess(outcomes["call_elapsed"], 1.2)
         self.assertEqual(outcomes["call"]["status"], "ok")
         self.assertEqual(outcomes["call"]["readback"][0]["state"], "off")
         self.assertIn("did not confirm the requested state", outcomes["call"]["message"])

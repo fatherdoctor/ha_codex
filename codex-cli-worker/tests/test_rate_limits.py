@@ -79,8 +79,8 @@ class ReadRateLimitsTests(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return str(path)
 
-    def read(self, answer: str) -> dict:
-        """Run the read against the stand-in in a temporary working folder."""
+    def read(self, answer: str, limit: float = 5) -> dict:
+        """Run the read against the stand-in in a temporary working folder, with a read limit in seconds."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         real_popen = server.subprocess.Popen
@@ -90,7 +90,7 @@ class ReadRateLimitsTests(unittest.TestCase):
 
         with (patch.object(server, "codex_env", return_value=dict(os.environ)),
               patch.object(server.subprocess, "Popen", side_effect=popen),
-              patch.object(server, "RATE_LIMITS_TIMEOUT_SECONDS", 5)):
+              patch.object(server, "RATE_LIMITS_TIMEOUT_SECONDS", limit)):
             return server.read_codex_rate_limits(self.fake_codex(answer))
 
     def test_initialize_then_read_returns_the_result(self) -> None:
@@ -112,7 +112,8 @@ class ReadRateLimitsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not signed in"):
             self.read('print(json.dumps({"id": message["id"], "error": {"message": "not signed in"}}), flush=True)')
         with self.assertRaises((TimeoutError, RuntimeError)):
-            self.read("pass")
+            # The silent stand-in waits out the whole read limit (patched RATE_LIMITS_TIMEOUT_SECONDS): 1 s, not 5 s.
+            self.read("pass", limit=1)
 
 
 class FetchCodexUsageTests(unittest.TestCase):

@@ -717,8 +717,18 @@ class CloseWaitsForChildren(unittest.TestCase):
         program.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         program.chmod(0o755)
         model = type("Model", (), {"base_url": "http://127.0.0.1:9/v1"})()
-        with patch.dict(globals(), {"CODEX": str(program)}):
-            app = AppServer(root, model)
+        # The stand-in's writers never end on their own, so close always waits out the first grace period of
+        # end_processes (5 s by default) before it sends SIGTERM. Give that period 0.3 s here.
+        real_end_processes = end_processes
+
+        def quick_end_processes(processes: set[tuple[int, str]]) -> None:
+            real_end_processes(processes, timeout=0.3)
+
+        # The patch stays on until the test ends, because close runs after the constructor.
+        patcher = patch.dict(globals(), {"CODEX": str(program), "end_processes": quick_end_processes})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        app = AppServer(root, model)
         pids = root / "codex-home" / "pids"
         deadline = time.monotonic() + WAIT
         while not pids.exists() and time.monotonic() < deadline:
