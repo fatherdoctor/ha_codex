@@ -311,9 +311,9 @@ const codeDeadlines = new Map();
 /**
  * Build the expiry line and the hidden "Get a new code" button for a card; nothing when the time is unknown. kind
  * ("chatgpt" or "github") lets a later status reply set the time again; see followCodeTime. words turns the seconds
- * left into the sentence shown.
+ * left into the sentence shown. onEnd is called when the countdown finds that the time is over.
  */
-function codeExpiry(secondsLeft, getNewCode, kind, words = clockWords) {
+function codeExpiry(secondsLeft, getNewCode, kind, words = clockWords, onEnd = () => {}) {
   if (typeof secondsLeft !== "number" || !Number.isFinite(secondsLeft)) return [];
   const line = textNode("p", "", "muted signin-expiry");
   const button = textNode("button", "Get a new code");
@@ -321,7 +321,7 @@ function codeExpiry(secondsLeft, getNewCode, kind, words = clockWords) {
   button.hidden = true;
   // Only a ChatGPT request can fail here: newGithubCode shows its own errors.
   button.onclick = () => busyAction(button, getNewCode, chatgptSignInError);
-  const entry = { deadline: performance.now() + secondsLeft * 1000, button, kind, words };
+  const entry = { deadline: performance.now() + secondsLeft * 1000, button, kind, words, onEnd };
   codeDeadlines.set(line, entry);
   showCodeTime(line, entry);
   if (!polls.codeTimes.waiting) polls.codeTimes.after(1000);
@@ -349,19 +349,20 @@ function minuteWords(left) {
   const time = minutes > 1 ? `${minutes} more minutes` : minutes === 1 ? "1 more minute" : "less than a minute";
   return `Waiting for ChatGPT. The code works for ${time}.`;
 }
-/** Show the time left on one code; an expired code says so and offers a new one. */
+/** Show the time left on one code; an expired code says so and offers a new one. True when the time is over. */
 function showCodeTime(line, { deadline, button, words }) {
   const left = Math.max(0, Math.round((deadline - performance.now()) / 1000));
   const expired = left === 0;
   line.textContent = expired ? "This code has expired. Get a new code to sign in." : words(left);
   line.classList.toggle("signin-expired", expired);
   button.hidden = !expired;
+  return expired;
 }
 /** Update every countdown on the page; a card that left the page is forgotten. */
 function showCodeTimes() {
   for (const [line, entry] of codeDeadlines) {
-    if (line.isConnected) showCodeTime(line, entry);
-    else codeDeadlines.delete(line);
+    if (!line.isConnected) codeDeadlines.delete(line);
+    else if (showCodeTime(line, entry)) entry.onEnd();
   }
 }
 poll("codeTimes", showCodeTimes, () => (codeDeadlines.size ? 1000 : null), { whileHidden: true });
@@ -438,11 +439,12 @@ function signInQr(src, alt, label = "Show QR code") {
  * The sign-in page takes the place of the chat while the assistant is not signed in and there is no saved chat, and
  * after "Sign in again". With saved chats, one line above the message box says that the sign-in ended, and the chat
  * and the draft stay. The code comes from the worker's status each time and is never saved here; this device
- * remembers only that step 1 was done and that "Sign in again" was pressed.
+ * remembers only that step 1 was done, that "Sign in again" was pressed and whether it was signed in last time.
  */
 const CHATGPT_SECURITY_URL = "https://chatgpt.com/#settings/Security";
 const SIGNIN_SETTING_KEY = "codex-signin-setting-done";
 const SIGNIN_AGAIN_KEY = "codex-signin-again";
+const SIGNED_IN_MARK = "codex-signed-in"; // Read in the head of index.html, before the page draws.
 const SIGNIN_DONE_MS = 1500;
 /** Whether this device remembers a yes under the key. */
 function deviceMark(key) {
@@ -463,7 +465,8 @@ function keepOnDevice(key, value) {
 }
 const signinPage = {
   auth: null, // The worker's last answer.
-  savedChats: null, // Whether the worker has any chat, archived ones too; null until it was asked.
+  savedChats: null, // Whether the worker has any chat, archived ones too; null while it must be asked.
+  endedCode: "", // The code whose countdown ended on this page; the worker can still report it as waiting.
   settingDone: deviceMark(SIGNIN_SETTING_KEY),
   again: deviceMark(SIGNIN_AGAIN_KEY),
   back: false, // Back was pressed on step 2: step 1 shows although a code waits.
@@ -480,13 +483,24 @@ function setSigninAgain(again) {
   signinPage.again = again;
   keepOnDevice(SIGNIN_AGAIN_KEY, again ? "1" : "");
 }
-/** Ask the worker whether there is a saved chat, unless the list already shows one. A failed read changes nothing. */
+/** End the wait that index.html starts: the chat shows, unless the sign-in page has taken its place. */
+function showChatColumn() {
+  delete document.documentElement.dataset.signinWait;
+}
+/**
+ * Ask the worker once whether there is a saved chat, unless the list already shows one. A failed read changes nothing,
+ * so the next check asks again.
+ */
 async function readSavedChats() {
-  if (state.chats.length || state.queue.length) return;
+  if (signinPage.savedChats !== null || state.chats.length || state.queue.length) return;
   const data = await api("tasks?summary=true&limit=1").catch(() => null);
   // Without an answer it is not known: the chat stays, with the line above the message box.
   if (data) signinPage.savedChats = Boolean(data.total || data.tasks?.length);
 }
+// A chat in the list makes the earlier answer old: when the last chat is deleted, the worker is asked again.
+document.addEventListener("chat-view", () => {
+  if (state.chats.length || state.queue.length) signinPage.savedChats = null;
+});
 /** True unless the worker said that there is no chat. */
 function hasSavedChats() {
   return state.chats.length > 0 || state.queue.length > 0 || signinPage.savedChats !== false;
@@ -494,6 +508,11 @@ function hasSavedChats() {
 /** A sign-in that runs; the worker needs a moment before it reports a new one as pending. */
 function signInRuns(auth) {
   return Boolean(auth.pending) || ["queued", "starting"].includes(auth.status);
+}
+/** A code that still waits at the worker although its time is over, by the worker's count or by the page's. */
+function signinCodeEnded(auth) {
+  return signInRuns(auth) && Boolean(auth.user_code)
+    && (auth.expires_in === 0 || auth.user_code === signinPage.endedCode);
 }
 /** Step 2 once the setting is on. A code that waits or failed was asked for, so it is step 2 as well. */
 function signinStep(auth) {
@@ -535,10 +554,11 @@ function renderSigninPage() {
   showSigninPage(show);
   if (!show) return;
   const step = signinStep(auth);
-  const key = JSON.stringify([step, saved, signInRuns(auth), auth.status === "failed" && auth.error,
+  const waits = signInRuns(auth) && !signinCodeEnded(auth);
+  const key = JSON.stringify([step, saved, signInRuns(auth), waits, auth.status === "failed" && auth.error,
     auth.login_id, auth.user_code, auth.verification_url, auth.qr_path]);
   if (key === signinPage.shown) return;
-  drawSigninView(key, step === 1 ? signinSettingView(saved) : signInRuns(auth) ? signinCodeView(auth) : signinEndedView(auth));
+  drawSigninView(key, step === 1 ? signinSettingView(saved) : waits ? signinCodeView(auth) : signinEndedView(auth));
 }
 function drawSigninView(key, { step, title, help, body }) {
   signinPage.shown = key;
@@ -569,8 +589,13 @@ function signinLinks(...buttons) {
   return row;
 }
 /** Ask the worker for a code; it keeps the code of a sign-in that already runs. */
-async function startChatgptSignIn() {
+async function requestChatgptCode() {
   await api("auth/start", {});
+  signinPage.endedCode = "";
+}
+/** Ask for a code and show it. */
+async function startChatgptSignIn() {
+  await requestChatgptCode();
   await polls.login.run();
 }
 /** Leave the page for the chat; without a saved chat there is nothing to go back to and the page stays. */
@@ -582,8 +607,10 @@ function leaveSigninPage() {
 /** Step 1: the ChatGPT setting without which the code is refused. */
 function signinSettingView(saved) {
   const done = signinButton("I did this", async () => {
+    // Remembered only once the worker took the request: after a failure, step 1 must come back.
+    await requestChatgptCode();
     setSigninSettingDone(true);
-    await startChatgptSignIn();
+    await polls.login.run();
   });
   return {
     step: 1, title: "Allow sign-in with a code",
@@ -610,7 +637,10 @@ function signinCodeView(auth) {
   const body = [code];
   const url = chatgptSignInUrl(auth);
   if (url) body.push(...copyCodeLink("Copy code and open ChatGPT", url, code, "signin-go"));
-  const expiry = codeExpiry(auth.expires_in, newChatgptCode, "chatgpt", minuteWords);
+  const expiry = codeExpiry(auth.expires_in, newChatgptCode, "chatgpt", minuteWords, () => {
+    signinPage.endedCode = auth.user_code;
+    renderSigninPage();
+  });
   body.push(...(expiry.length ? expiry : [textNode("p", "Waiting for ChatGPT.", "muted")]));
   if (auth.qr_path) {
     const phone = matchMedia("(max-width:700px)").matches;
@@ -621,15 +651,20 @@ function signinCodeView(auth) {
   }
   return { ...view, body: [...body, links] };
 }
-/** Step 2 with no code: why the last one ended, in the worker's words, and a new one. */
+/**
+ * Step 2 with no code that works: why the last one ended, in the worker's words when it gives any, and a new one. A
+ * code whose time is over can still wait at the worker, which must cancel it before it makes another.
+ */
 function signinEndedView(auth) {
-  const failed = auth.status === "failed";
-  const reason = failed ? auth.error || "The last sign-in did not finish." : "No code is waiting.";
+  const timeOver = signinCodeEnded(auth);
+  const ended = timeOver || auth.status === "failed";
+  const reason = timeOver ? "Its time is over. Get a new code to sign in."
+    : ended ? auth.error || "The last sign-in did not finish." : "No code is waiting.";
   return {
-    step: 2, title: failed ? "The code ended" : "Get a code for ChatGPT", help: "",
+    step: 2, title: ended ? "This code has ended" : "Get a code for ChatGPT", help: "",
     body: [
-      textNode("p", reason, failed ? "signin-reason signin-expired" : "signin-reason"),
-      signinButton("Get a new code", startChatgptSignIn, "signin-go"),
+      textNode("p", reason, ended ? "signin-reason signin-expired" : "signin-reason"),
+      signinButton("Get a new code", timeOver ? newChatgptCode : startChatgptSignIn, "signin-go"),
       signinLinks(signinBackButton()),
     ],
   };
@@ -667,6 +702,7 @@ async function loadLogin() {
   } catch (error) {
     setFootRow("codex-status-row", "error", "Unavailable");
     noteAttention("chatgpt", "unavailable");
+    showChatColumn();
     throw error;
   }
   if (!auth.codex_login?.status_ok) await readSavedChats();
@@ -765,7 +801,9 @@ function renderLogin(auth) {
   $("chatgpt-section").classList.toggle("signing-in", pending);
   $("login-cancel").hidden = !pending;
   signinPage.auth = auth;
+  keepOnDevice(SIGNED_IN_MARK, signedIn ? "1" : "");
   renderSigninPage();
+  showChatColumn();
 }
 /*
  * GitHub sign-in (add-on 0.3). The worker holds the sign-in; this page only shows its status and sends button

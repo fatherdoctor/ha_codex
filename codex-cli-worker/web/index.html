@@ -13,6 +13,22 @@
     <link rel="stylesheet" href="assets/chat.css" />
     <link rel="stylesheet" href="assets/studio.css" />
     <script src="assets/text-size.js"></script>
+    <!-- The chat keeps its place but does not show until the first answer of the sign-in status, for 3 seconds at most,
+         so that the sign-in page never takes the place of a greeting. A device that was signed in last time does not
+         wait. showChatColumn in chat-settings.js ends the wait and keeps the mark. -->
+    <style>[data-signin-wait] :is(#messages, .compose-area) { visibility: hidden; }</style>
+    <script>
+      (() => {
+        const root = document.documentElement;
+        try {
+          if (localStorage.getItem("codex-signed-in") === "1") return;
+        } catch (_) {
+          /* Storage may be disabled: the last state is not known. */
+        }
+        root.dataset.signinWait = "";
+        setTimeout(() => delete root.dataset.signinWait, 3000);
+      })();
+    </script>
     <script src="assets/vendor/marked.umd.js" defer></script>
     <script src="assets/vendor/katex.min.js" defer></script>
     <script src="assets/markdown.js" defer></script>
