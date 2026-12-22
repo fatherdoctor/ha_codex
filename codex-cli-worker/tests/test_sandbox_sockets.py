@@ -363,6 +363,100 @@ class SandboxSockets(unittest.TestCase):
         self.assertEqual(reached, 0)
 
 
+# The folder of the optional terminal's sockets (terminal_door.FOLDER), and the app's sandbox wrapper in the image.
+TERMINAL_FOLDER = Path("/run/codex-terminal")
+TERMINAL_SOCKETS = ("ttyd.sock", "tmux.sock")
+SANDBOX_WRAPPER = Path("/opt/codex-sandbox/bwrap")
+
+TERMINAL_PROBE = r'''
+import errno, json, os, socket, sys
+folder, result = sys.argv[1], {}
+try:
+    result["names"] = sorted(os.listdir(folder))
+except OSError as error:
+    result["names"] = [errno.errorcode.get(error.errno, str(error.errno))]
+for name in sys.argv[2:]:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.connect(os.path.join(folder, name))
+        client.sendall(b"probe\n")
+        result[name] = "connected"
+    except OSError as error:
+        result[name] = errno.errorcode.get(error.errno, str(error.errno))
+    finally:
+        client.close()
+print("PROBE " + json.dumps(result))
+'''
+
+
+@needs_cli
+class TerminalFolderHidden(unittest.TestCase):
+    """A sandboxed command cannot see the terminal's sockets, also when its sandbox has network access.
+
+    Behind those sockets is a shell with no sandbox. With network access the sandbox allows `connect`, so here the
+    proof is not the refused call of P8 but the wrapper's empty folder over /run/codex-terminal (codex-bwrap,
+    HIDDEN_DIRS). That needs the real folder and the app's wrapper, so the test runs in the image only.
+    """
+
+    run_probe = SandboxSockets.run_probe
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not SANDBOX_WRAPPER.is_file() and os.environ.get("HA_TEST_REQUIRE_CODEX") != "1":
+            raise unittest.SkipTest(f"the app's sandbox wrapper is not at {SANDBOX_WRAPPER}")
+        allow_local_sockets()
+        cleanup = contextlib.ExitStack()
+        cls.addClassCleanup(cleanup.close)
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        cls.root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="ha-terminal-folder-", dir=cache)))
+        (cls.root / "workspace").mkdir()
+        cls.model = ScriptedModel()
+        cleanup.callback(cls.model.close)
+        TERMINAL_FOLDER.mkdir(mode=0o700)
+        cleanup.callback(TERMINAL_FOLDER.rmdir)
+        cls.listeners = []
+        for name in TERMINAL_SOCKETS:
+            listener = Listener(TERMINAL_FOLDER / name)
+            cls.listeners.append(listener)
+            cleanup.callback((TERMINAL_FOLDER / name).unlink)
+            cleanup.callback(listener.server_close)
+            cleanup.callback(listener.shutdown)
+        probe = cls.root / "probe.py"
+        probe.write_text(TERMINAL_PROBE, encoding="utf-8")
+        cls.command = " ".join(shlex.quote(part) for part in
+                               [sys.executable, str(probe), str(TERMINAL_FOLDER), *TERMINAL_SOCKETS])
+
+    def setUp(self) -> None:
+        allow_local_sockets()
+
+    def test_control_the_probe_reaches_the_sockets_outside_codex(self) -> None:
+        output = subprocess.run(self.command, shell=True, capture_output=True, text=True, timeout=30, check=True).stdout
+        result = json.loads(output.split("PROBE ", 1)[1])
+        self.assertEqual(result, {"names": sorted(TERMINAL_SOCKETS), **dict.fromkeys(TERMINAL_SOCKETS, "connected")})
+
+    @needs_network_namespace
+    def test_read_only_and_ask_for_approval_see_no_socket_with_or_without_network(self) -> None:
+        modes = {"Read only": ("read-only", {"type": "readOnly"}),
+                 "Ask for approval": ("workspace-write", {"type": "workspaceWrite",
+                                                          "writableRoots": [str(self.root / "workspace")]})}
+        for mode, (sandbox, policy) in modes.items():
+            for network in (False, True):
+                label = f"Terminal {mode} {'with' if network else 'without'} network"
+                with self.subTest(label=label):
+                    before = settled_count(self.listeners)
+                    result, _requests = self.run_probe(
+                        label, {"sandbox": sandbox},
+                        {"sandboxPolicy": {**policy, "networkAccess": network}, "approvalPolicy": "on-request",
+                         "approvalsReviewer": "user"})
+                    self.assertIsNotNone(result, f"{label}: the probe printed nothing, so it did not run in the "
+                                                 f"sandbox. Codex returned: {self.probe_output[:2000]}")
+                    self.assertFalse(set(result["names"]) & set(TERMINAL_SOCKETS), (label, result))
+                    for name in TERMINAL_SOCKETS:
+                        self.assertNotEqual(result[name], "connected", (label, result))
+                    self.assertEqual(settled_count(self.listeners), before, f"{label}: a socket accepted a connection")
+
+
 def relay_bwrap() -> str | None:
     """Return the Bubblewrap that starts the relay: the image's relay-bwrap, else the one in the Codex package."""
     packaged = Path(CODEX).resolve().parents[1] / "codex-resources" / "bwrap"
