@@ -2047,8 +2047,8 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   padding: 0.75rem 1rem;
   border: 1px solid var(--line);
   border-radius: 8px;
-  /* The window clips the chat column and nothing else scrolls it, so a tall banner (a sign-in code on
-   * a phone) stops at 60 % of the window height and scrolls inside itself. */
+  /* The window clips the chat column and nothing else scrolls it, so a tall banner on
+   * a phone stops at 60 % of the window height and scrolls inside itself. */
   flex-shrink: 0;
   max-height: 60vh;
   max-height: 60dvh;
@@ -2118,6 +2118,128 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   color: var(--ha-color-on-primary-loud, #fff);
   font-weight: 500;
   text-decoration: none;
+}
+/* The sign-in page: one column of 640 px at most, in place of the messages and the message box. */
+.signin-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 32px max(20px, calc((100% - 640px) / 2)) max(24px, env(safe-area-inset-bottom));
+}
+.signin-bars {
+  display: flex;
+  gap: 8px;
+}
+.signin-bars span {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.signin-page[data-step="1"] .signin-bars span:nth-child(-n + 1),
+.signin-page[data-step="2"] .signin-bars span:nth-child(-n + 2),
+.signin-page[data-step="3"] .signin-bars span {
+  background: var(--accent);
+}
+#signin-step {
+  margin: 10px 0 20px;
+  font-size: calc(12px * var(--text-scale));
+}
+.signin-page h2 {
+  margin: 0 0 8px;
+  font-size: calc(24px * var(--text-scale));
+  font-weight: 500;
+}
+.signin-page h2:focus {
+  outline: none;
+}
+.signin-page p {
+  overflow-wrap: anywhere;
+}
+#signin-help {
+  margin: 0 0 20px;
+}
+.signin-body {
+  display: grid;
+  gap: 16px;
+}
+.signin-body > p {
+  margin: 0;
+  line-height: 1.6;
+}
+/* The code sits in a box, on one line. */
+.signin-body > .signin-code {
+  padding: 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: clamp(1.25rem, 7vw, 2.75rem);
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+/* The one main action of each step, a link or a button. */
+.signin-body > .signin-go,
+.signin-body > .signin-expiry + button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.signin-body > .signin-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.signin-copied:empty {
+  display: none;
+}
+.signin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.signin-text-button {
+  min-height: 44px;
+  padding: 8px 0;
+  background: transparent;
+  color: var(--accent);
+}
+.signin-page .signin-qr-fold > summary {
+  color: var(--accent);
+}
+/* A code that ran out goes with its link and QR code; its reason and "Get a new code" stay. */
+.signin-body:has(> .signin-expiry.signin-expired) .signin-live {
+  display: none;
+}
+.signin-error {
+  color: var(--error);
+}
+/* The sign-in ended: one line above the message box; the chat and the draft stay. */
+.signin-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 0 10px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.signin-line p {
+  flex: 1 1 14rem;
+  margin: 0;
+  line-height: 1.5;
 }
 /* While a sign-in waits, a section shows only its card and Cancel. */
 .signing-in .signin-hide {

@@ -136,14 +136,6 @@
           <p><strong>Your Home Assistant session expired.</strong> Reload the page to continue.</p>
           <div class="settings-actions"><button id="session-reload">Reload</button></div>
         </section>
-        <section id="signin-banner" class="page-banner" role="status" hidden>
-          <p><strong id="signin-banner-text">The assistant is not signed in to ChatGPT.</strong></p>
-          <div id="signin-banner-card"></div>
-          <div class="settings-actions">
-            <button id="banner-login">Sign in</button
-            ><button id="banner-cancel" class="subtle" hidden>Cancel</button>
-          </div>
-        </section>
         <section id="github-banner" class="page-banner" role="status" hidden>
           <p><strong id="github-banner-text">The add-on's GitHub sign-in needs attention.</strong></p>
           <div class="settings-actions"><button id="github-banner-open">Open GitHub settings</button></div>
@@ -156,6 +148,15 @@
           <p><strong id="update-banner-text">An app update is available.</strong></p>
           <div class="settings-actions"><a id="update-banner-open" class="banner-link" target="_top" hidden>Open the app's Info page</a
             ><button id="update-banner-dismiss" class="subtle">Dismiss</button></div>
+        </section>
+        <!-- The ChatGPT sign-in, in place of the messages and the message box (renderSigninPage in chat-settings.js). -->
+        <section id="signin-page" class="signin-page" aria-labelledby="signin-title" data-step="1" hidden>
+          <div class="signin-bars" aria-hidden="true"><span></span><span></span><span></span></div>
+          <p id="signin-step" class="muted">Step 1 of 3</p>
+          <h2 id="signin-title" tabindex="-1"></h2>
+          <p id="signin-help" class="muted"></p>
+          <div id="signin-body" class="signin-body"></div>
+          <p id="signin-error" class="signin-error" role="alert" hidden></p>
         </section>
         <div
           id="messages"
@@ -179,6 +180,10 @@
           </section>
           <p id="notice" role="status" hidden></p>
           <p id="error" role="alert" hidden></p>
+          <section id="signin-line" class="signin-line" role="status" hidden>
+            <p><strong>Your ChatGPT sign-in ended</strong> <span class="muted">Your chats and settings are safe.</span></p>
+            <button id="signin-again" type="button">Sign in again</button>
+          </section>
           <form id="composer">
             <div id="pending-files" class="pending-files" hidden></div>
             <div

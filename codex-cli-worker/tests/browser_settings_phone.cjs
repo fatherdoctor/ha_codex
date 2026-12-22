@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SHOTS = process.env.SETTINGS_SHOTS || '/tmp/codex-settings-qa';
-const CODE = 'TEST-0000';
+const CODE = 'TEST-CODE';
 const github = {
   state: 'ok', kind: 'app', account: {login: 'synthetic-owner'}, client_id_source: 'built_in',
   repositories: [{full_name: 'synthetic-owner/house', private: true, push: true}],
@@ -332,25 +332,34 @@ async function openThemedSections(target) {
     const page = await browser.newPage({viewport: {width: 400, height: 860}});
     const posts = [];
     let auth = {...waiting, expires_in: 1};
-    await page.route('**/auth/status', route => route.fulfill({json: {ok: true, auth}}));
+    await page.route('**/auth/status', async route => {
+      await route.fulfill({json: {ok: true, auth}});
+      // The one second is over by the next read.
+      if (auth.expires_in === 1) auth = {...auth, expires_in: 0};
+    });
     await page.route(/\/auth\/(cancel|start)$/, route => {
       posts.push(new URL(route.request().url()).pathname.replace(/^.*\/auth\//, ''));
       // A new sign-in has its own id and code.
-      if (posts.at(-1) === 'start') auth = {...waiting, login_id: 'L2', user_code: 'TEST-0001'};
+      if (posts.at(-1) === 'start') auth = {...waiting, login_id: 'L2', user_code: 'WXYZ-ABCD'};
       return route.fulfill({json: {ok: true, auth}});
     });
     await page.route('**/github', route => route.fulfill({json: {ok: true, github}}));
+    // With no saved chat, the sign-in page takes the place of the chat.
+    await page.route(/\/tasks\?/, route => route.fulfill({json: {ok: true, tasks: [], total: 0, next_offset: null,
+      active_task_id: null, queue: []}}));
     await page.goto('http://127.0.0.1:9137/preview/');
-    const banner = page.locator('#signin-banner');
-    await banner.getByRole('button', {name: 'Get a new code', exact: true}).waitFor({state: 'visible', timeout: 5000});
-    assert.equal(await banner.locator('.signin-expiry').textContent(), 'This code has expired. Get a new code to sign in.');
-    await banner.getByRole('button', {name: 'Get a new code', exact: true}).click();
-    await page.waitForFunction(() => /expires in/.test(document.querySelector('#signin-banner .signin-expiry')?.textContent || ''));
+    const signIn = page.locator('#signin-page');
+    await signIn.locator('.signin-expired').waitFor({state: 'visible', timeout: 5000});
+    assert.equal(await signIn.locator('.signin-code').isVisible(), false, 'an expired code is gone');
+    // One button only: the quiet one beside Back goes while the code is expired.
+    await signIn.getByRole('button', {name: 'Get a new code', exact: true}).click();
+    await signIn.locator('.signin-code').filter({hasText: 'WXYZ-ABCD'}).waitFor();
+    assert.equal(await signIn.locator('.signin-expired').count(), 0, 'the new code has time left');
     assert.deepEqual(posts, ['cancel', 'start']);
     await page.close();
     // The sign-in cards on smaller phones: they scroll to the link, and the QR code starts folded.
     await require('./browser_signin_phone.cjs')(browser);
-    // The signing-in state of those cards shows the link, the code and Cancel only.
+    // The signing-in state of those cards shows the link, the code and Cancel only; then the sign-in page's states.
     await require('./browser_signin_state.cjs')(browser);
     console.log(`PASS: settings at 400 px in light and dark: collapsed sections with status headers, button rows that fit, code countdown, expiry and a new code; at 400 and 1280 px one window size, one arrow size and even spacing; the Home Assistant look with and without a host theme, and a dropped theme variable falls back. Screenshots: ${SHOTS}`);
   } finally {
