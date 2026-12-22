@@ -62,6 +62,8 @@ STATE_WORDS = {
 }
 # States in which git may still work: each repository is then judged on its own.
 USABLE_STATES = ("ok", "near_expiry", "access_changed")
+# A sign-in in one of these states may still work: a check that failed says nothing about the sign-in itself.
+KEPT_STATES = (*USABLE_STATES, "failed")
 # What a repository's line says. NOT_TESTED: the account may push, and GitHub does not say whether the token may.
 READ_AND_WRITE, READ_ONLY, NOT_TESTED = "Read and write", "Read only", "Not tested"
 NO_REPO_SCOPE = "no repo scope"
@@ -1184,12 +1186,14 @@ class GitHubService:
             "last_check": {"at": now, "state": result["state"], "reason": result["reason"]},
             "expected": {"repositories": names, "permissions": live.get("permissions")},
         }
-        # Preserve a working sign-in even if a previous version marked it access_changed.
-        if not writable and self.current_state() in USABLE_STATES and writable_names(stored_repositories(before)):
-            raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps the "
-                              "one it has. " + next_step(state, {"kind": kind, "token": token}))
         with self.store.lock:
-            previous = self.store.read_state().get("last_check", {}).get("state") if self.store.read_credential() else "disconnected"
+            # Read again: a check can end while the new sign-in is judged. A working sign-in stays, also one that a
+            # previous version marked access_changed and one whose last check could not reach GitHub.
+            stored = self.store.read_state() if self.store.read_credential() else {}
+            if not writable and self.current_state() in KEPT_STATES and writable_names(stored_repositories(stored)):
+                raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps "
+                                  "the one it has. " + next_step(state, {"kind": kind, "token": token}))
+            previous = stored.get("last_check", {}).get("state") if self.store.read_credential() else "disconnected"
             self.store.write_credential(kind, token, live.get("expires_at"))
             self.store.write_state(state)
         self.failures = 0

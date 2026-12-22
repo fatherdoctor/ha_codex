@@ -499,6 +499,25 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         self.assertEqual(self.service.store.read_token(), CLASSIC)
         self.assertEqual(self.service.connected_repositories(), [REPO])
 
+    def test_a_failed_check_does_not_open_the_door_for_a_worse_sign_in(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        with patch.object(gh, "inspect_access", side_effect=gh.Unreachable("no network")):
+            for _ in range(gh.FAILURES_BEFORE_FAILED):
+                self.service.check()
+        self.assertEqual(self.service.current_state(), "failed")
+        self.http.gets = listing(repo_item(REPO, push=False))
+        with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has"):
+            self.service.paste_token(PAT, None)
+        self.assertEqual(self.service.store.read_token(), CLASSIC)
+
+    def test_a_refused_sign_in_can_be_replaced_by_any(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        with patch.object(gh, "inspect_access", side_effect=gh.Revoked("refused")):
+            self.service.check()
+        self.assertEqual(self.service.current_state(), "revoked")
+        self.paste(PAT, repo_item(REPO, push=False))
+        self.assertEqual(self.service.store.read_token(), PAT)
+
     def test_a_sign_in_with_another_writable_repository_is_not_replaced(self):
         self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
         for name in (REPO, OTHER):

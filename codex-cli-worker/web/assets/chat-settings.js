@@ -780,7 +780,9 @@ function githubRepositoryItems(github) {
   const items = repositories.filter((repo) => working.has(repo.full_name))
     .map((repo) => textNode("li", githubRepositoryLine(repo)));
   for (const name of github.missing || [])
-    if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`, "github-missing"));
+    // Red only when no writable repository is left; a sign-in that works has no error to show.
+    if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`,
+      github.state === "access_changed" ? "github-missing" : "muted"));
   if (!items.length) items.push(textNode("li", "No repository is in use on this box yet. Clone or link one under Repositories on this box.", "muted"));
   const others = repositories.filter((repo) => !working.has(repo.full_name));
   const otherItem = (repo) => {

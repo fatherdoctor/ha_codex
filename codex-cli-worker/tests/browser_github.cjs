@@ -209,6 +209,7 @@ function status(state, extra = {}) {
       github = status('ok', {missing: ['synthetic-owner/old'], can_accept: true});
       await reread();
       assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/old · no longer reached/);
+      assert.equal(await page.locator('#github-repositories .github-missing').count(), 0, 'a sign-in that works shows no red line');
       assert.equal(await page.locator('#github-accept').isVisible(), true);
       assert.equal(await page.locator('#github-banner').isHidden(), true);
       // With no repository in use yet, the list says so and the header names no number.
@@ -221,6 +222,7 @@ function status(state, extra = {}) {
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('no longer reached'));
       assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/old · no longer reached/);
+      assert.equal(await page.locator('#github-repositories .github-missing').count(), 1);
       assert.equal(await page.locator('#github-banner').isHidden(), false);
       await page.locator('#github-accept').click();
       await page.locator('#github-accept').waitFor({state: 'hidden'});
