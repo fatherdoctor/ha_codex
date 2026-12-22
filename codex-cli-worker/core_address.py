@@ -96,25 +96,29 @@ def fetch_info(token):
 
 
 def probe_core(port):
-    """Probe two fixed internal Core endpoints without forwarding any credential."""
+    """Tell whether Core answers on one of two fixed internal ports, without forwarding any credential.
+
+    /manifest.json needs no sign-in, so Core does not count the request as a failed login. A read of /api/ without
+    a token is counted, and enough of them can ban the app's address. Core answers a banned address with 403.
+    """
     if port not in (8123, 80):
         raise ValueError('Unsupported Core probe port.')
     try:
         with requests.Session() as client:
             client.trust_env = False
-            with client.get(f'http://homeassistant:{port}/api/', headers={}, timeout=(1, 2),
+            with client.get(f'http://homeassistant:{port}/manifest.json', headers={}, timeout=(1, 2),
                             allow_redirects=False, stream=True) as response:
-                if response.status_code not in (200, 401):
+                if response.status_code not in (200, 403):
                     return False
                 data = bytearray()
                 for chunk in response.iter_content(4096):
                     data.extend(chunk)
                     if len(data) > 65536:
                         return False
-                if response.status_code == 401:
-                    return bytes(data).strip() == b'401: Unauthorized'
+                if response.status_code == 403:
+                    return bytes(data) == b'403: Forbidden'
                 value = json.loads(data)
-                return isinstance(value, dict) and value.get('message') == 'API running.'
+                return isinstance(value, dict) and value.get('name') == 'Home Assistant'
     except Exception:
         return False
 
