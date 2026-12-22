@@ -761,7 +761,7 @@ function githubFootRow({ waiting, connected, bad, retry }) {
   if (retry) return ["error", "Sign-in did not finish"];
   return ["off", "Not connected"];
 }
-/** Other repositories named in the list; a broad token can open a thousand, so the rest are only counted. */
+/** Other repositories shown at once; a broad token can open a thousand, so the rest are folded. */
 const GITHUB_OTHERS_SHOWN = 20;
 /** One repository with what works there. An older worker sends no access word. */
 function githubRepositoryLine(repo, note = "") {
@@ -783,9 +783,23 @@ function githubRepositoryItems(github) {
     if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`, "github-missing"));
   if (!items.length) items.push(textNode("li", "No repository is in use on this box yet. Clone or link one under Repositories on this box.", "muted"));
   const others = repositories.filter((repo) => !working.has(repo.full_name));
-  for (const repo of others.slice(0, GITHUB_OTHERS_SHOWN)) {
+  const otherItem = (repo) => {
     const note = fresh.has(repo.full_name) ? " · new" : usable && repo.push && !usable.has(repo.full_name) ? " · not chosen" : "";
-    items.push(textNode("li", githubRepositoryLine(repo, note), "muted"));
+    return textNode("li", githubRepositoryLine(repo, note), "muted");
+  };
+  items.push(...others.slice(0, GITHUB_OTHERS_SHOWN).map(otherItem));
+  const rest = others.slice(GITHUB_OTHERS_SHOWN);
+  if (rest.length) {
+    const fold = document.createElement("details");
+    // The list is drawn again at each poll; an opened fold stays open.
+    fold.open = Boolean($("github-repositories").querySelector("details")?.open);
+    const lines = document.createElement("ul");
+    lines.append(...rest.map(otherItem));
+    fold.append(textNode("summary", `Show ${rest.length.toLocaleString("en-US")} more`), lines);
+    const item = document.createElement("li");
+    item.className = "muted";
+    item.append(fold);
+    items.push(item);
   }
   if (others.length) {
     const total = repositories.length.toLocaleString("en-US");
@@ -870,8 +884,10 @@ function renderGithub(github) {
   const usable = ["ok", "near_expiry", "access_changed"].includes(state);
   // Clone and Link offer only accepted repositories: the worker refuses one added on GitHub until Accept.
   const accepted = new Set((github.expected_repositories || []).map((name) => String(name).toLowerCase()));
-  const names = usable ? (github.repositories || []).filter((repo) => repo?.push && typeof repo.full_name === "string"
-    && accepted.has(repo.full_name.toLowerCase())).map((repo) => repo.full_name) : [];
+  // A repository whose last push GitHub refused stays usable: it still pulls, and the next push tests it again.
+  const inUse = new Set(github.usable_repositories || []);
+  const names = usable ? (github.repositories || []).filter((repo) => typeof repo?.full_name === "string"
+    && (repo.push || inUse.has(repo.full_name)) && accepted.has(repo.full_name.toLowerCase())).map((repo) => repo.full_name) : [];
   for (const id of ["github-clone-repository", "github-link-repository"]) {
     const select = $(id);
     const chosen = select.value;

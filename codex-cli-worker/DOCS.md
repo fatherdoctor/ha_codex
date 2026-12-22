@@ -79,7 +79,7 @@ What to know:
   GitHub** again; install the App first if GitHub no longer has it. If you used a token, make a new token as above
   and choose **Use a token instead**. Then check that the card lists your repository.
 
-When the sign-in needs attention (expired, revoked, no writable repository in use, or cannot be checked), the app sends one
+When the sign-in needs attention (expired, revoked, no writable repository in use or chosen, or cannot be checked), the app sends one
 notification, or a persistent notification when no notify service is set, Home Assistant shows a repair, and the
 chat shows a banner. A recovery clears them. The card names the next step: **Connect GitHub** for the App, a new token
 for a token, or restoring the repository selection on GitHub. If GitHub could not be reached, wait for the hourly

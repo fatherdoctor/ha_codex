@@ -510,6 +510,67 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
             self.service.paste_token(PAT, None)
         self.assertEqual(self.service.store.read_token(), CLASSIC)
 
+    def test_losing_the_only_used_repository_leaves_a_chosen_one_working(self):
+        for left in ([repo_item(REPO, push=False), repo_item(OTHER)], [repo_item(OTHER)]):
+            with self.subTest(left=len(left)):
+                self.service.store.clear()
+                self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
+                for name in (REPO, OTHER):
+                    self.service.pick(name)
+                self.service.remember_working(REPO)
+                self.http.gets = listing(*left, scopes="repo")
+                status = self.service.check()
+                self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
+                self.assertEqual(status["missing"], [] if len(left) == 2 else [REPO])
+                self.assertTrue(status["can_accept"])
+                self.assertEqual(self.notices, [])
+                # The chosen one lost too: now none is left.
+                self.http.gets = listing(repo_item(OTHER, push=False), scopes="repo")
+                self.assertEqual(self.service.check()["state"], "access_changed")
+                self.notices.clear()
+
+    def test_a_refused_first_push_leaves_a_chosen_repository_working(self):
+        self.paste(PAT, repo_item(REPO), repo_item(OTHER))
+        for name in (REPO, OTHER):
+            self.service.pick(name)
+        self.service.remember_working(REPO)
+        self.service.record_push(REPO, False)
+        for status in (self.service.status(), self.service.check()):
+            self.assertEqual((status["state"], words(status)), ("ok", {REPO: "Read only", OTHER: "Not tested"}))
+        self.assertEqual(self.notices, [])
+
+    def test_choosing_another_repository_corrects_the_sign_in_at_once(self):
+        self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
+        self.service.pick(REPO)
+        self.service.remember_working(REPO)
+        self.http.gets = listing(repo_item(REPO, push=False), repo_item(OTHER), scopes="repo")
+        self.assertEqual(self.service.check()["state"], "access_changed")
+        self.events.clear()
+        self.service.pick(OTHER)
+        status = self.service.status()
+        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
+        self.assertEqual([event[1]["state"] for event in self.events], ["ok"])
+
+    def test_a_new_sign_in_that_only_reads_the_used_repository_is_connected(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        self.service.remember_working(REPO)
+        status = self.paste(PAT, repo_item(REPO, push=False), repo_item(OTHER))
+        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
+        self.assertEqual(words(status), {REPO: "Read only", OTHER: "Not tested"})
+        self.assertEqual(self.service.check()["state"], "ok")
+        self.assertEqual(self.notices, [])
+
+    def test_a_named_repository_with_a_refused_push_lists_the_others(self):
+        status = self.paste(PAT, repo_item(REPO), repo_item(OTHER), repository=REPO)
+        self.assertEqual(words(status), {REPO: "Not tested"})
+        self.service.record_push(REPO, False)
+        status = self.service.check()
+        self.assertEqual(words(status), {REPO: "Read only", OTHER: "Not tested"})
+        self.assertEqual((status["extra"], status["usable_repositories"]), ([OTHER], [REPO]))
+        self.assertTrue(status["can_accept"])
+        status = self.service.accept()  # the new one is usable only after the owner accepts it
+        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
+
     def test_the_first_push_decides_for_a_fine_grained_token(self):
         """The user may push and the token may not: never shown as "Read and write"."""
         status = self.paste(PAT, repo_item(REPO))

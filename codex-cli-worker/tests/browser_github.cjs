@@ -165,15 +165,24 @@ function status(state, extra = {}) {
       // Clone and Link offer only accepted repositories, never the new one before Accept.
       const offered = await page.locator('#github-clone-repository option').allTextContents();
       assert.deepEqual(offered, ['synthetic-owner/house', 'synthetic-owner/shed']);
-      // A broad token is calm: the words per repository, 20 others at most, one line with the number, no banner.
+      // A broad token is calm: the words per repository, 20 others and a fold with the rest, one line with the number,
+      // no banner.
       const many = Array.from({length: 24}, (_, n) => ({full_name: `synthetic-owner/r${n}`, private: false, push: n !== 1,
         access: n === 0 ? 'Not tested' : n === 1 ? 'Read only' : 'Read and write'}));
       github = status('ok', {kind: 'token', token_type: 'classic', repositories: many, working: ['synthetic-owner/r0'],
         usable_repositories: ['synthetic-owner/r0'], expected_repositories: many.map(repo => repo.full_name),
         can_accept: false, next_step: ''});
       await reread();
-      const broad = await page.locator('#github-repositories li').allTextContents();
-      assert.equal(broad.length, 22);
+      const broad = await page.locator('#github-repositories > li').allTextContents();
+      assert.equal(broad.length, 23);
+      const fold = page.locator('#github-repositories details');
+      assert.equal(await fold.locator('summary').textContent(), 'Show 3 more');
+      assert.deepEqual(await fold.locator('li').allTextContents(), [21, 22, 23]
+        .map(n => `synthetic-owner/r${n} · Read and write · not chosen`));
+      assert.equal(await fold.evaluate(d => d.open), false);
+      await fold.locator('summary').click();
+      await reread();
+      assert.equal(await fold.evaluate(d => d.open), true, 'an opened fold stays open');
       assert.deepEqual(broad.slice(0, 3), ['synthetic-owner/r0 · Not tested', 'synthetic-owner/r1 · Read only',
         'synthetic-owner/r2 · Read and write · not chosen']);
       assert.equal(broad.at(-1), 'This token opens 24 repositories.');
@@ -181,6 +190,14 @@ function status(state, extra = {}) {
       assert.equal(await page.locator('#github-banner').isHidden(), true);
       assert.equal(await page.locator('#github-accept').isHidden(), true);
       assert.equal(await page.locator('#github-clone-repository option').count(), 23);
+      // A repository whose last push was refused can still be cloned and linked; another read-only one cannot.
+      github = status('ok', {kind: 'token', token_type: 'fine_grained', repositories: ['house', 'refused', 'shut'].map(name =>
+        ({full_name: `synthetic-owner/${name}`, private: true, push: name === 'house', access: name === 'house' ? 'Not tested' : 'Read only'})),
+        usable_repositories: ['synthetic-owner/house', 'synthetic-owner/refused'],
+        expected_repositories: ['house', 'refused', 'shut'].map(name => `synthetic-owner/${name}`)});
+      await reread();
+      assert.deepEqual(await page.locator('#github-clone-repository option').allTextContents(),
+        ['synthetic-owner/house', 'synthetic-owner/refused']);
       // A token that can write nowhere: red, with the worker's one step.
       github = status('access_changed', {kind: 'token', token_type: 'classic', permission_problem: 'no repo scope',
         can_accept: false, next_step: 'On GitHub, add the repo scope to this token.'});
