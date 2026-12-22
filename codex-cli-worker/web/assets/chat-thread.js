@@ -521,6 +521,8 @@ function renderTask(force = false) {
         newApproval = true;
       }
     }
+    const stopped = renderStoppedEarly(turn);
+    if (stopped) exchange.append(stopped);
     area.append(exchange);
   }
   if (queued) renderQueued(area, task.task_id, queued);
@@ -548,7 +550,7 @@ function approvalHeadline(approval) {
  */
 function renderApproval(approval, taskId, turnId, active) {
   const pending = active && approval.status === "pending";
-  const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired" };
+  const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired", needs_yes: "Needs your yes" };
   // The worker names a chat-wide answer, such as "Allowed for this chat".
   const answered = (approval.status === "allowed" && approval.allowed_for) || statuses[approval.status];
   const status = pending ? "Permission needed" : answered || "Expired";
@@ -643,7 +645,14 @@ function renderChoices(turn) {
  * id lets the worker refuse the answer when the question was already answered
  * somewhere else. A draft in the message box stays as it is.
  */
-async function sendChoice(turnId, index) {
+function sendChoice(turnId, index) {
+  return sendFromButton({choice: index, turn_id: turnId});
+}
+/**
+ * Send the chat's next message from a button in the conversation; sent() runs once the worker has it.
+ * A draft in the message box stays as it is.
+ */
+async function sendFromButton(fields, sent = () => {}) {
   const id = state.id;
   if (!id || state.busy) return;
   state.busy = true;
@@ -651,12 +660,12 @@ async function sendChoice(turnId, index) {
   showError(null);
   try {
     const result = await api(`tasks/${encodeURIComponent(id)}/continue`, {
-      choice: index,
-      turn_id: turnId,
+      ...fields,
       chat_settings: selectedSettings(),
-      // If another chat is working, the worker holds this answer in its queue.
+      // If another chat is working, the worker holds this message in its queue.
       queue: true,
     });
+    sent();
     state.chatSettings.delete(id);
     if (result.status !== "in_queue") state.active = result.task_id;
     state.busy = false;
@@ -671,6 +680,64 @@ async function sendChoice(turnId, index) {
     state.busy = false;
     controls();
   }
+}
+const LEFT_STEPS_KEY = "codex-left-steps";
+const LEFT_STEPS_MAX = 200;
+// Also held in memory, for a browser that refuses storage.
+let leftSteps = [];
+/** Return the ids of the refused steps that this device no longer shows. */
+function readLeftSteps() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LEFT_STEPS_KEY) || "[]");
+    if (Array.isArray(saved)) leftSteps = [...new Set([...saved, ...leftSteps])].slice(-LEFT_STEPS_MAX);
+  } catch (_error) { /* Use the ids in memory. */ }
+  return leftSteps;
+}
+/** Stop showing these refused steps on this device, and draw the chat again. */
+function leaveSteps(steps) {
+  leftSteps = [...new Set([...readLeftSteps(), ...steps.map(step => step.approval_id)])].slice(-LEFT_STEPS_MAX);
+  try { localStorage.setItem(LEFT_STEPS_KEY, JSON.stringify(leftSteps)); }
+  catch (_error) { /* They return on the next visit. */ }
+  state.signature = "";
+  renderTask();
+}
+/**
+ * Build the card under a scheduled run that ended with steps refused because nobody was there to say yes, or
+ * return null. "Do it now" allows nothing: it sends the owner's next message, and that message asks for
+ * permission like any other. "Leave it" hides the card on this device.
+ */
+function renderStoppedEarly(turn) {
+  if (!turn.needs_yes?.length || ["queued", "running"].includes(turn.status)) return null;
+  const left = readLeftSteps();
+  const steps = turn.needs_yes.filter(step => !left.includes(step.approval_id));
+  if (!steps.length) return null;
+  const card = textNode("section", "", "permission-card");
+  card.setAttribute("aria-label", "This run stopped early");
+  card.append(textNode("strong", "This run stopped early"));
+  for (const step of steps) {
+    card.append(textNode("p", `It wanted this: ${step.what} That needs your yes.`));
+    if (step.where) card.append(textNode("p", `Where: ${step.where}`, "permission-plain"));
+    if (step.effect) card.append(textNode("p", `The effect: ${step.effect}`, "permission-plain"));
+    card.append(textNode("p", "This step was not done."));
+    const actions = textNode("div", "", "settings-actions");
+    const button = textNode("button", "Do it now", "choice");
+    button.type = "button";
+    button.append(document.createElement("br"), textNode("small", step.what));
+    button.onclick = () => sendFromButton(
+      {message: `Do this step now: ${step.what} ${step.where}`, permission_mode: selectedPermissionMode()},
+      () => leaveSteps([step]),
+    );
+    actions.append(button);
+    card.append(actions);
+  }
+  card.append(textNode("p", "The next run still starts on time.", "permission-note"));
+  const leave = textNode("div", "", "settings-actions");
+  const button = textNode("button", "Leave it", "subtle");
+  button.type = "button";
+  button.onclick = () => leaveSteps(steps);
+  leave.append(button);
+  card.append(leave);
+  return card;
 }
 /**
  * Show a message that waits in the queue: outlined rather than filled, so it

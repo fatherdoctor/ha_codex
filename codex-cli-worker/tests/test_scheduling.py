@@ -178,6 +178,18 @@ class ScheduleStoreTests(unittest.TestCase):
         self.worker.tasks[task_id] = {'status': 'failed', 'approvals': [{'status': 'expired'}]}
         self.engine.reconcile(); self.assertEqual(self.store.runs()[0]['status'], 'failed')
 
+    def test_a_run_with_a_step_that_needs_a_yes_stopped_early_once_it_ended(self):
+        cases = (('running', 'run', 'running'), ('completed', 'run', 'stopped_early'),
+                 ('completed', 'owner', 'stopped_early'))  # The last: a message of the owner follows the run.
+        for status, current, expected in cases:
+            with self.subTest(status=status, current=current):
+                turns = [{'turn_id': 'run', 'status': status, 'needs_yes': [{'approval_id': 'a'}]},
+                         {'turn_id': 'owner', 'status': 'running'}]
+                task = {'status': status if current == 'run' else 'running', 'current_turn_id': current,
+                        'turns': turns[:1] if current == 'run' else turns}
+                self.assertEqual(scheduling.run_status(task, 'run'), expected)
+        self.assertNotIn('stopped_early', scheduling.ACTIVE)
+
     def test_once_disables_after_claim_and_busy_skips(self):
         self.save(spec={'kind': 'once', 'at': NOW + 60})
         self.worker.blocked = True; self.engine.tick(NOW + 61)

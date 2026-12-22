@@ -3551,14 +3551,62 @@ def background_task(task_id: str) -> bool:
         return unattended_mode(tasks.get(task_id, {})) is not None
 
 
+def unattended_run(task: dict[str, Any]) -> bool:
+    """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
+
+    unattended_mode also holds for a person's later message in a chat that a schedule opened: such a chat keeps the
+    schedule's limits. But a person sent that message and can answer, so its requests wait for the answer. In such a
+    chat only the first exchange, or one that carries the source itself, is the schedule's.
+    """
+    if unattended_mode(task) is None:
+        return False
+    turn = current_turn(task)
+    return not turn or turn.get('task_source') in BACKGROUND_SOURCES or turn is task['turns'][0]
+
+
+NEEDS_YES_MAX = 5
+
+
+def needs_yes_steps(records: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Return the first refused steps of a scheduled run, in the plain words of their (redacted) confirmation."""
+    refused = [item for item in records if item.get("status") == "needs_yes"]
+    return [{"approval_id": item["approval_id"], **{key: item["confirmation"][key] for key in ("what", "where", "effect")}}
+            for item in refused[:NEEDS_YES_MAX]]
+
+
+def schedule_name(task_id: str, turn_id: str) -> str:
+    """Return the name of the schedule that started this exchange, else the chat's title."""
+    try:
+        name = schedule_service.engine().store.schedule_name(task_id, turn_id)
+    except Exception as exc:
+        print(f"Could not read the schedule's name: {redact(str(exc))}", flush=True)
+        name = ""
+    return redact(name or str(tasks.get(task_id, {}).get("title") or "A scheduled run"))
+
+
+def notify_stopped_early(task_id: str) -> None:
+    """Send the one notice of a scheduled run that ended with a step that needs a yes; any other run sends none."""
+    with lock:
+        turn = current_turn(tasks.get(task_id, {}))
+        turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
+    if not refused:
+        return
+    notice_id = wait_notification_id(task_id)
+    notify("Codex needs permission",
+           f"{schedule_name(task_id, turn_id)} stopped early: a step needs your yes. "
+           f"Open the Codex chat to review it. Task: {task_id}",
+           notification_id=notice_id, push_tag=notice_id)
+
+
 def notify_task_outcome(task_id, status, summary, turn_id='', question='', choices=None):
     """Notify about a finished turn only when it waits on the owner: a question.
 
     A completed answer and a failure send nothing; the owner reads both in the
-    chat. Background work reports in its run log; only its permission requests
-    push.
+    chat. Background work reports in its run log; it pushes once, at its end,
+    when a step was refused because it needs a yes.
     """
     if background_task(task_id):
+        notify_stopped_early(task_id)
         return
     if status == 'needs_input':
         notify_question(task_id, turn_id, question or 'Codex needs your input.', choices or [])
@@ -4738,6 +4786,10 @@ def chat_files_note(task_id: str) -> str:
             f"example [report.xlsx]({folder}/report.xlsx). Only a link into that folder becomes a download.")
 
 
+# Added to permissions_note() for a scheduled run. The next message of a person has the note without it, so that
+# message starts with PERMISSIONS_CHANGED and this sentence no longer holds.
+UNATTENDED_NOTE = (" Nobody attends this scheduled run, so a step that needs a yes is refused at once: do not try another "
+                   "way to the same end, finish what you can, and say in one sentence what is left.")
 # Put in front of a page message when the chat's permissions differ from the ones Codex was last told. Codex learns
 # a thread's sandbox when the thread starts; a later turn runs with the new settings (create_approval_session), but
 # without this line Codex keeps naming the mode the chat started in.
@@ -5118,9 +5170,10 @@ def build_app_server_args() -> list[str]:
     turn then sends its own mode's sandbox, approval policy and reviewer
     (task_mode_settings), and those replace them, so a chat gets only its mode's
     settings. A scheduled run starts with the same tools as a chat on the page,
-    the call tool included: Codex's question before a call waits in the run's
-    chat until a person answers it. Every chat, scheduled runs included, gets
-    the Home Assistant MCP server when its option is on (hass_mcp.py).
+    the call tool included, but nobody is there to answer Codex's question before
+    a call, so it is refused at once and the run's chat shows the step
+    (AppServerSession, unattended). Every chat, scheduled runs included, gets the
+    Home Assistant MCP server when its option is on (hass_mcp.py).
     """
     return [CODEX_BINARY, "app-server", "--config", 'approval_policy="on-request"',
             "--config", 'approvals_reviewer="user"', *verification_mcp_args(),
@@ -5165,6 +5218,7 @@ def create_approval_session(
     with lock:
         task = tasks.get(task_id, {})
         turn_id = str(task.get("current_turn_id") or "")
+        unattended = unattended_run(task)
         latest_turn = copy.deepcopy((task.get("turns") or [{}])[-1])
         execution = latest_turn.get("execution_settings") or resolve_chat_settings(
             task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
@@ -5227,6 +5281,10 @@ def create_approval_session(
                     approved_now = True
         if approved_now:
             note_approval_resolved(task_id)
+        needs_yes = needs_yes_steps(records)
+        if needs_yes:
+            # On the exchange only, so a later message keeps it; update_task saves it with the records.
+            current_turn(task)["needs_yes"] = needs_yes
         if not update_task(task_id, approvals=records, approval_counts=counts,
                            **({"status": "cancelled"} if task.get("cancellation_requested") else {})):
             return
@@ -5303,6 +5361,7 @@ def create_approval_session(
         on_event=event, on_approvals=save_approvals,
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
         is_active=active, redact=approval_redact, owns_connection=open_thread is None,
+        unattended=unattended,
     )
 
 
@@ -5426,6 +5485,24 @@ def apply_status_calls(final: dict[str, Any], calls: list[dict[str, Any]]) -> tu
     question = questions[-1]
     return {"status": "needs_input", "summary": answer, "question": question["question"],
             "choices": question["choices"], "details": str(final.get("details") or "")}, ""
+
+
+def exchange_needs_yes(task_id: str) -> bool:
+    """Return whether a step of the chat's current exchange was refused because nobody was there to say yes."""
+    with lock:
+        return bool(current_turn(tasks.get(task_id, {})).get("needs_yes"))
+
+
+def end_without_question(final: dict[str, Any]) -> dict[str, Any]:
+    """Return the answer as completed, with its question kept as text.
+
+    A scheduled run with a refused step ends: a run that waits for input would hold back the schedule's next run.
+    The chat shows the refused step with its own button, so the offered choices are dropped.
+    """
+    question, details = str(final.get("question") or ""), str(final.get("details") or "")
+    if question and question not in f"{final.get('summary') or ''}\n{details}":
+        details = "\n\n".join(part for part in (details, question) if part)
+    return {**final, "status": "completed", "question": "", "choices": [], "details": details}
 
 
 def clean_choices(value: Any) -> list[str]:
@@ -6136,6 +6213,9 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     reset_final_file(final_file)
     prepare_ha_docs()
     permissions = permissions_note(task_mode_settings(task_id, options))
+    with lock:
+        if unattended_run(tasks.get(task_id, {})):
+            permissions += UNATTENDED_NOTE
     rules = rules_stamp(build_page_instructions())
     prepared = PreparedExchange(task_dir, final_file, prompt_file, before_manifest_path, options, permissions, rules)
     write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
@@ -6377,6 +6457,8 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         reason = f"Codex exited with {returncode}."
         final["details"] = f"{reason} {final.get('details', '')}".strip()
 
+    if final.get("status") == "needs_input" and exchange_needs_yes(task_id):
+        final = end_without_question(final)
     if final.get("status") == "failed" and task_failed_on_sign_in(
             task_id, reason, final.get("summary"), final.get("details"), lifecycle_error):
         final["summary"] = SIGN_IN_EXPIRED_SUMMARY

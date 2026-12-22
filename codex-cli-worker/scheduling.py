@@ -149,8 +149,9 @@ def starts_approved(owner: bool, spec: dict[str, Any]) -> bool:
 
     The owner's own schedules run as saved. A one-time wakeup that Codex
     proposes runs once, at its time, as the next message in the chat it came
-    from, and that run asks for permission like any other. A repeating proposal
-    waits for the owner, because it would go on running by itself.
+    from, and a step of that run that needs a permission is refused, as in any
+    scheduled run. A repeating proposal waits for the owner, because it would go
+    on running by itself.
     """
     return owner or spec['kind'] == 'once'
 
@@ -301,10 +302,14 @@ def run_status(task: dict[str, Any], turn_id: str) -> str:
     A run that later messages followed has ended: its exchange keeps its own
     outcome, and one the owner answered or moved past counts as completed.
     Otherwise (the run is the current exchange, or the chat lost its exchange
-    list) the chat's status is the run's.
+    list) the chat's status is the run's. An ended run with a step that was
+    refused because it needs a yes (needs_yes) stopped early, whatever follows.
     """
     turn = next((item for item in task.get('turns') or [] if item.get('turn_id') == turn_id), None) if turn_id else None
-    if turn is not None and task.get('current_turn_id') != turn_id:
+    followed = turn is not None and task.get('current_turn_id') != turn_id
+    if turn is not None and turn.get('needs_yes') and (followed or turn.get('status') not in ('queued', 'running')):
+        return 'stopped_early'
+    if turn is not None and followed:
         status = turn.get('status', 'completed')
         return 'completed' if status in ACTIVE else status
     pending = any(a.get('status') == 'pending' for a in task.get('approvals') or [])
@@ -515,6 +520,13 @@ class Store:
         """Read every unfinished run for reconciliation, independent of the history limits."""
         with self.connect() as db:
             return [dict(row) for row in db.execute(f'SELECT * FROM runs WHERE status IN {ACTIVE_VALUES}', ACTIVE)]
+
+    def schedule_name(self, task_id: str, turn_id: str) -> str:
+        """Return the name of the schedule whose run is this exchange, or '' when the run or its schedule is gone."""
+        with self.connect() as db:
+            row = db.execute("""SELECT schedules.name FROM runs JOIN schedules ON schedules.id=runs.schedule_id
+                WHERE runs.task_id=? AND runs.turn_id=?""", (task_id, turn_id)).fetchone()
+            return row[0] if row else ''
 
     def protected_chat_ids(self) -> set[str]:
         """Read chats that schedules still target or that an unfinished run uses."""
