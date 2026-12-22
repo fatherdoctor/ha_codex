@@ -255,6 +255,28 @@ async function checkWorkingChat(browser, phone, {name, press, after}) {
   await context.close();
 }
 
+/** A mode chosen while the chat works also goes with an answer button, when the running answer ends with a question. */
+async function checkModeOfChoice(browser) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  await page.goto(base);
+  await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
+  // The fixture plays this chat slowly, so there is time to choose before the question comes.
+  await page.evaluate(() => selectChat('preview-00'));
+  await page.locator('#message').fill('Ask me about the invented porch lights.');
+  await page.locator('#send').click();
+  await page.locator('#activity #cancel').waitFor();
+  await page.locator('#permission-button').click();
+  await page.locator('[data-mode="read-only"]').click();
+  const choice = page.locator('#messages .choice:enabled').first();
+  await choice.waitFor({timeout: 20000});
+  const request = page.waitForRequest(item => /\/tasks\/[^/]+\/continue$/.test(item.url()));
+  await choice.click();
+  assert.equal((await request).postDataJSON().permission_mode, 'read-only', 'the answer button sends the mode chosen before');
+  await page.waitForFunction(() => state.task?.status === 'completed' && !state.active);
+  await context.close();
+}
+
 (async () => {
   fs.mkdirSync(SHOTS, {recursive: true});
   const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
@@ -264,6 +286,7 @@ async function checkWorkingChat(browser, phone, {name, press, after}) {
         await checkWholeWords(browser, theme, width, size);
     for (const phone of [true, false])
       for (const item of WORKING_CASES) await checkWorkingChat(browser, phone, item);
+    await checkModeOfChoice(browser);
     for (const [width, height] of [[390, 844], [1280, 900]]) for (const theme of ['light', 'dark']) {
       const context = await browser.newContext({viewport: {width, height}, colorScheme: theme});
       const page = await context.newPage();

@@ -664,6 +664,8 @@ async function sendFromButton(fields, sent = () => {}) {
   showError(null);
   try {
     const result = await api(`tasks/${encodeURIComponent(id)}/continue`, {
+      // A mode chosen while the chat worked is held on the page only, so the worker does not know it yet.
+      permission_mode: selectedPermissionMode(),
       ...fields,
       chat_settings: selectedSettings(),
       // If another chat is working, the worker holds this message in its queue.
