@@ -1,8 +1,8 @@
-"""The GitHub check asks for the minimum on the repositories the add-on works with, and nothing more.
+"""The GitHub check asks for one repository that the sign-in can read and write, and nothing more.
 
-The access check passes when each working repository (one git used through the add-on, or the pasted token's one)
-is reached and writable, and the sign-in holds at least Contents write and Metadata read. More permissions or more
-repositories are a note on the page, never a notice, an event or a refusal. Every name and token here is invented.
+A working repository (one git used through the add-on, or the one named with a token) that is lost or read only gets
+its own line; the sign-in needs attention only when no writable one is left. More permissions or more repositories
+are a note on the page, never a notice, an event or a refusal. Every name and token here is invented.
 """
 from __future__ import annotations
 
@@ -96,9 +96,14 @@ class LostMinimumIsAProblemTests(ServiceCase):
         self.assertEqual(len(self.notices), 1)
 
     def test_the_working_repository_removed(self):
+        """Its own line while the sign-in can still write to another repository; one warning when none is left."""
         self.connect_app()
         status = self.check_with(app_answers(repos=(OTHER,)))
-        self.assert_one_warning(status, "repositories removed")
+        self.assertEqual((status["state"], status["missing"]), ("ok", [REPO]))
+        self.assertEqual(status["usable_repositories"], [])  # OTHER is new: it needs Accept
+        self.assertEqual((self.events, self.notices), ([], []))
+        status = self.check_with(app_answers(repos=()))
+        self.assert_one_warning(status, "no repository is reached")
         self.assertEqual(status["missing"], [REPO])
 
     def test_the_working_repository_read_only(self):

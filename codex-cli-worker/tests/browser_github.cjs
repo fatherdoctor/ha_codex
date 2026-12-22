@@ -216,7 +216,7 @@ function status(state, extra = {}) {
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('No repository is in use'));
       assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner');
-      // A working repository the sign-in no longer reaches shows the banner and Accept.
+      // An older worker (no can_accept) calls one lost repository access_changed: the banner and Accept still work.
       github = status('access_changed', {missing: ['synthetic-owner/old'], working: ['synthetic-owner/house', 'synthetic-owner/old']});
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('no longer reached'));
