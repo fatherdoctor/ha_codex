@@ -1,4 +1,4 @@
-"""scripts/fork_release.py: a tag only after a lab pass, and a rollback that is the old code under a new number."""
+"""scripts/fork_release.py: a tag only after a trial, and a rollback that is the old code under a new number."""
 
 from __future__ import annotations
 
@@ -63,10 +63,28 @@ class ForkReleaseTests(unittest.TestCase):
             run(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         return run(self.repo, "rev-parse", "HEAD")
 
-    def record(self, version: str, commit: str, result: str = "pass") -> str:
-        self.write(f"{fr.RECORD_DIR}/v{version}.json",
-                   json.dumps({"version": version, "commit": commit, "result": result, "lab": "HAOS lab VM"}))
+    def record(self, version: str, commit: str, **changes: object) -> str:
+        """A good trial record: green CI for a beta, two days for a stable version. A change to None drops a field."""
+        data = {"version": version, "commit": commit, "kind": "canary", "result": "pass"}
+        if fr.is_beta(version):
+            data["checks"] = {"ci": "pass"}
+        else:
+            data.update(beta_version="0.2.0-beta.1", started_on="2026-12-01", ended_on="2026-12-03",
+                        checks={"sign in": "pass", "a schedule runs": "pass"})
+        data.update(changes)
+        self.write(f"{fr.CANARY_DIR}/v{version}.json",
+                   json.dumps({key: value for key, value in data.items() if value is not None}))
+        return self.commit(f"trial record {version}")
+
+    def lab_record(self, version: str, commit: str, **changes: object) -> str:
+        """A record of the old lab test."""
+        self.write(f"{fr.RECORD_DIR}/v{version}.json", json.dumps(
+            {"version": version, "commit": commit, "result": "pass", "lab": "HAOS lab VM", **changes}))
         return self.commit(f"lab pass {version}")
+
+    def assert_refused(self, message: str, version: str = "0.1.81.1") -> None:
+        with self.assertRaisesRegex(fr.ReleaseError, message):
+            fr.plan_tag(version, self.repo)
 
     def release(self, version: str) -> str:
         commit, _ = fr.plan_tag(version, self.repo)
@@ -75,17 +93,59 @@ class ForkReleaseTests(unittest.TestCase):
 
     # tagging
 
-    def test_no_tag_without_a_lab_pass(self) -> None:
-        with self.assertRaisesRegex(fr.ReleaseError, "no lab-pass record"):
-            fr.plan_tag("0.1.81.1", self.repo)
+    def test_no_tag_without_a_trial_record(self) -> None:
+        self.assert_refused("no trial record")
 
-    def test_tag_goes_on_the_tested_commit_not_on_the_record(self) -> None:
+    def test_tag_goes_on_the_recorded_commit_not_on_the_record(self) -> None:
         self.record("0.1.81.1", self.good)
         commit, why = fr.plan_tag("0.1.81.1", self.repo)
         self.assertEqual(commit, self.good)
-        self.assertIn("lab pass", why)
+        self.assertIn("trial record release/canary-passes/v0.1.81.1.json", why)
 
-    def test_failed_lab_run_is_not_tagged(self) -> None:
+    def test_a_trial_shorter_than_two_days_is_refused(self) -> None:
+        for ended_on in ("2026-12-02", "2026-12-01", "2026-11-20"):
+            with self.subTest(ended_on=ended_on):
+                self.record("0.1.81.1", self.good, ended_on=ended_on)
+                self.assert_refused("at least 2")
+
+    def test_a_trial_needs_both_dates(self) -> None:
+        for changes in ({"started_on": None}, {"ended_on": None}, {"ended_on": "soon"}, {"started_on": 20261201}):
+            with self.subTest(changes=changes):
+                self.record("0.1.81.1", self.good, **changes)
+                self.assert_refused("as a date")
+
+    def test_every_check_of_a_trial_must_pass(self) -> None:
+        self.record("0.1.81.1", self.good, checks={"sign in": "pass", "GitHub": "fail"})
+        self.assert_refused("not 'pass': GitHub")
+
+    def test_a_trial_must_list_its_checks(self) -> None:
+        for checks in (None, {}, "pass", ["pass"]):
+            with self.subTest(checks=checks):
+                self.record("0.1.81.1", self.good, checks=checks)
+                self.assert_refused("lists no checks")
+
+    def test_a_trial_names_the_beta_that_ran(self) -> None:
+        for beta_version in (None, "0.2.0"):
+            with self.subTest(beta_version=beta_version):
+                self.record("0.1.81.1", self.good, beta_version=beta_version)
+                self.assert_refused("needs the beta_version")
+
+    def test_a_trial_record_must_say_its_kind(self) -> None:
+        for kind in (None, "lab-pass", "rollback"):
+            with self.subTest(kind=kind):
+                self.record("0.1.81.1", self.good, kind=kind)
+                self.assert_refused("expected canary")
+
+    def test_a_new_version_with_only_a_lab_record_is_refused(self) -> None:
+        self.lab_record("0.1.81.1", self.good)
+        self.assert_refused("only a lab record; a new release needs a trial record")
+
+    def test_two_records_for_one_version_are_refused(self) -> None:
+        self.lab_record("0.1.81.1", self.good)
+        self.record("0.1.81.1", self.good)
+        self.assert_refused("two records for 0.1.81.1")
+
+    def test_failed_trial_is_not_tagged(self) -> None:
         self.record("0.1.81.1", self.good, result="fail")
         with self.assertRaisesRegex(fr.ReleaseError, "not 'pass'"):
             fr.plan_tag("0.1.81.1", self.repo)
@@ -145,11 +205,14 @@ class ForkReleaseTests(unittest.TestCase):
         ordered = ["0.1.81.2", "0.2.0-beta.1", "0.2.0-beta.2", "0.2.0-beta.10", "0.2.0", "0.2.0.1", "0.2.1-beta.1"]
         self.assertEqual(sorted(reversed(ordered), key=fr.version_key), ordered)
 
-    def test_beta_is_tagged_after_its_lab_pass(self) -> None:
+    def test_beta_is_tagged_after_green_ci_with_no_two_days(self) -> None:
         self.write_version("0.2.0-beta.1", code="print('beta')\n")
         beta = self.commit("0.2.0-beta.1")
-        with self.assertRaisesRegex(fr.ReleaseError, "no lab-pass record"):
-            fr.plan_tag("0.2.0-beta.1", self.repo)
+        self.assert_refused("no trial record", "0.2.0-beta.1")
+        self.record("0.2.0-beta.1", beta, checks={"ci": "fail"})
+        self.assert_refused("not 'pass': ci", "0.2.0-beta.1")
+        self.record("0.2.0-beta.1", beta, checks={"sign in": "pass"})
+        self.assert_refused('needs the check "ci"', "0.2.0-beta.1")
         self.record("0.2.0-beta.1", beta)
         commit, _ = fr.plan_tag("0.2.0-beta.1", self.repo)
         self.assertEqual(commit, beta)
@@ -268,6 +331,40 @@ class ForkReleaseTests(unittest.TestCase):
         self.make_bad_release()
         with self.assertRaisesRegex(fr.ReleaseError, "v0.1.80 is not tagged"):
             fr.rollback("0.1.80", None, False, self.repo)
+
+    def make_old_release(self, **changes: object) -> None:
+        """0.1.81.1 as released by the old process: tagged, with a lab record only; then a newer version."""
+        self.lab_record("0.1.81.1", self.good, **changes)
+        run(self.repo, "tag", "-a", "v0.1.81.1", self.good, "-m", "v0.1.81.1")
+        self.make_release("0.1.81.2")
+
+    def test_rollback_to_a_tagged_version_with_a_lab_record(self) -> None:
+        self.make_old_release(kind="lab-pass")
+        self.assertEqual(fr.rollback("0.1.81.1", None, False, self.repo), "0.1.81.3")
+        self.commit("rollback to 0.1.81.1 as 0.1.81.3")
+        commit, why = fr.plan_tag("0.1.81.3", self.repo)
+        self.assertEqual(commit, run(self.repo, "rev-parse", "HEAD"))
+        self.assertIn("release/lab-passes/v0.1.81.1.json", why)
+
+    def test_rollback_to_a_version_that_failed_its_lab_test_is_refused(self) -> None:
+        self.make_old_release(result="fail")
+        with self.assertRaisesRegex(fr.ReleaseError, "0.1.81.1 has no passed trial record"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+
+    def test_rollback_to_a_version_with_two_records_is_refused(self) -> None:
+        self.make_old_release()
+        self.record("0.1.81.1", self.good)
+        with self.assertRaisesRegex(fr.ReleaseError, "two records for 0.1.81.1"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+
+    def test_rollback_record_that_restores_a_beta_is_refused(self) -> None:
+        """A beta passed CI only, so it is never the good version of a stable rollback."""
+        self.make_release("0.2.0-beta.1")
+        self.write_version("0.2.0")
+        self.write(f"{fr.RECORD_DIR}/v0.2.0.json", json.dumps(
+            {"version": "0.2.0", "kind": "rollback", "rollback_of": "0.2.0-beta.1", "result": "pass"}))
+        self.commit("rollback to a beta")
+        self.assert_refused("expected a version like", "0.2.0")
 
     def test_rollback_stops_at_a_stored_data_change(self) -> None:
         self.make_bad_release(notes="- Stored data: conversations move to a new format.")

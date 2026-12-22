@@ -25,7 +25,7 @@ the version.
 - Check versions and build the HACS ZIP: `python scripts/build_hacs_release.py v<version> <output folder>`, with
   `<version>` from `custom_components/codex_cli/manifest.json` - green prints the path of `codex_cli.zip`, exit 0.
 - Check whether a version may be tagged: `python scripts/fork_release.py check-tag <version>` - changes nothing;
-  `refused: no lab-pass record ...` with exit 1 is the expected answer until a release is being prepared.
+  `refused: no trial record ...` with exit 1 is the expected answer until a release is being prepared.
 - Build: none for the integration. The worker image (`docker build codex-cli-worker`) and the browser checks
   (`node codex-cli-worker/tests/browser_*.cjs`) need Docker, or Node 22 with Playwright; they run in the
   Verification checks workflow, and CONTRIBUTING.md says how to run them by hand.
@@ -45,7 +45,8 @@ the version.
 | `codex-cli-worker/tests/` | every test: `test_*.py`, the Home Assistant tests in `ha/`, browser checks `browser_*.cjs` |
 | `tests/compat/` | the compatibility drivers: one script per step of an upgrade check on a lab, run by a compatibility runner (its README) |
 | `custom_components/codex_cli/` | the integration; `manifest.json` holds its version |
-| `scripts/` | `build_hacs_release.py`, `fork_release.py` (tag after a lab pass, rollback), `check_unreferenced_images.py`, `code_checks.py` (file size, globals by name) |
+| `scripts/` | `build_hacs_release.py`, `fork_release.py` (tag after a trial, rollback), `check_unreferenced_images.py`, `code_checks.py` (file size, globals by name) |
+| `release/` | `canary-passes/`: the trial record of each release; `lab-passes/`: the old lab records, still valid for a rollback, and the rollback records |
 | `docs/` | `app-reference.md`, `updates-and-rollback.md`, design notes under `design/` |
 | `ci/` | workflow files staged for the maintainer to copy into `.github/workflows/` |
 | `examples/`, `screenshots/` | the example script; the screenshots, which `screenshots/SCREENSHOTS.md` says how to retake |
@@ -124,14 +125,16 @@ When one is:
 
 1. In a pull request titled `Release <version>`, set the same version in `codex-cli-worker/config.yaml` and
    `custom_components/codex_cli/manifest.json`; a version has three numbers. A beta is `<three numbers>-beta.<n>`,
-   made on the `beta` branch for the test machine only
+   made on the `beta` branch for the maintainer only
    ([Versions](docs/updates-and-rollback.md#versions)). From 0.6 the largest change sets the number: a minor
    (0.x.0) adds a feature area or screen, removes or renames something an owner uses, moves the owner's data, or
    changes what Codex may do; a patch (0.x.y) only fixes, tidies or explains, and may add a small option that restores
    or completes what the minor already has. The first release a stranger may install with no help from us is 1.0
    (the refactor is done, the release steps passed twice in a row, the public README is the only guide needed); after
    1.0 a breaking change takes the major number. 0.5.1 keeps its name.
-2. The version passes on a Home Assistant OS test machine, and its lab-pass record is committed.
+2. The beta app with the same code passes a trial of at least two days on the maintainer's Home Assistant, and the
+   trial record `release/canary-passes/v<version>.json` is committed. A beta needs a trial record with green CI only
+   ([The trial](docs/updates-and-rollback.md#before-a-tag-the-trial)).
 3. The commit that removes `(unreleased)` from the changelog heading is the one tagged, by the maintainer, with
    `python scripts/fork_release.py tag <version> --push`; the release workflow then builds the images and the HACS ZIP.
 4. A bad release is undone with `fork_release.py rollback`, never by deleting a tag.
@@ -140,20 +143,21 @@ When one is:
 
 ## Do not touch
 
-- `main`, tags and GitHub releases - the maintainer's, after review and a lab pass.
+- `main`, tags and GitHub releases - the maintainer's, after review and a trial.
 - `.github/workflows/` - an agent's token usually cannot push there; put the changed file in `ci/` and say so in
   the pull request. Never enable the release, image build or Pullfrog workflows.
 - `codex-cli-worker/policy/` - what the packaged Codex is allowed to do on an install. It is product code, not
   guidance for working here; change it only when the task is a policy change, with the review above.
 - `LICENSE`, `codex-cli-worker/web/assets/vendor/` - upstream's and third parties' text.
 - Any real Home Assistant install: nothing in this repository is to be tested against a home that people live in.
+  The one exception is the trial of a beta, which the maintainer runs on their own Home Assistant; an agent never does.
 
 ## Read more
 
 - `README.md` - what it does and how a person installs it.
 - `CONTRIBUTING.md` - test setup in full, manual checks, what a pull request holds.
 - `SECURITY.md` - reporting a vulnerability, and what the app can reach.
-- `docs/updates-and-rollback.md` - how a release reaches an install, the lab pass, rollback.
+- `docs/updates-and-rollback.md` - how a release reaches an install, the trial, rollback.
 - `codex-cli-worker/DOCS.md` (the short guide), `docs/app-reference.md` (the detail behind it), and `VERIFICATION.md`
   and `SANDBOX_TESTING.md` in `codex-cli-worker/` - options, the verification tools and the sandbox checks.
 - `codex-cli-worker/CHANGELOG.md` - what each version changed.
