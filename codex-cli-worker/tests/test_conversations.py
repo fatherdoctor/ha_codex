@@ -126,33 +126,33 @@ class ConversationTests(unittest.TestCase):
 
     def test_settings_inherit_defaults_without_leaking_between_chats(self):
         """A chat with no selection of its own follows the add-on options, and chats never share a selection."""
-        options = {"codex_model": "gpt-5.6-sol", "model_reasoning_effort": "high"}
+        options = {"codex_model": "gpt-6.2-sol", "model_reasoning_effort": "high"}
         with patch.object(server, "read_options", return_value=options):
             task_id = self.create()
             self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"],
-                             {"model": "gpt-5.6-sol", "reasoning_effort": "high", "fast": False})
+                             {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             # An option edit after queuing must not change the queued run.
-            options["codex_model"] = "gpt-5.6-terra"
+            options["codex_model"] = "gpt-6.1-terra"
             session = self.codex_session(task_id)
-            self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+            self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
             self.finish(task_id)
             self.post(f"/tasks/{task_id}/settings", {"chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "max"}})
             other = self.create("Separate chat")
             self.assertEqual(server.tasks[other]["chat_settings"], server.DEFAULT_CHAT_SETTINGS)
-            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-5.6-terra")
+            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-6.1-terra")
             self.finish(other)
             response = self.post(f"/tasks/{task_id}/continue", {"message": "Reset", "chat_settings": {"model": None, "reasoning_effort": None}})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"],
-                             {"model": "gpt-5.6-terra", "reasoning_effort": "high", "fast": False})
-            self.assertEqual(options, {"codex_model": "gpt-5.6-terra", "model_reasoning_effort": "high"})
+                             {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": False})
+            self.assertEqual(options, {"codex_model": "gpt-6.1-terra", "model_reasoning_effort": "high"})
 
     def test_retired_model_continues_on_the_next_model_up(self):
         """A chat or add-on option still set to a retired model runs on the next model up instead of failing."""
         task_id = self.create()
         self.finish(task_id)
         server.tasks[task_id]["chat_settings"] = {"model": "gpt-5.5", "reasoning_effort": "xhigh"}
-        bumped = {"model": "gpt-5.6-sol", "reasoning_effort": "xhigh"}
+        bumped = {"model": "gpt-6.2-sol", "reasoning_effort": "xhigh"}
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(task["chat_settings"], bumped)
         # Home Assistant actions continue a chat without sending its settings.
@@ -160,21 +160,72 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], {**bumped, "fast": False})
         self.assertEqual(server.tasks[task_id]["chat_settings"], {**bumped, "fast": None})
         session = self.codex_session(task_id, self.session_id)
-        self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+        self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # A page that was open during the update still sends the old model.
         response = self.post(f"/tasks/{task_id}/continue", {"message": "Again", "chat_settings": {"model": "gpt-5.5"}})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-5.6-sol")
+        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # The add-on option keeps accepting the old model, and new chats run on the next one up.
         with patch.object(server, "read_options", return_value={"codex_model": "gpt-5.5", "model_reasoning_effort": "high"}):
             other = self.create("Separate chat")
             self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"],
-                             {"model": "gpt-5.6-sol", "reasoning_effort": "high", "fast": False})
+                             {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             catalog = self.client.get("/chat-options", headers=self.headers).json
-            self.assertEqual(catalog["defaults"]["model"], "gpt-5.6-sol")
+            self.assertEqual(catalog["defaults"]["model"], "gpt-6.2-sol")
             self.assertEqual(catalog["default_efforts"], ["low", "medium", "high", "xhigh", "max", "ultra"])
+
+    def test_each_retired_model_runs_its_replacement_wherever_it_is_saved(self):
+        """An option, a saved chat, the remembered choice and a schedule all run the replacement at standard speed."""
+        (self.root / "data").mkdir()
+        remembered = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        for retired, replacement in (("gpt-5.5", "gpt-6.2-sol"), ("gpt-5.6-sol", "gpt-6.2-sol"),
+                                     ("gpt-5.6-terra", "gpt-6.1-terra")):
+            expected = {"model": replacement, "reasoning_effort": "medium", "fast": False}
+            for option in ("model_choice", "codex_model"):
+                with self.subTest(retired=retired, saved_as=option), \
+                        patch.object(server, "read_options", return_value={option: retired}):
+                    task_id = self.create()
+                    self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"], expected)
+                    self.finish(task_id)
+            with self.subTest(retired=retired, saved_as="chat"):
+                server.tasks[task_id]["chat_settings"] = {"model": retired, "reasoning_effort": None}
+                self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
+                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], expected)
+                self.finish(task_id)
+            with self.subTest(retired=retired, saved_as="remembered choice"):
+                remembered.write_text(json.dumps({"model": retired}), encoding="utf-8")
+                response = self.post("/tasks", {"prompt": "Review", "chat_settings": self.new_chat_settings()})
+                self.assertEqual(response.status_code, 200)
+                new_chat = response.json["task_id"]
+                self.assertEqual(server.tasks[new_chat]["turns"][0]["execution_settings"], expected)
+                self.finish(new_chat)
+            worker = server.schedule_service.worker
+            with (self.subTest(retired=retired, saved_as="schedule"),
+                  patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+                  patch.object(worker, "start_background_task")):
+                run_id = f"scheduled-{retired}"
+                server.schedule_service.runner.submit(run_id, "Check", "default", "Morning check", "c" * 32, model=retired)
+                self.assertEqual(server.tasks[run_id]["turns"][0]["execution_settings"], expected)
+                self.finish(run_id)
+
+    def test_a_retired_model_pin_still_runs_the_chats_saved_on_it(self):
+        """The pin stays as typed; a chat on that same model runs on it with its level and Fast choice."""
+        for pin in ("gpt-5.6-sol", "gpt-5.6-terra"):
+            saved = {"model": pin, "reasoning_effort": "max", "fast": True}
+            with self.subTest(pin=pin), patch.object(server, "read_options", return_value={"model_pin": pin}):
+                task_id = self.create()
+                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"]["model"], pin)
+                self.finish(task_id)
+                server.tasks[task_id]["chat_settings"] = saved
+                self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
+                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], saved)
+                self.finish(task_id)
+                # Any other model is still refused.
+                refused = self.post(f"/tasks/{task_id}/continue",
+                                    {"message": "Next", "chat_settings": {"model": "gpt-6-astra"}})
+                self.assertEqual(refused.status_code, 400)
 
     def test_retired_models_follow_the_chain_and_drop_an_unsupported_level(self):
         """A retired model resolves through the whole chain, and a reasoning level its replacement lacks is dropped."""
@@ -298,7 +349,7 @@ class ConversationTests(unittest.TestCase):
         path = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
         nothing = {"model": None, "reasoning_effort": None, "fast": None}
         cases = (
-            ('{"model": "gpt-5.5", "reasoning_effort": "high"}', {"model": "gpt-5.6-sol", "reasoning_effort": "high", "fast": None}),
+            ('{"model": "gpt-5.5", "reasoning_effort": "high"}', {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": None}),
             ('{"model": "gpt-0-gone", "reasoning_effort": "high"}', nothing),
             # The model stays; a level it does not offer is dropped.
             ('{"model": "gpt-6-luna", "reasoning_effort": "ultra"}', {"model": "gpt-6-luna", "reasoning_effort": None, "fast": None}),

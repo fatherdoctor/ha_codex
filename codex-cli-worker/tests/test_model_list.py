@@ -120,7 +120,7 @@ class ParseCodexModelsTests(unittest.TestCase):
         models = server.parse_codex_models([
             entry("gpt-hidden", hidden=True),
             no_hidden_field,
-            entry("gpt-5.5"),  # retired: runs gpt-5.6-sol, so the picker never offers it
+            *(entry(model) for model in server.RETIRED_MODELS),  # Each runs its replacement; the picker never offers it.
             entry("--config=x"),
             entry("../../etc"),
             entry("gpt with space"),
@@ -298,7 +298,6 @@ class ChatSettingsTests(ModelListStateMixin, unittest.TestCase):
                                              "efforts": ["low", "medium", "high", "turbo"], "fast": None,
                                              "default_effort": "medium"})
         # The built-in list follows the pinned CLI's catalog: every model offers Fast, two run on it by default.
-        # GPT-6.2 Sol's value is taken from GPT-6.1 Sol until the account's live list answers.
         self.assertEqual({model["id"]: model["fast"] for model in built_in["models"]}["gpt-6-sol"], True)
         self.assertIs(built_in["default_fast"], False)
 
@@ -466,8 +465,28 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
     def test_configuration_choices_match_the_built_in_models(self):
         config = server.yaml.safe_load((SERVER_PATH.parent / "config.yaml").read_text())
         models = [model.id for model in server.CHAT_MODELS]
-        self.assertEqual(config["schema"]["model_choice"], "list(" + "|".join(["Account default", *models, "custom"]) + ")")
+        choices = config["schema"]["model_choice"].removeprefix("list(").removesuffix(")").split("|")
+        self.assertEqual(choices, ["Account default", *models, "gpt-5.6-sol", "gpt-5.6-terra", "custom"])
         self.assertEqual(config["options"]["model_choice"], "Account default")
+        # The Supervisor does not start the app when a saved value is missing from the list. These are the values of 0.5.1.
+        saved = {"gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+                 "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "custom", "Account default"}
+        self.assertEqual(saved - set(choices), set())
+
+    def test_the_start_log_names_a_retired_model_in_the_options_once(self):
+        for options, words in (
+            ({"model_choice": "gpt-5.6-terra"}, ("gpt-5.6-terra", "gpt-6.1-terra", "Configuration")),
+            ({"model_choice": "custom", "codex_model": " gpt-5.5 "}, ("gpt-5.5", "gpt-6.2-sol", "Configuration")),
+            ({"model_pin": "gpt-5.6-sol"}, ("runs on gpt-5.6-sol", "gpt-6.2-sol", "Configuration")),
+            ({"model_choice": "gpt-5.6-terra", "model_pin": "gpt-6-astra"}, ("gpt-5.6-terra", "runs on gpt-6-astra")),
+            ({"model_choice": "gpt-6-astra", "model_pin": "off"}, None),
+            (server.DEFAULT_OPTIONS, None),
+        ):
+            with self.subTest(options=options), patch("builtins.print") as log:
+                server.log_retired_models(options)
+                self.assertEqual(log.call_count, 1 if words else 0)
+                for word in words or ():
+                    self.assertIn(word, log.call_args.args[0])
 
     def test_configuration_choice_for_display_and_for_a_turn(self):
         self.use_live(SOL_LIVE, server.CodexDefault("gpt-6.1-sol", "low"))
