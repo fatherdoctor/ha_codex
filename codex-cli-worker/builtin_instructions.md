@@ -54,7 +54,7 @@ Secrets are passwords, tokens, keys and PINs (door and alarm codes).
 
 ## Git and GitHub
 
-- Before every commit, read the staged diff. Never stage `secrets.yaml`, `.storage/`, `memory/`, databases, logs,
-  backups or diagnostics.
+- Before every commit, read the staged diff. Never stage `secrets.yaml`, `.storage/`, `memory/`, `memory.moved-0.6/`,
+  `.codex/memory/`, databases, logs, backups or diagnostics.
 - Keep a `.gitignore` that lists these, added before the first commit.
 - Ask the owner before the first push to a new or public repository. New repositories are private.

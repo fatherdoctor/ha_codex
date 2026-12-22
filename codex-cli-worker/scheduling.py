@@ -351,6 +351,10 @@ class Store:
             upgrade_runs(db)
             prune_run_history(db, time.time())
             db.execute('PRAGMA user_version=4')
+            # Chats that schedules opened before this moment stay: a version that kept them all may have made them.
+            db.execute("INSERT OR IGNORE INTO settings VALUES('chat_cleanup_from',?)", (str(time.time()),))
+            self.chat_cleanup_from = float(
+                db.execute("SELECT value FROM settings WHERE key='chat_cleanup_from'").fetchone()[0])
         if zone is not None:
             self.set_timezone(zone, time.time())
 

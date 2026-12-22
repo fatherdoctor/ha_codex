@@ -83,6 +83,13 @@ def wait_for(condition, limit=10):
 
 class TerminalSessionTests(unittest.TestCase):
     def setUp(self):
+        try:
+            import pytest_socket
+        except ImportError:
+            pass
+        else:  # The Home Assistant plugin blocks sockets before each test.
+            pytest_socket.enable_socket()
+            pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
         # A socket path must be short, so the folder is not under a long temporary folder of the test run.
         folder = tempfile.TemporaryDirectory(prefix="ts-", dir="/tmp")
         self.addCleanup(folder.cleanup)

@@ -1,4 +1,4 @@
-"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11, run against the pinned Codex CLI.
+"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 and P12, run against the pinned Codex CLI.
 
 The design keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
@@ -22,6 +22,8 @@ it. Before any of that is built, these tests check what the design assumes about
   not stop the other.
 - P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
   network request: the same command does not ask again in that thread, and a different command does.
+- P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through
+  the links at its old places, and Codex's settings beside it stay read-only.
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
@@ -64,6 +66,7 @@ PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
+STARTUP_WAIT = 40  # seconds Codex waits for a tool program to answer; it must stay under WAIT
 
 
 def pinned_cli_present() -> bool:
@@ -378,6 +381,11 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
             continue
         rewritten.append(flag)
         index += 1
+    # Codex gives each program 10 seconds to answer its first message (the worker's startup_timeout_sec). On a busy
+    # test runner a Python program can take longer: a required one then fails the thread, and GitHub's never reports
+    # ready. These proofs are about threads, turns and processes, not about the speed of the host, so they wait longer.
+    for name in names:
+        rewritten += ["--config", f"mcp_servers.{name}.startup_timeout_sec={STARTUP_WAIT}"]
     return rewritten, names
 
 
@@ -793,6 +801,48 @@ class CloseWaitsForChildren(unittest.TestCase):
 
 THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user",
           "model": MODEL}
+
+
+@needs_cli
+@needs_network_namespace
+class MemoryFolder(unittest.TestCase):
+    def test_p12_the_memory_folder_is_writable_and_codex_settings_are_not(self) -> None:
+        import memory_home
+
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ha-memory-proof-", dir=cache) as folder:
+            root = Path(folder)
+            config, workdir, home = root / "homeassistant", root / "media" / ".agents" / "codex", root / "codex-home"
+            for path in (config / "memory", workdir, home):
+                path.mkdir(parents=True)
+            (config / "memory" / memory_home.INDEX_NAME).write_text("index", encoding="utf-8")
+            memory_home.prepare(config)
+            memory_home.move_old(config, workdir)
+            before = [str(config), str(root / "media"), str(workdir.parent)]  # the order of TASK_WRITABLE_ROOTS
+            memory = memory_home.home(config)
+
+            def write(path: Path, roots: list[str]) -> bool:
+                """Write one file from a sandboxed command; return whether it is there."""
+                subprocess.run(
+                    [CODEX, "sandbox", "--config", 'sandbox_mode="workspace-write"',
+                     "--config", "sandbox_workspace_write.writable_roots=" + json.dumps(roots),
+                     "--", "sh", "-c", 'echo note > "$1"', "sh", str(path)],
+                    cwd=workdir, env={**os.environ, "CODEX_HOME": str(home)}, capture_output=True, text=True, timeout=30,
+                    check=False)
+                return path.exists()
+
+            roots = [*before, *memory_home.root(config)]
+            for path, extra, expected in (
+                (config / "control.md", before, True),
+                (memory / "refused.md", before, False),
+                (memory / "own.md", roots, True),
+                (config / "memory" / "old-config.md", roots, True),
+                (workdir / "memory" / "old-media.md", roots, True),
+                (config / ".codex" / "config.toml", roots, False),
+            ):
+                with self.subTest(path=path.relative_to(root).as_posix(), roots=len(extra)):
+                    self.assertEqual(write(path, extra), expected)
 
 
 @needs_cli
