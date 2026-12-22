@@ -7,6 +7,10 @@
 - **Make a backup.** In Home Assistant's update window, leave the backup of the app turned on.
 - **Restart Home Assistant once after the update.** The integration changed too, and Home Assistant loads the new
   one only at a restart. If you installed the integration yourself, update it too, before the restart.
+- **Check your own text for `/config/`.** Inside the app, Home Assistant's configuration folder is now `/homeassistant`,
+  not `/config`. Change the path in your own instructions, in the prompts of your schedules and in scripts that Codex
+  wrote and runs; the app's notice about old paths does not look in scripts. Leave `/config/` inside Home Assistant's
+  own YAML as it is.
 - Stored data: Codex 0.179.0 may upgrade its own chat files, so chats used after the update may not open in 0.5.1.
   If you go back to 0.5.1, restore the backup from before the update; what you did in chats after that backup is not
   in it. This was not tested.
@@ -15,7 +19,7 @@
 
 - **New models and Codex 0.179.0.** GPT-6.3 Astra and GPT-6.2 Astra are in the model list. Chats and schedules on
   GPT-5.6 Sol or Terra move to a newer model by themselves.
-- **Fast mode.** The lightning button in the model panel runs a chat at about twice the speed. It uses more of your
+- **Fast mode.** The switch **Fast** in the model panel runs a chat at about twice the speed. It uses more of your
   plan.
 - **New chats start on your last choice.** A new chat takes the model, reasoning level and Fast setting you chose
   last, on every device.
@@ -25,7 +29,7 @@
 - **Copy on code blocks.** One press puts the code on the clipboard.
 - **The keyboard on an iPad.** The on-screen keyboard no longer covers the message box or a field in Settings.
 - **Clearer schedules.** Each schedule names its chat and shows its latest five runs. A one-time wakeup that Codex
-  sets runs without an approval.
+  sets is on at once; a step in it that needs a permission is refused, as in every scheduled run.
 - **Easier GitHub access.** The check asks only for the minimum, so extra repositories or permissions are no problem.
   The sign-in shows a QR code, and a new sensor shows whether GitHub is connected.
 - **The real state after a change.** After Codex switches a device, the answer gives the state that Home Assistant
@@ -136,8 +140,10 @@ Integration
   Assistant after the update.
 - **No false failed login.** Finding Home Assistant's address no longer counts as a failed login. (#354)
 - **Attributes that every user could read are removed**: the sign-in code and its addresses on **Auth status**, `title`
-  and `summary` on **Last task**, and `raw_excerpt` on the usage sensors. An automation or card that read one can use
-  the `codex_cli_task_result` event or the `codex_cli.get_login_status` action.
+  and `summary` on **Last task**, and `raw_excerpt` on the usage sensors. For the summary, use the
+  `codex_cli_task_result` event; for the title, the `codex_cli.get_task` action; for the sign-in code and addresses, the
+  `codex_cli.get_login_status` action. Nothing replaces the text of `raw_excerpt`; its figures are in `limit` and
+  `reset_text` of the same sensors.
 - **Last task** and **Auth status** are enum sensors with translated states. **Last task** is truly `unknown` when there
   is no task.
 - **Actions that take a `task_id`** refuse an id that is not in the app's form, so a wrong template cannot reach another
