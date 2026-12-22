@@ -22,14 +22,20 @@ document.addEventListener("chat-view", updateStudio);
 for (const button of document.querySelectorAll("[data-close]"))
   button.onclick = () => $(button.dataset.close).close();
 $("phone-history").onclick = () => sidebar(true);
-/** Put the permissions pop-up directly above its button, inside the viewport, on a phone too. */
+/**
+ * Put the permissions pop-up directly above its button, inside the visible part of the page. On a phone
+ * studio.css makes it a sheet at the bottom edge, so it gets no place here.
+ */
 function placePermissions() {
   const popup = $("permissions-dialog");
+  popup.removeAttribute("style");
+  if (matchMedia("(max-width:700px)").matches) return;
   const rect = $("permission-button").getBoundingClientRect();
-  const width = Math.min(300, innerWidth - 16);
+  const width = Math.min(430, innerWidth - 16);
   popup.style.width = `${width}px`;
   popup.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - width - 8))}px`;
   popup.style.bottom = `${Math.max(8, innerHeight - rect.top + 8)}px`;
+  popup.style.maxHeight = `${Math.max(120, rect.top - 16)}px`;
 }
 $("permission-button").onclick = () => {
   if ($("permissions-dialog").open) {
@@ -42,10 +48,16 @@ $("permission-button").onclick = () => {
   updateStudio();
   placePermissions();
   $("permissions-dialog").show();
+  renderSheetScrim();
 };
-window.addEventListener("resize", () => {
-  if ($("permissions-dialog").open) placePermissions();
+$("permissions-dialog").addEventListener("close", renderSheetScrim);
+$("sheet-scrim").addEventListener("click", () => {
+  if (!$("permissions-dialog").open) return;
+  $("permissions-dialog").close();
+  $("permission-button").focus();
 });
+// The page gets another size with the window and when a keyboard opens or closes (keyboard.js).
+new ResizeObserver(placePermissions).observe(document.querySelector(".app"));
 for (const button of document.querySelectorAll("[data-mode]")) {
   button.onclick = async () => {
     if (state.settingsBusy) return;
@@ -95,10 +107,13 @@ document.addEventListener("keydown", event => {
     $("permission-button").focus();
   }
 });
-// The permissions pop-up closes on a press outside it (its button toggles it).
+// The permissions pop-up closes on a press outside it (its button toggles it, and the dark layer closes it on a click).
 document.addEventListener("pointerdown", event => {
   const popup = $("permissions-dialog");
-  if (popup.open && !popup.contains(event.target) && !$("permission-button").contains(event.target)) popup.close();
+  if (!popup.open || event.target === $("sheet-scrim")) return;
+  if (popup.contains(event.target) || $("permission-button").contains(event.target)) return;
+  popup.close();
+  refocusAfterPress(event, $("permission-button"));
 });
 
 /** Dialogs where the person typed or changed a field since they opened; an outside click must not throw that away. */
