@@ -4958,7 +4958,7 @@ def verification_mcp_args() -> list[str]:
         "args": [str(Path(__file__).with_name("verification_mcp.py"))],
         "enabled": True,
         "required": True,
-        "startup_timeout_sec": 10,
+        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
         "tool_timeout_sec": 240,
         "tools.verify.approval_mode": "approve",
     }
@@ -4975,7 +4975,7 @@ def data_mcp_args() -> list[str]:
         "args": [str(Path(__file__).with_name("ha_data_mcp.py"))],
         "enabled": True,
         "required": True,
-        "startup_timeout_sec": 10,
+        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
         "tool_timeout_sec": 90,
         "tools.history.approval_mode": "approve",
         "tools.statistics.approval_mode": "approve",
@@ -5006,7 +5006,7 @@ def call_mcp_args(relay: bool = False) -> list[str]:
         **({"env_vars": ["HA_CALL_SOCKET"]} if relay else {}),
         "enabled": True,
         "required": True,
-        "startup_timeout_sec": 10,
+        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
         "tool_timeout_sec": 90,
         "tools.call.approval_mode": "prompt",
     }
@@ -5044,7 +5044,8 @@ def scheduling_mcp_args() -> list[str]:
     settings = {
         'command': sys.executable,
         'args': [str(Path(__file__).with_name('scheduling_mcp.py'))],
-        'enabled': True, 'required': True, 'startup_timeout_sec': 10, 'tool_timeout_sec': 15,
+        'enabled': True, 'required': True,
+        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 15,
     }
     for tool in SCHEDULING_TOOLS:
         settings[f'tools.{tool}.approval_mode'] = 'approve'
@@ -5060,7 +5061,8 @@ def github_mcp_args() -> list[str]:
     settings = {
         'command': sys.executable,
         'args': [str(Path(__file__).with_name('github_mcp.py'))],
-        'enabled': True, 'required': False, 'startup_timeout_sec': 10, 'tool_timeout_sec': 700,
+        'enabled': True, 'required': False,
+        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 700,
         'tools.github_git.approval_mode': 'approve',
     }
     return [argument for name, value in settings.items()
@@ -5927,6 +5929,11 @@ def spawn_live_process(args: list[str], env: dict[str, str]) -> subprocess.Popen
                             stderr=subprocess.PIPE, text=True, bufsize=1)
 
 
+# The host's wait for a reply. thread/start and thread/resume wait for the required tool programs, so this must be
+# longer than their limit: otherwise the host counts a slow start as a crash before Codex has answered.
+LIVE_REPLY_SECONDS = hass_mcp.TOOL_START_SECONDS + 15
+
+
 def make_live_codex(**limits: float) -> codex_host.CodexHost:
     """Return the host of the live process, wired to this worker; limits are codex_host's time limits (tests).
 
@@ -5943,7 +5950,7 @@ def make_live_codex(**limits: float) -> codex_host.CodexHost:
         redact=lambda text: redact(text),
         log=lambda line: print(line, flush=True),
         lock=lock,
-        **limits,
+        **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
     )
 
 
@@ -8252,7 +8259,7 @@ def relay_read_mcp_args() -> list[str]:
     settings = {
         'command': sys.executable, 'args': [str(Path(__file__).with_name('relay_reads_mcp.py'))],
         'enabled': True, 'required': True,
-        'startup_timeout_sec': 10, 'tool_timeout_sec': 20,
+        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 20,
         'tools.read.approval_mode': 'approve',
     }
     return [argument for name, value in settings.items()

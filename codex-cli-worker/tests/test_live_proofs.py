@@ -350,7 +350,7 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
 
     The option home_assistant_mcp is off here: these proofs cover the worker's own tool programs, and the bundled
     hass-mcp (installed only in the image, with a Supervisor token) cannot start on a test runner, so Codex would
-    report it failed after its 20 second start timeout. test_ha_mcp_option.py covers that server's launch.
+    report it failed after its 30 second start timeout. test_ha_mcp_option.py covers that server's launch.
     """
     import hass_mcp
     import server
@@ -381,9 +381,9 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
             continue
         rewritten.append(flag)
         index += 1
-    # Codex gives each program 10 seconds to answer its first message (the worker's startup_timeout_sec). On a busy
-    # test runner a Python program can take longer: a required one then fails the thread, and GitHub's never reports
-    # ready. These proofs are about threads, turns and processes, not about the speed of the host, so they wait longer.
+    # Codex gives each program 30 seconds to answer its first message (hass_mcp.TOOL_START_SECONDS). A busy test
+    # runner can be slower still: a required program then fails the thread, and GitHub's never reports ready. These
+    # proofs are about threads, turns and processes, not about the speed of the host, so they wait longer.
     for name in names:
         rewritten += ["--config", f"mcp_servers.{name}.startup_timeout_sec={STARTUP_WAIT}"]
     return rewritten, names
