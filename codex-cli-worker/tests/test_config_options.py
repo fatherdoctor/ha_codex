@@ -33,6 +33,7 @@ OPTIONS = {
     "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
     "home_assistant_mcp": ("tools of the bundled Home Assistant MCP server", "hass_mcp.py", "test_ha_mcp_option.py"),
+    "terminal": ("the terminal's door: administrators only, off by default", "terminal_door.py", "test_terminal_door.py"),
 }
 
 

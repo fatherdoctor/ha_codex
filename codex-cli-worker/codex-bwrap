@@ -7,7 +7,9 @@ REAL_BWRAP=/opt/codex-sandbox/bwrap.real
 # worker does git for Codex through the github_git tool). These tokens could answer the app's own
 # permission cards or reach Home Assistant around them. Nothing in /homeassistant is hidden: like the Claude
 # add-on, the app leaves secrets.yaml and .storage to the owner's AGENTS.md.
-HIDDEN_DIRS="/run/s6 /data/remote_control_control /data/github"
+# /run/codex-terminal holds the sockets of the optional terminal (terminal_door.py): behind them is a shell with no
+# sandbox. The mask hides them by path, so it also holds in a sandbox with network access.
+HIDDEN_DIRS="/run/s6 /data/remote_control_control /data/github /run/codex-terminal"
 HIDDEN_FILES="/data/options.json /data/worker_api_token /data/schedules.sqlite3 /data/schedules.sqlite3-journal /data/schedules.sqlite3-wal /data/schedules.sqlite3-shm"
 
 if [ "${1:-}" = "--version" ]; then
