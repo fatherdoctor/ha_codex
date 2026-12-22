@@ -905,7 +905,7 @@ async function effortSaved(page, label) {
         exact: true,
       })
       .waitFor();
-    // Three steps from Codex and four from the worker (its text messages show outside the list); the timer stops with the run,
+    // Three steps from Codex and three from the worker (its text messages show outside the list); the timer stops with the run,
     // and the closed line reads the exchange's total time.
     await page.waitForFunction(() =>
       /^Worked for \d+s$/.test(
@@ -916,7 +916,7 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .activity-toggle").getAttribute("aria-expanded"), "false");
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
     await page.locator("#activity .activity-toggle").click();
-    assert.equal(await page.locator("#activity .step").count(), 7);
+    assert.equal(await page.locator("#activity .step").count(), 6);
     assert.equal(await page.locator(".elapsed").count(), 0);
     assert.equal(await page.locator("#activity").count(), 1);
     assert.equal(await page.locator("#activity .step.is-running").count(), 0);
