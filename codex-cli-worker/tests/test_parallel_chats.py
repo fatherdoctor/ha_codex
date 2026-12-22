@@ -15,7 +15,7 @@ import test_chat_commands as commands
 import test_live_exchange as live
 from test_approvals import HA_USERS, ingress_as
 from test_scheduling import proposal
-from test_server import server
+from test_server import SHIPPED_SIMULTANEOUS_CHATS, server
 import schedule_api  # After test_server, which puts the worker folder on the path.
 
 PERMISSION_REQUEST = 900
@@ -48,6 +48,9 @@ class ParallelChatTests(unittest.TestCase):
     join = commands.ChatCommandTests.join
 
     def setUp(self):
+        shipped = patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": SHIPPED_SIMULTANEOUS_CHATS})
+        shipped.start()  # Before the options are copied from the defaults.
+        self.addCleanup(shipped.stop)
         commands.ChatCommandTests.setUp(self)  # The same isolated worker, with another stand-in for Codex.
         self.processes: list[HeldCodex] = []
         for owner, name in ((server, "spawn_live_process"), (server.subprocess, "Popen")):
