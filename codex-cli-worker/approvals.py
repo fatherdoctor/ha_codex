@@ -382,6 +382,10 @@ class AppServerSession:
       shared output by thread id and request ID; read is for an owned
       connection only, because on a shared output it would take the lines of
       the other chats.
+
+    With unattended=True nobody is there to answer (a scheduled run). Each
+    request is recorded as "needs_yes" and refused at once. It never waits, so
+    it can never be allowed later.
     """
 
     def __init__(
@@ -389,7 +393,7 @@ class AppServerSession:
         turn_params: dict[str, Any], on_event: Callable[[dict[str, Any]], None],
         on_approvals: Callable[[list[dict[str, Any]]], None],
         on_final: Callable[[str], None], is_active: Callable[[], bool],
-        redact: Callable[[str], str], owns_connection: bool = True,
+        redact: Callable[[str], str], owns_connection: bool = True, unattended: bool = False,
     ) -> None:
         """Bind a live transport to one worker exchange and its persistence callbacks."""
         attached_thread = thread_params.get("threadId")
@@ -397,6 +401,7 @@ class AppServerSession:
             raise ValueError("A session on a shared connection needs the thread id of a loaded thread.")
         self.writer = writer
         self.owns_connection = owns_connection
+        self.unattended = unattended
         # The prefix of every request ID that this session sends. On a shared connection a reply has no thread id,
         # so the ID alone says which session sent the request.
         self.request_prefix = "worker" if owns_connection else f"worker-{uuid.uuid4().hex}"
@@ -545,7 +550,10 @@ class AppServerSession:
         return text[:DISPLAY_LIMIT], text != raw or len(text) > DISPLAY_LIMIT
 
     def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
-        """Expose only a request for the active thread and turn, with an opaque UI ID."""
+        """Expose only a request for the active thread and turn, with an opaque UI ID.
+
+        In an unattended session the request is saved as "needs_yes" and refused at once.
+        """
         # Before the turn starts, turn_id is empty and a request without a turnId would match it.
         if not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id:
             raise ValueError("permission request does not belong to the active exchange")
@@ -566,7 +574,8 @@ class AppServerSession:
         if kind == "command":
             prompt_kind = {"command": "command", "writeStdin": "command_input"}.get(request_kind, "other")
         record: dict[str, Any] = {
-            "approval_id": uuid.uuid4().hex, "status": "pending", "reason": reason, "kind": kind,
+            "approval_id": uuid.uuid4().hex, "status": "needs_yes" if self.unattended else "pending",
+            "reason": reason, "kind": kind,
             "prompt_kind": prompt_kind, "can_allow": True, "command": "", "cwd": "", "changes": [],
         }
         if kind == "tool":
@@ -620,6 +629,12 @@ class AppServerSession:
         record.update(self._chat_offer(record))
         record["confirmation"] = confirmation(record)
         self._records.append(record)
+        if self.unattended:
+            # Saved before the answer. If the save fails, the error ends the exchange and Codex gets no answer.
+            # The request never enters _pending, so decide cannot allow it.
+            self.on_approvals(copy.deepcopy(self._records))
+            self._write({"id": request_id, "result": decision_result(kind, "deny")})
+            return
         self._pending[record["approval_id"]] = request_id
         if method == FILE_APPROVAL:
             self._pending_files[record["approval_id"]] = str(params.get("itemId"))
