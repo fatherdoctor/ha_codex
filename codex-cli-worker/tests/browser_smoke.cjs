@@ -43,28 +43,24 @@ function pngBuffer(width = 8, height = 6) {
   ]);
 }
 
-/** Open the model and reasoning panel from the chip. */
+/** Open the model panel from the chip. */
 async function openPicker(page) {
   await page.locator("#picker-button").click();
-  await page.locator("#effort-popover").waitFor();
+  await page.locator("#model-popover").waitFor();
 }
-/** The model row in the picker's model list whose name is label. */
+/** The row in the model panel whose name is label. */
 function modelRow(page, label) {
   return page
     .locator("#model-options .model-option")
     .filter({ has: page.getByText(label, { exact: true }) });
 }
 /**
- * Choose a model the way the desktop app does: the chip opens the panel, the
- * model name in the panel opens the list, and a model returns to the panel.
- * Returns once the choice is saved.
+ * Choose a model in the panel, which stays open. Returns once the choice is
+ * saved.
  */
 async function chooseModel(page, label) {
-  if (await page.locator("#effort-popover").isHidden()) await openPicker(page);
-  await page.locator("#effort-model").click();
-  await page.locator("#model-popover").waitFor();
+  if (await page.locator("#model-popover").isHidden()) await openPicker(page);
   await modelRow(page, label).click();
-  await page.locator("#effort-popover").waitFor();
   await page.waitForFunction(
     (label) =>
       document.querySelector("#picker-model").textContent === label &&
@@ -688,64 +684,36 @@ async function effortSaved(page, label) {
     await storedToggle.click();
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
     // One chip, the model name and then the level. It opens one panel above it:
-    // the level in bold, the model name with a ">" under it, and a slider with one stop per level.
+    // the models, a slider with one stop per level, and the Fast switch.
     assert.equal(await page.locator("#model-button, #effort-button").count(), 0);
     assert.equal(await page.locator("#chat-picker button.picker-pill").count(), 1);
     assert.equal(await page.locator("#picker-model").isVisible(), true);
     assert.equal(await page.locator("#effort-label").isVisible(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), false);
     await openPicker(page);
     assert.equal(await page.locator("#picker-button").getAttribute("aria-expanded"), "true");
-    // While the panel is open the chip reads "Select effort".
-    assert.equal(await page.locator("#picker-open-label").isVisible(), true);
-    assert.equal(await page.locator("#picker-model").isVisible(), false);
-    assert.equal(await page.locator("#effort-label").isVisible(), false);
-    assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(
-      await page.locator("#effort-title").evaluate((node) => Number(getComputedStyle(node).fontWeight) >= 600),
-      true,
-    );
-    assert.equal(
-      await page.locator("#effort-model-name").textContent(),
-      await page.locator("#picker-model").textContent(),
-    );
-    assert.equal(await page.locator("#effort-model svg.effort-model-chevron").count(), 1);
-    // The lightning toggle in the panel turns Fast mode on for this chat and keeps the
-    // panel open; the chip shows a small bolt once the panel closes. Fast stays on to the run checked below.
-    assert.equal(await page.locator("#effort-fast").getAttribute("aria-pressed"), "false");
-    assert.equal(await page.locator("#effort-fast").getAttribute("title"), "Fast mode: off");
+    // The Fast switch turns Fast mode on for this chat and keeps the panel open; the chip
+    // shows a small bolt. Fast stays on to the run checked below.
+    assert.equal(await page.locator("#effort-fast").getAttribute("aria-checked"), "false");
     await page.locator("#effort-fast").click();
     await page.waitForFunction(
       () =>
-        document.querySelector("#effort-fast").getAttribute("aria-pressed") === "true" &&
+        document.querySelector("#effort-fast").getAttribute("aria-checked") === "true" &&
         !document.querySelector("#picker-button").disabled,
     );
-    assert.equal(await page.locator("#effort-popover").isVisible(), true);
-    assert.match(await page.locator("#effort-fast").getAttribute("title"), /^Fast mode: on/);
-    assert.equal(await page.locator("#picker-fast").isVisible(), false);
-    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#model-popover").isVisible(), true);
     assert.equal(await page.locator("#picker-fast").isVisible(), true);
-    await openPicker(page);
     assert.equal(
       await page.locator("#effort-dots span").count(),
       Number(await page.locator("#effort-slider").getAttribute("max")) + 1,
     );
-    // The model name opens the model list; a model returns to the panel.
     await chooseModel(page, "GPT-6 Astra");
-    assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(await page.locator("#effort-model-name").textContent(), "GPT-6 Astra");
     assert.equal(await page.locator("#effort-slider").getAttribute("max"), "5");
     assert.equal(await page.locator("#effort-dots span").count(), 6);
     await page.locator("#effort-slider").fill("3");
     await effortSaved(page, "Extra High");
     // Changing the level keeps the panel open, as in the desktop app.
-    assert.equal(await page.locator("#effort-popover").isVisible(), true);
-    assert.equal(await page.locator("#effort-title").textContent(), "Extra High");
-    await page.locator("#effort-model").click();
-    await page.locator("#model-popover").waitFor();
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), true);
-    assert.equal(await page.locator("#model-popover .picker-heading").textContent(), "Select model");
+    assert.equal(await page.locator("#model-popover").isVisible(), true);
+    assert.equal(await page.locator("#effort-level").textContent(), "Extra High");
     assert.deepEqual(
       await page
         .locator('#model-options .model-option[aria-pressed="true"]')
@@ -758,7 +726,6 @@ async function effortSaved(page, label) {
     });
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
     assert.equal(
       await page.locator("#picker-button").getAttribute("aria-expanded"),
       "false",
@@ -766,67 +733,54 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#picker-model").textContent(), "GPT-6 Astra");
     assert.equal(await page.locator("#picker-model").isVisible(), true);
     assert.equal(await page.locator("#effort-label").textContent(), "Extra High");
-    // On a desktop (1280 px) the panel and the model list open right above the chip, with their right
-    // edges on the chip's right edge, as in the desktop app, and inside the window.
+    // On a desktop (1280 px) the panel's right edge is on the chip's right edge, as in the desktop app.
     await page.setViewportSize({ width: 1280, height: 900 });
     await openPicker(page);
-    for (const id of ["#effort-popover", "#model-popover"]) {
-      if (id === "#model-popover") {
-        await page.locator("#effort-model").click();
-        await page.locator(id).waitFor();
-      }
-      const chip = await page.locator("#picker-button").boundingBox();
-      const box = await page.locator(id).boundingBox();
-      assert.ok(
-        Math.abs(box.x + box.width - (chip.x + chip.width)) <= 4,
-        `${id} right edge ${box.x + box.width} is on the chip's right edge ${chip.x + chip.width}`,
-      );
-      assert.ok(
-        box.y + box.height <= chip.y && chip.y - (box.y + box.height) <= 30,
-        `${id} sits right above the chip (${box.y + box.height} vs ${chip.y})`,
-      );
-      assert.ok(box.x >= 0 && box.x + box.width <= 1280, `${id} is inside the window`);
-    }
+    const chip = await page.locator("#picker-button").boundingBox();
+    const desktopPanel = await page.locator("#model-popover").boundingBox();
+    assert.ok(
+      Math.abs(desktopPanel.x + desktopPanel.width - (chip.x + chip.width)) <= 4,
+      `the panel's right edge ${desktopPanel.x + desktopPanel.width} is on the chip's right edge ${chip.x + chip.width}`,
+    );
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 950 });
     // Ctrl+Shift+M opens the panel too; a press outside closes it.
     await page.locator("#message").focus();
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     await page.screenshot({
       path: path.join(output, "reasoning-picker.png"),
       fullPage: true,
     });
     const outside = await page.locator("#messages").boundingBox();
     await page.mouse.click(outside.x + 4, outside.y + outside.height / 2);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), false);
+    assert.equal(await page.locator("#model-popover").isHidden(), true);
     // One menu at a time: opening the picker, by any route, closes the add menu
     // and the permissions pop-up, and opening one of those closes the picker.
     await page.locator("#attach").click();
     assert.equal(await page.locator("#plus-menu").isVisible(), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#plus-menu").isHidden(), true, "Ctrl+Shift+M closes the add menu");
     await page.locator("#attach").click();
     assert.equal(await page.locator("#plus-menu").isVisible(), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true, "the add menu closes the picker");
+    assert.equal(await page.locator("#model-popover").isHidden(), true, "the add menu closes the picker");
     await page.locator("#picker-button").click();
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#plus-menu").isHidden(), true, "the chip closes the add menu");
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
     await page.locator("#message").pressSequentially("/");
     assert.equal(await page.locator("#slash-popover").isHidden(), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#message").inputValue(), "/");
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
     await page.locator("#permission-button").click();
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(
       await page.locator("#permissions-dialog").evaluate((node) => node.open),
       false,
@@ -834,7 +788,7 @@ async function effortSaved(page, label) {
     );
     await page.locator("#permission-button").click();
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true, "the permissions pop-up closes the picker");
+    assert.equal(await page.locator("#model-popover").isHidden(), true, "the permissions pop-up closes the picker");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), false);
     await page.locator("#message").fill("Draft that should stay in this chat");
@@ -1049,7 +1003,7 @@ async function effortSaved(page, label) {
     await effortSaved(page, "High");
     await page
       .getByRole("button", {
-        name: "Use the default model and reasoning",
+        name: "Use the default",
         exact: true,
       })
       .click();
@@ -1064,7 +1018,7 @@ async function effortSaved(page, label) {
       { model: null, reasoning_effort: null, fast: null },
     );
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
+    assert.equal(await page.locator("#model-popover").isHidden(), true);
     const divider = await page.locator("#divider").boundingBox();
     await page.mouse.move(divider.x + 2, 300);
     await page.mouse.down();
@@ -1096,7 +1050,6 @@ async function effortSaved(page, label) {
     });
     assert.equal(await page.locator("#picker-model").textContent(), "gone");
     await openPicker(page);
-    await page.locator("#effort-model").click();
     assert.equal(
       await page.locator('#model-options [aria-pressed="true"]').count(),
       0,
@@ -1116,7 +1069,6 @@ async function effortSaved(page, label) {
       "GPT-6.2 Sol",
     );
     await openPicker(page);
-    await page.locator("#effort-model").click();
     assert.deepEqual(
       await page
         .locator("#model-options .model-option")
@@ -1128,11 +1080,7 @@ async function effortSaved(page, label) {
       ["GPT-6.2 Sol✓"],
     );
     assert.equal(await page.locator("#model-options .model-option").count(), 9);
-    await modelRow(page, "GPT-5.6 Luna").click();
-    await page.locator("#effort-popover").waitFor();
-    await page.waitForFunction(
-      () => document.querySelector("#picker-model").textContent === "GPT-5.6 Luna",
-    );
+    await chooseModel(page, "GPT-5.6 Luna");
     await page.locator("#effort-slider").fill("4");
     await effortSaved(page, "Max");
     await page.keyboard.press("Escape");
@@ -1826,13 +1774,8 @@ async function effortSaved(page, label) {
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 320, height: 568 });
     await openPicker(page);
-    const panel = await page.locator("#effort-popover").boundingBox();
+    const panel = await page.locator("#model-popover").boundingBox();
     assert(panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= 320);
-    await page.locator("#effort-model").click();
-    const popover = await page.locator("#model-popover").boundingBox();
-    assert(
-      popover.x >= 0 && popover.y >= 0 && popover.x + popover.width <= 320,
-    );
     assert.equal(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -1893,32 +1836,23 @@ async function effortSaved(page, label) {
     phone.on("pageerror", (error) => errors.push(error.message));
     await phone.goto("http://127.0.0.1:9137/preview/");
     await phone.locator(".chat-row").first().waitFor({ state: "attached" });
-    // The model picker on a phone, by touch only: the chip opens the panel, the model name opens the
-    // list, a model returns to the panel, the slider sets the level, and a tap outside closes it.
+    // The model panel on a phone, by touch only: the chip opens it, a row sets the model, the slider sets
+    // the level, and a tap on the dark layer closes it.
     // This page opened on a new chat, so the choices stay in the page and the fixture's chats keep theirs.
     await phone.waitForFunction(
       () => !document.querySelector("#picker-button").disabled,
     );
     await phone.locator("#picker-button").tap();
-    await phone.locator("#effort-popover").waitFor();
-    assert.equal(await phone.locator("#picker-open-label").isVisible(), true);
-    const phonePanel = await phone.locator("#effort-popover").boundingBox();
+    await phone.locator("#model-popover").waitFor();
+    const phonePanel = await phone.locator("#model-popover").boundingBox();
     assert.ok(
       phonePanel.x >= 0 && phonePanel.y >= 0 && phonePanel.x + phonePanel.width <= 390,
       `phone picker panel is inside the screen (${JSON.stringify(phonePanel)})`,
     );
-    await phone.locator("#effort-model").tap();
-    await phone.locator("#model-popover").waitFor();
-    const phoneList = await phone.locator("#model-popover").boundingBox();
-    assert.ok(
-      phoneList.x >= 0 && phoneList.y >= 0 && phoneList.x + phoneList.width <= 390,
-      `phone model list is inside the screen (${JSON.stringify(phoneList)})`,
-    );
     await modelRow(phone, "GPT-6 Luna").tap();
-    await phone.locator("#effort-popover").waitFor();
     await phone.waitForFunction(
       () =>
-        document.querySelector("#effort-model-name").textContent === "GPT-6 Luna" &&
+        document.querySelector("#picker-model").textContent === "GPT-6 Luna" &&
         !document.querySelector("#effort-slider").disabled,
     );
     assert.equal(await phone.locator("#effort-slider").getAttribute("max"), "4");
@@ -1928,8 +1862,8 @@ async function effortSaved(page, label) {
       await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
     );
-    await phone.locator("#greeting").tap();
-    assert.equal(await phone.locator("#effort-popover").isHidden(), true);
+    await phone.locator("#sheet-scrim").tap({ position: { x: 195, y: 10 } });
+    assert.equal(await phone.locator("#model-popover").isHidden(), true);
     assert.equal(await phone.locator("#picker-model").textContent(), "GPT-6 Luna");
     assert.equal(await phone.locator("#effort-label").textContent(), "High");
     await phone

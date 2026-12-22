@@ -115,24 +115,44 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
   #chat-picker { margin-left: auto; flex-shrink: 1; }
   .permission-pill { padding: 6px 8px; font-size: calc(11px * var(--text-scale)); }
   .picker-pill { min-width: 0; padding: 4px 5px; gap: 4px; font-size: calc(11px * var(--text-scale)); }
-  #picker-model { max-width: 82px; }
   .compose-tools #attach { width: 28px; height: 28px; }
   .studio-sheet, #settings { padding: 20px; width: calc(100vw - 20px); max-height: 90dvh; border-radius: 18px; }
 }
 
-/* The permissions control opens a small pop-up right above its button (placed by studio.js), not a sheet. */
+/* The permissions control opens a small pop-up right above its button (placed by studio.js); on a phone, a sheet. */
 #permissions-dialog.studio-sheet {
-  position: fixed; margin: 0; inset: auto auto 0 0; padding: 6px; border-radius: 18px; max-height: min(420px, 70dvh);
+  position: fixed; margin: 0; inset: auto auto 0 0; padding: 12px; border-radius: 18px;
   overflow-y: auto; box-shadow: 0 5px 22px #00000026, 0 1px 4px #00000014; background: var(--bg); z-index: 20;
 }
-#permissions-dialog .dialog-header, #permissions-dialog > p.muted { display: none; }
-#permissions-dialog .permission-option { padding: 10px; border-radius: 12px; border-color: transparent; }
+#permissions-dialog .permission-option { padding: 10px; margin: 4px 0; border-radius: 12px; border-color: transparent; }
 #permissions-dialog .permission-option[aria-pressed="true"] { border-color: var(--accent); }
 #permissions-dialog #permission-result:empty { display: none; }
 
-/* On a touch screen the mode and model pills are a finger high (chat.css sets the other buttons). On a narrow
-   phone they give way to the send button, and their text ends in an ellipsis. */
+/* On a touch screen the mode and model pills are a finger high (chat.css sets the other buttons). */
 @media (pointer: coarse) {
   .permission-pill, .picker-pill { min-width: 44px; min-height: 44px; }
-  #permission-label, #effort-label, #picker-open-label { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+.sheet-scrim { display: none; }
+@media (max-width: 700px) {
+  /* When the row is too narrow, the mode, the model and the level go on a second line between words; none is cut. */
+  .permission-pill, .picker-pill { white-space: normal; text-align: left; line-height: 1.25; max-width: none; }
+  .permission-pill, #chat-picker { min-width: min-content; }
+  .picker-text { flex-wrap: wrap; column-gap: 4px; }
+  #effort-label { white-space: nowrap; }
+
+  /* The mode and model panels are sheets at the bottom edge, above an open keyboard (keyboard.js gives the height). */
+  .sheet-scrim { display: block; position: fixed; inset: 0; z-index: 25; background: #0006; }
+  .model-popover, #permissions-dialog.studio-sheet {
+    position: fixed; inset: auto 0 calc(100dvh - var(--visible-height, 100dvh)) 0; width: 100%; max-width: 100%;
+    max-height: calc(var(--visible-height, 100dvh) - 24px); padding: 14px 12px max(12px, env(safe-area-inset-bottom));
+    border-width: 1px 0 0; border-radius: 18px 18px 0 0; z-index: 26;
+  }
+  .model-option-help { display: none; }
+}
+/* On a very narrow phone the arrows give their place to the words, and the pills give way to the send button. */
+@media (max-width: 359px) {
+  .permission-pill, #chat-picker { min-width: 44px; }
+  .picker-pill { max-width: 100%; }
+  .compose-tools .picker-chevron { display: none; }
+  #permission-label, #effort-label { min-width: 0; overflow: hidden; }
 }

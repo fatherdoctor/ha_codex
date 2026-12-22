@@ -53,7 +53,7 @@ async function testSlash(browser, errors) {
 
 /**
  * When the chat's model has no Fast tier (the worker sends fast: null), the
- * lightning toggle is disabled with a plain tooltip and the chip shows no bolt.
+ * Fast switch is disabled and off, and the chip shows no bolt.
  */
 async function testNoFastTier(browser) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 950 } });
@@ -71,12 +71,9 @@ async function testNoFastTier(browser) {
     await page.locator("#new-chat").evaluate((el) => el.click());
     await page.locator("#picker-button:not([disabled])").waitFor();
     await page.locator("#picker-button").click();
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#effort-fast").isDisabled(), true);
-    assert.equal(
-      await page.locator("#effort-fast").getAttribute("title"),
-      "Fast mode is not available for this model",
-    );
+    assert.equal(await page.locator("#effort-fast").getAttribute("aria-checked"), "false");
     assert.equal(await page.locator("#picker-fast").isHidden(), true);
   } finally {
     await context.close();

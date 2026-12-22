@@ -27,7 +27,6 @@ async function chipShows(page, label) {
 /** Choose a model in the picker and wait until the choice is saved. */
 async function chooseModel(page, label) {
   await page.locator("#picker-button").click();
-  await page.locator("#effort-model").click();
   await page
     .locator("#model-options .model-option")
     .filter({ has: page.getByText(label, { exact: true }) })

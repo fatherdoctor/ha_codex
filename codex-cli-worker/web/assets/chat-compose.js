@@ -77,18 +77,18 @@ function effectiveFast(settings = selectedSettings()) {
   return settings.fast ?? offered;
 }
 /**
- * Show the lightning toggle in the panel for the open chat: pressed while it
- * runs on Fast, disabled with a plain tooltip when its model has no Fast tier.
+ * Show the Fast switch in the panel for the open chat: on while it runs on
+ * Fast, disabled with the reason in its help line when its model has no Fast tier.
  */
 function renderFast() {
   const fast = effectiveFast();
   const button = $("effort-fast");
   button.disabled = $("picker-button").disabled || fast === null;
-  button.setAttribute("aria-pressed", String(fast === true));
-  button.title =
+  button.setAttribute("aria-checked", String(fast === true));
+  $("fast-help").textContent =
     fast === null
-      ? "Fast mode is not available for this model"
-      : `Fast mode: ${fast ? "on (about 2x speed, uses more of your plan)" : "off"}`;
+      ? "Not available for this model."
+      : "Quicker answers. Uses more of your plan.";
 }
 /** Turn Fast mode on or off for the open chat; nothing happens when its model has no Fast tier. */
 async function toggleFast() {
@@ -96,33 +96,41 @@ async function toggleFast() {
   if (fast === null) return;
   await saveSelection({ ...selectedSettings(), fast: !fast });
 }
-/** True while the picker panel or its model list is open. */
+/** True while the model panel is open. */
 function pickerOpen() {
-  return !$("effort-popover").hidden || !$("model-popover").hidden;
+  return !$("model-popover").hidden;
 }
-/**
- * Close the picker: the reasoning panel and the model list behind it. With
- * focus, the chip gets the focus back when the picker was open.
- */
+/** Show the dark layer (phones only, by studio.css) while the model or the mode panel is open. */
+function renderSheetScrim() {
+  $("sheet-scrim").hidden = !pickerOpen() && !$("permissions-dialog").open;
+}
+/** Close the model panel. With focus, the chip gets the focus back when the panel was open. */
 function closePicker(focus = false) {
   const wasOpen = pickerOpen();
-  $("effort-popover").hidden = true;
   $("model-popover").hidden = true;
   $("picker-button").setAttribute("aria-expanded", "false");
-  $("effort-model").setAttribute("aria-expanded", "false");
-  renderChip();
+  renderSheetScrim();
   if (focus && wasOpen) $("picker-button").focus();
 }
 /**
- * Fill the reasoning panel for a level, by default the one that applies to
- * the open chat: its name and description, the model name, and the slider
- * with one stop per level the model offers.
+ * After a press outside closed a panel, give the focus back to the panel's
+ * button, unless the press was on another control. It waits for the click,
+ * because the browser moves the focus itself between the press and the click.
+ */
+function refocusAfterPress(event, button) {
+  if (event.target.closest("button, a, input, textarea, select, summary")) return;
+  document.addEventListener("click", () => button.focus(), { once: true });
+}
+/**
+ * Fill the "How long it thinks" part for a level, by default the one that
+ * applies to the open chat: its name, and the slider with one stop per level
+ * the model offers.
  */
 function renderEffort(effort = effectiveEffort()) {
   const efforts = selectedEfforts();
   const index = Math.max(0, efforts.indexOf(effort));
-  $("effort-title").textContent = effortLabels[effort] || effort;
-  $("effort-model-name").textContent = modelLabel();
+  $("effort-level").textContent = effortLabels[effort] || effort;
+  $("effort-slider").title = effortDescriptions[effort] || "";
   $("effort-slider").max = Math.max(0, efforts.length - 1);
   $("effort-slider").value = index;
   $("effort-slider").setAttribute(
@@ -134,9 +142,6 @@ function renderEffort(effort = effectiveEffort()) {
     `${(index / Math.max(1, efforts.length - 1)) * 100}%`,
   );
   $("effort-dots").replaceChildren(...efforts.map(() => textNode("span", "")));
-  $("effort-description").textContent =
-    effortDescriptions[effort] || "Using the add-on default reasoning level.";
-  renderFast();
 }
 /** The name of the model a chat runs on, whether it selected one or follows the add-on setting. */
 function modelLabel(settings = selectedSettings()) {
@@ -144,19 +149,14 @@ function modelLabel(settings = selectedSettings()) {
 }
 /**
  * Show the chip: the model name, a small bolt while the chat runs on Fast,
- * and the reasoning level in grey, or "Select effort" while the picker is
- * open, as in the ChatGPT desktop app.
+ * and the reasoning level in grey.
  */
 function renderChip() {
   const settings = selectedSettings();
   const effort = effectiveEffort(settings);
-  const open = pickerOpen();
   $("picker-model").textContent = modelLabel(settings);
   $("effort-label").textContent = effortLabels[effort] || effort;
-  $("picker-model").hidden = open;
-  $("picker-fast").hidden = open || effectiveFast(settings) !== true;
-  $("effort-label").hidden = open;
-  $("picker-open-label").hidden = !open;
+  $("picker-fast").hidden = effectiveFast(settings) !== true;
   $("picker-button").title = settings.reasoning_effort
     ? "Model and reasoning (Ctrl+Shift+M)"
     : "Model and add-on default reasoning (Ctrl+Shift+M)";
@@ -177,19 +177,15 @@ function renderPicker() {
     Boolean(state.task && ["queued", "running"].includes(state.task.status)) ||
     // A waiting message keeps the settings it was sent with.
     Boolean(state.task?.queued_message);
-  for (const id of [
-    "picker-button",
-    "effort-model",
-    "effort-slider",
-    "effort-reset",
-  ])
+  for (const id of ["picker-button", "effort-slider", "effort-reset"])
     $(id).disabled = disabled;
-  for (const option of $("model-options").children) option.disabled = disabled;
   if (disabled && !state.settingsBusy) closePicker();
   renderFast();
   renderChip();
-  if (!$("effort-popover").hidden) renderEffort();
-  if (!$("model-popover").hidden) renderModels();
+  if (pickerOpen()) {
+    renderEffort();
+    renderModels();
+  }
 }
 /**
  * Store a model and reasoning selection for the open chat. A saved chat sends
@@ -230,28 +226,30 @@ async function saveSelection(settings) {
   }
 }
 /**
- * Put the open panel or model list right above the chip with its right edge
- * on the chip's right edge, as in the desktop app, moved in when that would
- * leave the window (on a phone the chip sits near the right edge).
+ * Put the open panel right above the chip with its right edge on the chip's
+ * right edge, moved in when that would leave the window, and no higher than
+ * the space above the chip. On a phone studio.css makes it a sheet at the
+ * bottom edge, so it gets no place here.
  */
 function placePicker() {
+  const popover = $("model-popover");
+  popover.style.left = popover.style.maxHeight = "";
+  if (!pickerOpen() || matchMedia("(max-width:700px)").matches) return;
+  if (!popover.offsetParent) return;
   const margin = 8;
   const chip = $("picker-button").getBoundingClientRect();
-  for (const id of ["effort-popover", "model-popover"]) {
-    const popover = $(id);
-    if (popover.hidden || !popover.offsetParent) continue;
-    const width = popover.offsetWidth;
-    const left = Math.max(
-      margin,
-      Math.min(chip.right - width, innerWidth - width - margin),
-    );
-    popover.style.right = "auto";
-    popover.style.left = `${left - popover.offsetParent.getBoundingClientRect().left}px`;
-  }
+  const tools = popover.offsetParent.getBoundingClientRect();
+  const width = popover.offsetWidth;
+  const left = Math.max(
+    margin,
+    Math.min(chip.right - width, innerWidth - width - margin),
+  );
+  popover.style.left = `${left - tools.left}px`;
+  // The panel ends 10 px above the message box's buttons (chat.css).
+  popover.style.maxHeight = `${Math.max(120, tools.top - 10 - margin)}px`;
 }
-window.addEventListener("resize", () => {
-  if (pickerOpen()) placePicker();
-});
+// The page gets another size with the window and when a keyboard opens or closes (keyboard.js).
+new ResizeObserver(placePicker).observe(document.querySelector(".app"));
 /**
  * Close the other menus of the message box, so only the picker is open: the
  * add menu, the slash command list, the permissions pop-up and a chat's
@@ -268,23 +266,19 @@ function closeOtherMenus() {
   closeChatMenu();
 }
 /**
- * Show the reasoning panel above the chip, filled for the open chat, with
- * the focus on its slider. The model list behind it is closed.
+ * Move the focus to the row of the chat's model, or to the first row when
+ * the chat holds a model that is no longer in the list.
  */
-function showEffortPanel() {
-  closeOtherMenus();
-  $("model-popover").hidden = true;
-  $("effort-model").setAttribute("aria-expanded", "false");
-  $("effort-popover").hidden = false;
-  $("picker-button").setAttribute("aria-expanded", "true");
-  renderEffort();
-  renderChip();
-  placePicker();
-  if (!$("effort-slider").disabled) $("effort-slider").focus();
+function focusModel() {
+  const options = $("model-options");
+  (
+    options.querySelector('[aria-pressed="true"]') || options.firstElementChild
+  )?.focus();
 }
 /**
  * Fill the model list with one button per model; the chat's model is checked.
- * A button saves the choice and goes back to the reasoning panel.
+ * The help line is the description the worker sends; without one there is no
+ * line. A button saves the choice and the panel stays open.
  */
 function renderModels() {
   const options = $("model-options");
@@ -305,6 +299,8 @@ function renderModels() {
       textNode("span", selected ? "✓" : "", "model-check"),
     );
     button.append(title);
+    if (model.description)
+      button.append(textNode("span", model.description, "model-option-help"));
     button.onclick = async () => {
       // The add-on's own model is saved as no selection, so the chat keeps following the add-on setting.
       const settings = {
@@ -316,11 +312,8 @@ function renderModels() {
         !selectedEfforts(settings).includes(settings.reasoning_effort)
       )
         settings.reasoning_effort = null;
-      // The panel comes back at once, showing the new model while it is saved.
-      const saving = saveSelection(settings);
-      showEffortPanel();
-      await saving;
-      if (!$("effort-popover").hidden) $("effort-slider").focus();
+      await saveSelection(settings);
+      if (pickerOpen()) focusModel();
     };
     options.append(button);
   }
@@ -328,60 +321,54 @@ function renderModels() {
     options.querySelector(`[data-model="${CSS.escape(focused)}"]`)?.focus();
 }
 /**
- * Show the model list ("Select model") in place of the reasoning panel, with
- * the focus on the checked model, or on the first one when the chat holds a
- * model that is no longer in the list.
+ * Open the model panel, filled for the open chat, or close it when it is
+ * already open. The focus goes to the chat's model, or with "effort" to the
+ * slider.
  */
-function showModelList() {
-  closeOtherMenus();
-  $("effort-popover").hidden = true;
-  $("model-popover").hidden = false;
-  $("picker-button").setAttribute("aria-expanded", "true");
-  $("effort-model").setAttribute("aria-expanded", "true");
-  renderModels();
-  renderChip();
-  placePicker();
-  const options = $("model-options");
-  (
-    options.querySelector('[aria-pressed="true"]') || options.firstElementChild
-  )?.focus();
-}
-/**
- * Open the picker, or close it when it is already open. "model" opens it on
- * the model list; anything else opens the reasoning panel.
- */
-function openPicker(view = "effort") {
+function openPicker(focus = "model") {
   if (pickerOpen()) {
     closePicker(true);
     return;
   }
   if ($("picker-button").disabled) return;
-  if (view === "model") showModelList();
-  else showEffortPanel();
+  closeOtherMenus();
+  $("model-popover").hidden = false;
+  $("picker-button").setAttribute("aria-expanded", "true");
+  renderPicker();
+  renderSheetScrim();
+  placePicker();
+  if (focus === "effort") $("effort-slider").focus();
+  else focusModel();
 }
-$("picker-button").onclick = () => openPicker("effort");
-$("effort-model").onclick = () => showModelList();
+$("picker-button").onclick = () => openPicker();
+$("sheet-scrim").addEventListener("click", () => closePicker(true));
 $("effort-slider").addEventListener("input", () =>
   renderEffort(selectedEfforts()[Number($("effort-slider").value)]),
 );
 $("effort-slider").addEventListener("change", async () => {
   const effort = selectedEfforts()[Number($("effort-slider").value)];
   await saveSelection({ ...selectedSettings(), reasoning_effort: effort });
-  if (!$("effort-popover").hidden) $("effort-slider").focus();
+  if (pickerOpen()) $("effort-slider").focus();
 });
 $("effort-fast").onclick = async () => {
   await toggleFast();
-  if (!$("effort-popover").hidden) $("effort-fast").focus();
+  if (pickerOpen()) $("effort-fast").focus();
 };
 // Reset returns to the default model, level and Fast setting, whatever the chat had selected, as in the ChatGPT apps.
 $("effort-reset").onclick = async () => {
   await saveSelection({ ...NO_SELECTION });
-  if (!$("effort-popover").hidden) $("effort-reset").focus();
+  if (pickerOpen()) $("effort-reset").focus();
 };
 document.addEventListener("pointerdown", (event) => {
-  // A tap on a model swaps the list for the panel, so the target can leave the page before this runs.
-  if (event.target.isConnected && !$("chat-picker").contains(event.target))
-    closePicker();
+  // The dark layer closes on its click instead, so the same tap cannot reach a button behind it.
+  if (
+    !pickerOpen() ||
+    $("chat-picker").contains(event.target) ||
+    event.target === $("sheet-scrim")
+  )
+    return;
+  closePicker();
+  refocusAfterPress(event, $("picker-button"));
 });
 $("chat-picker").addEventListener("focusout", (event) => {
   if (event.relatedTarget && !$("chat-picker").contains(event.relatedTarget))
@@ -389,6 +376,11 @@ $("chat-picker").addEventListener("focusout", (event) => {
 });
 // Ctrl+Shift+M opens and closes the picker from anywhere on the page, as in the desktop app.
 document.addEventListener("keydown", (event) => {
+  // Escape works from the whole page: while a choice is saved, no control of the panel holds the focus.
+  if (event.key === "Escape" && pickerOpen()) {
+    event.preventDefault();
+    closePicker(true);
+  }
   if (
     event.ctrlKey &&
     event.shiftKey &&
@@ -400,30 +392,23 @@ document.addEventListener("keydown", (event) => {
     !document.querySelector("dialog:modal")
   ) {
     event.preventDefault();
-    openPicker("effort");
+    openPicker();
   }
 });
-$("chat-picker").addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closePicker(true);
-  }
-  if (
-    !$("model-popover").hidden &&
-    ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
-  ) {
-    event.preventDefault();
-    const options = [...$("model-options").children];
-    const index = options.indexOf(document.activeElement);
-    const next =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? options.length - 1
-          : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) %
-            options.length;
-    options[next].focus();
-  }
+// The arrow keys move between the models; on the slider they keep changing the level.
+$("model-options").addEventListener("keydown", (event) => {
+  if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const options = [...$("model-options").children];
+  const index = options.indexOf(document.activeElement);
+  const next =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? options.length - 1
+        : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) %
+          options.length;
+  options[next].focus();
 });
 let optionsRequest = 0;
 /**
@@ -755,7 +740,7 @@ if (!SLASH_COMMANDS_ENABLED) {
 
 /**
  * Page shortcuts and their availability when slash commands are enabled.
- * /fast turns Fast mode on or off, as the lightning toggle in the picker
+ * /fast turns Fast mode on or off, as the Fast switch in the model panel
  * does; it is listed only while the chat's model has a Fast tier.
  */
 const SLASH_COMMANDS = [

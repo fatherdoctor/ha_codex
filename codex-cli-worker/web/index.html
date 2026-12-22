@@ -197,7 +197,7 @@
             ><textarea
               id="message"
               rows="1"
-              placeholder="Ask Codex about your Home Assistant…"
+              placeholder="Ask about your home…"
               aria-autocomplete="list"
               aria-controls="slash-popover"
               aria-expanded="false"
@@ -236,16 +236,17 @@
                   type="button"
                   aria-haspopup="dialog"
                   aria-expanded="false"
-                  aria-controls="effort-popover"
+                  aria-controls="model-popover"
                   aria-keyshortcuts="Control+Shift+M"
                   title="Model and reasoning (Ctrl+Shift+M)"
                 >
-                  <span id="picker-model">Model</span
-                  ><span id="picker-fast" hidden
-                    ><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="m13 3-8 10h6l-1 8 9-11h-6l1-7Z" /></svg></span
-                  ><span id="effort-label">Medium</span
-                  ><span id="picker-open-label" hidden>Select effort</span
+                  <span class="picker-text"
+                    ><span id="picker-model">Model</span
+                    ><span id="picker-fast" hidden
+                      ><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="m13 3-8 10h6l-1 8 9-11h-6l1-7Z" /></svg></span
+                    ><span id="effort-label">Medium</span
+                  ></span
                   ><svg
                     class="picker-chevron"
                     aria-hidden="true"
@@ -256,90 +257,52 @@
                   </svg>
                 </button>
                 <div
-                  id="effort-popover"
-                  class="picker-popover effort-popover"
-                  role="dialog"
-                  aria-label="Select reasoning level"
-                  hidden
-                >
-                  <div class="effort-heading">
-                    <button
-                      id="effort-fast"
-                      type="button"
-                      aria-pressed="false"
-                      aria-label="Fast mode"
-                      title="Fast mode: off"
-                    >
-                      <svg
-                        class="effort-bolt"
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linejoin="round"
-                      >
-                        <path d="m13 3-8 10h6l-1 8 9-11h-6l1-7Z" />
-                      </svg>
-                    </button>
-                    <div>
-                      <label id="effort-title" for="effort-slider">Medium</label>
-                      <button
-                        id="effort-model"
-                        type="button"
-                        aria-haspopup="dialog"
-                        aria-controls="model-popover"
-                        title="Select model"
-                      >
-                        <span id="effort-model-name">Model</span
-                        ><svg
-                          class="effort-model-chevron"
-                          aria-hidden="true"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                        >
-                          <path d="M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z" />
-                        </svg>
-                      </button>
-                    </div>
-                    <button
-                      id="effort-reset"
-                      type="button"
-                      aria-label="Use the default model and reasoning"
-                      title="Use the default model and reasoning"
-                    >
-                      ↺
-                    </button>
-                  </div>
-                  <div class="effort-track">
-                    <div id="effort-dots" aria-hidden="true"></div>
-                    <input
-                      id="effort-slider"
-                      type="range"
-                      min="0"
-                      max="3"
-                      step="1"
-                      value="1"
-                      aria-describedby="effort-description"
-                    />
-                  </div>
-                  <p id="effort-description">
-                    Balances speed and reasoning depth.
-                  </p>
-                </div>
-                <div
                   id="model-popover"
                   class="picker-popover model-popover"
                   role="dialog"
-                  aria-label="Select model"
+                  aria-labelledby="model-title"
                   hidden
                 >
-                  <p class="picker-heading">Select model</p>
+                  <h2 id="model-title" class="panel-title">Model for this chat</h2>
                   <div
                     id="model-options"
                     role="group"
                     aria-label="Models"
                   ></div>
+                  <div class="effort-part">
+                    <label for="effort-slider">How long it thinks</label>
+                    <div class="effort-track">
+                      <div id="effort-dots" aria-hidden="true"></div>
+                      <input
+                        id="effort-slider"
+                        type="range"
+                        min="0"
+                        max="3"
+                        step="1"
+                        value="1"
+                      />
+                    </div>
+                    <div class="effort-scale" aria-hidden="true">
+                      <span>Faster</span><strong id="effort-level">Medium</strong><span>Deeper</span>
+                    </div>
+                  </div>
+                  <button
+                    id="effort-fast"
+                    class="fast-row"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-labelledby="fast-name"
+                    aria-describedby="fast-help"
+                  >
+                    <span><span id="fast-name">Fast</span><span id="fast-help"></span></span>
+                    <span class="fast-switch" aria-hidden="true"></span>
+                  </button>
+                  <button
+                    id="effort-reset"
+                    type="button"
+                    title="Use the default model, thinking time and Fast setting"
+                  >Use the default</button>
                 </div>
               </div>
               </div>
@@ -361,6 +324,8 @@
       aria-label="Close chat actions"
       hidden
     ></button>
+    <!-- The dark layer behind the mode and model panels on a phone (studio.css shows it only there). -->
+    <div id="sheet-scrim" class="sheet-scrim" hidden></div>
     <div
       id="chat-menu"
       class="chat-menu"
@@ -467,12 +432,11 @@
     </dialog>
     <!-- scheduling:end -->
     <dialog id="permissions-dialog" class="studio-sheet" aria-labelledby="permissions-title">
-      <div class="dialog-header"><h2 id="permissions-title">How should ChatGPT actions be approved?</h2><button class="icon icon-close" data-close="permissions-dialog" aria-label="Close permissions"></button></div>
-      <p class="muted">Choose how this chat starts its next turn. These are the three modes of the ChatGPT desktop app, and Read only, with Codex's own settings.</p>
-      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Codex edits files in your config folder on its own, and asks before anything beyond that.</span></button>
-      <button class="permission-option" data-mode="auto-review"><strong>Approve for me</strong><span>As Ask for approval, but Codex's own reviewer allows or denies each request. It does not ask you.</span></button>
+      <h2 id="permissions-title" class="panel-title">What may it do in this chat?</h2>
+      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Edits Home Assistant's files. Asks before anything else.</span></button>
+      <button class="permission-option" data-mode="auto-review"><strong>Approve for me</strong><span>Codex's own reviewer decides. It does not ask you.</span></button>
+      <button class="permission-option" data-mode="read-only"><strong>Read only</strong><span>Looks at everything. Asks before every change.</span></button>
       <button class="permission-option" data-mode="full-access" disabled><strong>Full access</strong><span id="full-access-option-text">Off. An administrator can turn it on in Settings.</span></button>
-      <button class="permission-option" data-mode="read-only"><strong>Read only</strong><span>Codex asks before every change, even in the config folder.</span></button>
       <p id="permission-result" role="status"></p>
     </dialog>
     <dialog id="full-access-dialog" aria-labelledby="full-access-title">

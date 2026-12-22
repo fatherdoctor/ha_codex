@@ -1333,6 +1333,12 @@ textarea::placeholder {
   font-size: calc(12px * var(--text-scale));
   white-space: nowrap;
 }
+.picker-text {
+  display: flex;
+  align-items: center;
+  gap: 0 6px;
+  min-width: 0;
+}
 #picker-model {
   min-width: 0;
   overflow: hidden;
@@ -1367,10 +1373,15 @@ textarea::placeholder {
   padding: 6px;
   z-index: 10;
 }
-.picker-heading {
-  color: var(--muted);
-  font-size: calc(12px * var(--text-scale));
-  margin: 5px 6px 6px;
+/* The model panel: the models, the thinking time, Fast and the link to the default. placePicker() sets its height. */
+.model-popover {
+  width: min(360px, calc(100vw - 16px));
+  padding: 12px;
+}
+.panel-title {
+  margin: 2px 7px 8px;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
 }
 .model-option {
   display: block;
@@ -1397,48 +1408,74 @@ textarea::placeholder {
   font-size: calc(15px * var(--text-scale));
   line-height: 1;
 }
-.effort-popover {
-  padding: 10px 12px;
-}
-.effort-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.effort-heading > div {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  padding-top: 2px;
-}
-.effort-heading label {
+.model-option-help,
+#fast-help {
   display: block;
-  color: #467ced;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.4;
+}
+.effort-part {
+  margin-top: 8px;
+  padding: 12px 7px 8px;
+  border-top: 1px solid var(--line);
+}
+.effort-part label {
   font-size: calc(13px * var(--text-scale));
   font-weight: 600;
 }
-/* The lightning (Fast mode) toggle, filled while Fast is on; dimmed when the model has no Fast tier. */
-#effort-fast {
-  background: transparent;
+.effort-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
   color: var(--muted);
-  padding: 0;
-  width: 24px;
-  flex-shrink: 0;
+  font-size: calc(12px * var(--text-scale));
 }
-#effort-fast[aria-pressed="true"] {
-  color: #467ced;
+#effort-level {
+  color: var(--text);
+  font-weight: 600;
 }
-#effort-fast[aria-pressed="true"] .effort-bolt {
-  fill: currentColor;
+/* The Fast row, with a switch at its end; dimmed when the model has no Fast tier. */
+.fast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 7px;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: calc(13px * var(--text-scale));
 }
-#effort-fast:disabled {
-  opacity: 0.4;
+#fast-name {
+  font-weight: 600;
 }
-.effort-bolt {
-  width: 20px;
+.fast-switch {
+  flex: none;
+  width: 36px;
   height: 20px;
-  margin: 3px 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--muted);
+}
+.fast-switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: margin 0.15s;
+}
+.fast-row[aria-checked="true"] .fast-switch {
+  background: var(--accent);
+}
+.fast-row[aria-checked="true"] .fast-switch::before {
+  margin-left: 16px;
 }
 /* The chip's small bolt while the chat runs on Fast. */
 #picker-fast {
@@ -1453,47 +1490,19 @@ textarea::placeholder {
   width: 13px;
   height: 13px;
 }
-/* The model name under the effort name; it opens the model list. */
-#effort-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  min-height: 28px;
-  margin-top: 1px;
-  padding: 3px 4px 3px 8px;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
-}
-#effort-model:hover:not(:disabled),
-#effort-model:focus-visible {
-  background: var(--surface);
-  color: var(--text);
-}
-#effort-model-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.effort-model-chevron {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
+/* A text link at the end of the model panel. */
 #effort-reset {
+  padding: 6px 7px;
   background: transparent;
-  color: var(--muted);
-  padding: 1px 3px;
-  font-size: calc(20px * var(--text-scale));
-  width: 24px;
-  flex-shrink: 0;
+  color: var(--accent);
+  font-size: calc(12px * var(--text-scale));
+}
+#effort-reset:hover:not(:disabled) {
+  text-decoration: underline;
 }
 .effort-track {
   position: relative;
-  margin: 15px 0 0;
+  margin: 10px 0 0;
   height: 26px;
 }
 #effort-slider {
@@ -1562,17 +1571,6 @@ textarea::placeholder {
   height: 4px;
   border-radius: 50%;
   background: #9999;
-}
-#effort-description {
-  color: var(--muted);
-  font-size: calc(10px * var(--text-scale));
-  line-height: 1.5;
-  margin: 9px 1px 0;
-}
-@media (prefers-color-scheme: dark) {
-  .effort-heading label {
-    color: #8cafff;
-  }
 }
 @media (max-width: 400px) {
   .picker-pill {
@@ -3066,7 +3064,6 @@ a.ha-nav-row:focus-visible {
   button,
   .md-copy,
   .model-option,
-  #effort-model,
   .sidebar-footer .foot-row {
     min-width: 44px;
     min-height: 44px;

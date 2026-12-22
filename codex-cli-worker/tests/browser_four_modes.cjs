@@ -1,4 +1,4 @@
-// The four permission modes against web_fixture.py: the button offers them in the app's order, and Approve for me is saved and sent.
+// The four permission modes against web_fixture.py: the button offers them with Full access last, and Approve for me is saved and sent.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const base = 'http://127.0.0.1:9137/preview/';
@@ -15,9 +15,8 @@ const base = 'http://127.0.0.1:9137/preview/';
    await page.locator('.message').first().waitFor();
    await page.locator('#permission-button').click();
    const modes = await page.locator('#permissions-dialog [data-mode]').evaluateAll(list=>list.map(item=>item.dataset.mode));
-   assert.deepEqual(modes,['default','auto-review','full-access','read-only'],'the four modes, in order');
+   assert.deepEqual(modes,['default','auto-review','read-only','full-access'],'the four modes, in order');
    assert.equal(await page.locator('[data-mode="auto-review"]').isDisabled(),false,'Approve for me can be chosen');
-   assert.match(await page.locator('[data-mode="auto-review"]').textContent(),/It does not ask you\./);
    await page.locator('[data-mode="auto-review"]').click();
    await page.waitForFunction(()=>document.getElementById('permission-button').getAttribute('aria-label')==='Approve for me');
    const chat = await page.evaluate(()=>state.id);
@@ -35,6 +34,6 @@ const base = 'http://127.0.0.1:9137/preview/';
    assert.deepEqual(errors,[]);
    await context.close();
   }
-  console.log('PASS: the Permissions button offers Ask for approval, Approve for me, Full access and Read only in that order; Approve for me is saved on the chat and sent with the next message; desktop and mobile');
+  console.log('PASS: the Permissions button offers Ask for approval, Approve for me, Read only and Full access in that order; Approve for me is saved on the chat and sent with the next message; desktop and mobile');
  } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exit(1);});
