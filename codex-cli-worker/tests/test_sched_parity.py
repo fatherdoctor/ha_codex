@@ -181,10 +181,90 @@ def codex_requests(thread, turn):
     }
 
 
+def asking(kind, changes=None, **params):
+    """Codex's messages for one request of this kind, with these fields in place of the usual ones."""
+    messages = codex_requests("thread", "turn")[kind]
+    messages[-1]["params"].update(params)
+    if changes:
+        messages[0]["params"]["item"]["changes"] = changes
+    return messages
+
+
+def tool_meta(arguments, **fields):
+    """The _meta of Codex's question before a tool call with these arguments."""
+    return {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments, **fields}
+
+
+# Each refused step: Codex's messages, the texts its words hold, and the texts they do not hold.
+REFUSED_STEPS = {
+    "a command": (asking("command", command="touch /other/one"), ["touch /other/one"], ["shown below"]),
+    "another command": (asking("command", command="touch /other/two"), ["touch /other/two"], ["shown below"]),
+    "a long command with line ends and backticks": (
+        asking("command", command="echo `date`\n" * 75), ["``echo `date` echo `date`", "…"], ["shown below"]),
+    "a command with control characters": (
+        asking("command", command="echo one\r\n\x1b[31m\u2028\u202etwo"), ["echo one", "two"], ["shown below"]),
+    "a command with a credential": (
+        asking("command", command="curl -H 'Authorization: Bearer invented-token' https://example.test"),
+        ["curl", "[redacted]"], ["invented-token"]),
+    "a missing command": (asking("command", command=None), ["command"], ["shown below", "`"]),
+    "a tool with no service": (
+        asking("tool", _meta=tool_meta({"note": "Porch", "level": 4})),
+        ["home_assistant_call.call", '"note": "Porch"', '"level": 4'], ["shown below"]),
+    "a dashboard tool": (
+        asking("tool", serverName="home_assistant_mcp",
+               message='Allow the home_assistant_mcp MCP server to run tool "add_card"?',
+               _meta=tool_meta({"url_path": "dashboard-test", "card": {"type": "markdown"}})),
+        ["home_assistant_mcp.add_card", '"type": "markdown"'], ["shown below"]),
+    "a tool of a ChatGPT app": (
+        asking("tool", serverName="codex_apps", message='Allow GitHub to run tool "create_issue"?',
+               _meta=tool_meta({"title": "Porch"}, connector_name="GitHub")),
+        ["create_issue", '"title": "Porch"'], ["shown below"]),
+    "a change of five files": (
+        asking("file_change", changes=[{"path": f"/other/{n}.txt", "kind": {"type": "update"}, "diff": "+new"}
+                                       for n in range(5)]),
+        ["/other/0.txt", "/other/2.txt", "and 2 more"], ["/other/3.txt"]),
+}
+# A refused step that names a Home Assistant action: its words are those of the waiting card.
+REFUSED_ACTIONS = {
+    "a service call by command": asking(
+        "command", command="curl -X POST http://supervisor/core/api/services/light/turn_off -d light.kitchen"),
+    "a service call by tool": asking("tool"),
+}
+
+
 class NeedsYesTests(ModeTestCase):
     """A step that needs a yes: refused at once in a scheduled run, a waiting card when a person sent the message."""
 
-    def start(self, task, on_approvals):
+    def confirmation_of(self, task, messages):
+        """Return the words saved for this request in this task, with the worker's own redaction."""
+        saved = []
+        session = self.start(task, saved.append, redact=server.redact)
+        for message in messages:
+            session.receive(message)
+        return saved[-1][-1]["confirmation"]
+
+    def test_the_words_of_a_refused_step_stand_alone(self):
+        for name, (messages, held, not_held) in REFUSED_STEPS.items():
+            with self.subTest(step=name):
+                refused = self.confirmation_of(scheduled_task(), messages)
+                for text in held:
+                    self.assertIn(text, refused["what"])
+                for text in not_held:
+                    self.assertNotIn(text, refused["what"])
+                self.assertTrue(refused["what"].isprintable())
+                self.assertLess(len(refused["what"]), 400)
+                # Where and the effect, with its sentence about a hidden or cut action, are those of the waiting card.
+                waiting = self.confirmation_of(page_task(), messages)
+                self.assertEqual({**refused, "what": waiting["what"]}, waiting)
+        for name, messages in REFUSED_ACTIONS.items():
+            with self.subTest(step=name):
+                self.assertEqual(self.confirmation_of(scheduled_task(), messages),
+                                 self.confirmation_of(page_task(), messages))
+        self.assertEqual(self.confirmation_of(page_task(), REFUSED_STEPS["a command"][0]), {
+            "what": "Run one command outside the sandbox, shown below.", "where": "In /homeassistant.",
+            "effect": "Only what that command does; it may read files and use the network."})
+
+    def start(self, task, on_approvals, redact=lambda text: text):
         """Start a session as the worker does for this task, up to its running turn."""
         arguments = self.session_arguments(task)
         thread = arguments["thread_params"]
@@ -192,7 +272,7 @@ class NeedsYesTests(ModeTestCase):
         session = AppServerSession(
             self.writer, lock=threading.RLock(), thread_params=thread, turn_params=arguments["turn_params"],
             on_event=lambda event: None, on_approvals=on_approvals, on_final=lambda text: None,
-            is_active=lambda: True, redact=lambda text: text, unattended=arguments["unattended"])
+            is_active=lambda: True, redact=redact, unattended=arguments["unattended"])
         session.start()
         session.receive({"id": "worker-1", "result": {}})
         session.receive({"id": "worker-2", "result": {
