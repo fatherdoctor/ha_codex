@@ -272,6 +272,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.6.0 (unreleased) | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; Fast mode, and new chats that start on your last choice; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; schedules that name their chat, and one-time wakeups; a GitHub check that asks only for the minimum. Restart Home Assistant once after the update. |
 | 0.5.1 | Codex works from `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex does not call Home Assistant's own address itself, except for the API call that the Home Assistant access token option allows; settings polish. |
 | 0.5.0 | Four permission modes named as in the ChatGPT desktop app; the account's default model and a model picker; downloadable files; schedules that continue their chat; the Home Assistant MCP server on by default; chats in the app's private folder with retention; answers that lead with the result, with work steps folded. Remote Control is paused. |
 | 0.3.6 | The app's own command checks are removed: Codex's permission modes and the sandbox are the protection. Four permission modes, with Full access off until an administrator turns it on. A notification shows only while a chat waits for you. |
