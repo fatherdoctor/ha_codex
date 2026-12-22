@@ -191,8 +191,10 @@ only does not need a new version.
 
 Version bumps happen only in the release pull request, never in a feature merge. The add-on store offers an update
 as soon as `config.yaml` on `main` names a newer version, so a version raised in a feature pull request offers a
-release that does not exist yet. A feature pull request adds its notes under the `## <version> (unreleased)` heading
-in `codex-cli-worker/CHANGELOG.md` and leaves both version lines as they are on `main`. The release pull request is
+release that does not exist yet. A feature pull request leaves both version lines as they are on `main`. If an owner
+sees the change, it adds one file `changelog.d/<issue number>.md` in the form that
+[changelog.d/README.md](changelog.d/README.md) gives, and `python scripts/changelog_notes.py check` checks it. It does
+not edit `codex-cli-worker/CHANGELOG.md`, so two open pull requests do not conflict there. The release pull request is
 the one whose title starts with `Release <version>`, for example `Release 0.3.6`; the
 [Version rule workflow](.github/workflows/version-rule.yml) runs `scripts/check_version_bump.py` on every pull request
 to `main` and fails any other pull request that changes either version line. If a wrong version reaches `main`, the
@@ -206,8 +208,10 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
 
 1. Open a pull request titled `Release <version>`. In it, set the same version in `codex-cli-worker/config.yaml` and
    `custom_components/codex_cli/manifest.json`.
-2. Add the notes under `## <version> (unreleased)` in `codex-cli-worker/CHANGELOG.md`. Validation of branches and
-   pull requests accepts that heading. Tagging and the release build refuse it.
+2. Run `python scripts/changelog_notes.py join <version>`, then read the entry. The command moves the notes from
+   `changelog.d/` to the end of the entry `## <version> (unreleased)` in `codex-cli-worker/CHANGELOG.md`; add that
+   heading first if it is not there. Validation of branches and pull requests accepts that heading. Tagging and the
+   release build refuse it.
 3. Remove ` (unreleased)` from the heading. Merge to `main` and wait for green CI.
 4. The maintainer runs the beta app with the same code on their own Home Assistant for at least two days and goes
    through the [check list of the trial](docs/updates-and-rollback.md#before-a-tag-the-trial). Then add the trial

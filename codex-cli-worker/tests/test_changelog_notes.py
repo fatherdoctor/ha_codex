@@ -1,0 +1,135 @@
+"""scripts/changelog_notes.py: the notes in changelog.d/ are checked, and joined into one changelog entry."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("changelog_notes", ROOT / "scripts" / "changelog_notes.py")
+notes = importlib.util.module_from_spec(SPEC)
+sys.modules["changelog_notes"] = notes
+SPEC.loader.exec_module(notes)
+
+NEW_ENTRY = "# Changelog\n\n## 0.6.0 (unreleased)\n\n- **Present.** An item that is\n  there already.\n"
+OLD_ENTRY = "\n## 0.5.1 - 2026-01-02\n\n- **Older.** Odd  spacing \n\n\n- Last."
+NOTE_9 = "**Nine.** The first line\nand the second.\n"
+NOTE_101 = "**One hundred and one.** Caf\u00e9.\n"
+JOINED = (
+    NEW_ENTRY
+    + "\n- **Nine.** The first line\n  and the second.\n"
+    + "\n- **One hundred and one.** Caf\u00e9.\n"
+    + OLD_ENTRY
+)
+
+
+class ChangelogNotesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.folder = self.root / "changelog.d"
+        self.changelog = self.root / "codex-cli-worker" / "CHANGELOG.md"
+        self.folder.mkdir()
+        self.changelog.parent.mkdir()
+        self.changelog.write_bytes((NEW_ENTRY + OLD_ENTRY).encode())
+        self.write("README.md", "# The rule\n")
+
+    def write(self, name: str, text: str | bytes) -> None:
+        (self.folder / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    def write_two_notes(self) -> None:
+        self.write("101.md", NOTE_101)
+        self.write("9.md", NOTE_9)
+
+    def run_script(self, *args: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = notes.main(["--root", str(self.root), *args])
+            except SystemExit as stop:
+                code = stop.code
+        return code, output.getvalue()
+
+    def files(self) -> dict[str, bytes]:
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+
+    def test_join_moves_the_notes_and_can_be_repeated(self) -> None:
+        # The second round is a run after a stop: the changelog was written and no note was deleted.
+        for state in ("first run", "run again after a stop"):
+            with self.subTest(state):
+                self.write_two_notes()
+                self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
+                self.assertEqual(self.changelog.read_bytes().decode(), JOINED)
+                self.assertEqual(set(self.files()), {"changelog.d/README.md", "codex-cli-worker/CHANGELOG.md"})
+
+    def test_a_note_that_begins_a_longer_item_is_still_written(self) -> None:
+        self.write("9.md", "**Present.** An item that is\n")
+        self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
+        self.assertEqual(self.changelog.read_bytes().decode(),
+                         NEW_ENTRY + "\n- **Present.** An item that is\n" + OLD_ENTRY)
+
+    def test_join_that_changes_nothing(self) -> None:
+        cases = (
+            # what, version, notes present, one bad note, changelog, exit code
+            ("no such version", "0.7.0", True, False, None, 1),
+            ("a released version", "0.5.1", True, False, None, 1),
+            ("one bad note", "0.6.0", True, True, None, 1),
+            ("no notes", "0.6.0", False, False, None, 0),
+            ("a changelog that is not UTF-8", "0.6.0", True, False, b"\xff", 2),
+        )
+        for what, version, present, bad, changelog, expected in cases:
+            with self.subTest(what):
+                for path in self.folder.glob("[0-9]*.md"):
+                    path.unlink()
+                if present:
+                    self.write_two_notes()
+                if bad:
+                    self.write("50.md", "")
+                if changelog is not None:
+                    self.changelog.write_bytes(changelog)
+                before = self.files()
+                code, output = self.run_script("join", version)
+                self.assertEqual(code, expected)
+                self.assertEqual(self.files(), before)
+                if not present:
+                    self.assertIn("nothing to join", output)
+
+    def test_check_names_each_bad_note(self) -> None:
+        self.write_two_notes()
+        self.write("9-more.md", "x" * 1200 + "\n")
+        self.assertEqual(self.run_script("check")[0], 0)
+
+        target = self.root / "outside.md"
+        target.write_text("**Good text.**\n", encoding="utf-8")
+        (self.folder / "1.md").symlink_to(target)
+        bad = {
+            "notes.md": "**Good text.**\n",
+            "3.md": " \n",
+            "4.md": "**Bold.**\n# Heading\n",
+            "5.md": b"\xff\xfe",
+            "6.md": "x" * 1201,
+        }
+        for name, text in bad.items():
+            self.write(name, text)
+        code, output = self.run_script("check")
+        self.assertEqual(code, 1)
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 6, output)
+        for name in ("1.md", *bad):
+            with self.subTest(name):
+                self.assertEqual(sum(f"'{name}'" in line for line in lines), 1, output)
+
+    def test_usage_error(self) -> None:
+        for args in ((), ("join",), ("other",)):
+            with self.subTest(args):
+                self.assertEqual(self.run_script(*args)[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
