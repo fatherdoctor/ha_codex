@@ -82,6 +82,12 @@ class DiagnosticsTests(unittest.TestCase):
             {'kind': 'ha_read', 'operation': 'state', 'domain': 'light', 'time': None},
         )
 
+    def test_the_models_on_offer_and_the_retired_ones_keep_their_names(self):
+        models = ('gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.5')
+        for model in models:
+            self.store.append({**self.sample(), 'model': model})
+        self.assertEqual([row['model'] for row in self.store.export()['interactions']], list(models))
+
     def test_export_rekeys_the_same_entity_between_downloads(self):
         self.store.append(self.sample())
         self.assertNotEqual(

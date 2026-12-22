@@ -222,20 +222,20 @@ class ChatModel(NamedTuple):
 # The service tier Codex names Fast ("2x speed, increased usage"). turn/start's serviceTier sets it for the turn
 # and the turns after it; JSON null sets the standard tier instead, and leaving the field out keeps the last one.
 FAST_SERVICE_TIER = "priority"
-# Supported choices in the bundled CLI 0.166.0 model catalog, newest Sol first, plus gpt-6.2-sol, which the account's
-# own list offers (the CLI's offline catalog stops at gpt-6.1-sol). Availability still depends on the signed-in
-# account; the CLI reports unavailable models normally.
-# Every one offers Fast; gpt-6-sol and gpt-6-luna run on it unless a chat turns it off. The pinned catalog stops at
-# GPT-6.1 Sol, so the GPT-6.2 Sol value is taken from GPT-6.1 Sol until the account's live list answers.
+# Choices from the model catalog of the bundled CLI 0.179.0, without the retired ones (RETIRED_MODELS). gpt-6.2-sol is
+# first because CLI_DEFAULT_MODEL is the first entry. Availability still depends on the signed-in account; the CLI
+# reports unavailable models normally.
+# Every one offers Fast; gpt-6-sol and gpt-6-luna run on it unless a chat turns it off.
+# config.yaml's model_choice lists these in the same order, then the retired names it once offered.
 CHAT_MODELS = (
     ChatModel("gpt-6.2-sol", "GPT-6.2 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
+    ChatModel("gpt-6.3-astra", "GPT-6.3 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
+    ChatModel("gpt-6.2-astra", "GPT-6.2 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
     ChatModel("gpt-6-astra", "GPT-6 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
     ChatModel("gpt-6.1-sol", "GPT-6.1 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
     ChatModel("gpt-6.1-terra", "GPT-6.1 Terra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
     ChatModel("gpt-6-sol", "GPT-6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), True),
     ChatModel("gpt-6-luna", "GPT-6 Luna", ("low", "medium", "high", "xhigh", "max"), True),
-    ChatModel("gpt-5.6-sol", "GPT-5.6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-5.6-terra", "GPT-5.6 Terra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
     ChatModel("gpt-5.6-luna", "GPT-5.6 Luna", ("low", "medium", "high", "xhigh", "max"), False),
 )
 CHAT_MODEL_EFFORTS = {model.id: model.efforts for model in CHAT_MODELS}
@@ -260,8 +260,14 @@ SOL_MODEL_RE = re.compile(r"gpt-(\d+(?:\.\d+)*)-sol")
 # Models that are no longer offered, each with the next model up. An add-on option
 # or a chat that still has one selected runs on the first model in that chain
 # that is still offered. The `codex_model` option is free text, so any saved value
-# keeps starting; a retired one is replaced when it is read.
-RETIRED_MODELS = {"gpt-5.5": "gpt-5.6-sol"}
+# keeps starting; a retired one is replaced when it is read. A replacement does not run on
+# Fast by default: Codex's catalog names gpt-6-sol, which would use more of the account's plan.
+RETIRED_MODELS = {"gpt-5.5": "gpt-6.2-sol", "gpt-5.6-sol": "gpt-6.2-sol", "gpt-5.6-terra": "gpt-6.1-terra"}
+# The levels and Fast of retired models, for a `model_pin` that names one: the pin is never replaced.
+RETIRED_CHAT_MODELS = {model.id: model for model in (
+    ChatModel("gpt-5.6-sol", "GPT-5.6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
+    ChatModel("gpt-5.6-terra", "GPT-5.6 Terra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
+)}
 # fast None follows the model: Fast when Codex runs it on Fast by default, else standard speed.
 DEFAULT_CHAT_SETTINGS = {"model": None, "reasoning_effort": None, "fast": None}
 # The `model_pin` option is empty as shipped, and empty means no pin: runs use the
@@ -708,6 +714,21 @@ def log_legacy_model_choice(options: dict[str, Any]) -> None:
               "or clear Custom model to use your account default.", flush=True)
 
 
+def log_retired_models(options: dict[str, Any]) -> None:
+    """Say in one line at worker startup which options name a retired model, what runs now, and where to change it."""
+    pin = model_pin(options)
+    named = (("Model", options.get("model_choice")), ("Custom model", str(options.get("codex_model") or "").strip()),
+             ("Model pin", pin))
+    retired = [f"{option} ({model})" for option, model in named if current_model(model) != model]
+    if not retired:
+        return
+    advice = ""
+    if current_model(pin) != pin:
+        advice = f" The pin is kept as you typed it; {current_model(pin)} replaces that model."
+    print(f"Retired model in the app options: {', '.join(retired)}. A chat with no model of its own now runs on "
+          f"{configured_model(options)}.{advice} To change it, open the app's Configuration page.", flush=True)
+
+
 def default_model(options: dict[str, Any]) -> str:
     """Return the model a chat runs on when it has not selected one."""
     model = configured_model(options)
@@ -777,8 +798,9 @@ def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> 
         model = "default"
     pin = model_pin(options)
     if pin:
-        if model == "default":
-            # Name the pinned model, so the CLI cannot pick another one for this run.
+        if model in {"default", current_model(pin)}:
+            # Name the pinned model, so the CLI cannot pick another one for this run. A chat on a retired model that
+            # is also the pin was moved to the replacement above; it runs on the pin, not into the error below.
             model = pin
         elif model != pin:
             raise ValueError(model_pin_message(model, pin))
@@ -1725,10 +1747,12 @@ def model_efforts(model: Any, wait: bool = False) -> tuple[str, ...] | None:
     """Return the levels a model offers, or None for a model neither list knows.
 
     The live list wins; a model only the built-in list has keeps its levels, so a saved chat on it
-    still runs (Codex itself reports a model the account cannot use).
+    still runs (Codex itself reports a model the account cannot use). Only a model_pin still asks for a retired one.
     """
     if not isinstance(model, str):
         return None
+    if model in RETIRED_CHAT_MODELS:
+        return RETIRED_CHAT_MODELS[model].efforts
     live = {entry.id: entry.efforts for entry in live_models(wait=wait and model not in CHAT_MODEL_EFFORTS) or ()}
     return live.get(model) or CHAT_MODEL_EFFORTS.get(model)
 
@@ -1737,6 +1761,8 @@ def model_fast(model: Any) -> bool | None:
     """Return a model's ChatModel.fast: from the live list when it has the model, else from the built-in list."""
     if not isinstance(model, str):
         return None
+    if model in RETIRED_CHAT_MODELS:
+        return RETIRED_CHAT_MODELS[model].fast
     live = {entry.id: entry.fast for entry in live_models() or ()}
     return live[model] if model in live else CHAT_MODEL_FAST.get(model)
 
@@ -8600,6 +8626,7 @@ def main() -> None:
     """
     options = read_options()
     log_legacy_model_choice(options)
+    log_retired_models(options)
     problem = protected_policy.policy_problem(options)
     if problem:
         print(f"Codex CLI Worker will not start: {problem}", flush=True)

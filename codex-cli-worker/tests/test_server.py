@@ -353,7 +353,7 @@ class ModelSelectionTests(unittest.TestCase):
         """A retired model saved in the add-on options runs on the model that replaces it."""
         session = self.session_for_model("gpt-5.5")
 
-        self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
+        self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
 
     def test_retired_models_are_not_offered_and_lead_to_an_offered_model(self) -> None:
         """Every retired model is not offered in chats, and leads to a model that is."""
@@ -387,7 +387,7 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_explicit_model_is_passed_to_codex(self) -> None:
         """A model named in the options is passed to app-server on new and resumed sessions."""
-        for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra"):
+        for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-6.3-astra"):
             for session_id in (None, "019fc242-910a-7c92-a17d-54c014e19fc4"):
                 with self.subTest(model=model, session_id=session_id):
                     session = self.session_for_model(model, session_id)
