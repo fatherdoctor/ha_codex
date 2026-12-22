@@ -185,8 +185,19 @@ class ParallelChatTests(unittest.TestCase):
                           f"the step of {task_id}")
             self.assertNotIn(f"Reading for {other}.", json.dumps(self.get(f"/tasks/{task_id}/activity")["steps"]))
 
+        other_request = PERMISSION_REQUEST + 1
+        other_codex = self.emit(second, "item/commandExecution/requestApproval", request_id=other_request,
+                                itemId="other-command", command="curl https://example.test", cwd="/homeassistant",
+                                availableDecisions=["accept", "cancel"])
+        self.wait_for(lambda: server.tasks[second].get("approvals"), "the other permission card")
+        [other_card] = server.tasks[second]["approvals"]
+        self.assertEqual(other_card["status"], "pending")
+        answer = self.client.post(f"/tasks/{second}/approvals/{other_card['approval_id']}", json={
+            "decision": "allow", "turn_id": server.tasks[second]["current_turn_id"]}, **ingress_as())
+        self.assertEqual(answer.status_code, 200, answer.json)
+        self.wait_for(lambda: other_request in other_codex.answers, "Codex gets the other decision")
+        self.assertNotIn(PERMISSION_REQUEST, codex.answers)
         self.end(second)
-        self.assertFalse(server.tasks[second].get("approvals"))
         self.assertEqual(self.working(), [first])
         [card] = server.tasks[first]["approvals"]
         self.assertEqual(card["status"], "pending")
@@ -212,13 +223,16 @@ class ParallelChatTests(unittest.TestCase):
                 self.assertEqual(len(self.open_turns(other)), 1)
                 self.end(other)
 
-    def test_sign_out_waits_until_no_chat_works(self):
+    def test_sign_in_and_sign_out_wait_until_no_chat_works(self):
         first, second = self.chat(), self.chat()
         self.send(first)
         self.send(second)
         self.end(first)
         with patch.object(server, "auth_status_payload", return_value={}):
             self.assertEqual(self.post("/auth/logout", {}).status_code, 409)
+        with patch.object(server, "start_codex_login_flow") as sign_in:
+            self.assertEqual(self.post("/auth/start", {"force": True}).status_code, 409)
+            sign_in.assert_not_called()
         self.assertEqual(self.working(), [second])
 
     def test_the_option_takes_one_to_three_and_everything_else_is_two(self):

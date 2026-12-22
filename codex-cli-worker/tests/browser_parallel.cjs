@@ -103,6 +103,10 @@ class MockWorker {
         await open(id);
         assert.deepEqual(await look(), expected, `${width} two work, ${id} is open`);
       }
+      await write('Follow up in this chat');
+      assert.equal(worker.queue[0].task_id, 'chat-a');
+      await page.locator('.chat-row.queued:has([data-task-id="chat-a"])').waitFor({state: 'attached'});
+      assert.deepEqual(await dots(), ['chat-a', 'chat-b'], `${width} a follow-up leaves both dots visible`);
       // Stop in the first chat leaves the second one alone.
       await page.locator('#cancel').click();
       await page.waitForFunction(() => !state.busy && !state.activeIds.has('chat-a'));
@@ -117,6 +121,7 @@ class MockWorker {
       assert.deepEqual(await look(), idle, `${width} a free place`);
       await write('Start this now');
       assert.deepEqual(worker.sent, [{id: 'chat-c', queue: true}], `${width} sent with queue`);
+      await page.locator('.chat-row:has([data-task-id="chat-c"]) .row-spinner').waitFor({state: 'attached'});
       assert.deepEqual(await dots(), ['chat-a', 'chat-c'], `${width} the message started`);
 
       // Every place is taken: the Send of the queue, and the waiting line under the message.

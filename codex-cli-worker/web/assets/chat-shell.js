@@ -140,8 +140,8 @@ function renderRow(chat, queued = null) {
   main.dataset.taskId = chat.task_id;
   main.setAttribute("aria-current", String(chat.task_id === state.id));
   const heading = textNode("span", "", "row-title");
-  if (queued) heading.append(queueIcon());
-  else if (chat.status === "running" || chatWorks(chat.task_id)) heading.append(spinnerIcon());
+  if (chat.status === "running" || chatWorks(chat.task_id)) heading.append(spinnerIcon());
+  else if (queued) heading.append(queueIcon());
   else if (chat.pinned) heading.append(pinIcon());
   else heading.append(chatIcon());
   heading.append(textNode("span", title));

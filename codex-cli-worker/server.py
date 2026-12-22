@@ -7393,6 +7393,8 @@ def save_agents() -> Response:
 def start_auth() -> Response:
     """Start the Codex sign-in flow and return its state; with "force" also when Codex is already logged in."""
     payload = request.get_json(silent=True) or {}
+    if active_task_id():
+        return jsonify({"ok": False, "error": "Wait for the working chats to finish before signing in."}), 409
     return jsonify({"ok": True, "auth": start_codex_login_flow(bool(payload.get("force")))})
 
 
