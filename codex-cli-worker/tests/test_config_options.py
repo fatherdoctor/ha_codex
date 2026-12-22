@@ -22,6 +22,7 @@ OPTIONS = {
     "github_client_id": ("GitHub sign-in", "server.py", "test_github_routes.py"),
     "task_timeout_seconds": ("run time limit for a task", "server.py", "test_server.py"),
     "task_stall_seconds": ("stop a task that goes silent", "server.py", "test_sign_in_watchdog.py"),
+    "simultaneous_chats": ("how many chats can work at the same time", "server.py", "test_parallel_chats.py"),
     "full_snapshot": ("archive of the config folder before a message", "server.py", "test_backups.py"),
     "backup_retention_days": ("how long backups are kept", "server.py", "test_backups.py"),
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),

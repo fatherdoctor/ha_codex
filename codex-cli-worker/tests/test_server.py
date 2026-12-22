@@ -784,7 +784,8 @@ class TaskCancellationTests(unittest.TestCase):
                 patch.object(
                     server,
                     "read_options",
-                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30},
+                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30,
+                                  "simultaneous_chats": 1},
                 ),
                 patch.object(server, "write_task_log"),
                 patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
@@ -856,6 +857,7 @@ class TaskCancellationTests(unittest.TestCase):
                     return_value={
                         "codex_sandbox": "workspace-write",
                         "task_timeout_seconds": 30,
+                        "simultaneous_chats": 1,
                     },
                 ),
                 patch.object(

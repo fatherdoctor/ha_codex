@@ -71,6 +71,7 @@ schema:
   git_author_email: str?
   task_timeout_seconds: int
   task_stall_seconds: int(0,86400)
+  simultaneous_chats: int(1,3)?
   full_snapshot: bool
   backup_retention_days: int(1,365)
   chat_retention_days: int(1,365)

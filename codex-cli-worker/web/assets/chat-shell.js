@@ -22,13 +22,11 @@ function resizeInput() {
   $("message").style.height = "auto";
   $("message").style.height = Math.min(180, $("message").scrollHeight) + "px";
 }
-/** Say when a waiting message will start, from its place in the queue. */
-function queueNote(entry) {
-  if (heldByQuestion(state.task)) return "Waits until you have answered the question.";
-  const ahead = entry.position - 1;
-  return ahead > 0
-    ? `Starts on its own after the running chat and the ${ahead === 1 ? "message" : `${ahead} messages`} ahead of it in the queue.`
-    : "Next in line. Starts on its own when the running chat finishes.";
+/** Say when the open chat's waiting message will start. The list shows its place in the queue. */
+function queueNote() {
+  return heldByQuestion(state.task)
+    ? "Waits until you have answered the question."
+    : "Starts when a chat finishes.";
 }
 /**
  * Update the controls around the open chat from state: whether Send, Stop,
@@ -41,8 +39,8 @@ function controls() {
   // A message that a question holds back does not stop the answer to that question.
   const held = heldByQuestion(task);
   const waiting = Boolean(task?.queued_message) && !held;
-  // While this chat or another one works, a message sent here waits in the queue instead.
-  const queueing = working || Boolean(state.active);
+  // While this chat works, or no more chats can, a message sent here waits in the queue instead.
+  const queueing = working || state.full;
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
     !state.catalog ||
@@ -65,7 +63,7 @@ function controls() {
   $("send").title = working
     ? "Add to the queue. It is sent when the current answer is done."
     : queueing
-      ? "Add to the queue. It starts when the running chat finishes."
+      ? "Add to the queue. It starts when a chat finishes."
       : "";
   $("send").classList.toggle("queueing", queueing);
   placeStop();
@@ -91,6 +89,8 @@ function controls() {
   else if (task && !task.can_continue)
     notice =
       "This chat has no saved session to continue. Start a new chat and include the context you need.";
+  else if (queueing && state.activeIds.size > 1)
+    notice = "Other chats are working. You can send this message now; it will wait in the queue and start on its own when a chat finishes.";
   else if (queueing)
     notice = `Another chat is working. You can send this message now; it will wait in the queue and start on its own when the running chat ${
       state.queue.length
@@ -141,7 +141,7 @@ function renderRow(chat, queued = null) {
   main.setAttribute("aria-current", String(chat.task_id === state.id));
   const heading = textNode("span", "", "row-title");
   if (queued) heading.append(queueIcon());
-  else if (chat.status === "running") heading.append(spinnerIcon());
+  else if (chat.status === "running" || chatWorks(chat.task_id)) heading.append(spinnerIcon());
   else if (chat.pinned) heading.append(pinIcon());
   else heading.append(chatIcon());
   heading.append(textNode("span", title));
@@ -214,6 +214,7 @@ function renderList() {
     state.id,
     menu.id,
     state.queue,
+    [...state.activeIds],
   ]);
   if (signature === state.listSignature) return;
   state.listSignature = signature;
@@ -271,7 +272,7 @@ function renderList() {
 }
 /**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
- * or the next 20 when older is set. Updates state.chats and state.active,
+ * or the next 20 when older is set. Updates state.chats and the chats that work,
  * redraws the list, and opens a new chat when the open one is gone.
  */
 async function loadList(older = false) {
@@ -288,8 +289,8 @@ async function loadList(older = false) {
   for (const chat of data.tasks) merged.set(chat.task_id, chat);
   state.chats = [...merged.values()].sort(chatOrder);
   state.next = state.chats.length < data.total ? state.chats.length : null;
-  const activeChanged = state.active !== data.active_task_id;
-  state.active = data.active_task_id;
+  const worked = chatWorks(state.id);
+  noteWorking(data);
   state.queue = Array.isArray(data.queue) ? data.queue : [];
   // The archived view lists other chats, so it leaves the approvals of the main list as they were.
   if (!state.archived)
@@ -297,10 +298,20 @@ async function loadList(older = false) {
   if (hadSelected && !merged.has(state.id)) await selectChat(null);
   markRead(state.id);
   renderList();
-  // Approval panels in the open chat depend on whether any chat is working.
-  if (activeChanged && state.task) renderTask();
+  if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
 }
+/** Take over which chats work from an answer of the list. An older worker names one chat and never says full. */
+function noteWorking(data) {
+  const one = data.active_task_id ? [data.active_task_id] : [];
+  state.activeIds = new Set(Array.isArray(data.active_task_ids) ? data.active_task_ids : one);
+  state.full = typeof data.full === "boolean" ? data.full : state.activeIds.size > 0;
+  state.active = data.active_task_id; // The oldest one; chat-settings.js reads it.
+}
+// chat-settings.js reads the list when the oldest working chat ends its answer; this does it for the others.
+document.addEventListener("chat-exchange-end", () => {
+  if (chatWorks(state.id) && state.active !== state.id) loadList().catch(() => {}); // The refresh reports worker problems.
+});
 const LAST_CHAT_KEY = "codex-last-chat";
 /** Remember the open chat, or forget it for a new chat, so a reload returns to it. */
 function rememberChat(id) {
@@ -458,7 +469,7 @@ function openChatMenu(id, trigger, point = null) {
     : "Pin chat";
   const remove = panel.querySelector('[data-action="delete"]');
   const working =
-    ["queued", "running"].includes(chat?.status) || state.active === id;
+    ["queued", "running"].includes(chat?.status) || chatWorks(id);
   remove.disabled = working;
   remove.title = working ? "Stop this task before deleting it." : "";
   const sheet = matchMedia("(max-width:700px)").matches;
@@ -873,7 +884,7 @@ document.addEventListener("pointerdown", (event) => {
 let restore = Promise.resolve();
 /**
  * Read the list and the open chat; the first pass waits for the restored
- * chat. polls.refresh repeats it: every three seconds while a chat works,
+ * chat. polls.refresh repeats it: every three seconds while any chat works,
  * else every 12 seconds.
  */
 async function refresh() {
@@ -887,7 +898,7 @@ async function refresh() {
     showError(error);
   }
 }
-poll("refresh", refresh, () => (state.active ? 3000 : 12000));
+poll("refresh", refresh, () => (state.activeIds.size ? 3000 : 12000));
 sidebar(false);
 controls();
 restore = reopenLastChat();
