@@ -48,5 +48,8 @@ python3 /integration_sync.py || bashio::log.warning "The integration install ste
 # background because, after a fresh install, that happens only when the owner restarts Home Assistant.
 python3 /integration_sync.py --announce &
 
+# Link the owner's skills in /addon_config/skills into Codex's home (app_paths.py); never blocks the start.
+python3 /app_paths.py || bashio::log.warning "The skills folder step failed; the worker starts anyway."
+
 echo "Codex CLI Worker starting"
 python3 /server.py
