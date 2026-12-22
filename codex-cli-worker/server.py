@@ -26,6 +26,7 @@ import time
 import uuid
 import warnings
 import xml.etree.ElementTree as ET
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from http.cookiejar import LWPCookieJar, LoadError
@@ -255,6 +256,8 @@ model_list_lock = threading.Lock()
 # "default" is the account's default model and its level (CodexDefault), or None when the list marked none.
 model_list_state: dict[str, Any] = {
     "models": None, "default": None, "read_at": None, "tried_at": None, "reading": False}
+# True while a request takes the list as it is: a stale or missing list then starts no read (the status card).
+model_list_as_is: ContextVar[bool] = ContextVar("model_list_as_is", default=False)
 # The model a chat on default shows before Codex named one: the first of the built-in list (default_model has the
 # order that comes before it).
 CLI_DEFAULT_MODEL = CHAT_MODELS[0].id
@@ -1743,7 +1746,7 @@ def live_models(wait: bool = False) -> tuple[ChatModel, ...] | None:
     with model_list_lock:
         state = model_list_state
         fresh = state["read_at"] is not None and now - state["read_at"] < MODEL_LIST_TTL_SECONDS
-        due = not fresh and not state["reading"] and (
+        due = not model_list_as_is.get() and not fresh and not state["reading"] and (
             state["tried_at"] is None or now - state["tried_at"] >= MODEL_LIST_RETRY_SECONDS)
         if due:
             state["reading"] = True
@@ -2219,7 +2222,12 @@ def record_activity_event(task_id: str, event: Any) -> None:
         finish_phase(task_id, "launch")
     elif kind == "turn.started":
         finish_phase(task_id, "launch")
-        start_phase(task_id, "think", "Codex is thinking")
+        command = turn_command(task_id)
+        if command:
+            # A phase of its own: it stays open while the command works, and ends with the exchange.
+            start_phase(task_id, "command", COMMAND_STEPS[command])
+        else:
+            start_phase(task_id, "think", "Codex is thinking")
     elif kind in {"item.started", "item.updated", "item.completed"}:
         finish_phase(task_id, "launch", "think")
         item = event.get("item")
@@ -2420,6 +2428,13 @@ CHOICE_MAX_LENGTH = ha_data_mcp.CHOICE_MAX_LENGTH
 # The Codex integration parses it, so keep the two in step.
 CHOICE_ACTION_PREFIX = "CODEX_CLI_CHOICE_"
 QUESTION_NOT_WAITING = "This question is no longer waiting for an answer."
+# Codex's own commands that a message can run in a chat (approvals.COMMANDS), each with the step the chat shows.
+COMMAND_STEPS = {"compact": "Shortening the chat", "review": "Reviewing the changes"}
+NOTHING_TO_SHORTEN = "There is nothing to shorten yet."
+# review/start has no sandbox field, and Codex runs the review as an agent of its own. Nothing here proves that this
+# agent keeps the read-only sandbox, so a chat that promises to change nothing does not run it.
+REVIEW_READ_ONLY = ("Codex cannot run a review in a Read only chat, because this app cannot make sure that the review "
+                    "changes nothing. Choose another mode in Permissions, or ask for the review in a message.")
 
 
 task_turns = task_store.task_turns
@@ -2433,6 +2448,38 @@ def atomic_json_write(path: Path, value: Any) -> None:
 def new_turn(message: str) -> dict[str, Any]:
     """Return a new queued turn for a user message, with its own id."""
     return {"turn_id": uuid.uuid4().hex, "message": message, "created_at": utc_now(), "status": "queued"}
+
+
+def parse_command(payload: dict[str, Any]) -> str | None:
+    """Return the Codex command a message asks for, or None for a plain message; raise ValueError for any other."""
+    command = payload.get("command")
+    if command is None:
+        return None
+    if not isinstance(command, str) or command not in COMMAND_STEPS:
+        raise ValueError("command must be compact or review")
+    if payload.get("choice") is not None or payload.get("attachments"):
+        raise ValueError("A command takes no choice and no attached files.")
+    return command
+
+
+def turn_command(task_id: str) -> str | None:
+    """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
+    with lock:
+        return current_turn(tasks.get(task_id, {})).get("command")
+
+
+def command_fields(command: str, message: str) -> dict[str, Any]:
+    """Return the fields of a command's request besides the thread: none for compact, the target for review."""
+    if command == "compact":
+        return {}
+    text = message.strip().removeprefix("/review").strip()
+    return {"target": {"type": "custom", "instructions": text} if text else {"type": "uncommittedChanges"}}
+
+
+def check_command(task_id: str, options: dict[str, Any]) -> None:
+    """Refuse a review that would run read-only now; a queued one may have been accepted under other settings."""
+    if turn_command(task_id) == "review" and task_mode_settings(task_id, options)["sandbox"] == "read-only":
+        raise LaunchRefused(ValueError(REVIEW_READ_ONLY), REVIEW_READ_ONLY, "Review")
 
 
 def get_run_dir(task_id: str) -> Path:
@@ -2790,6 +2837,7 @@ def task_payload(
         result["unread"] = bool(task.get("unread"))
     else:
         result = copy.deepcopy(task)
+        result.pop("token_usage", None)  # Only the status card shows it.
         result["chat_settings"] = current_chat_settings(task.get("chat_settings", DEFAULT_CHAT_SETTINGS))
         result["turns"] = task_turns(task)
         result["history_incomplete"] = task.get("history_incomplete", "turns" not in task)
@@ -5238,8 +5286,14 @@ def create_approval_session(
     def event(event: dict[str, Any]) -> None:
         """Record one event in the task log and the chat's steps, without logging raw RPC requests.
 
-        A live summary update goes to the steps only (is_live_summary_update).
+        A live summary update goes to the steps only (is_live_summary_update). The token numbers go to the chat's
+        record in memory only: the update that ends the turn saves them.
         """
+        if event.get("type") == "token_usage":
+            task = tasks.get(task_id, {})
+            if str(task.get("current_turn_id") or "") == turn_id:
+                task["token_usage"] = {key: event[key] for key in ("last_tokens", "total_tokens", "context_window")}
+            return
         event = redact_event(event)
         if not is_live_summary_update(event):
             write_task_log(task_id, "stdout", json.dumps(event))
@@ -5288,9 +5342,11 @@ def create_approval_session(
     model_field = turn_model(model)
     # A turn that names no model and whose chat chose no Fast setting has fast None (turn_fast), so it sends no tier.
     tier_field = turn_service_tier(execution)
+    command = latest_turn.get("command")
     return AppServerSession(
-        proc.stdin, lock=lock, thread_params=thread_params,
-        turn_params={"input": [{"type": "text", "text": prompt},
+        proc.stdin, lock=lock, thread_params=thread_params, command=command,
+        turn_params=command_fields(command, str(latest_turn.get("message") or "")) if command else {
+                     "input": [{"type": "text", "text": prompt},
                                *({"type": "localImage", "path": str(path)} for path in prompt_attachment_paths(task_id, latest_turn))],
                      # No outputSchema: the thread stores the answer as plain text, and the status comes from
                      # the ask_owner and report_failure calls (apply_status_calls).
@@ -5959,8 +6015,20 @@ def live_thread(task_id: str, thread_params: dict[str, Any]) -> tuple[str, subpr
     """Wake the chat in the live process; return its thread and the process it lives in, read after the wake.
 
     A crash and a restart during the wake give a new process: the session must write to that one.
+
+    A turn carries the chat's settings itself, but review/start has no fields for them, and Codex ignores the settings
+    of thread/resume for a thread that is loaded. So before a review the chat is paused, and the wake loads it again
+    with the settings of now. When that cannot be shown to have happened, the review takes a process of its own.
     """
+    review = turn_command(task_id) == "review"
+    if review:
+        live_codex.pause(task_id)
+        if live_codex.restart_due:
+            raise codex_host.HostError("the chat did not unload before the review")
     thread_id = live_codex.wake(task_id, thread_params, live_tool_programs())
+    if review and live_codex.chat(task_id).thread_params != {
+            key: value for key, value in thread_params.items() if key != "threadId"}:
+        raise codex_host.HostError("the chat was loaded with other settings before the review")
     with lock:
         process = live_codex.process
     if process is None:
@@ -6158,6 +6226,7 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
     checkpoint(task_id)
     check_model_pin(task_id, options)
+    check_command(task_id, options)
     return prepared
 
 
@@ -6311,8 +6380,8 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     # Record what Codex was told only once its turn started: after a failed start or a cancel before the turn,
     # Codex never read the message, so the next message must carry the rules pointer and the permissions line again.
     # A repeated line does no harm; a lost one leaves Codex on the old rules or naming the old mode. (update_task
-    # changes nothing after a cancel.)
-    if approval_session.turn_id:
+    # changes nothing after a cancel.) A command sends Codex no message, so it tells nothing either.
+    if approval_session.turn_id and not turn_command(task_id):
         update_task(task_id, told_permissions=permissions, told_rules=prepared.rules)
     record_exchange_info_read(task_id)
     if task_cancellation_requested(task_id):
@@ -6968,7 +7037,7 @@ def discard_queued_files(entry: dict[str, Any]) -> None:
 def enqueue_message(
     task_id: str, title: str, message: str, settings: dict[str, Any],
     uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
-    permission_mode: str = "default", sent_during_turn_id: str = "",
+    permission_mode: str = "default", sent_during_turn_id: str = "", command: str | None = None,
 ) -> tuple[Response, int]:
     """Hold a message until the running task and the messages queued before it finish.
 
@@ -6991,6 +7060,8 @@ def enqueue_message(
         entry["answers_turn_id"] = answers_turn_id
     if sent_during_turn_id:
         entry["sent_during_turn_id"] = sent_during_turn_id
+    if command:
+        entry["command"] = command
     try:
         entry["prompt_attachments"] = store_uploads(task_id, entry["turn_id"], uploads)
         message_queue.append(entry)
@@ -7045,6 +7116,8 @@ def start_queued_message(entry: dict[str, Any]) -> Exception | None:
         return None
     turn = {**new_turn(message), "turn_id": entry["turn_id"], "prompt_attachments": entry.get("prompt_attachments") or [],
             "permission_mode": parse_permission_mode(entry)}
+    if entry.get("command") in COMMAND_STEPS:
+        turn["command"] = entry["command"]
     try:
         turn["execution_settings"] = resolve_chat_settings(settings, read_options())
     except ValueError:
@@ -7157,7 +7230,8 @@ def status() -> Response:
     login = codex_login_status()
     with lock:
         task_values = sorted(tasks.values(), key=lambda task: task.get("updated_at") or task.get("created_at", ""))
-        latest = {key: copy.deepcopy(value) for key, value in task_values[-1].items() if key != "turns"} if task_values else None
+        latest = {key: copy.deepcopy(value) for key, value in task_values[-1].items()
+                  if key not in ("turns", "token_usage")} if task_values else None
         if latest is not None and not is_ingress_request() and isinstance(latest.get("verification"), list):
             latest["verification"] = [public_check(check) for check in latest["verification"]]
         queued = len(message_queue)
@@ -7564,6 +7638,8 @@ def create_task() -> Response:
     if not prompt:
         return jsonify({"ok": False, "error": "prompt is required"}), 400
     try:
+        if parse_command(payload):
+            raise ValueError(NOTHING_TO_SHORTEN)
         settings = parse_chat_settings(payload)
         permission_mode = parse_permission_mode(payload)
         execution = resolve_chat_settings(settings, read_options())
@@ -7629,6 +7705,82 @@ def get_task(task_id: str) -> Response:
         # Read outside the lock: the folder is on disk, and the page needs it to turn file links into downloads.
         result["chat_files"] = chat_files(task_id)
     return jsonify({"ok": True, "task": result})
+
+
+# The names the chat page uses: studio.js for the permission modes, chat-core.js for the levels it does not just
+# capitalize, index.html for the two usage windows.
+PERMISSION_NAMES = {"default": "Ask for approval", "auto-review": "Approve for me", "read-only": "Read only",
+                    "full-access": "Full access"}
+EFFORT_NAMES = {"xhigh": "Extra High"}
+USAGE_WINDOW_NAMES = (("five_hour", "5h"), ("weekly", "7d"))
+
+
+def context_fill_text(usage: dict[str, Any] | None) -> str:
+    """Say how full a chat is, from the token numbers of its last answer (token_usage), or that there are none."""
+    if not usage:
+        return "No answer yet"
+    used, window = usage["last_tokens"], usage["context_window"]
+    if not window:
+        return f"{used:,} tokens"
+    return f"{min(100, round(100 * used / window))}% full ({used:,} of {window:,} tokens)"
+
+
+def plan_usage_text() -> str:
+    """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason."""
+    usage = usage_status_payload()
+    parts = []
+    for key, name in USAGE_WINDOW_NAMES:
+        if usage.get(f"{key}_percent"):
+            reset = usage.get(f"{key}_reset")
+            parts.append(f"{name} {usage[f'{key}_percent']}% left" + (f", resets {reset}" if reset else ""))
+    return " · ".join(parts) or str(usage.get("error") or USAGE_UNAVAILABLE)
+
+
+def model_rows(task: dict[str, Any], options: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return the card's rows on the model, the level and Fast that the chat's next message runs with."""
+    settings = task.get("chat_settings") or DEFAULT_CHAT_SETTINGS
+    try:
+        execution = resolve_chat_settings(settings, options)
+    except ValueError:
+        # The saved choice breaks the model pin or names a level the model lacks: show it as it is saved.
+        execution = current_chat_settings(settings)
+    model = execution.get("model") or "default"
+    model = default_model(options) if model == "default" else model
+    labels = {entry.id: entry.label for entry in (*RETIRED_CHAT_MODELS.values(), *CHAT_MODELS, *chat_models())}
+    effort = str(execution.get("reasoning_effort") or "")
+    fast = run_fast(execution.get("fast"), model_fast(model))
+    return [("Model", labels.get(model, model)),
+            ("Thinking time", EFFORT_NAMES.get(effort, effort.capitalize()) or "Default"),
+            ("Fast", "Not available for this model" if fast is None else "On" if fast else "Off")]
+
+
+def status_card_rows(task: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return the label and value of each row of a chat's status card."""
+    rows = [*model_rows(task, read_options()),
+            ("Permissions", PERMISSION_NAMES[parse_permission_mode({}, task)]),
+            ("This chat", context_fill_text(task.get("token_usage"))),
+            ("Your plan", plan_usage_text()),
+            ("Working folder", codex_workdir())]
+    if AGENTS_PATH.is_file():
+        rows.append(("Instructions", str(AGENTS_PATH)))
+    return rows
+
+
+@app.get("/tasks/<task_id>/status-card")
+@require_auth
+def get_status_card(task_id: str) -> Response:
+    """Return what a chat runs on and how full it is, from what the worker already knows: Codex is asked nothing."""
+    with lock:
+        task = copy.deepcopy(tasks.get(task_id))
+    if task is None:
+        return jsonify({"ok": False, "error": "task not found"}), 404
+    as_is = model_list_as_is.set(True)
+    try:
+        rows = status_card_rows(task)
+    finally:
+        model_list_as_is.reset(as_is)
+    return jsonify({"ok": True, "task_id": task_id,
+                    "rows": [{"label": label, "value": redact(value)} for label, value in rows]})
 
 
 @app.get("/tasks/<task_id>/files/<path:relative>")
@@ -8444,7 +8596,8 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
     question being answered: the request is refused once that question is no
     longer the one waiting, so a late answer cannot land on a newer question.
     A position means nothing without its question, so `choice` needs `turn_id`;
-    typed text may come without it, as before.
+    typed text may come without it, as before. `command` ("compact" or "review")
+    runs Codex's own command as the exchange; the text is what the person typed.
     """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -8459,6 +8612,10 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
         return jsonify({"ok": False, "error": "turn_id must be text"}), 400
     if choice is not None and not turn_id:
         return jsonify({"ok": False, "error": "choice needs the turn_id of the question it answers"}), 400
+    try:
+        command = parse_command(payload)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     message = "" if choice is not None else payload[field].strip()
     with lock:
         task = tasks.get(task_id)
@@ -8492,7 +8649,11 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
         try:
             settings = parse_chat_settings(payload, task)
             permission_mode = parse_permission_mode(payload, task)
-            execution = resolve_chat_settings(settings, read_options())
+            options = read_options()
+            if command == "review" and protected_policy.mode_settings(
+                    permission_mode, str(options.get("codex_sandbox") or "workspace-write"))["sandbox"] == "read-only":
+                raise ValueError(REVIEW_READ_ONLY)
+            execution = resolve_chat_settings(settings, options)
             uploads = parse_uploads(payload)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -8500,11 +8661,13 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
             return enqueue_message(
                 task_id, str(task.get("title") or ""), message, settings, uploads,
                 new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
-                sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "",
+                sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "", command=command,
             )
         turn = new_turn(message)
         turn["permission_mode"] = permission_mode
         turn["execution_settings"] = execution
+        if command:
+            turn["command"] = command
         active_task_runners.add(task_id)
         try:
             turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
@@ -8547,6 +8710,9 @@ def edit_queued_message(queue_id: str) -> Response:
         if entry.get("new_chat") and entry.get("title") == entry["message"][:80]:
             entry["title"] = message[:80]
         entry.update(message=message, updated_at=utc_now())
+        if entry.get("command") and message.split()[0] != f"/{entry['command']}":
+            # The person took the command out, so the new text goes to Codex as a message.
+            del entry["command"]
         try:
             save_message_queue()
         except OSError:
