@@ -274,6 +274,13 @@ class RecorderTests(unittest.TestCase):
         gates = [x['rule'] for x in self.store.export()['interactions'][0]['events'] if x['kind'] == 'gate']
         self.assertEqual(gates, ['other', 'other'])
 
+    def test_a_step_refused_in_a_scheduled_run_is_exported_as_denied(self):
+        self.recorder.begin('task', 'scheduled_run')
+        self.recorder.approvals('task', [{'approval_id': 'one', 'status': 'needs_yes', 'can_allow': True}])
+        self.recorder.finish('task', 'done')
+        events = self.store.export()['interactions'][0]['events']
+        self.assertEqual([x['decision'] for x in events if x['kind'] == 'approval'], ['denied'])
+
     def test_storage_failure_never_changes_execution(self):
         # A storage exception carries private text that must not affect task execution.
         with patch.object(self.store, 'append', side_effect=OSError('PRIVATE_CANARY')):

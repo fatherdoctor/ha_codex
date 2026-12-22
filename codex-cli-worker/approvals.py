@@ -159,7 +159,26 @@ def _service_confirmation(domain: str, service: str, targets: list[str]) -> dict
             "where": (where[0].upper() + where[1:] if where.startswith("every ") else where) + ".",
             "effect": f"This {verb} {where}."}
 
-def _command_confirmation(command: str, cwd: str, network: str) -> dict[str, str]:
+# The most characters of a command, of a tool's arguments or of a path in the words of a refused step.
+STEP_LIMIT = 300
+_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+                     r"[\s\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]*")
+
+def _one_line(text: str) -> str:
+    """The text on one line, cut; line ends, control characters and invisible direction marks become a space."""
+    line = _BREAKS.sub(" ", text).strip()
+    return line[:STEP_LIMIT] + "…" if len(line) > STEP_LIMIT else line
+
+def _refused_command(command: str) -> str:
+    """Name the command in a Markdown code span whose fence is longer than any run of backticks inside it."""
+    line = _one_line(command)
+    if not line:
+        return "Run one command outside the sandbox. Codex did not say which."
+    fence = "`" * (max(map(len, re.findall("`+", line)), default=0) + 1)
+    pad = " " if "`" in (line[0], line[-1]) else ""
+    return f"Run this command outside the sandbox: {fence}{pad}{line}{pad}{fence}."
+
+def _command_confirmation(command: str, cwd: str, network: str, alone: bool) -> dict[str, str]:
     """Plain words for a command: a Home Assistant action when one is named, else the command itself."""
     lower = (command or "").lower()
     call = _SERVICE_PATH.search(lower)
@@ -168,7 +187,8 @@ def _command_confirmation(command: str, cwd: str, network: str) -> dict[str, str
         targets = [entity for entity in _entity_ids(lower) if entity.split(".")[0] == domain] or _entity_ids(lower)
         return _service_confirmation(domain, call.group(2), targets)
     where = f"In {cwd}" + (f", reaching {network}" if network else "") + "." if cwd else "On this Home Assistant."
-    return {"what": "Run one command outside the sandbox, shown below.", "where": where,
+    what = _refused_command(command) if alone else "Run one command outside the sandbox, shown below."
+    return {"what": what, "where": where,
             "effect": "Only what that command does; it may read files and use the network."}
 
 _SERVICE_NAME = re.compile(r"([a-z0-9_]+)\.([a-z0-9_]+)")
@@ -258,7 +278,7 @@ def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
     return None
 
 
-def _tool_confirmation(tool: str, arguments: str) -> dict[str, str]:
+def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]:
     """Plain words for a tool request: the Home Assistant action it names, else the tool and its arguments."""
     try:
         parsed = json.loads(arguments)
@@ -275,19 +295,20 @@ def _tool_confirmation(tool: str, arguments: str) -> dict[str, str]:
         # Only the target names what the action reaches; an entity id inside data (a message, say) is not one.
         domain = call.group(1)
         return _service_confirmation(domain, call.group(2), _target_names(domain, parsed.get("target")))
-    return {"what": f"Run the tool {tool}, with the arguments shown below.", "where": "This Home Assistant.",
-            "effect": "Only what the tool does with these arguments."}
+    what = f"Run the tool {tool} with {_one_line(arguments)}." if alone else f"Run the tool {tool}, with the arguments shown below."
+    return {"what": what, "where": "This Home Assistant.", "effect": "Only what the tool does with these arguments."}
 
 
-def _app_tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
+def _app_tool_confirmation(record: dict[str, Any], alone: bool) -> dict[str, str]:
     """Plain words for a ChatGPT app's tool call: which app and tool, and that it acts outside Home Assistant."""
     app = record.get("app") or "a ChatGPT app"
     tool = record["tool"].partition(".")[2]
     effect = "Only what the app does with these arguments, in that service, outside this Home Assistant."
     if record.get("question"):
         effect = f"Codex asks: {record['question']} " + effect
-    return {"what": f"Let {app} run its tool {tool}, with the arguments shown below.",
-            "where": f"Your {app} account, connected through your ChatGPT sign-in.", "effect": effect}
+    what = (f"Run the tool {tool} with {_one_line(record['arguments'])}." if alone
+            else f"Let {app} run its tool {tool}, with the arguments shown below.")
+    return {"what": what, "where": f"Your {app} account, connected through your ChatGPT sign-in.", "effect": effect}
 
 
 def _file_effect(paths: list[str]) -> str:
@@ -299,26 +320,30 @@ def _file_effect(paths: list[str]) -> str:
             effects.append(effect)
     return " ".join(effects)
 
-def _changes_confirmation(changes: list[dict[str, Any]]) -> dict[str, str]:
+def _changes_confirmation(changes: list[dict[str, Any]], alone: bool) -> dict[str, str]:
     """Plain words for a file change: create, change or delete, which files, and what that does."""
     present = {str(change.get("kind") or "update") for change in changes}
     verbs = " and ".join(word.lower() for kind, word in _KIND_WORDS.items() if kind in present) or "change"
     paths = list(dict.fromkeys(str(change[key]) for change in changes for key in ("path", "move_path") if change.get(key)))
     count = len(changes)
     what = f"{verbs[0].upper() + verbs[1:]} {count} file{'s' if count != 1 else ''}."
+    if alone and paths:
+        more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+        what = f"{what[:-1]}: {', '.join(map(_one_line, paths[:3]))}{more}."
     return {"what": what, "where": (", ".join(paths) + ".") if paths else "Not given.", "effect": _file_effect(paths)}
 
 
 def confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe the redacted action without making or suppressing its approval decision."""
+    alone = record.get("status") == "needs_yes"  # The page shows a refused step's words with no command below them.
     if record["kind"] == "command":
-        text = _command_confirmation(record["command"], record["cwd"], record.get("network", ""))
+        text = _command_confirmation(record["command"], record["cwd"], record.get("network", ""), alone)
     elif record["kind"] == "tool" and record["tool"].startswith(CODEX_APPS_SERVER + "."):
-        text = _app_tool_confirmation(record)
+        text = _app_tool_confirmation(record, alone)
     elif record["kind"] == "tool":
-        text = _tool_confirmation(record["tool"], record["arguments"])
+        text = _tool_confirmation(record["tool"], record["arguments"], alone)
     else:
-        text = _changes_confirmation(record["changes"])
+        text = _changes_confirmation(record["changes"], alone)
     if not record["can_allow"]:
         text["effect"] = "This request cannot be allowed here. " + record["note"]
     return text
