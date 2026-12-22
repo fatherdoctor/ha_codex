@@ -1,0 +1,190 @@
+"""Check the change notes in changelog.d/ and join them into the changelog entry of a release.
+
+Each change that an owner sees adds one small file, changelog.d/<issue number>.md, so two open pull requests never
+edit the same lines of codex-cli-worker/CHANGELOG.md. The rule for the text is in changelog.d/README.md.
+
+Commands:
+
+  changelog_notes.py check
+      Print one line for each problem in the notes. Changes nothing.
+
+  changelog_notes.py join <version>
+      Put each note as a list item at the end of the entry "## <version> (unreleased)", in the order of the issue
+      numbers, then delete the note files. The changelog is replaced in one step before any note is deleted, and a
+      note that is in the entry already is not written again, so a run that was stopped can simply be repeated.
+
+Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem or the changelog has no
+such heading (nothing is changed), 2 for a usage error or a file that cannot be read or written. Only the standard
+library is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CHANGELOG = "codex-cli-worker/CHANGELOG.md"
+NOTES_DIR = "changelog.d"
+RULE_FILE = "README.md"
+NOTE_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)(?:-(?P<word>[A-Za-z0-9]+))?\.md")
+MAX_CHARACTERS = 1200
+
+
+class NotesError(Exception):
+    """The notes cannot be joined; each argument is one line that says why."""
+
+
+def note_paths(root: Path) -> list[Path]:
+    """Everything in the notes folder except its README, in the order of the issue numbers."""
+
+    def order(path: Path) -> tuple[int, str, str]:
+        match = NOTE_NAME.fullmatch(path.name)
+        return (int(match["issue"]), match["word"] or "", path.name) if match else (0, "", path.name)
+
+    return sorted((path for path in (root / NOTES_DIR).iterdir() if path.name != RULE_FILE), key=order)
+
+
+def note_lines(data: bytes) -> list[str]:
+    """The lines of a note without the space around it; raises UnicodeDecodeError when it is not UTF-8."""
+    return [line.rstrip() for line in data.decode("utf-8-sig").strip().splitlines()]
+
+
+def note_problems(path: Path) -> list[str]:
+    """What is wrong with one note, one text for each problem."""
+    problems = []
+    if NOTE_NAME.fullmatch(path.name) is None:
+        problems.append("the name must be <issue number>.md or <issue number>-<word>.md")
+    if not stat.S_ISREG(path.lstat().st_mode):
+        return [*problems, "not a regular file"]
+    try:
+        lines = note_lines(path.read_bytes())
+    except UnicodeDecodeError:
+        return [*problems, "not UTF-8 text"]
+    if not lines:
+        problems.append("empty")
+    if any(line.startswith("#") for line in lines):
+        problems.append("a line starts with #; a note has no heading")
+    length = len("\n".join(lines))
+    if length > MAX_CHARACTERS:
+        problems.append(f"{length} characters; the limit is {MAX_CHARACTERS}")
+    return problems
+
+
+def check(paths: list[Path]) -> list[str]:
+    """One line for each problem in the notes."""
+    return [f"{NOTES_DIR}: {path.name!a}: {problem}" for path in paths for problem in note_problems(path)]
+
+
+def list_item(lines: list[str]) -> list[str]:
+    """The note as a Markdown list item: "- ", then the next lines two spaces in."""
+    return [f"- {lines[0]}", *(f"  {line}" if line else "" for line in lines[1:])]
+
+
+def has_item(entry: list[str], item: list[str]) -> bool:
+    """True when the entry holds exactly this item, not only a longer item that begins with the same lines."""
+    for start in range(len(entry) - len(item) + 1):
+        if entry[start : start + len(item)] == item:
+            following = next((line for line in entry[start + len(item) :] if line), "")
+            if not following.startswith(" "):
+                return True
+    return False
+
+
+def add_items(changelog: str, version: str, items: list[list[str]]) -> str:
+    """The changelog with the missing items at the end of the unreleased entry; every other line is untouched."""
+    lines = changelog.splitlines(keepends=True)
+    heading = f"## {version} (unreleased)"
+    start = next((index for index, line in enumerate(lines) if line.rstrip() == heading), None)
+    if start is None:
+        raise NotesError(f'{CHANGELOG} has no heading "{heading}"')
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+    entry = [line.rstrip() for line in lines[start + 1 : end]]
+
+    added: list[str] = []
+    for item in items:
+        if not has_item(entry, item):
+            entry += ["", *item]
+            added += ["", *item]
+    if not added:
+        return changelog
+
+    # The items go after the last line with text, so the blank lines before the next heading stay where they are.
+    last = next(index for index in range(end - 1, start - 1, -1) if lines[index].strip())
+    if last + 1 == end < len(lines):
+        added.append("")
+    newline = "\r\n" if lines[start].endswith("\r\n") else "\n"
+    before = "".join(lines[: last + 1])
+    if not before.endswith("\n"):
+        before += newline
+    return before + "".join(line + newline for line in added) + "".join(lines[last + 1 :])
+
+
+def replace_file(path: Path, data: bytes) -> None:
+    """Write a temporary file beside path and rename it, so a stop leaves the old file or the new one, whole."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with temporary.open("wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        shutil.copymode(path, temporary)
+        temporary.replace(path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def join(root: Path, version: str) -> int:
+    """Move the notes into the entry of version; return how many there were."""
+    paths = note_paths(root)
+    problems = check(paths)
+    if problems:
+        raise NotesError(*problems)
+    if not paths:
+        return 0
+    changelog = root / CHANGELOG
+    old = changelog.read_bytes()
+    items = [list_item(note_lines(path.read_bytes())) for path in paths]
+    new = add_items(old.decode("utf-8"), version, items).encode("utf-8")
+    if new != old:
+        replace_file(changelog, new)
+    for path in paths:
+        path.unlink()
+    return len(paths)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--root", type=Path, default=ROOT, help="the repository folder (default: this one)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="check the notes, change nothing")
+    commands.add_parser("join", help="move the notes into the changelog").add_argument("version")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "join":
+            count = join(args.root, args.version)
+            print(f"joined {count} note(s) into {args.version}" if count else "nothing to join")
+            return 0
+        paths = note_paths(args.root)
+        problems = check(paths)
+        if problems:
+            raise NotesError(*problems)
+        print(f"changelog_notes: ok ({len(paths)} note(s))")
+        return 0
+    except NotesError as error:
+        for line in error.args:
+            print(line)
+        return 1
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"changelog_notes: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
