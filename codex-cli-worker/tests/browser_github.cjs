@@ -25,9 +25,64 @@ function status(state, extra = {}) {
   };
 }
 
+/** The page recovers by itself: after a failed read, a read that hangs, and when the owner comes back to it. */
+async function checkRecovery(browser) {
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  let github = status('connecting', {flow: {status: 'waiting_for_user', user_code: 'WXYZ-ABCD', error: '',
+    verification_uri: 'https://github.com/login/device', expires_at: '2026-11-16T13:15:00Z', expires_in: 900}});
+  let answer = 'ok';
+  const reads = [];
+  await page.route('**/github', route => {
+    reads.push(Date.now());
+    if (answer === 'fail') return route.abort();
+    if (answer === 'hang') return undefined;
+    return route.fulfill({json: {ok: true, github}});
+  });
+  /** Wait for the read with this number and return when it came. */
+  const readAt = async (index, limit, label) => {
+    for (const end = Date.now() + limit; reads.length <= index && Date.now() < end;) await page.waitForTimeout(25);
+    assert.ok(reads.length > index, label);
+    return reads[index];
+  };
+  const flowShows = pattern => page.waitForFunction(
+    source => new RegExp(source).test(document.querySelector('#github-flow').textContent), pattern, {timeout: 8000});
+  await page.goto('http://127.0.0.1:9137/preview/');
+  await flowShows('WXYZ-ABCD');
+
+  answer = 'fail';
+  let next = reads.length;
+  const failed = await readAt(next, 7000, 'a waiting code is read again');
+  const repeated = await readAt(next + 1, 7000, 'a failed read is repeated');
+  assert.ok(repeated - failed > 4000, 'the repeat waits about 5 seconds');
+
+  answer = 'hang';
+  next = reads.length;
+  const hung = await readAt(next, 7000, 'the read that hangs');
+  answer = 'ok';
+  github = status('disconnected', {flow: {...idle, status: 'needs_install', error: 'SYNTHETIC'}});
+  const after = await readAt(next + 1, 18000, 'a read that hangs is ended and repeated');
+  assert.ok(after - hung > 9000, 'a slow read gets its 10 seconds');
+  await flowShows('[Ii]nstall');
+  assert.equal(await page.locator('#github-connect').evaluate(button => button.hidden), false);
+
+  // The App is installed: the page is still reading every 5 seconds, so it shows the connection.
+  github = status('ok', {flow: {...idle, status: 'completed'}});
+  await page.waitForFunction(() => document.querySelector('#github-status').textContent.includes('synthetic-owner'),
+    null, {timeout: 8000});
+  for (const [target, event] of [['document', 'visibilitychange'], ['window', 'pageshow']]) {
+    next = reads.length;
+    await page.evaluate(([name, type]) => (name === 'window' ? window : document).dispatchEvent(new Event(type)), [target, event]);
+    await readAt(next, 2000, `${event} reads at once`);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({headless: true});
   try {
+    await checkRecovery(browser);
     for (const width of [390, 1100]) {
       const page = await browser.newPage({viewport: {width, height: 844}});
       const errors = []; page.on('pageerror', e => errors.push(e.message));

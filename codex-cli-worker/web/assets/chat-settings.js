@@ -653,15 +653,23 @@ const GITHUB_TOKEN_STATE_TEXT = {
 function githubStateText(state, kind) {
   return (kind === "token" && GITHUB_TOKEN_STATE_TEXT[state]) || GITHUB_STATE_TEXT[state] || state;
 }
+// The order in which requests were sent, so a late reply never replaces the status of a newer one.
+let githubSent = 0;
+let githubShown = 0;
 /** Send a GitHub request; every reply carries the status, also a refusal's, so the card stays true. */
-async function githubApi(path, body) {
+async function githubApi(path, body, signal) {
+  const order = ++githubSent;
   const response = await pageFetch(path, {
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal,
   });
   const data = await response.json().catch(() => null);
-  if (data && data.github && typeof data.github === "object") renderGithub(data.github);
+  if (data && data.github && typeof data.github === "object" && order > githubShown) {
+    githubShown = order;
+    renderGithub(data.github);
+  }
   if (!data) throw workerError(`The worker returned HTTP ${response.status}.`, response.status);
   if (!response.ok || !data.ok)
     throw workerError(
@@ -734,7 +742,7 @@ async function newGithubCode() {
   }
 }
 /** The GitHub header in a few words, for example "Connected as owner, 1 repository". */
-function githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, retry }) {
+function githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }) {
   if (waiting) return "Connecting: enter the code";
   if (connected) {
     const condition = bad ? githubStateText(state, kind).replace(/\.$/, "") : "Connected";
@@ -744,20 +752,23 @@ function githubSectionStatus({ waiting, connected, bad, state, kind, login, repo
     const repositories = repositoryCount === 1 ? "1 repository" : `${repositoryCount} repositories`;
     return `${condition}${account}, ${repositories}`;
   }
+  if (install) return "Connecting: install the GitHub App";
   if (retry) return "Sign-in did not finish";
   return "Not connected";
 }
 /** The GitHub part of the Accounts and connections header, in one or two words. */
-function githubAccountWord({ waiting, connected, bad, retry }) {
+function githubAccountWord({ waiting, connected, bad, install, retry }) {
   if (waiting) return "waiting for the code";
   if (connected) return bad ? "needs attention" : "connected";
+  if (install) return "waiting for the App";
   if (retry) return "sign-in did not finish";
   return "not connected";
 }
 /** The GitHub row at the foot of the side bar: its dot and its words. */
-function githubFootRow({ waiting, connected, bad, retry }) {
+function githubFootRow({ waiting, connected, bad, install, retry }) {
   if (connected) return bad ? ["needs-owner", "Needs attention"] : ["ready", "Ready"];
   if (waiting) return ["needs-owner", "Enter the code"];
+  if (install) return ["needs-owner", "Install the App"];
   if (retry) return ["error", "Sign-in did not finish"];
   return ["off", "Not connected"];
 }
@@ -820,6 +831,8 @@ function renderGithub(github) {
   noteAttention("github", state);
   const flow = github.flow && typeof github.flow === "object" ? github.flow : { status: "idle" };
   const waiting = flow.status === "waiting_for_user";
+  // GitHub said yes, and the worker keeps the approval until the App is installed on a repository.
+  const approved = flow.status === "needs_install";
   const connected = !["disconnected", "connecting"].includes(state);
   const login = github.account?.login || "";
   const kind = github.kind === "token" ? "token" : "app";
@@ -863,7 +876,9 @@ function renderGithub(github) {
   } else {
     flowArea.dataset.key = "";
     // A failed new sign-in also shows its reason, and says that the stored sign-in did not change.
-    const ended = connected
+    const ended = approved
+      ? "GitHub approved the sign-in, but the GitHub App is not installed on a repository yet. Install it on GitHub on the repositories of your choice. The sign-in then completes by itself."
+      : connected
       ? { expired: "The new GitHub code expired before it was entered.",
         canceled: "The new GitHub sign-in was canceled.", failed: "The new GitHub sign-in failed." }[flow.status]
       : { expired: "The GitHub code expired before it was entered. Get a new code to sign in.",
@@ -872,12 +887,13 @@ function renderGithub(github) {
     const kept = connected ? " Your previous sign-in has not changed." : "";
     flowArea.replaceChildren(...(ended ? [textNode("p", `${ended}${why}${kept}`, "muted")] : []));
   }
+  const install = approved && !connected;
   const retry = !connected && ["expired", "failed"].includes(flow.status);
-  $("github-connect").textContent = connected ? "Sign in" : retry ? "Get a new code" : "Connect GitHub";
+  $("github-connect").textContent = connected ? "Sign in" : retry || install ? "Get a new code" : "Connect GitHub";
   $("github-connect").hidden = waiting;
   // While a sign-in waits, the section shows only the card and Cancel (CSS hides the rest).
   $("github-section").classList.toggle("signing-in", waiting);
-  $("github-cancel").hidden = !waiting;
+  $("github-cancel").hidden = !waiting && !approved;
   $("github-disconnect").hidden = !connected;
   const added = (github.extra || []).length > 0;
   // The worker says when Accept has something to do; an older one leaves it to the state.
@@ -901,11 +917,12 @@ function renderGithub(github) {
   const repositoryCount = (github.working || []).length;
   setSectionStatus(
     "github-section",
-    githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, retry }),
-    bad || waiting || retry,
+    githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }),
+    bad || waiting || install || retry,
   );
-  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, retry }), bad || waiting || retry);
-  setFootRow("github-status-row", ...githubFootRow({ waiting, connected, bad, retry }));
+  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, install, retry }),
+    bad || waiting || install || retry);
+  setFootRow("github-status-row", ...githubFootRow({ waiting, connected, bad, install, retry }));
   $("github-banner-text").textContent = `The add-on's GitHub sign-in needs attention: ${githubStateText(state, kind).replace(/\.$/, "")}.`;
   $("github-banner").hidden = !bad;
 }
@@ -924,18 +941,33 @@ function githubUnavailable() {
   setAccountPart("github-section", "not available");
   setFootRow("github-status-row", "off", "Not available");
 }
+const GITHUB_READ_LIMIT = 10000;
+/** GET /github, ended after 10 seconds: a read that hangs, or its session renewal, must not stop the repeats. */
+async function readGithub() {
+  const limit = new AbortController();
+  let timer = 0;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(workerError("The worker did not answer in 10 seconds."));
+      limit.abort();
+    }, GITHUB_READ_LIMIT);
+  });
+  try {
+    return await Promise.race([githubApi("github", undefined, limit.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /**
- * Read the GitHub status and return whether a sign-in code waits. polls.github
- * reads it every 5 seconds while a code waits, else every 5 minutes, so a lost
- * sign-in shows.
+ * Read and show the GitHub status. polls.github reads it every 5 seconds while
+ * the last known sign-in waits for the code or for the App's installation, also
+ * after a failed read; else every 5 minutes, so a lost sign-in shows.
  */
 async function loadGithub() {
   try {
-    const data = await api("github");
+    const data = await readGithub();
     if (!data.github) throw workerError("The worker returned no GitHub status.");
     $("github-token").hidden = false;
-    renderGithub(data.github);
-    return data.github.flow?.status === "waiting_for_user";
   } catch (error) {
     // A worker without the GitHub feature answers 404.
     if (error.status === 404) return githubUnavailable();
@@ -943,7 +975,14 @@ async function loadGithub() {
     throw error;
   }
 }
-poll("github", loadGithub, (waiting) => (waiting ? 5000 : 300000), { whileHidden: true });
+poll("github", loadGithub,
+  () => (["waiting_for_user", "needs_install"].includes(githubStatus?.flow?.status) ? 5000 : 300000), { whileHidden: true });
+/** The owner comes back from GitHub's page: a phone may have stopped the timers, so read at once. */
+function readGithubOnReturn() {
+  if (!document.hidden) polls.github.run().catch(() => {});
+}
+document.addEventListener("visibilitychange", readGithubOnReturn);
+window.addEventListener("pageshow", readGithubOnReturn);
 function githubResult(text, isError) {
   const result = $("github-result");
   result.textContent = text || "";

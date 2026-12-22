@@ -56,11 +56,12 @@ class FakeHttp:
     def __init__(self, gets=None, posts=None):
         self.gets = dict(gets or {})
         self.posts = list(posts or [])
+        self.by_token = {}  # the answers for one token, where two sign-ins see different ones
         self.calls = []
 
     def get(self, url, token, params=None):
         self.calls.append(("GET", url, token))
-        answer = self.gets.get(url)
+        answer = self.by_token.get(token, self.gets).get(url)
         if isinstance(answer, Exception):
             raise answer
         if callable(answer):  # an answer that depends on the page asked for
@@ -179,15 +180,26 @@ class StoreTests(ServiceCase):
         self.assertEqual(self.events[-1][1]["state"], "disconnected")
 
 
+def code_answer():
+    return Response(200, {"device_code": "synthetic-device-code", "user_code": "WXYZ-ABCD",
+                          "verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 5})
+
+
+def approval():
+    return Response(200, {"access_token": APP_TOKEN, "token_type": "bearer"})
+
+
+def not_installed():
+    return {**app_answers(), gh.API + "/user/installations": Response(200, {"installations": []})}
+
+
 class DeviceFlowTests(ServiceCase):
     def flow(self, *answers):
-        self.http.posts = [Response(200, {"device_code": "synthetic-device-code", "user_code": "WXYZ-1234",
-                                          "verification_uri": "https://github.com/login/device",
-                                          "expires_in": 900, "interval": 5}), *answers]
+        self.http.posts = [code_answer(), *answers]
         flow = gh.DeviceFlow(self.http, "Iv23liExampleClient", self.service._complete_app, sleep=lambda s: False)
         public = flow.start()
         self.assertEqual(public["status"], "waiting_for_user")
-        self.assertEqual(public["user_code"], "WXYZ-1234")
+        self.assertEqual(public["user_code"], "WXYZ-ABCD")
         self.assertNotIn("synthetic-device-code", json.dumps(public))
         return flow
 
@@ -234,6 +246,128 @@ class DeviceFlowTests(ServiceCase):
                 flow.run()
                 self.assertEqual(flow.public["status"], status)
                 self.assertIsNone(self.service.store.read_token())
+
+    def user_answers(self, *steps):
+        """/user gives these in turn (a status, or an error to raise), and then the good answer."""
+        steps = list(steps)
+        good = app_answers()
+
+        def user(_params):
+            step = steps.pop(0) if steps else 200
+            if isinstance(step, Exception):
+                raise step
+            return Response(step, {"login": "example-owner", "id": 1})
+
+        return {**good, gh.API + "/user": user}
+
+    def test_a_passing_problem_after_the_approval_still_connects(self):
+        cases = [
+            ("the token check answers 503", [approval()], [503], False),
+            ("the token check has no network", [approval()], [OSError("synthetic network error")], False),
+            ("a 502 page in place of the token", [Response(502), approval()], [], False),
+            ("approved in the last interval", [approval()], [], True),
+            ("approved in the last interval, then a 503", [approval()], [503], True),
+        ]
+        for name, posts, users, late in cases:
+            with self.subTest(name=name):
+                self.service.store.clear()
+                self.http.gets = self.user_answers(*users)
+                flow = self.flow(*posts)
+                if late:
+                    flow.deadline = 0.0
+                flow.run()
+                self.assertEqual(flow.public["status"], "completed")
+                self.assertEqual(self.service.store.read_token(), APP_TOKEN)
+
+    def test_an_app_installed_after_the_approval_connects_with_the_same_code(self):
+        self.http.gets = not_installed()
+        flow = self.service.flow = self.flow(approval())
+        seen = []
+
+        def install_later(_seconds):
+            if flow.public["status"] == "needs_install":
+                seen.append(json.dumps(self.service.status()))
+                self.assertFalse(self.service.store.credential_path.exists())
+                self.http.gets = app_answers()
+            return False
+
+        flow.sleep = install_later
+        flow.run()
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn(APP_TOKEN, seen[0] + json.dumps([self.service.status(), self.events, self.notices, self.logs]))
+        self.assertEqual((self.service.status()["state"], flow.public["status"]), ("ok", "completed"))
+        self.assertEqual([call[1] for call in self.http.calls if call[0] == "POST"],
+                         [gh.DEVICE_CODE_URL, gh.ACCESS_TOKEN_URL])
+
+    def test_a_refusal_and_the_end_of_the_wait_are_final(self):
+        cases = [("GitHub refuses the token", {gh.API + "/user": Response(401, {})}),
+                 ("the App is never installed", not_installed()),
+                 ("GitHub never answers", {gh.API + "/user": Response(503, {})})]
+        for name, answers in cases:
+            with self.subTest(name=name):
+                self.http.gets = answers
+                flow = self.flow(approval())
+                if flow.poll_once():  # held: the next try is the one after the deadline
+                    flow.deadline = 0.0
+                    self.assertFalse(flow.poll_once())
+                self.assertEqual(flow.public["status"], "failed")
+                self.assertIsNone(self.service.store.read_token())
+
+    def test_a_store_that_cannot_write_fails_and_connect_asks_a_new_code(self):
+        for method in ("write_credential", "write_state"):
+            for before in (None, CLASSIC):
+                with self.subTest(method=method, before=bool(before)):
+                    self.service.store.clear()
+                    if before:
+                        self.service.store.write_credential("token", before, None)
+                    self.http.calls.clear()
+                    flow = self.service.flow = self.flow(approval())
+                    with patch.object(self.service.store, method, side_effect=OSError(APP_TOKEN)):
+                        flow.run()
+                    status = self.service.status()
+                    self.assertEqual(status["flow"]["status"], "failed")
+                    self.assertNotIn(APP_TOKEN, json.dumps(status) + "\n".join(self.logs))
+                    self.assertEqual(self.service.store.read_token(), before)
+                    self.http.posts = [code_answer()]
+                    try:
+                        self.assertEqual(self.service.connect()["flow"]["status"], "waiting_for_user")
+                    finally:
+                        self.service.cancel()
+                    self.assertEqual([call[1] for call in self.http.calls].count(gh.DEVICE_CODE_URL), 2)
+
+    def test_cancel_during_the_token_check_stores_nothing(self):
+        for stop, status in ((self.service.cancel, "canceled"), (self.service.disconnect, "idle")):
+            with self.subTest(status=status):
+                answers = app_answers()
+
+                def user(_params, answer=answers[gh.API + "/user"], stop=stop):
+                    stop()
+                    return answer
+
+                self.http.gets = {**answers, gh.API + "/user": user}
+                flow = self.service.flow = self.flow(approval())
+                flow.run()
+                self.assertIsNone(self.service.store.read_token())
+                self.assertEqual(self.service.status()["flow"]["status"], status)
+
+    def test_a_held_approval_never_replaces_a_later_sign_in(self):
+        for later in ("connect", "token"):
+            with self.subTest(later=later):
+                self.service.store.clear()
+                self.http.gets = not_installed()
+                held = self.service.flow = self.flow(approval())
+                self.assertTrue(held.poll_once())
+                if later == "connect":
+                    self.http.posts = [code_answer()]
+                    self.service.connect()
+                else:
+                    self.http.gets = token_answers()
+                    self.service.paste_token(PAT, REPO)
+                self.addCleanup(self.service.cancel)
+                self.http.gets = app_answers()
+                self.assertFalse(held.poll_once())
+                self.assertEqual(self.service.store.read_token(), PAT if later == "token" else None)
+                self.service.cancel()
 
     def test_the_built_in_client_id_and_the_option_override(self):
         self.assertEqual(gh.GITHUB_CLIENT_ID, "Iv23liyct2Akj5MXK0eF")
@@ -492,8 +626,8 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
 
     def test_a_worse_sign_in_never_replaces_one_that_works(self):
         self.paste(CLASSIC, repo_item(REPO), scopes="repo")
-        self.http.gets = listing(repo_item(REPO, push=False))
-        with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has") as raised:
+        self.http.by_token[PAT] = listing(repo_item(REPO, push=False))
+        with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has.*Disconnect") as raised:
             self.service.paste_token(PAT, None)
         self.assertNotIn(PAT, str(raised.exception))
         self.assertEqual(self.service.store.read_token(), CLASSIC)
@@ -505,7 +639,7 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
             for _ in range(gh.FAILURES_BEFORE_FAILED):
                 self.service.check()
         self.assertEqual(self.service.current_state(), "failed")
-        self.http.gets = listing(repo_item(REPO, push=False))
+        self.http.by_token[PAT] = listing(repo_item(REPO, push=False))
         with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has"):
             self.service.paste_token(PAT, None)
         self.assertEqual(self.service.store.read_token(), CLASSIC)
@@ -518,6 +652,12 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         self.paste(PAT, repo_item(REPO, push=False))
         self.assertEqual(self.service.store.read_token(), PAT)
 
+    def test_a_sign_in_that_died_since_the_last_check_is_replaced_at_once(self):
+        self.paste(CLASSIC, repo_item(REPO), scopes="repo")
+        self.http.by_token[CLASSIC] = {gh.API + "/user": Response(401, {})}
+        self.paste(PAT, repo_item(REPO, push=False))
+        self.assertEqual(self.service.store.read_token(), PAT)
+
     def test_a_sign_in_with_another_writable_repository_is_not_replaced(self):
         self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
         for name in (REPO, OTHER):
@@ -526,7 +666,7 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         self.http.gets = listing(repo_item(REPO, push=False), repo_item(OTHER), scopes="repo")
         self.service.check()
         self.assertEqual(self.service.connected_repositories(), [OTHER])
-        self.http.gets = listing(repo_item(REPO, push=False))
+        self.http.by_token[PAT] = listing(repo_item(REPO, push=False))
         with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has"):
             self.service.paste_token(PAT, None)
         self.assertEqual(self.service.store.read_token(), CLASSIC)
@@ -629,6 +769,20 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         status = self.service.check()
         self.assertEqual(status["missing"], [])
         self.assertEqual(status["usable_repositories"], ["example-owner/r0999"])
+        # Only GitHub's own "no" makes it missing; a passing error keeps what was known.
+        for code, missing in ((429, False), (503, False), (403, True), (404, True)):
+            with self.subTest(code=code):
+                self.http.gets[f"{gh.API}/repos/example-owner/r0999"] = Response(code, {})
+                status = self.service.check()
+                self.assertEqual(status["state"], "ok")
+                self.assertEqual(status["missing"], ["example-owner/r0999"] if missing else [])
+                self.assertEqual(status["usable_repositories"], [] if missing else ["example-owner/r0999"])
+
+    def test_a_named_repository_without_a_verdict_is_not_stored_as_missing(self):
+        self.http.gets = {**listing(repo_item(OTHER)), f"{gh.API}/repos/{REPO}": Response(503, {})}
+        with self.assertRaises(gh.GitHubError):
+            self.service.paste_token(PAT, REPO)
+        self.assertIsNone(self.service.store.read_token())
 
 
 class EarlierConnectionTests(ServiceCase):
@@ -688,6 +842,9 @@ class NameTests(unittest.TestCase):
     def test_redaction_knows_github_token_shapes(self):
         text = f"x {APP_TOKEN} y {PAT} z ghp_{'b' * 36}"
         self.assertEqual(gh.redact_token(text), "x [redacted] y [redacted] z [redacted]")
+        for shortest in ("github_pat_" + "x" * 20, "ghp_" + "x" * 36):  # accepted by the token form, so also removed
+            self.assertTrue(gh.TOKEN_RE.fullmatch(shortest))
+            self.assertEqual(gh.redact_token(shortest), "[redacted]")
 
 
 class AskpassTests(unittest.TestCase):
