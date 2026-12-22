@@ -98,7 +98,7 @@ async function checkChatgptSigningIn(page, phone, label) {
   assert.ok(order[0] < order[1], `${label}: Cancel sits below the card`);
 }
 
-/** The GitHub panel while signing in: link, code with timer, one quiet Cancel; nothing else. */
+/** The GitHub panel while signing in: code, the button to GitHub, the timer, one quiet Cancel; nothing else. */
 async function checkGithubSigningIn(page, label) {
   await page.locator('#github-flow .signin-code').waitFor();
   const names = await page.locator('#github-section').evaluate(root => [...root.querySelectorAll(
@@ -107,8 +107,8 @@ async function checkGithubSigningIn(page, label) {
     '#github-accept, #github-disconnect, p.muted')]
     .filter(element => element.getClientRects().length > 0)
     .map(element => element.id || element.className || element.tagName.toLowerCase()));
-  assert.deepEqual(names, ['signin-link', 'signin-code', 'muted signin-expiry', 'github-cancel'],
-    `${label}: GitHub panel shows the link, the code and Cancel, in that order`);
+  assert.deepEqual(names, ['signin-code signin-live', 'signin-link signin-live', 'muted signin-expiry', 'github-cancel'],
+    `${label}: GitHub panel shows the code, the button that copies it and opens GitHub, and Cancel, in that order`);
   assert.ok(await page.locator('#github-flow .signin-expiry').isVisible(), `${label}: the code timer shows`);
   const text = await page.locator('#github-section').innerText();
   for (const gone of ['Sign out', 'Use a token instead', 'Lets the assistant'])
