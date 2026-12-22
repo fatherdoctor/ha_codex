@@ -288,6 +288,9 @@ def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]
     if server == hass_mcp.SERVER_NAME:
         words = _hass_mcp_confirmation(name, parsed)
         if words:
+            # A dashboard tool names no Home Assistant action, so alone its words need the tool and its arguments.
+            if alone and name in _DASHBOARD_WORDS:
+                words["what"] = f"Run the tool {tool} with {_one_line(arguments)}."
             return words
     service = parsed.get("service") if isinstance(parsed, dict) else None
     call = _SERVICE_NAME.fullmatch(service) if isinstance(service, str) else None

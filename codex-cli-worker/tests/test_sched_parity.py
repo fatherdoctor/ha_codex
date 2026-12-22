@@ -210,6 +210,11 @@ REFUSED_STEPS = {
     "a tool with no service": (
         asking("tool", _meta=tool_meta({"note": "Porch", "level": 4})),
         ["home_assistant_call.call", '"note": "Porch"', '"level": 4'], ["shown below"]),
+    "a dashboard tool": (
+        asking("tool", serverName="home_assistant_mcp",
+               message='Allow the home_assistant_mcp MCP server to run tool "add_card"?',
+               _meta=tool_meta({"url_path": "dashboard-test", "card": {"type": "markdown"}})),
+        ["home_assistant_mcp.add_card", '"type": "markdown"'], ["shown below"]),
     "a tool of a ChatGPT app": (
         asking("tool", serverName="codex_apps", message='Allow GitHub to run tool "create_issue"?',
                _meta=tool_meta({"title": "Porch"}, connector_name="GitHub")),
