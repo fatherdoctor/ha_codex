@@ -19,6 +19,9 @@ When users mention `/config/...`, the `config` share, or a PC path such as `\\ho
 | `/share` | Shared folder | read-write |
 | `/media` | Media files; your working folder is `/media/.agents/codex` | read-write |
 | `/homeassistant/.codex/memory` | Your lasting memory: index `MEMORY.md`, one fact per file (rules in the owner's AGENTS.md) | read-write |
+| `/addon_config/skills` | Your skills and the owner's: one folder each, with a SKILL.md. Write new skills here, also with skill-creator and skill-installer (`--dest`) | read-write |
+
+A new skill counts from the next chat on.
 
 ## Home Assistant Integration
 
