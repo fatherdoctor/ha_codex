@@ -103,15 +103,18 @@ class Worker:
         with self.worker.store.lock:
             return copy.deepcopy(self.worker.store.tasks.get(task_id))
 
-    def old_schedule_chats(self) -> set[str]:
-        """Find chats older than the five most recent openings per schedule. Call under the worker lock."""
+    def old_schedule_chats(self, store: scheduling.Store) -> set[str]:
+        """Find chats older than the five most recent openings per schedule. Call under the worker lock.
+
+        A chat opened before the first start of a version with this cleanup is not counted and never found.
+        """
         by_schedule = defaultdict(list)
         for task_id, task in self.worker.store.tasks.items():
             schedule_id = task.get('schedule_id')
             if task.get('task_source') != 'schedule' or not schedule_id:
                 continue
             created = retention.seconds_of(task.get('created_at'))
-            if created is not None:
+            if created is not None and created >= store.chat_cleanup_from:
                 by_schedule[schedule_id].append((created, task_id))
         return {task_id for chats in by_schedule.values()
                 for _, task_id in sorted(chats, reverse=True)[CHATS_PER_SCHEDULE:]}
@@ -119,7 +122,7 @@ class Worker:
     def trim_schedule_chats(self, store: scheduling.Store) -> None:
         """Remove older schedule-only chats through the normal chat deletion path."""
         with self.worker.store.lock:
-            candidates = self.old_schedule_chats()
+            candidates = self.old_schedule_chats(store)
 
         def still_due(task_id: str) -> bool:
             # delete_chat calls this with the worker lock. A concurrent reply can save a turn or queue one.
@@ -131,7 +134,7 @@ class Worker:
                 return False
             if any(entry['task_id'] == task_id for entry in self.worker.message_queue):
                 return False
-            return task_id in self.old_schedule_chats() and task_id not in store.protected_chat_ids()
+            return task_id in self.old_schedule_chats(store) and task_id not in store.protected_chat_ids()
 
         for task_id in candidates:
             if task_id and scheduling.CHAT_ID.fullmatch(task_id):

@@ -1,4 +1,4 @@
-"""Tag a release only after its trial, and roll back by releasing the last good code under a new version.
+"""Tag a release only after its checks, and roll back by releasing the last good code under a new version.
 
 Commands (run from a clone of fatherdoctor/ha_codex):
 
@@ -6,14 +6,16 @@ Commands (run from a clone of fatherdoctor/ha_codex):
       Show whether <version> may be tagged, and which commit the tag would point at. Changes nothing.
 
   fork_release.py tag <version> [--push]
-      Create the annotated tag v<version>. A stable release needs a trial record,
-      release/canary-passes/v<version>.json on HEAD: the beta app ran for at least two days and every check
-      passed. The record names the exact commit to release; the tag goes on that commit. A record of the old lab
+      Create the annotated tag v<version>. A stable release needs a release record,
+      release/canary-passes/v<version>.json on HEAD: green CI and a passed update test
+      ("checks": {"ci": "pass", "update test": "pass"}). The record names the exact commit to release; the tag goes
+      on that commit. The script also asks GitHub for the checks of that commit and refuses a red or missing one. The maintainer's checks on a real Home Assistant come after the release, so they are added
+      to the record later ("after_update"), and a record that already holds them is refused. A record of the old lab
       test (release/lab-passes/) counts only for a version that is already tagged, as the target of a rollback.
-      A rollback release (see below) needs no new trial: its record names the version it restores, this script
+      A rollback release (see below) needs no new checks: its record names the version it restores, this script
       proves the code is that version's code, and the tag goes on the commit that added the record.
       --push sends the tag to origin, which starts the release workflow when it is enabled.
-      A beta version (0.2.0-beta.1) is tagged from a checkout of the beta branch. Its trial record needs green
+      A beta version (0.2.0-beta.1) is tagged from a checkout of the beta branch. Its release record needs green
       CI only ("checks": {"ci": "pass"}), and it must be newer than every tag, stable or beta. A stable version
       must be newer than every stable tag.
 
@@ -33,6 +35,8 @@ import json
 import re
 import subprocess
 import sys
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -42,12 +46,32 @@ WORKER_CONFIG = "codex-cli-worker/config.yaml"
 MANIFEST = "custom_components/codex_cli/manifest.json"
 CHANGELOG = "codex-cli-worker/CHANGELOG.md"
 CODE_PATHS = ("codex-cli-worker", "custom_components")
-# Trial records of new releases.
+# Records of new releases.
 CANARY_DIR = "release/canary-passes"
 # Records of the old lab test (valid for versions already tagged), and the records of rollbacks.
 RECORD_DIR = "release/lab-passes"
 RECORD_KINDS = {CANARY_DIR: ("canary",), RECORD_DIR: ("lab-pass", "rollback")}
-TRIAL_DAYS = 2
+# What a release needs before its tag.
+BETA_CHECKS = ("ci",)
+STABLE_CHECKS = ("ci", "update test")
+# GitHub's own results for the commit of a stable release. Each of these must be there and green; a name that ends in
+# "(" stands for every job that begins so.
+CHECK_RUNS_URL = "https://api.github.com/repos/fatherdoctor/ha_codex/commits/{commit}/check-runs?per_page=100&page={page}"
+REQUIRED_CHECKS = ("worker-tests", "release-package", "validate-hacs", "hassfest", "apparmor-317",
+                   "Browser and auth (", "Container (amd64)", "Container (aarch64)")
+# The daily look at the upstream project runs on the same commit and says nothing about this code.
+OTHER_CHECKS = ("watch",)
+# What the maintainer checks on a real Home Assistant after the update to a stable release.
+AFTER_UPDATE_CHECKS = (
+    "sign in",
+    "change the model",
+    "change the mode",
+    "a chat from before the update",
+    "a schedule runs",
+    "GitHub",
+    "the sandbox starts",
+    "one light on and off",
+)
 # A stable release comes from main. A beta may come from the beta branch, so only stable versions are checked.
 MAIN_REF = "origin/main"
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?")
@@ -152,7 +176,7 @@ def check_release_files(version: str, rev: str, root: Path = ROOT) -> None:
             if re.search(rf"^## {re.escape(version)} \(unreleased\)\s*$", text, re.MULTILINE):
                 raise ReleaseError(
                     f"{CHANGELOG} still marks {version} as (unreleased) at {rev[:12]}; "
-                    "remove the mark, merge, and name that commit in the trial record"
+                    "remove the mark, merge, and name that commit in the release record"
                 )
             if not "\n".join(lines).strip():
                 raise ReleaseError(f"{CHANGELOG} has a heading for {version} but no notes")
@@ -172,7 +196,7 @@ class Record:
 
 
 def read_record(version: str, root: Path = ROOT, rev: str = "HEAD") -> Record:
-    """The one record of <version>: a trial record, or else a lab or rollback record."""
+    """The one record of <version>: a release record, or else a lab or rollback record."""
     found = []
     for folder in (CANARY_DIR, RECORD_DIR):
         path = f"{folder}/v{version}.json"
@@ -182,8 +206,8 @@ def read_record(version: str, root: Path = ROOT, rev: str = "HEAD") -> Record:
             continue
     if not found:
         raise ReleaseError(
-            f"no trial record {CANARY_DIR}/v{version}.json on {rev}: a stable release needs its two-day trial first, "
-            "a beta needs green CI"
+            f"no release record {CANARY_DIR}/v{version}.json on {rev}: a stable release needs green CI and a passed "
+            "update test, a beta needs green CI"
         )
     if len(found) > 1:
         raise ReleaseError(f"two records for {version} on {rev}: {found[0][1]} and {found[1][1]}; keep only one")
@@ -196,7 +220,7 @@ def read_record(version: str, root: Path = ROOT, rev: str = "HEAD") -> Record:
         raise ReleaseError(f"{path} is not a JSON object")
     if data.get("version") != version:
         raise ReleaseError(f"{path} is for version {data.get('version')!r}, not {version}")
-    # Old lab records may leave the kind out; a trial record always names it.
+    # Old lab records may leave the kind out; a release record always names it.
     kind = data.get("kind", "lab-pass" if folder == RECORD_DIR else None)
     if kind not in RECORD_KINDS[folder]:
         raise ReleaseError(f"{path} has kind {kind!r}; expected {' or '.join(RECORD_KINDS[folder])}")
@@ -211,47 +235,89 @@ def read_record(version: str, root: Path = ROOT, rev: str = "HEAD") -> Record:
     )
 
 
-def record_date(record: Record, field: str) -> date:
-    value = record.raw.get(field)
-    try:
-        return date.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise ReleaseError(
-            f"the trial record {record.path} needs {field} as a date like 2026-12-01, got {value!r}"
-        ) from None
-
-
-def check_trial(record: Record) -> None:
-    """The trial record shows what its version needs: green CI for a beta, the two-day trial for a stable version."""
-    checks = record.raw.get("checks")
+def require_passes(where: str, checks: object, names: tuple[str, ...]) -> None:
+    """Every named check is there, and every check that is there says pass."""
     if not isinstance(checks, dict) or not checks:
-        raise ReleaseError(f"the trial record {record.path} lists no checks")
+        raise ReleaseError(f"{where} lists no checks")
     failed = [name for name, result in checks.items() if result != "pass"]
     if failed:
-        raise ReleaseError(f"the trial record {record.path} has checks that are not 'pass': {', '.join(failed)}")
-    if is_beta(record.version):
-        if "ci" not in checks:
-            raise ReleaseError(f"the trial record {record.path} of a beta needs the check \"ci\"")
-        return
-    beta = record.raw.get("beta_version")
-    if not isinstance(beta, str) or not is_beta(beta):
-        raise ReleaseError(f"the trial record {record.path} needs the beta_version that was tried, got {beta!r}")
-    days = (record_date(record, "ended_on") - record_date(record, "started_on")).days
-    if days < TRIAL_DAYS:
+        raise ReleaseError(f"{where} has checks that are not 'pass': {', '.join(failed)}")
+    missing = [name for name in names if name not in checks]
+    if missing:
+        raise ReleaseError(f"{where} does not have the check: {', '.join(missing)}")
+
+
+def check_before_tag(record: Record) -> None:
+    """The record shows what its version needs before a tag."""
+    require_passes(record.path, record.raw.get("checks"), BETA_CHECKS if is_beta(record.version) else STABLE_CHECKS)
+
+
+def check_after_update(record: Record) -> None:
+    """The record shows that the released version passed every check on the maintainer's Home Assistant."""
+    after = record.raw.get("after_update")
+    if not isinstance(after, dict):
         raise ReleaseError(
-            f"the trial record {record.path} covers {days} day(s) from started_on to ended_on; "
-            f"a stable release needs at least {TRIAL_DAYS}"
+            f"{record.path} has no after_update: nobody recorded the checks of {record.version} on a real "
+            "Home Assistant, so a rollback cannot rely on it"
         )
+    try:
+        date.fromisoformat(after.get("on"))
+    except (TypeError, ValueError):
+        raise ReleaseError(
+            f"after_update in {record.path} needs \"on\" as a date like 2026-12-01, got {after.get('on')!r}"
+        ) from None
+    require_passes(f"after_update in {record.path}", after.get("checks"), AFTER_UPDATE_CHECKS)
+
+
+def fetch_check_runs(commit: str) -> list[dict]:
+    """Read every check run of a commit from GitHub. The repository is public, so no sign-in is needed."""
+    runs: list[dict] = []
+    for page in range(1, 11):
+        request = urllib.request.Request(CHECK_RUNS_URL.format(commit=commit, page=page),
+                                         headers={"Accept": "application/vnd.github+json", "User-Agent": "fork-release"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                batch = json.load(response)["check_runs"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ReleaseError(f"could not read the checks of {commit[:12]} from GitHub: {exc}") from None
+        runs += batch
+        if len(batch) < 100:
+            return runs
+    raise ReleaseError(f"{commit[:12]} has more than 1000 checks on GitHub; look at them by hand")
+
+
+def require_green_checks(commit: str, fetch: Callable[[str], list[dict]] = fetch_check_runs) -> None:
+    """GitHub shows every required check of the commit as passed, and no other check as failed.
+
+    A job can run more than once on a commit. The newest run counts; a skipped one does not, because the daily run
+    skips the jobs that ran at the push.
+    """
+    newest: dict[str, dict] = {}
+    for item in fetch(commit):
+        name = str(item.get("name"))
+        if name in OTHER_CHECKS or item.get("conclusion") == "skipped":
+            continue
+        if name not in newest or str(item.get("started_at") or "") >= str(newest[name].get("started_at") or ""):
+            newest[name] = item
+    bad = [f"{name} ({item.get('conclusion') or item.get('status')})" for name, item in sorted(newest.items())
+           if item.get("conclusion") != "success"]
+    if bad:
+        raise ReleaseError(f"GitHub does not show {commit[:12]} as green: {', '.join(bad)}")
+    missing = [need for need in REQUIRED_CHECKS
+               if not any(name.startswith(need) if need.endswith("(") else name == need for name in newest)]
+    if missing:
+        raise ReleaseError(f"GitHub has no result for {commit[:12]} from: {', '.join(missing)}")
 
 
 def read_restorable_record(good: str, root: Path = ROOT, rev: str = "HEAD") -> Record:
-    """The record of a version that a rollback may restore: a trial, or a pass of the old lab test."""
+    """The record of a version that a rollback may restore: it ran well on a real install, or passed the old lab test."""
     check_version_text(good)
     record = read_record(good, root, rev)
     if record.kind == "rollback" or record.result != "pass":
-        raise ReleaseError(f"{good} has no passed trial record of its own; roll back only to a build that passed")
+        raise ReleaseError(f"{good} has no passed record of its own; roll back only to a build that passed")
     if record.kind == "canary":
-        check_trial(record)
+        check_before_tag(record)
+        check_after_update(record)
     return record
 
 
@@ -291,8 +357,13 @@ def check_same_code(good_rev: str, new_rev: str, root: Path = ROOT) -> None:
         raise ReleaseError(f"rollback differs from {good_rev} in {path}, not only in its version")
 
 
-def plan_tag(version: str, root: Path = ROOT, base: str = "HEAD") -> tuple[str, str]:
-    """Return (commit to tag, why it may be tagged), or raise ReleaseError."""
+def plan_tag(version: str, root: Path = ROOT, base: str = "HEAD",
+             check_ci: Callable[[str], None] = require_green_checks) -> tuple[str, str]:
+    """Return (commit to tag, why it may be tagged), or raise ReleaseError.
+
+    check_ci asks GitHub about the commit of a stable release. The workflows do not run on a push to the beta branch,
+    and a rollback must stay possible while GitHub's checks do not run, so those two rely on their record.
+    """
     check_version_text(version, allow_beta=True)
     tag = f"v{version}"
     if tag_exists(tag, root):
@@ -301,12 +372,16 @@ def plan_tag(version: str, root: Path = ROOT, base: str = "HEAD") -> tuple[str, 
     if record.kind == "lab-pass":
         # The tag does not exist (checked above), so this is a new release, not the target of a rollback.
         raise ReleaseError(
-            f"{version} has only a lab record; a new release needs a trial record, {CANARY_DIR}/v{version}.json"
+            f"{version} has only a lab record; a new release needs a release record, {CANARY_DIR}/v{version}.json"
         )
     if record.result != "pass":
-        raise ReleaseError(f"the trial record for {version} says result {record.result!r}, not 'pass'")
+        raise ReleaseError(f"the release record for {version} says result {record.result!r}, not 'pass'")
     if record.kind == "canary":
-        check_trial(record)
+        check_before_tag(record)
+        if "after_update" in record.raw:
+            raise ReleaseError(
+                f"{record.path} holds after_update, but {version} is not released yet, so nobody can have updated to it"
+            )
     if record.kind == "rollback":
         # A rollback is tagged on the commit that added its record: the merged rollback itself.
         record.commit = git("log", "-1", "--format=%H", base, "--", record.path, root=root).strip()
@@ -326,7 +401,10 @@ def plan_tag(version: str, root: Path = ROOT, base: str = "HEAD") -> tuple[str, 
     if record.kind == "rollback" and is_beta(version):
         raise ReleaseError("a rollback is a stable release; give it a stable version")
     if record.kind == "canary":
-        return commit, f"trial record {record.path}"
+        if is_beta(version):
+            return commit, f"release record {record.path}"
+        check_ci(commit)
+        return commit, f"release record {record.path}, and green checks on GitHub"
     good = record.rollback_of
     if not good:
         raise ReleaseError(f"rollback record for {version} does not say which version it restores")
@@ -440,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check-tag", help="show whether a version may be tagged")
     check.add_argument("version")
     check.set_defaults(func=cmd_check_tag)
-    tag = sub.add_parser("tag", help="tag a version that has its trial record, or a verified rollback")
+    tag = sub.add_parser("tag", help="tag a version that has its release record, or a verified rollback")
     tag.add_argument("version")
     tag.add_argument("--push", action="store_true", help="push the tag to origin")
     tag.set_defaults(func=cmd_tag)

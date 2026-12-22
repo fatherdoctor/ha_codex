@@ -38,8 +38,8 @@ a beta tag moves `beta`. Any other build, also a manual build of a tag, gets `br
 
 ## Beta builds: for the maintainer only
 
-There is no public beta. A beta build is for the maintainer only, who tries it on their own Home Assistant before a
-stable release ([the trial](#before-a-tag-the-trial)). Do not point users to the beta address.
+There is no public beta. A beta build is for the maintainer only, who may try it before a stable release. A stable
+release does not need one. Do not point users to the beta address.
 
 A beta is released from the `beta` branch. Its address is `https://github.com/fatherdoctor/ha_codex#beta`. The
 Supervisor treats that address as a different repository from the stable one, so the beta is a separate app:
@@ -59,15 +59,15 @@ the same version.
 
 - Every code and text change merges to `main` first.
 - The `beta` branch is `main` plus four differences: the beta version in `config.yaml` and `manifest.json`, its
-  changelog heading, the `(beta)` name in `repository.yaml`, and the beta's trial record.
+  changelog heading, the `(beta)` name in `repository.yaml`, and the beta's record.
 - To make the next beta, merge `main` into `beta`. Where they conflict, keep the beta's version lines, its changelog
-  entry, the `(beta)` name and its trial records. Then set the new beta version.
+  entry, the `(beta)` name and its records. Then set the new beta version.
 - A stable fix while a beta is out is released from `main` as usual. A beta install gets it with the next beta,
   because its own version is newer.
 - The stable release that follows a beta (`0.4.0` after `0.4.0-beta.2`) is made on `main`, which already has every
   change. `fork_release.py` refuses a stable version whose commit is not on `origin/main`.
 
-A beta needs a trial record too, but only for green CI, not for two days. Its record is on `beta`,
+A beta needs a record too, but only for green CI. Its record is on `beta`,
 `release/canary-passes/v<beta version>.json`, and the tag is made from a checkout of `beta`:
 
 ```json
@@ -91,24 +91,17 @@ A beta needs a trial record too, but only for green CI, not for two days. Its re
   chats and their logs (`/data/codex_tasks`). A version before 0.4 looks for them in `/config/codex_tasks`: after a
   rollback to one, the chats come back only with the app backup taken before the update.
 
-## Before a tag: the trial
+## Before a tag: CI and the update test
 
-Before a stable release is tagged, the maintainer runs the beta app with the same code on their own Home Assistant for
-at least two days, installed through the Supervisor. The beta is for the maintainer only. During the trial, check:
+A stable release is tagged when two things passed on its commit:
 
-- sign in;
-- change the model;
-- change the mode;
-- open and continue a chat from before the update (made in the beta app before its last update);
-- a schedule runs;
-- GitHub works;
-- the sandbox starts (Codex reads a file with no question);
-- turn one light on and off.
+- **CI:** every workflow of the release commit is green. The script asks GitHub for the results of that commit, so the
+  commit must be the last one of a push to `main`; GitHub runs nothing for the commits before it.
+- **The update test:** `codex-cli-worker/tests/test_upgrades.py` starts the new version on the data folder of the last
+  release, and the chats, schedules, options and sign-in file are still there. It is part of CI. For a new release,
+  check that its fixture is from the last stable version.
 
-If a check fails, fix it on `main`, make the next beta and start the two days again. When every check passes, add a
-trial record on `main`:
-
-`release/canary-passes/v<version>.json`
+Then add the record on `main`, `release/canary-passes/v<version>.json`:
 
 ```json
 {
@@ -116,24 +109,9 @@ trial record on `main`:
   "commit": "<the full 40-character commit on main to release>",
   "kind": "canary",
   "result": "pass",
-  "beta_version": "0.6.0-beta.2",
-  "started_on": "2026-12-01",
-  "ended_on": "2026-12-03",
-  "checks": {
-    "sign in": "pass",
-    "change the model": "pass",
-    "change the mode": "pass",
-    "a chat from before the update": "pass",
-    "a schedule runs": "pass",
-    "GitHub": "pass",
-    "the sandbox starts": "pass",
-    "one light on and off": "pass"
-  }
+  "checks": {"ci": "pass", "update test": "pass"}
 }
 ```
-
-`commit` is the merged release commit, whose app and integration must be the code that was tried, apart from the
-version and the changelog. The script cannot see that; compare it with the beta's tag by hand.
 
 Then tag:
 
@@ -142,12 +120,55 @@ python3 scripts/fork_release.py check-tag 0.6.0   # what would be tagged, and wh
 python3 scripts/fork_release.py tag 0.6.0 --push
 ```
 
+The update test uses invented data. It does not cover the Supervisor's own update, a real ChatGPT or GitHub account,
+or Home Assistant's restart. The next step does.
+
+## After the release: the maintainer's update
+
+The maintainer backs up the app, updates it from the app store on their own Home Assistant, restarts Home Assistant
+and checks each of these once. There is no waiting time.
+
+- sign in;
+- change the model;
+- change the mode;
+- open and continue a chat from before the update;
+- a schedule runs;
+- GitHub works;
+- the sandbox starts (Codex reads a file with no question);
+- turn one light on and off.
+
+Then add the result to the same record:
+
+```json
+  "after_update": {
+    "on": "2026-12-01",
+    "checks": {
+      "sign in": "pass",
+      "change the model": "pass",
+      "change the mode": "pass",
+      "a chat from before the update": "pass",
+      "a schedule runs": "pass",
+      "GitHub": "pass",
+      "the sandbox starts": "pass",
+      "one light on and off": "pass"
+    }
+  }
+```
+
+Write down only what a person did and saw. A check that failed is recorded as `fail`, and one that nobody ran is left
+out. If a check fails, release a fix or [roll back](#rollback-roll-forward-to-the-last-good-code). A later rollback can
+go back to this version only when all eight passed.
+
 Versions up to 0.5.1 were tested on a separate test machine instead. Their lab records in `release/lab-passes/` stay
 valid as the target of a rollback, but a lab record is not enough for a new release. One version has one record: the
 script refuses a version that has a record in both folders.
 
-The script refuses when there is no trial record or it does not say `pass`; when a check is not `pass`; when a stable
-version's trial is shorter than two days; when the commit is not on the checked-out
+## What the script refuses
+
+The script refuses a tag when there is no release record or it does not say `pass`; when a check is missing or is not
+`pass`; when the record already holds `after_update`, because nobody can have updated to a version that is not released;
+when GitHub shows a red, running or
+missing check for the commit of a stable release, or does not answer; when the commit is not on the checked-out
 branch, or a stable version's commit is not on `origin/main`; when the app, the integration and the changelog do not
 all say that version at that commit; when the tag already exists; or when the version is not newer than the tags
 named in [Versions](#versions) (the Supervisor only offers a newer version). The tag goes on the
@@ -169,10 +190,10 @@ python3 scripts/fork_release.py tag 0.3.8 --push
 since are removed), sets the new version (without `--to`, the next four-number build: `next_version('0.3.7')` is `0.3.7.1`; `--to` sets a three-number version such as `0.3.8`), adds a changelog entry above the
 existing history, and writes a rollback record. The install takes it as an ordinary update, with no action there.
 
-A rollback needs no new trial, because its code already passed one: `tag` checks that the version it restores has
-its own trial record (or an old lab record) and tag, and that the rollback differs from that tag only in the version
+A rollback needs no new checks, because its code already ran well: `tag` checks that the version it restores has
+its own record with every check after its update passed (or an old lab record) and its tag, and that the rollback differs from that tag only in the version
 fields and the changelog. Any other change, however small, is refused; that would be a new release and needs its own
-trial. The rollback's own record, which the script writes, stays in `release/lab-passes/`.
+checks. The rollback's own record, which the script writes, stays in `release/lab-passes/`.
 
 The image is rebuilt from the restored files. The base image and the Codex CLI are pinned by digest and checksum, so
 they are the same; Alpine packages installed in the image are not pinned and can be newer than in the original build.

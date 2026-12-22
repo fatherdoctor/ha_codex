@@ -331,9 +331,9 @@ class SignInImages(Sandbox):
 
 
 class NothingInTheConfigurationFolder(Sandbox):
-    """The start of the app and a sign-in leave Home Assistant's configuration folder as it was."""
+    """The start of the app and a sign-in add only Codex's empty memory folder to Home Assistant's configuration."""
 
-    def test_start_and_sign_in_write_nothing_in_the_configuration_folder(self):
+    def test_start_and_sign_in_add_only_the_memory_folder(self):
         (self.config / "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
         before = tree(self.config)
         home = self.data / "codex-home"
@@ -348,7 +348,8 @@ class NothingInTheConfigurationFolder(Sandbox):
             server.notify_codex_login_ready("a1", "https://example.invalid/device", "ABCD-EFGH")
             server.write_task_log("auth", "codex-login", "invented sign-in output\n")
         self.assertEqual(tree(self.config), before)
-        self.assertEqual(sorted(path.name for path in self.config.iterdir()), ["configuration.yaml"])
+        self.assertEqual(sorted(path.relative_to(self.config).as_posix() for path in self.config.rglob("*")),
+                         [".codex", ".codex/memory", "configuration.yaml"])
         self.assertTrue((self.data / "codex_tasks" / "auth" / "codex.log").is_file())
 
     def test_the_worker_names_no_public_folder(self):

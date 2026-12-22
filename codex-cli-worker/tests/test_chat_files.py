@@ -142,6 +142,13 @@ class ChatFilesTests(unittest.TestCase):
             session = server.create_approval_session(TASK_ID, proc, "Make a table", final, None, {}, options)
         self.assertEqual(session.turn_params["sandboxPolicy"]["writableRoots"],
                          ["/homeassistant", "/share", "/media", "/media/.agents", "/addon_config", str(folder)])
+        # Codex's memory folder comes last: the order opens a folder that .codex keeps closed.
+        with (patch.object(server.memory_home, "root", return_value=["/homeassistant/.codex/memory"]),
+              patch.object(server, "task_mode_settings", return_value={
+                  "sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"})):
+            session = server.create_approval_session(TASK_ID, proc, "Remember this", final, None, {}, options)
+        self.assertEqual(session.turn_params["sandboxPolicy"]["writableRoots"][-2:],
+                         [str(folder), "/homeassistant/.codex/memory"])
         with patch.object(server, "task_mode_settings", return_value={
                 "sandbox": "read-only", "approval_policy": "on-request", "approvals_reviewer": "user"}):
             reader = server.create_approval_session(TASK_ID, proc, "Read", final, None, {}, options)
