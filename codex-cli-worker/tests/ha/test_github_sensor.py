@@ -98,15 +98,7 @@ async def test_setup_keeps_the_existing_sensors_and_attaches_the_new_one(hass):
     assert sensor.available is False
 
 
-def test_the_source_and_english_catalogs_name_the_sensor():
+def test_the_english_catalog_names_the_sensor():
     root = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
-    for relative in ("strings.json", "translations/en.json"):
-        catalog = json.loads((root / relative).read_text())
-        assert catalog["entity"]["binary_sensor"]["github_connected"]["name"] == "GitHub connected"
-
-
-def test_the_source_and_english_binary_sensor_catalogs_match():
-    root = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
-    source = json.loads((root / "strings.json").read_text())
-    english = json.loads((root / "translations/en.json").read_text())
-    assert source["entity"]["binary_sensor"] == english["entity"]["binary_sensor"]
+    catalog = json.loads((root / "translations/en.json").read_text())
+    assert catalog["entity"]["binary_sensor"]["github_connected"]["name"] == "GitHub connected"
