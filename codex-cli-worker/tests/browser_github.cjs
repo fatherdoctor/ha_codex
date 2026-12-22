@@ -3,7 +3,7 @@
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
-const CODE = 'TEST-0000';
+const CODE = 'TEST-CODE';
 const TOKEN = 'github_pat_' + 'S'.repeat(70);
 const REVOKE_APP = 'https://github.com/settings/apps/authorizations';
 const REVOKE_TOKEN = 'https://github.com/settings/tokens';
@@ -63,8 +63,7 @@ async function checkRecovery(browser) {
   github = status('disconnected', {flow: {...idle, status: 'needs_install', error: 'SYNTHETIC'}});
   const after = await readAt(next + 1, 18000, 'a read that hangs is ended and repeated');
   assert.ok(after - hung > 9000, 'a slow read gets its 10 seconds');
-  await flowShows('[Ii]nstall');
-  assert.equal(await page.locator('#github-connect').evaluate(button => button.hidden), false);
+  await page.waitForFunction(() => document.querySelector('#github-steps .stopped'), null, {timeout: 8000});
 
   // The App is installed: the page is still reading every 5 seconds, so it shows the connection.
   github = status('ok', {flow: {...idle, status: 'completed'}});
@@ -74,15 +73,159 @@ async function checkRecovery(browser) {
     next = reads.length;
     await page.evaluate(([name, type]) => (name === 'window' ? window : document).dispatchEvent(new Event(type)), [target, event]);
     await readAt(next, 2000, `${event} reads at once`);
+    await page.waitForTimeout(300);
   }
+  // One return can fire both events; it asks once.
+  next = reads.length;
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  await page.waitForTimeout(500);
+  assert.equal(reads.length, next + 1, 'one return is one read');
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+const repo = (name, access) => ({full_name: `synthetic-owner/${name}`, private: false, push: access !== 'Read only', access});
+const waitingFlow = {status: 'waiting_for_user', user_code: 'WXYZ-ABCD', error: '',
+  verification_uri: 'https://github.com/login/device', expires_at: '2026-11-16T13:15:00Z', expires_in: 900};
+const approvedFlow = {...idle, status: 'needs_install', error: 'SYNTHETIC'};
+const FAILED = 'GitHub answered HTTP 503 for the account.';
+const WORKS = 'Connected and working';
+
+/** What the GitHub section shows now. `red` holds each shown text in the page's error color. */
+const look = page => page.locator('#github-section').evaluate(section => {
+  const shown = element => element.checkVisibility();
+  const probe = document.createElement('i');
+  probe.style.color = 'var(--error)';
+  section.append(probe);
+  const error = getComputedStyle(probe).color;
+  probe.remove();
+  return {
+    text: section.innerText,
+    headline: document.querySelector('#github-headline').textContent,
+    steps: [...document.querySelectorAll('#github-steps li')].filter(shown).map(line => ({
+      mark: line.querySelector('.github-step-mark').textContent, text: line.innerText,
+      bold: Number(getComputedStyle(line).fontWeight) >= 600})),
+    rows: [...document.querySelectorAll('#github-repositories > li')].filter(shown).map(row => row.textContent)
+      .filter(text => text.startsWith('synthetic-owner/')),
+    actions: [...section.querySelectorAll('.settings-actions > *')].filter(shown).map(action => action.textContent),
+    choose: document.querySelector('#github-choose').getAttribute('href'),
+    red: [...section.querySelectorAll('*')].filter(element => shown(element) && element.innerText?.trim()
+      && getComputedStyle(element).color === error).map(element => element.innerText),
+  };
+});
+
+// One row for each status of the worker: what the page shows, and what it must not claim.
+const STATUS_CASES = [
+  {name: 'a code waits; the page is loaded again', github: status('connecting', {flow: waitingFlow}),
+    check: async ({seen, page, context}, label) => {
+      assert.deepEqual(seen.steps.map(step => step.bold), [true, false, false], `${label}: line 1 is bold`);
+      await page.reload();
+      await page.evaluate(() => openAccountItem('github-section'));
+      await page.locator('#github-flow .signin-code').filter({hasText: 'WXYZ-ABCD'}).waitFor();
+      // One press copies the code and opens GitHub; the press alone moves no line.
+      const [tab] = await Promise.all([context.waitForEvent('page'), page.locator('#github-flow a.signin-link').click()]);
+      await tab.waitForLoadState();
+      assert.equal(tab.url(), waitingFlow.verification_uri, `${label}: the page that opens`);
+      await tab.close();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'WXYZ-ABCD', `${label}: the copied code`);
+      assert.deepEqual((await look(page)).steps, seen.steps, `${label}: the lines after the press`);
+    }},
+  // The worker has no address of the installation yet, so the link goes to the App's own page.
+  {name: 'GitHub said yes, no repository', github: status('disconnected', {flow: approvedFlow}),
+    check: ({seen}, label) => assertStopped(seen, 'https://github.com/apps/codex-for-home-assistant', label)},
+  {name: 'GitHub said yes to an App of the owner, no repository',
+    github: status('disconnected', {client_id_source: 'option', flow: approvedFlow}),
+    check: ({seen}, label) => assertStopped(seen, 'https://github.com/settings/installations', label)},
+  {name: 'the stored sign-in lost its repositories', github: status('access_changed', {repositories: [], working: []}),
+    check: ({seen}, label) => assertStopped(seen, CONFIGURE, label)},
+  {name: 'an address that is not on github.com',
+    github: status('access_changed', {repositories: [], working: [], add_repositories_url: 'https://github.com.example/x'}),
+    check: ({seen}, label) => assertStopped(seen, 'https://github.com/apps/codex-for-home-assistant', label)},
+  {name: 'one can be written, one is read only',
+    github: status('ok', {repositories: [repo('house', 'Read and write'), repo('shed', 'Read only')],
+      last_check: {at: new Date().toISOString(), state: 'ok', reason: ''}}),
+    check: ({seen}, label) => {
+      assert.equal(seen.headline, WORKS, label);
+      assert.match(seen.text, /Tested today at /, `${label}: the time of the worker's check`);
+      assert.equal(seen.rows.length, 2, `${label}: ${seen.rows}`);
+      assert.match(seen.rows[1], /not allowed/, label);
+      assert.doesNotMatch(seen.text, /write worked/, `${label}: nobody tested a write`);
+      assert.deepEqual(seen.red, [], `${label}: no red`);
+      assert.deepEqual(seen.actions, ['Test again', 'Add a repository', 'Sign out'], label);
+    }},
+  {name: 'a push has shown that the token can write',
+    github: status('ok', {kind: 'token', token_type: 'fine_grained', repositories: [repo('house', 'Read and write')]}),
+    check: ({seen}, label) => {
+      assert.equal(seen.headline, WORKS, label);
+      assert.match(seen.rows[0], /Test write worked/, label);
+    }},
+  {name: 'write not tested',
+    github: status('ok', {kind: 'token', token_type: 'fine_grained', repositories: [repo('house', 'Not tested')]}),
+    check: ({seen}, label) => {
+      assert.match(seen.rows[0], /Writing is tested at the first push/, label);
+      assert.doesNotMatch(seen.text, /write worked|\bConnected\b/, label);
+    }},
+  {name: 'the check failed', github: status('failed', {last_check: {at: '2026-11-16T13:00:00Z', state: 'failed', reason: FAILED}}),
+    check: async ({seen, page, world}, label) => {
+      assert.equal(seen.steps[2].mark, '!', label);
+      assert.ok(seen.text.includes(FAILED), `${label}: the worker's reason`);
+      assert.doesNotMatch(seen.text, /worked|\bConnected\b/, label);
+      // Test again runs the worker's check, and the page shows what that check says.
+      world.afterCheck = status('ok');
+      await page.locator('#github-test').click();
+      await page.locator('#github-headline').filter({hasText: WORKS}).waitFor();
+      assert.deepEqual(world.posts, ['check'], label);
+    }},
+  {name: 'the last check did not reach GitHub',
+    github: status('ok', {last_check: {at: '2026-11-16T13:00:00Z', state: 'ok', reason: 'unreachable'}}),
+    check: ({seen}, label) => {
+      assert.doesNotMatch(seen.text, /worked|\bConnected\b/, label);
+      assert.ok(seen.actions.includes('Test again'), label);
+    }},
+];
+
+/** Line 2 stopped: what is missing, the link to GitHub's page, and nowhere the word Connected. */
+function assertStopped(seen, address, label) {
+  assert.deepEqual(seen.steps.map(step => step.mark), ['✓', '!', '3'], label);
+  assert.match(seen.steps[1].text, /shared no repository/, label);
+  assert.equal(seen.choose, address, `${label}: Choose on GitHub`);
+  for (const name of ['Choose on GitHub', 'Test again']) assert.ok(seen.actions.includes(name), `${label}: ${name}`);
+  assert.match(seen.text, /Use a token instead/, label);
+  assert.doesNotMatch(seen.text, /\bConnected\b/, label);
+}
+
+/** Each row of STATUS_CASES, on a phone. */
+async function checkStatuses(browser) {
+  for (const {name, github, check} of STATUS_CASES) {
+    const context = await browser.newContext({viewport: {width: 390, height: 844}});
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: 'http://127.0.0.1:9137'});
+    await context.route('https://github.com/**', route => route.fulfill({contentType: 'text/html', body: 'Synthetic page'}));
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const world = {github, posts: [], afterCheck: github};
+    await page.route('http://127.0.0.1:9137/**/github', route => route.fulfill({json: {ok: true, github: world.github}}));
+    await page.route('**/github/check', route => {
+      world.posts.push('check');
+      world.github = world.afterCheck;
+      return route.fulfill({json: {ok: true, github: world.github}});
+    });
+    await page.goto('http://127.0.0.1:9137/preview/');
+    await page.evaluate(() => openAccountItem('github-section'));
+    await page.locator('#github-headline').filter({hasText: /\S/}).waitFor();
+    await check({seen: await look(page), page, context, world}, name);
+    assert.deepEqual(errors, [], name);
+    await context.close();
+  }
 }
 
 (async () => {
   const browser = await chromium.launch({headless: true});
   try {
     await checkRecovery(browser);
+    await checkStatuses(browser);
     for (const width of [390, 1100]) {
       const page = await browser.newPage({viewport: {width, height: 844}});
       const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -145,7 +288,7 @@ async function checkRecovery(browser) {
       await toggle.click();
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
       await page.waitForFunction(() => document.querySelector('#github-status').textContent === 'Not connected to GitHub.');
-      for (const id of ['github-accept', 'github-disconnect'])
+      for (const id of ['github-accept', 'github-disconnect', 'github-test', 'github-choose', 'github-add'])
         assert.equal(await page.locator('#' + id).isHidden(), true, id);
 
       // Connect shows the code and GitHub's device page; Cancel clears it.
@@ -197,13 +340,11 @@ async function checkRecovery(browser) {
       assert.doesNotMatch(shown, /SYNTHETIC_PRIVATE_EMAIL|ghu_X/);
       // '1 repository' is the App installation's set: one line says so and links to GitHub's page that adds more.
       assert.equal(await page.locator('#github-add-repositories').isVisible(), true);
-      assert.equal(await page.locator('#github-add-repositories-link').getAttribute('href'), CONFIGURE);
-      assert.match(shown, /Codex reaches only the repositories that the GitHub App is installed on\. Add repositories on GitHub, then press Accept this access when it appears\./);
+      assert.equal(await page.locator('#github-add').getAttribute('href'), CONFIGURE);
 
-      // Connected: Sign in and Sign out, and no Read test or Check now (the 0.5.1 box test).
-      assert.equal(await page.locator('#github-connect').textContent(), 'Sign in');
+      // A sign-in that works has nothing to sign in to again: Test again, Add a repository and Sign out only.
+      assert.equal(await page.locator('#github-connect').isHidden(), true);
       assert.equal(await page.locator('#github-disconnect').textContent(), 'Sign out');
-      assert.equal(await card.getByRole('button', {name: /Read test|Check now|Connect again|Disconnect/}).count(), 0);
       // Added repositories are a note, not a problem: each is listed with what works there, one line counts them,
       // there is no banner, and Accept lets Codex use the new one.
       github = status('ok', {extra: ['synthetic-owner/new'], expected_repositories: ['synthetic-owner/house', 'synthetic-owner/shed'],
@@ -212,8 +353,9 @@ async function checkRecovery(browser) {
       await reread();
       await page.locator('#github-accept').waitFor({state: 'visible'});
       assert.deepEqual(await page.locator('#github-repositories li').allTextContents(), [
-        '🔒 synthetic-owner/house · Read and write', 'synthetic-owner/new · Read and write · new',
-        '🔒 synthetic-owner/shed · Read and write',
+        '🔒 synthetic-owner/house · Test read worked. Changes are allowed.',
+        'synthetic-owner/new · new · Test read worked. Changes are allowed.',
+        '🔒 synthetic-owner/shed · Test read worked. Changes are allowed.',
         'This sign-in opens 3 repositories. 1 is new: choose Accept this access to let Codex use it.']);
       assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner, 1 repository');
       assert.equal(await page.locator('#github-banner').isHidden(), true);
@@ -233,13 +375,14 @@ async function checkRecovery(browser) {
       const fold = page.locator('#github-repositories details');
       assert.equal(await fold.locator('summary').textContent(), 'Show 3 more');
       assert.deepEqual(await fold.locator('li').allTextContents(), [21, 22, 23]
-        .map(n => `synthetic-owner/r${n} · Read and write · not chosen`));
+        .map(n => `synthetic-owner/r${n} · not chosen · Test read worked. Changes are allowed.`));
       assert.equal(await fold.evaluate(d => d.open), false);
       await fold.locator('summary').click();
       await reread();
       assert.equal(await fold.evaluate(d => d.open), true, 'an opened fold stays open');
-      assert.deepEqual(broad.slice(0, 3), ['synthetic-owner/r0 · Not tested', 'synthetic-owner/r1 · Read only',
-        'synthetic-owner/r2 · Read and write · not chosen']);
+      assert.deepEqual(broad.slice(0, 3), ['synthetic-owner/r0 · Test read worked. Writing is tested at the first push.',
+        'synthetic-owner/r1 · Test read worked. Changes are not allowed.',
+        'synthetic-owner/r2 · not chosen · Test read worked. Changes are allowed.']);
       assert.equal(broad.at(-1), 'This token opens 24 repositories.');
       assert.match(await page.locator('#github-details').textContent(), /Classic token/);
       assert.equal(await page.locator('#github-banner').isHidden(), true);
@@ -314,7 +457,7 @@ async function checkRecovery(browser) {
       assert.equal(await page.locator('#github-banner').isHidden(), true);
       github = status('ok');
       await reread();
-      await page.waitForFunction(() => document.querySelector('#github-status').textContent.startsWith('Connected to GitHub'));
+      await page.waitForFunction(() => document.querySelector('#github-headline').textContent === 'Connected and working');
 
       // Clone into /share/<repository> (the default folder name) and link existing folders, by buttons.
       await page.locator('#github-local summary').click();
@@ -383,6 +526,7 @@ async function checkRecovery(browser) {
     await page.waitForFunction(() => document.querySelector('#github-status').textContent.includes('Not available in this version'));
     assert.equal(await page.locator('#github-connect').isHidden(), true);
     await page.close();
+    console.log(`PASS: the GitHub steps for each worker status: ${STATUS_CASES.map(row => row.name).join('; ')}`);
     console.log('PASS: GitHub card: device code on the page, cancel, poll, Sign in and Sign out, accept, clone, link, ' +
       'Sign out with the revoke link, token fallback, no secret kept, older worker.');
   } finally { await browser.close(); }

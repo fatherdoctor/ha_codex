@@ -473,14 +473,19 @@
         </section>
         <section id="github-section" aria-labelledby="github-title">
           <h4 id="github-title">GitHub</h4>
+          <p id="github-headline" class="github-headline" hidden></p>
           <p id="github-status" class="muted signin-hide">Loading GitHub status…</p>
+          <ol id="github-steps" class="github-steps" aria-label="Connect GitHub" hidden></ol>
           <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it, and every push goes through the push guard first.</p>
           <dl id="github-details" class="github-details signin-hide" hidden></dl>
           <ul id="github-repositories" class="github-repositories signin-hide" hidden></ul>
-          <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. <a id="github-add-repositories-link" target="_blank" rel="noopener noreferrer">Add repositories</a> on GitHub, then press Accept this access when it appears.</p>
+          <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. After you add one on GitHub, press Accept this access when it appears.</p>
           <div id="github-flow"></div>
           <div class="settings-actions">
-            <button id="github-connect">Connect GitHub</button
+            <a id="github-choose" class="github-action github-main-action signin-hide" target="_blank" rel="noopener noreferrer" hidden>Choose on GitHub</a
+            ><button id="github-connect">Connect GitHub</button
+            ><button id="github-test" class="subtle signin-hide" hidden>Test again</button
+            ><a id="github-add" class="github-action signin-hide" target="_blank" rel="noopener noreferrer" hidden>Add a repository</a
             ><button id="github-cancel" class="subtle" hidden>Cancel</button
             ><button id="github-accept" class="subtle signin-hide" hidden>Accept this access</button
             ><button id="github-disconnect" class="subtle signin-hide" hidden>Sign out</button>

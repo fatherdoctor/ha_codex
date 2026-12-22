@@ -453,6 +453,20 @@ function outsideLink(text, href, className) {
   return link;
 }
 /**
+ * The main action beside a sign-in code, and the line that says what it did. A
+ * real link, so no pop-up blocker stops it. The copy starts first, inside the
+ * same press. Both parts are signin-live: they go when the code runs out (chat.css).
+ */
+function copyCodeLink(label, url, code, className) {
+  const copied = textNode("p", "", "signin-copied signin-live");
+  copied.setAttribute("role", "status");
+  const link = outsideLink(label, url, `${className} signin-live`);
+  link.addEventListener("click", async () => {
+    copied.textContent = (await copyCodeText(code)) ? "Code copied" : "Copy the code";
+  });
+  return [link, copied];
+}
+/**
  * Build the sign-in card: the code in large letters that stay put until the
  * sign-in ends or is canceled, the link to the sign-in page, and the QR code
  * of the same page served by the worker. The link comes before the QR code, so
@@ -669,16 +683,7 @@ function signinCodeView(auth) {
   code.classList.add("signin-live");
   const body = [code];
   const url = chatgptSignInUrl(auth);
-  if (url) {
-    // A real link, so no pop-up blocker stops it. The copy starts first, inside the same press.
-    const copied = textNode("p", "", "signin-copied signin-live");
-    copied.setAttribute("role", "status");
-    const link = outsideLink("Copy code and open ChatGPT", url, "signin-go signin-live");
-    link.addEventListener("click", async () => {
-      copied.textContent = (await copyCodeText(code)) ? "Code copied" : "Copy the code";
-    });
-    body.push(link, copied);
-  }
+  if (url) body.push(...copyCodeLink("Copy code and open ChatGPT", url, code, "signin-go"));
   const expiry = codeExpiry(auth.expires_in, newChatgptCode, "chatgpt", minuteWords);
   body.push(...(expiry.length ? expiry : [textNode("p", "Waiting for ChatGPT.", "muted")]));
   if (auth.qr_path) {
@@ -863,7 +868,6 @@ const GITHUB_BAD_STATES = ["expired", "revoked", "access_changed", "failed"];
 const GITHUB_STATE_TEXT = {
   disconnected: "Not connected to GitHub.",
   connecting: "Connecting. Enter the code below on GitHub.",
-  ok: "Connected to GitHub.",
   near_expiry: "GitHub still works, but this sign-in expires within 7 days. Choose Sign in before then.",
   expired: "The GitHub sign-in expired. Choose Sign in.",
   revoked: "GitHub no longer accepts this sign-in. Choose Sign in. If needed, restore the App's repository access on GitHub.",
@@ -902,15 +906,109 @@ async function githubApi(path, body, signal) {
     throw workerError(data.error || data.text || `The worker returned HTTP ${response.status}.`, response.status);
   return data;
 }
-/** An https link on github.com only; anything else is not shown as a link. */
-function githubLink(href, text) {
+/** The address when it is https on github.com, else "". */
+function githubUrl(href) {
   try {
     const url = new URL(href);
-    if (url.protocol !== "https:" || url.hostname !== "github.com") return null;
-    return outsideLink(text, url.href);
+    return url.protocol === "https:" && url.hostname === "github.com" ? url.href : "";
   } catch (_) {
-    return null;
+    return "";
   }
+}
+/** An https link on github.com only; anything else is not shown as a link. */
+function githubLink(href, text) {
+  const url = githubUrl(href);
+  return url ? outsideLink(text, url) : null;
+}
+// GitHub's page of the App (DOCS.md names it too), where a person installs it on repositories.
+const GITHUB_APP_URL = "https://github.com/apps/codex-for-home-assistant";
+// GitHub's list of the person's installed Apps, for an owner who uses an App of their own.
+const GITHUB_INSTALLED_APPS_URL = "https://github.com/settings/installations";
+/** Where the person picks repositories. The worker has no address of its own until the App is installed. */
+function githubChooseUrl(github) {
+  return githubUrl(github.add_repositories_url)
+    || (github.client_id_source === "option" ? GITHUB_INSTALLED_APPS_URL : GITHUB_APP_URL);
+}
+function githubRepositories(github) {
+  return (github.repositories || []).filter((repo) => repo && typeof repo.full_name === "string");
+}
+/** The worker's word for one repository. An older worker sends no access word. */
+function githubAccess(repo) {
+  return repo.access || (repo.push ? "Read and write" : "Read only");
+}
+/**
+ * Where the sign-in stands, from the worker's status only and never from a press:
+ * "start" no sign-in, "code" a code waits, "choose" GitHub shared no repository
+ * that can be written, "untested" no check has run, "failed" the last check was
+ * not good, "reading" it was good and no write is known to be allowed, and
+ * "working" it was good and a repository can be read and written.
+ */
+function githubView(github) {
+  const flow = github.flow?.status;
+  if (flow === "waiting_for_user") return "code";
+  const state = github.state || "disconnected";
+  // needs_install: GitHub said yes, and the worker keeps the approval until a repository is shared.
+  if (["disconnected", "connecting"].includes(state)) return flow === "needs_install" ? "choose" : "start";
+  if (!github.last_check) return "untested";
+  const repositories = githubRepositories(github);
+  if (state === "access_changed" && github.kind !== "token" && !repositories.some((repo) => repo.push)) return "choose";
+  // "unreachable": the worker keeps the state of the check before, but this check did not reach GitHub.
+  if (!["ok", "near_expiry"].includes(state) || github.last_check.reason === "unreachable") return "failed";
+  return repositories.some((repo) => githubAccess(repo) === "Read and write") ? "working" : "reading";
+}
+const GITHUB_STEPS = ["Enter this code at GitHub", "Choose what Codex may open", "We test it"];
+/** The three lines of a GitHub App sign-in, each with its mark; none once the test is good, and none for a token. */
+function githubStepItems(github, view) {
+  if (["working", "reading"].includes(view) || (github.kind === "token" && view !== "code")) return [];
+  const at = { start: 0, code: 0, choose: 1 }[view] ?? 2;
+  const stopped = ["choose", "failed"].includes(view)
+    || (view === "start" && ["expired", "failed"].includes(github.flow?.status));
+  return GITHUB_STEPS.map((text, index) => {
+    const state = index < at ? "done" : index > at ? "later" : stopped ? "stopped" : "current";
+    const item = textNode("li", "", `github-step ${state}`);
+    const mark = textNode("span", { done: "✓", stopped: "!" }[state] || String(index + 1), "github-step-mark");
+    if (state === "done" || state === "stopped") {
+      mark.setAttribute("role", "img");
+      mark.setAttribute("aria-label", state === "done" ? "Done:" : "Stopped:");
+    }
+    if (index === at) item.setAttribute("aria-current", "step");
+    const words = textNode("span", text);
+    if (view === "choose" && index === at)
+      words.append(textNode("small", githubRepositories(github).length
+        ? "GitHub shared no repository that Codex can write to." : "GitHub shared no repository with Codex."));
+    item.append(mark, words);
+    return item;
+  });
+}
+/** When the worker's last check ran, for example "Tested today at 4:12 PM."; "" for a time it did not send. */
+function githubTested(github) {
+  const date = new Date(github.last_check?.at || "");
+  if (Number.isNaN(date.getTime())) return "";
+  const day = date.toDateString() === new Date().toDateString() ? "today" : `on ${dateLabel(date)}`;
+  return `Tested ${day} at ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+}
+const GITHUB_HEADLINES = {
+  start: "Connect GitHub", code: "Connect GitHub",
+  choose: "Not connected yet", untested: "Not tested yet", failed: "The test failed", reading: "Reading works",
+  working: "Connected and working",
+};
+/** The sentences under the headline: what happened, in the worker's words, and the step that corrects it. */
+function githubStatusText(github, view) {
+  const kind = github.kind === "token" ? "token" : "app";
+  const state = String(github.state || "disconnected");
+  const parts = [];
+  if (view === "choose") parts.push("One step is left. It is on GitHub's page.");
+  else if (view === "untested") parts.push("The sign-in is saved. Press Test again to test it.");
+  else if (view === "failed" && github.last_check.reason === "unreachable")
+    parts.push("The last test did not reach GitHub.", GITHUB_BAD_STATES.includes(state) && githubStateText(state, kind));
+  else if (view === "failed") {
+    const reason = String(github.last_check.reason || "").replace(/\.$/, "");
+    parts.push(githubStateText(state, kind), reason && `Reason: ${reason}.`);
+  } else if (state !== "ok") parts.push(githubStateText(state, kind));
+  parts.push(github.next_step);
+  if (["working", "reading"].includes(view)) parts.push(githubTested(github));
+  if (github.account?.login) parts.push(`Signed in as ${github.account.login}.`);
+  return parts.filter(Boolean).join(" ");
 }
 function githubDate(value) {
   if (!value) return "";
@@ -924,24 +1022,25 @@ function githubExpiry(github) {
   if (Number.isNaN(days)) return "";
   return `${githubDate(github.expires_at)} (${days < 0 ? "expired" : days === 0 ? "today" : `in ${days} day${days === 1 ? "" : "s"}`})`;
 }
-/** The device-sign-in card: the code in large letters, GitHub's own page and its QR code. */
+/** Step 1: the code in a box, one press that copies it and opens GitHub, and the QR code of the same page. */
 function githubFlowCard(flow) {
   const card = document.createElement("div");
   card.className = "signin-card github-flow-card";
-  // The same order as the ChatGPT card: the link as the main button, then the code and its timer.
-  const link = githubLink(flow.verification_uri || "https://github.com/login/device", "Open github.com/login/device");
-  if (link) {
-    link.className = "signin-link";
-    card.append(link);
-  }
-  if (flow.user_code) {
-    // The query names this code's expiry, so a new code never shows the QR image of the last one.
-    const qr = `github/qr.svg?flow=${encodeURIComponent(flow.expires_at || "")}`;
-    card.append(signInCode(flow.user_code, "GitHub code"), ...codeExpiry(flow.expires_in, newGithubCode, "github"),
-      signInQr(qr, "QR code that opens the GitHub sign-in page"));
-  } else {
+  if (!flow.user_code) {
     card.append(textNode("p", "Waiting for the GitHub code…", "muted"));
+    return card;
   }
+  const code = signInCode(flow.user_code, "GitHub code");
+  code.classList.add("signin-live");
+  card.append(code);
+  const url = githubUrl(flow.verification_uri || "https://github.com/login/device");
+  if (url) card.append(...copyCodeLink("Copy code and open GitHub", url, code, "signin-link"));
+  // The query names this code's expiry, so a new code never shows the QR image of the last one.
+  const qr = signInQr(`github/qr.svg?flow=${encodeURIComponent(flow.expires_at || "")}`,
+    "QR code that opens the GitHub sign-in page");
+  qr.classList.add("signin-live");
+  card.append(textNode("p", "You can switch apps. This page waits and keeps the code.", "signin-live"),
+    ...codeExpiry(flow.expires_in, newGithubCode, "github"), qr);
   return card;
 }
 /** Replace a waiting GitHub sign-in with a new one, for a code that expired. */
@@ -956,9 +1055,16 @@ async function newGithubCode() {
     polls.github.run().catch(() => {});
   }
 }
+/** The words for a stored sign-in that is not known to work, and that the worker does not call bad either. */
+const GITHUB_UNPROVEN = {
+  untested: { header: "Not tested yet", word: "not tested yet", dot: "starting" },
+  failed: { header: "The last test did not reach GitHub", word: "not reached", dot: "error" },
+  reading: { header: "Reading works, writing is not tested", word: "reading works", dot: "ready" },
+};
 /** The GitHub header in a few words, for example "Connected as owner, 1 repository". */
-function githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }) {
+function githubSectionStatus({ waiting, connected, bad, view, state, kind, login, repositoryCount, install, retry }) {
   if (waiting) return "Connecting: enter the code";
+  if (connected && !bad && GITHUB_UNPROVEN[view]) return GITHUB_UNPROVEN[view].header;
   if (connected) {
     const condition = bad ? githubStateText(state, kind).replace(/\.$/, "") : "Connected";
     const account = login ? ` as ${login}` : "";
@@ -967,32 +1073,47 @@ function githubSectionStatus({ waiting, connected, bad, state, kind, login, repo
     const repositories = repositoryCount === 1 ? "1 repository" : `${repositoryCount} repositories`;
     return `${condition}${account}, ${repositories}`;
   }
-  if (install) return "Connecting: install the GitHub App";
+  if (install) return "Not connected yet: choose on GitHub";
   if (retry) return "Sign-in did not finish";
   return "Not connected";
 }
 /** The GitHub part of the Accounts and connections header, in one or two words. */
-function githubAccountWord({ waiting, connected, bad, install, retry }) {
+function githubAccountWord({ waiting, connected, bad, view, install, retry }) {
   if (waiting) return "waiting for the code";
-  if (connected) return bad ? "needs attention" : "connected";
-  if (install) return "waiting for the App";
+  if (connected) return bad ? "needs attention" : GITHUB_UNPROVEN[view]?.word || "connected";
+  if (install) return "waiting for a repository";
   if (retry) return "sign-in did not finish";
   return "not connected";
 }
 /** The GitHub row at the foot of the side bar: its dot and its words. */
-function githubFootRow({ waiting, connected, bad, install, retry }) {
+function githubFootRow({ waiting, connected, bad, view, install, retry }) {
+  if (connected && !bad && GITHUB_UNPROVEN[view]) {
+    const { dot, word } = GITHUB_UNPROVEN[view];
+    return [dot, `${word[0].toUpperCase()}${word.slice(1)}`];
+  }
   if (connected) return bad ? ["needs-owner", "Needs attention"] : ["ready", "Ready"];
   if (waiting) return ["needs-owner", "Enter the code"];
-  if (install) return ["needs-owner", "Install the App"];
+  if (install) return ["needs-owner", "One step left"];
   if (retry) return ["error", "Sign-in did not finish"];
   return ["off", "Not connected"];
 }
 /** Other repositories shown at once; a broad token can open a thousand, so the rest are folded. */
 const GITHUB_OTHERS_SHOWN = 20;
-/** One repository with what works there. An older worker sends no access word. */
-function githubRepositoryLine(repo, note = "") {
-  const access = repo.access || (repo.push ? "Read and write" : "Read only");
-  return `${repo.private ? "🔒 " : ""}${repo.full_name} · ${access}${note}`;
+/**
+ * One repository with what the worker's last good check says about it; after a
+ * check that was not good, only the worker's word. The worker tests no write. It
+ * learns that one worked only from a push with a fine-grained token (record_push);
+ * for the other sign-ins "Read and write" is what GitHub allows.
+ */
+function githubRepositoryLine(github, repo, note = "") {
+  const access = githubAccess(repo);
+  const tested = ["working", "reading"].includes(githubView(github));
+  const write = {
+    "Read and write": github.token_type === "fine_grained" ? "Test write worked." : "Changes are allowed.",
+    "Read only": "Changes are not allowed.",
+    "Not tested": "Writing is tested at the first push.",
+  }[access];
+  return `${repo.private ? "🔒 " : ""}${repo.full_name}${note} · ${tested && write ? `Test read worked. ${write}` : access}`;
 }
 /**
  * The repository list: the repositories in use here, each one no longer reached, then the others the sign-in
@@ -1002,9 +1123,9 @@ function githubRepositoryItems(github) {
   const working = new Set(Array.isArray(github.working) ? github.working : []);
   const usable = Array.isArray(github.usable_repositories) ? new Set(github.usable_repositories) : null;
   const fresh = new Set(github.extra || []);
-  const repositories = (github.repositories || []).filter((repo) => repo && typeof repo.full_name === "string");
+  const repositories = githubRepositories(github);
   const items = repositories.filter((repo) => working.has(repo.full_name))
-    .map((repo) => textNode("li", githubRepositoryLine(repo)));
+    .map((repo) => textNode("li", githubRepositoryLine(github, repo)));
   for (const name of github.missing || [])
     // Red only when no writable repository is left; a sign-in that works has no error to show.
     if (typeof name === "string") items.push(textNode("li", `${name} · no longer reached`,
@@ -1013,7 +1134,7 @@ function githubRepositoryItems(github) {
   const others = repositories.filter((repo) => !working.has(repo.full_name));
   const otherItem = (repo) => {
     const note = fresh.has(repo.full_name) ? " · new" : usable && repo.push && !usable.has(repo.full_name) ? " · not chosen" : "";
-    return textNode("li", githubRepositoryLine(repo, note), "muted");
+    return textNode("li", githubRepositoryLine(github, repo, note), "muted");
   };
   items.push(...others.slice(0, GITHUB_OTHERS_SHOWN).map(otherItem));
   const rest = others.slice(GITHUB_OTHERS_SHOWN);
@@ -1045,21 +1166,25 @@ function renderGithub(github) {
   const state = String(github.state || "disconnected");
   noteAttention("github", state);
   const flow = github.flow && typeof github.flow === "object" ? github.flow : { status: "idle" };
-  const waiting = flow.status === "waiting_for_user";
+  const view = githubView(github);
+  const waiting = view === "code";
   // GitHub said yes, and the worker keeps the approval until the App is installed on a repository.
   const approved = flow.status === "needs_install";
   const connected = !["disconnected", "connecting"].includes(state);
   const login = github.account?.login || "";
   const kind = github.kind === "token" ? "token" : "app";
   if (connected && github.revoke_url) githubRevokeUrl = github.revoke_url;
-  // The worker names the one step that corrects a sign-in with no writable repository.
-  const stateText = githubStateText(state, kind) + (connected && github.next_step ? ` ${github.next_step}` : "");
-  $("github-status").textContent = connected && login ? `${stateText} Signed in as ${login}.` : stateText;
+  $("github-headline").textContent = GITHUB_HEADLINES[view];
+  $("github-headline").hidden = false;
+  $("github-status").textContent = githubStatusText(github, view);
+  const steps = githubStepItems(github, view);
+  $("github-steps").replaceChildren(...steps);
+  $("github-steps").hidden = !steps.length;
   const details = $("github-details");
   const rows = [];
   if (connected) {
     rows.push(["Sign-in", kind === "app" ? "GitHub App" : github.token_type === "classic" ? "Classic token" : "Fine-grained token"]);
-    if (github.connected_at) rows.push(["Connected", githubDate(github.connected_at)]);
+    if (github.connected_at) rows.push(["Signed in", githubDate(github.connected_at)]);
     rows.push(["Expiry", githubExpiry(github)]);
     rows.push(["Access", github.permission_problem
       ? String(github.permission_problem)
@@ -1075,10 +1200,16 @@ function renderGithub(github) {
   list.replaceChildren(...items);
   list.hidden = !items.length;
   // The App's Configure page on GitHub, where the owner adds repositories; a token has no such page.
-  const addUrl = connected && kind === "app" ? String(github.add_repositories_url || "") : "";
-  const addable = addUrl.startsWith("https://github.com/");
-  $("github-add-repositories-link").href = addable ? addUrl : "#";
-  $("github-add-repositories").hidden = !addable;
+  const addUrl = connected && view !== "choose" && kind === "app" ? githubUrl(github.add_repositories_url) : "";
+  $("github-add-repositories").hidden = !addUrl;
+  // A new approval beside a stored sign-in can be another account's, so the stored sign-in's address is not for it.
+  const chooseUrl = connected && approved ? githubChooseUrl({ client_id_source: github.client_id_source })
+    : view === "choose" ? githubChooseUrl(github) : "";
+  for (const [id, url] of [["github-choose", chooseUrl], ["github-add", addUrl]]) {
+    $(id).hidden = !url;
+    if (url) $(id).href = url;
+    else $(id).removeAttribute("href");
+  }
   const flowArea = $("github-flow");
   if (waiting) {
     const key = JSON.stringify([flow.user_code, flow.verification_uri, flow.expires_at]);
@@ -1091,10 +1222,10 @@ function renderGithub(github) {
   } else {
     flowArea.dataset.key = "";
     // A failed new sign-in also shows its reason, and says that the stored sign-in did not change.
-    const ended = approved
-      ? "GitHub approved the sign-in, but the GitHub App is not installed on a repository yet. Install it on GitHub on the repositories of your choice. The sign-in then completes by itself."
-      : connected
-      ? { expired: "The new GitHub code expired before it was entered.",
+    // With no stored sign-in, the three lines already say that an approved one still needs a repository.
+    const ended = connected
+      ? { needs_install: "GitHub approved the new sign-in, but shared no repository with Codex. Choose one on GitHub. The new sign-in then completes by itself.",
+        expired: "The new GitHub code expired before it was entered.",
         canceled: "The new GitHub sign-in was canceled.", failed: "The new GitHub sign-in failed." }[flow.status]
       : { expired: "The GitHub code expired before it was entered. Get a new code to sign in.",
         canceled: "The GitHub sign-in was canceled.", failed: "The GitHub sign-in failed." }[flow.status];
@@ -1104,8 +1235,12 @@ function renderGithub(github) {
   }
   const install = approved && !connected;
   const retry = !connected && ["expired", "failed"].includes(flow.status);
-  $("github-connect").textContent = connected ? "Sign in" : retry || install ? "Get a new code" : "Connect GitHub";
-  $("github-connect").hidden = waiting;
+  $("github-connect").textContent = connected ? "Sign in" : retry ? "Get a new code" : "Connect GitHub";
+  // Nothing to sign in to again while the sign-in works, or while GitHub's yes waits for a repository.
+  $("github-connect").hidden = waiting || install || (state === "ok" && ["working", "reading"].includes(view));
+  // One main action at a time: on GitHub's page when a repository is missing, else the sign-in.
+  $("github-connect").classList.toggle("subtle", Boolean(chooseUrl));
+  $("github-test").hidden = waiting || !(connected || install);
   // While a sign-in waits, the section shows only the card and Cancel (CSS hides the rest).
   $("github-section").classList.toggle("signing-in", waiting);
   $("github-cancel").hidden = !waiting && !approved;
@@ -1132,9 +1267,9 @@ function renderGithub(github) {
   const repositoryCount = (github.working || []).length;
   const needsOwner = bad || waiting || install || retry;
   setSectionStatus("github-section",
-    githubSectionStatus({ waiting, connected, bad, state, kind, login, repositoryCount, install, retry }), needsOwner);
-  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, install, retry }), needsOwner);
-  setFootRow("github-status-row", ...githubFootRow({ waiting, connected, bad, install, retry }));
+    githubSectionStatus({ waiting, connected, bad, view, state, kind, login, repositoryCount, install, retry }), needsOwner);
+  setAccountPart("github-section", githubAccountWord({ waiting, connected, bad, view, install, retry }), needsOwner);
+  setFootRow("github-status-row", ...githubFootRow({ waiting, connected, bad, view, install, retry }));
   $("github-banner-text").textContent = `The add-on's GitHub sign-in needs attention: ${githubStateText(state, kind).replace(/\.$/, "")}.`;
   $("github-banner").hidden = !bad;
 }
@@ -1143,7 +1278,8 @@ function githubUnavailable() {
   githubStatus = null;
   noteAttention("github", "");
   $("github-status").textContent = "Not available in this version of the add-on.";
-  for (const id of ["github-connect", "github-cancel", "github-accept", "github-disconnect", "github-details",
+  for (const id of ["github-headline", "github-steps", "github-choose", "github-add", "github-test",
+    "github-connect", "github-cancel", "github-accept", "github-disconnect", "github-details",
     "github-repositories", "github-local", "github-add-repositories", "github-token", "github-banner"]) $(id).hidden = true;
   setSectionStatus("github-section", "Not available in this version");
   setAccountPart("github-section", "not available");
@@ -1185,9 +1321,16 @@ async function loadGithub() {
 }
 poll("github", loadGithub,
   () => (["waiting_for_user", "needs_install"].includes(githubStatus?.flow?.status) ? 5000 : 300000), { whileHidden: true });
-/** The owner comes back from GitHub's page: a phone may have stopped the timers, so read at once. */
-function readGithubOnReturn() {
-  if (!document.hidden) polls.github.run().catch(() => {});
+let githubReturning = false;
+/**
+ * The owner comes back from GitHub's page: a phone may have stopped the timers,
+ * so read at once. A return can fire both events below, and asks only once.
+ */
+async function readGithubOnReturn() {
+  if (document.hidden || githubReturning) return;
+  githubReturning = true;
+  await polls.github.run().catch(() => {});
+  githubReturning = false;
 }
 document.addEventListener("visibilitychange", readGithubOnReturn);
 window.addEventListener("pageshow", readGithubOnReturn);
@@ -1206,6 +1349,10 @@ async function githubAction(button, path, body, done) {
   polls.github.run().catch(() => {});
 }
 $("github-connect").onclick = () => githubAction($("github-connect"), "github/connect", {});
+$("github-test").onclick = () => githubAction($("github-test"), "github/check", {}, (data) => {
+  if (data.github && githubView(data.github) === "choose")
+    githubResult("Nothing has changed yet. Choose a repository on GitHub, then test again.");
+});
 $("github-cancel").onclick = () => githubAction($("github-cancel"), "github/cancel", {});
 $("github-accept").onclick = () => githubAction($("github-accept"), "github/accept", {}, () =>
   githubResult("The current repositories are now the ones the check expects."));

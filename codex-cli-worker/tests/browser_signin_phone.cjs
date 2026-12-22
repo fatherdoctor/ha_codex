@@ -122,6 +122,10 @@ async function run(browser) {
       await wheelTo(page, '#settings', target, `${label} settings`);
       if (target.endsWith('.signin-code')) await codeWhole(page, target, `${label} settings`);
     }
+    // GitHub's code sits in its box on one line, under the three steps, and its QR code starts folded too.
+    await codeOnOneLine(page, '#github-flow .signin-code', `${label} settings`);
+    assert.equal(await page.locator('#github-steps li:visible').count(), 3, `${label}: the three steps stay in view`);
+    assert.equal(await page.locator('#github-flow .signin-qr').isVisible(), false, `${label}: GitHub's QR code is folded`);
     assert.equal(await page.locator('#settings').evaluate(d => d.scrollWidth <= d.clientWidth), true,
       `${label}: the settings panel scrolls sideways`);
     assert.deepEqual(errors, []);
