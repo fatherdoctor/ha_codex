@@ -4,10 +4,12 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hass_mcp  # noqa: E402
+from test_server import server  # noqa: E402
 
 
 class HassMcpConfigurationTests(unittest.TestCase):
@@ -85,3 +87,29 @@ class HassMcpConfigurationTests(unittest.TestCase):
                     self.assertNotIn(setting, decoded)
                     decoded[setting] = json.loads(value)
                 self.assertEqual(decoded, hass_mcp.settings(python, relay=relay))
+
+
+class ToolStartWaitTests(unittest.TestCase):
+    """How long a chat start waits for the app's own tool programs."""
+
+    def test_a_program_that_answers_after_15_seconds_does_not_stop_the_chat(self):
+        """Each program gets the one limit, and neither it nor the live process's reply wait ends before 15 s."""
+        answers_at = 15  # Seconds on a fake clock that starts with the chat; nothing sleeps.
+        with patch.object(server.scheduling, "SCHEDULED_RUNS", True), patch.object(server, "read_options", dict):
+            programs = {
+                "verification": server.verification_mcp_args(),
+                "data": server.data_mcp_args(),
+                "call": server.call_mcp_args(),
+                "scheduling": server.scheduling_mcp_args(),
+                "github": server.github_mcp_args(),
+                "relay read": server.relay_read_mcp_args(),
+                "Home Assistant MCP": hass_mcp.mcp_args({}, sys.executable),
+            }
+        for program, args in programs.items():
+            with self.subTest(program=program):
+                limits = [int(argument.partition("=")[2]) for argument in args
+                          if argument.partition("=")[0].endswith(".startup_timeout_sec")]
+                self.assertEqual(limits, [hass_mcp.TOOL_START_SECONDS])
+                self.assertLess(answers_at, limits[0])
+        reply_wait = server.make_live_codex().reply_timeout
+        self.assertGreater(reply_wait, hass_mcp.TOOL_START_SECONDS)

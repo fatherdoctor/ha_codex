@@ -350,7 +350,7 @@ def worker_app_server_args(root: Path) -> tuple[list[str], list[str]]:
 
     The option home_assistant_mcp is off here: these proofs cover the worker's own tool programs, and the bundled
     hass-mcp (installed only in the image, with a Supervisor token) cannot start on a test runner, so Codex would
-    report it failed after its 20 second start timeout. test_ha_mcp_option.py covers that server's launch.
+    report it failed after its 30 second start timeout. test_ha_mcp_option.py covers that server's launch.
     """
     import hass_mcp
     import server

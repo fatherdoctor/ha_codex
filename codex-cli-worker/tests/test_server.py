@@ -417,32 +417,6 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertIn("check_for_update_on_startup = false", config)
 
 
-class ToolStartWaitTests(unittest.TestCase):
-    """How long a chat start waits for the app's own tool programs."""
-
-    def test_a_program_that_answers_after_15_seconds_does_not_stop_the_chat(self) -> None:
-        """Each program gets the one limit, and neither it nor the live process's reply wait ends before 15 s."""
-        answers_at = 15  # Seconds on a fake clock that starts with the chat; nothing sleeps.
-        with patch.object(server.scheduling, "SCHEDULED_RUNS", True), patch.object(server, "read_options", dict):
-            programs = {
-                "verification": server.verification_mcp_args(),
-                "data": server.data_mcp_args(),
-                "call": server.call_mcp_args(),
-                "scheduling": server.scheduling_mcp_args(),
-                "github": server.github_mcp_args(),
-                "relay read": server.relay_read_mcp_args(),
-                "Home Assistant MCP": server.hass_mcp.mcp_args({}, sys.executable),
-            }
-        for program, args in programs.items():
-            with self.subTest(program=program):
-                limits = [int(argument.partition("=")[2]) for argument in args
-                          if argument.partition("=")[0].endswith(".startup_timeout_sec")]
-                self.assertEqual(limits, [server.hass_mcp.TOOL_START_SECONDS])
-                self.assertLess(answers_at, limits[0])
-        reply_wait = server.make_live_codex().reply_timeout
-        self.assertGreater(reply_wait, server.hass_mcp.TOOL_START_SECONDS)
-
-
 class HealthRouteTests(unittest.TestCase):
     """The worker's /health route."""
 
