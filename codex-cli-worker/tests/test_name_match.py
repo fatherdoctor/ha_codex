@@ -82,7 +82,7 @@ CORPUS = [
     ("only-punctuation", "--_!!", "light.turn_on", "error", "size and empty"),
     ("too-long", "a" * 121, "light.turn_on", "error", "size and empty"),
     ("not-text", ["office"], "light.turn_on", "error", "size and empty"),
-    # A vowel or tone mark is part of its word (review CX-SPEED.br F1, case R15). Cut at the mark, the
+    # A vowel or tone mark is part of its word. Cut at the mark, the
     # Thai names "กัน" and "กิน" are both the words "ก" "น", and the Hindi "कमर" is the name "कमरा".
     ("thai-mark-differs", "กิน", "light.turn_on", "none", "combining marks"),
     ("thai-same-marks", "กัน", "light.turn_on", "light.thai_table", "combining marks"),
@@ -115,7 +115,7 @@ class CorpusTests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
-    """The design's own cases (CX-SPEED section 8), one rule each."""
+    """The design's own cases, one rule each."""
 
     def test_lamp_with_lamp_and_lamppost_acts_on_lamp(self):
         states = [light("lamppost", "Lamppost"), light("lamp", "Lamp")]

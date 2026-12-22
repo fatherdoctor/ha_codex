@@ -110,7 +110,8 @@ textarea:focus-visible,
   display: grid;
   grid-template-columns: var(--sidebar-width) 5px minmax(0, 1fr);
   height: 100vh;
-  height: 100dvh;
+  /* keyboard.js sets --visible-height while an on-screen keyboard covers the bottom of the page. */
+  height: var(--visible-height, 100dvh);
   overflow: hidden;
 }
 aside {
@@ -1047,7 +1048,7 @@ h1 {
 .activity-steps {
   margin: 6px 0 4px;
 }
-/* The rows sit indented behind a rule; the text messages between the groups start where the answer starts (CX-BLEED-FIX). */
+/* The rows sit indented behind a rule; the text messages between the groups start where the answer starts. */
 .step-group {
   padding-left: 2px;
   border-left: 2px solid var(--line);
@@ -1114,7 +1115,7 @@ h1 {
 .step-message .step-text {
   color: var(--text);
 }
-/* A command shows on one line, as in the desktop app; all of it once its output is open (CX-WORKLOG-GROUPS). */
+/* A command shows on one line, as in the desktop app; all of it once its output is open. */
 .step-command .step-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: calc(12px * var(--text-scale));
@@ -1637,6 +1638,11 @@ dialog {
 dialog::backdrop {
   background: #0007;
 }
+/* While a keyboard is open, a dialog sits above it, so a text field in the dialog can scroll into view. */
+:root[data-keyboard="open"] dialog[open]:not(#permissions-dialog) {
+  margin-top: 8px;
+  max-height: calc(var(--visible-height) - 16px);
+}
 .small-dialog {
   width: min(420px, calc(100% - 28px));
 }
@@ -2049,7 +2055,8 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-#agents-hint {
+#agents-hint,
+#agents-notice {
   margin: 0 0 10px;
 }
 /* The update banner's link to the app's Info page looks like the banner's other buttons. */
@@ -2331,7 +2338,7 @@ details.disclosure > summary::-webkit-details-marker {
   display: none;
 }
 
-/* FB2-BAND: the top bands move to the foot of the side bar (CX-FB2-BAND).
+/* The top bands move to the foot of the side bar.
  * The chat keeps one thin title row; Home Assistant status, the remote connection, the quota and Settings
  * are rows at the side bar's foot; the stop button takes the send button's place while a task runs. */
 :root {
@@ -2752,7 +2759,7 @@ body.resizing {
 }
 /* FB2-FLOW */
 /*
- * The chat flow, with the desktop app as the model (CX-FB2 design, sections 4 and 6). The chat column and
+ * The chat flow, with the desktop app as the model (the chat-flow design, sections 4 and 6). The chat column and
  * the prompt box share one 720 px column; the owner's message is a bubble up to 70 % of it on a wide screen.
  * Each answer has one gray "Worked for" line above it that opens its steps and checks. A failed check keeps
  * one short line under the answer, and an answered permission request is one closed line.
@@ -2891,7 +2898,7 @@ a.ha-nav-row:focus-visible {
   border-radius: 8px;
   background: var(--bg);
 }
-/* Text messages of the running exchange, shown outside the closed step list (CX-04-SHOW-TEXT); a finished exchange keeps them in its list. */
+/* Text messages of the running exchange, shown outside the closed step list; a finished exchange keeps them in its list. */
 .activity-text:empty {
   display: none;
 }
@@ -2914,7 +2921,7 @@ a.ha-nav-row:focus-visible {
 .activity.running ~ .answer .turn-meta {
   margin-top: 22px;
 }
-/* CX-04-PHONE-LIST: at phone width the rows are 48 px (--fb2-row-height) and the menu button 44 px, and the selected chat shows its menu button in place of its date. */
+/* At phone width the rows are 48 px (--fb2-row-height) and the menu button 44 px, and the selected chat shows its menu button in place of its date. */
 @media (max-width: 700px) {
   .chats-card .chat-row .row-menu {
     min-width: 44px;
@@ -2931,7 +2938,7 @@ a.ha-nav-row:focus-visible {
   }
 }
 
-/* CX-04-REMOTE-WIN: the Back control sits left of the title; the title takes the space between it and the X. */
+/* The Back control sits left of the title; the title takes the space between it and the X. */
 #connection-dialog .dialog-header h2 {
   flex: 1;
   min-width: 0;

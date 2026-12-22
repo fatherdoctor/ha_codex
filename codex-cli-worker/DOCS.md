@@ -18,40 +18,97 @@ More: [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/ap
 ## Connect GitHub
 
 This step is optional. Connect GitHub when you want Codex to fetch, pull, push or clone a repository for you, for
-example to keep your configuration in version control. You do every step with a button in the app; you type nothing
-about GitHub into the chat.
+example to keep your configuration in version control. Connecting and choosing a repository use buttons in the app.
+Never type a token or a code into the chat; ordinary requests, such as "clone my repository", can go in the chat.
 
-1. On GitHub, install the **Codex for Home Assistant** GitHub App on the repositories you choose. GitHub's own page
-   does this, and you can change the set there later. The App asks for Contents read and write, and GitHub adds
-   Metadata read.
+Before you start:
+
+- You need a GitHub account and a **private** repository for your configuration. To make them, see GitHub's guides
+  [Creating an account on GitHub](https://docs.github.com/en/get-started/start-your-journey/creating-an-account-on-github)
+  and [Create a repo](https://docs.github.com/en/repositories/creating-and-managing-repositories/quickstart-for-repositories).
+- Sign in to Home Assistant as an administrator. Open the chat with **Open Web UI** on this app's page. The buttons
+  below are in the chat's **Settings**, not in Home Assistant's Settings or GitHub's.
+- You do not register an App or enter a Client ID. The built-in **Codex for Home Assistant** GitHub App does this.
+
+Connect:
+
+1. Open the [App's page](https://github.com/apps/codex-for-home-assistant) on GitHub and choose **Install**. Choose
+   your account, then **Only select repositories**, and pick only the repository you made. Do not choose **All
+   repositories**. Come back to the chat afterward. You can change the set later on GitHub. The App asks for
+   Contents read and write, and GitHub adds Metadata read.
 2. In the chat, choose **Settings** > **Accounts and connections** > **GitHub**, then **Connect GitHub**. The card
    shows a code in large letters, a link to `github.com/login/device` and a QR code of that page.
 3. Open the link, or scan the QR code with a phone, type the code and approve the App. The card checks every few seconds and shows your account and
    the repositories it reaches as soon as GitHub confirms. The code works for 15 minutes. After that, choose
-   **Connect GitHub** again for a new one.
-4. Codex reaches only the repositories that the App is installed on. To add one, choose **Add repositories** under
-   the list, pick the repository on GitHub's page, then choose **Accept this access** when it appears.
+   **Connect GitHub** again for a new one. If the card says to install the App, do step 1 first.
+4. Check that the card lists your repository. This shows only that GitHub lets the app see it. It does not copy
+   files or test a push, so setup is not complete yet. Continue with **Clone** or **Link** below.
 
-If your organization does not allow the App, choose **Use a token instead**. On github.com, make a fine-grained
-token (**Settings** > **Developer settings** > **Fine-grained tokens**) that includes the repository, with at least
-**Contents: Read and write** and an expiry of 90 days or less. One repository and nothing more is the safest choice. Paste the token and the `owner/repository` name, then choose
-**Use this token**.
+Use a token instead (only if your organization does not allow the App):
+
+1. On github.com, choose **Settings** > **Developer settings** > **Fine-grained tokens** > **Generate new token**.
+2. Set **Resource owner** to the account that owns the repository. Under **Repository access**, choose **Only select
+   repositories** and pick **one**. Under **Permissions**, set **Contents** to **Read and write**. Set an expiry of
+   90 days or less. Choose **Generate token** and copy it.
+3. In the chat, choose **Use a token instead**. Paste the token. Type the repository as `owner/repository`, for
+   example `myname/home-config`. Choose **Use this token**. The page clears the field and never shows the token again.
+4. Check that the card lists your repository, then continue as above.
+
+Put the repository on this box, under **Repositories on this box** on the same card:
+
+- **Clone** copies a connected repository to `/share/<repository>`. Select the repository and keep the folder name
+  the page suggests. The card shows a message when the copy is done. The copy does not keep your live configuration in sync by itself.
+- **Link** is for a folder that is already a git repository under `/share` or `/homeassistant`. It changes where that
+  folder's `origin` sends its changes, so check the destination first. Its path field suggests the git folders it finds there. It does not turn an ordinary folder into a
+  repository and does not upload its files. If you only have a normal folder, use **Clone** instead.
 
 What to know:
 
 - The app keeps the sign-in in its own private storage. In every permission mode except Full access, Codex cannot
   read the sign-in: it asks the app to run git for it. Full access runs Codex with no sandbox, so a command there
   can read the app's private storage, the sign-in included.
-- **Clone** in the card copies a connected repository to `/share/<repository>`. **Link** points a git folder you
-  already have under `/share` or `/homeassistant` at a connected repository. Its path field suggests the git folders
-  it finds there. You can also ask Codex in the chat.
 - GitHub refuses a push that changes `.github/workflows/` with this access. Change workflow files on GitHub or on
   another computer.
-- **Sign out** only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
-- A restore from a Home Assistant backup does not bring the sign-in back. Sign in again.
+- If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
+- **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
+- A restore from a Home Assistant backup does not bring the sign-in back. If you used the App, choose **Connect
+  GitHub** again; install the App first if GitHub no longer has it. If you used a token, make a new token as above
+  and choose **Use a token instead**. Then check that the card lists your repository.
 
-If the card shows a warning, it says what happened and which button to press. More:
+When the sign-in needs attention (expired, revoked, changed access, or cannot be checked), the app sends one
+notification, or a persistent notification when no notify service is set, Home Assistant shows a repair, and the
+chat shows a banner. A recovery clears them. The card names the next step: **Connect GitHub** for the App, a new token
+for a token, or restoring the repository selection on GitHub. If GitHub could not be reached, wait for the hourly
+check. Choose **Accept this access** only when you meant to change the repositories; it is
+not a way to dismiss a warning. For phone alerts, see the app reference. More:
 [GitHub sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#github-sign-in).
+
+### GitHub connected sensor
+
+The **GitHub connected** binary sensor is on when the worker reports `ok`. It is off when the connection needs
+attention or is disconnected. The `state`, `account`, and `repository_count` attributes show the worker's access
+state, the account login, and the number of accessible repositories. If an older worker does not report GitHub
+status, the sensor is off and its `state` is `unknown`. The sensor is unavailable when the integration cannot poll
+the worker.
+
+This example adds a notice in Home Assistant when the sensor changes from on to off. Replace the example entity ID
+with the sensor's ID from your Codex device. Dismiss the notice in Home Assistant when you finish.
+
+```yaml
+alias: GitHub connection needs attention
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.codex_github_connected
+    from: "on"
+    to: "off"
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: codex_github_connection
+      title: GitHub connection needs attention
+      message: Open the GitHub card in Codex settings to check the sign-in.
+mode: single
+```
 
 ## Permission modes
 
@@ -110,6 +167,7 @@ chat each run**. Each run uses the schedule's model at the app's reasoning level
 - A scheduled run still asks before a step that needs more access. Open its chat to answer with **Allow once** or
   **Deny**. The run waits for your answer only until its **Time limit for a task** (one hour by default) ends. Then
   the run stops, and the step it asked about does not run.
+  If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
 - Times follow your Home Assistant time zone. A run waits while another chat is working.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).

@@ -1,4 +1,4 @@
-// Reply geometry for transcript-shaped examples, kept apart from the shared chat fixture (CX-REPLY-FIXTURES).
+// Reply geometry for transcript-shaped examples, kept apart from the shared chat fixture.
 // Called from browser_smoke.cjs with its browser, against web_fixture.py, like browser_slash.cjs. By hand:
 //   python tests/web_fixture.py            (in one terminal)
 //   REPLY_LAYOUT_CAPTURE=/some/folder node tests/browser_reply_layout.cjs

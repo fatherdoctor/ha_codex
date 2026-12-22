@@ -129,12 +129,15 @@ CODEX_CONFIG_PATH = CODEX_HOME / "config.toml"
 CODEX_BINARY = "/usr/local/bin/codex"
 # The owner's workspace instructions live in the app's own addon_config folder (config.yaml maps it at
 # /addon_config; HA's config folder is CONFIG_ROOT). Codex loads them as its global instructions
-# through a link at CODEX_HOME/AGENTS.md. Versions before 0.4 kept the file at the top of HA's config folder, where
-# Codex read it as the instructions of its working folder; it is moved out of CONFIG_ROOT once and never copied.
+# through a link at CODEX_HOME/AGENTS.md. Versions before 0.4 wrote their starter text to CONFIG_ROOT/AGENTS.md;
+# that file is moved out of CONFIG_ROOT once and never copied. Any other CONFIG_ROOT/AGENTS.md belongs to the owner or to
+# another tool and stays where it is.
 AGENTS_PATH = ADDON_CONFIG_ROOT / "AGENTS.md"
 LEGACY_AGENTS_PATH = CONFIG_ROOT / "AGENTS.md"
 CODEX_AGENTS_LINK = CODEX_HOME / "AGENTS.md"
 AGENTS_MOVE_BACKUP = DATA_ROOT / "agents_before_move.md"
+# Every starter text this app wrote to /homeassistant/AGENTS.md holds this sentence. A file without it is not the app's.
+LEGACY_STARTER_MARKER = b"The app wrote this starter text once"
 # The starter text for a home with no AGENTS.md; it ships beside this file in the app image.
 STARTER_AGENTS_PATH = Path(__file__).resolve().parent / "starter_agents.md"
 # The built-in layer of the instructions: the app's own rules (paths, tools, logs, secrets, git), sent with every
@@ -1131,8 +1134,9 @@ def write_starter_agents_file() -> bool:
     if CODEX_CONFIG_PATH.exists():
         return False
     try:
-        # A file still in CONFIG_ROOT is moved by migrate_agents_file() first; never add a starter beside it.
-        if os.path.lexists(LEGACY_AGENTS_PATH):
+        # The app's own older file in CONFIG_ROOT is moved by migrate_agents_file() first; when that move failed, the
+        # owner's rules are still there, so no starter is added beside them. Another tool's file does not count.
+        if legacy_agents_file_is_ours():
             return False
         AGENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
         starter = STARTER_AGENTS_PATH.read_bytes()
@@ -1158,26 +1162,40 @@ def write_starter_agents_file() -> bool:
     return True
 
 
-def migrate_agents_file() -> bool:
-    """Move an AGENTS.md from HA's config folder into the app's own folder once; return True when moved.
+def legacy_agents_file_is_ours() -> bool:
+    """Return True when /homeassistant/AGENTS.md is a regular file with the starter marker of an older version of this app.
 
-    The file is MOVED after a backup copy in the app's data folder, never copied: when Codex works from
-    CONFIG_ROOT (older versions, or when its working folder is missing) it would read both. Only a regular file moves
-    (a link or folder is the owner's own arrangement), and nothing moves when the new place already has a file, so neither is
-    overwritten; that case is logged. A failure is logged and never stops the start.
+    A link or folder is the owner's own arrangement, and a file without the marker belongs to the owner or to
+    another tool, for example a tool that tracks AGENTS.md in git. A file that cannot be read counts as not the
+    app's, so it stays where it is.
     """
     try:
         info = LEGACY_AGENTS_PATH.lstat()
-    except FileNotFoundError:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > AGENTS_MAX_BYTES:
+            return False
+        return LEGACY_STARTER_MARKER in LEGACY_AGENTS_PATH.read_bytes()
+    except OSError:
         return False
-    except OSError as error:
-        print(f"Could not look at {LEGACY_AGENTS_PATH}: {error}", flush=True)
+
+
+def migrate_agents_file() -> bool:
+    """Move this app's older AGENTS.md from HA's config folder into the app's own folder once; True when moved.
+
+    Only a file that legacy_agents_file_is_ours() accepts moves. Any other file stays in /homeassistant, a line goes to
+    the log, and the chat page shows legacy_agents_notice(). The app's file is MOVED after a backup copy in the
+    app's data folder, never copied: when Codex works from /homeassistant it would read both. Nothing moves when the new
+    place already has a file, so neither is overwritten; that case is logged. A failure is logged and never stops
+    the start.
+    """
+    if not os.path.lexists(LEGACY_AGENTS_PATH):
         return False
-    if not stat.S_ISREG(info.st_mode):
+    if not legacy_agents_file_is_ours():
+        print(f"Left {LEGACY_AGENTS_PATH} in place: this app did not write it. "
+              f"The app's own instructions are {AGENTS_PATH}.", flush=True)
         return False
     if os.path.lexists(AGENTS_PATH):
         print(f"Both {LEGACY_AGENTS_PATH} and {AGENTS_PATH} exist; left {LEGACY_AGENTS_PATH} alone. "
-              "Delete or merge it by hand: Codex reads both.", flush=True)
+              f"Merge it into {AGENTS_PATH} by hand, then delete it.", flush=True)
         return False
     try:
         AGENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1197,6 +1215,28 @@ def migrate_agents_file() -> bool:
     print(f"Moved the workspace instructions from {LEGACY_AGENTS_PATH} to {AGENTS_PATH} "
           f"(a backup copy is at {AGENTS_MOVE_BACKUP}).", flush=True)
     return True
+
+
+def legacy_agents_notice() -> str:
+    """Return the chat page's notice about AGENTS.md in /homeassistant and the backup of a move; empty when neither exists.
+
+    The page shows the notice until the owner dismisses it. The backup part also tells an owner whose older version
+    moved another tool's file where that text went.
+    """
+    parts = []
+    if os.path.lexists(LEGACY_AGENTS_PATH):
+        if legacy_agents_file_is_ours():
+            parts.append(f"An older copy of this app's instructions is still at {LEGACY_AGENTS_PATH}, because "
+                         f"{AGENTS_PATH} also exists. Merge the two in Workspace instructions, then delete the "
+                         f"one in /homeassistant.")
+        else:
+            parts.append(f"This app did not write {LEGACY_AGENTS_PATH}, so it stays there. It is not this app's "
+                         "workspace instructions. To use its rules here, copy them into Workspace instructions.")
+    if AGENTS_MOVE_BACKUP.is_file():
+        parts.append(f"An earlier start moved {LEGACY_AGENTS_PATH} into this app's folder, and its text went to "
+                     f"Workspace instructions (a backup copy is at {AGENTS_MOVE_BACKUP}). If another tool used that "
+                     f"file, copy the text back to {LEGACY_AGENTS_PATH}.")
+    return " ".join(parts)
 
 
 def link_agents_file() -> bool:
@@ -4908,14 +4948,14 @@ def call_mcp_args(relay: bool = False) -> list[str]:
 
 
 # Remote control's keys reach its bridges through their env_vars; a shell command of the relay must not see
-# them (plan CX-SIMPLE, review F1). A chat holds no key: its tool requests name the chat by thread id.
+# them. A chat holds no key: its tool requests name the chat by thread id.
 SHELL_EXCLUDED_ENV = (remote_control.TOOL_KEY_EXCLUDE,)
 
 
 def shell_exclude_args() -> list[str]:
     """Keep every HA_*_CAPABILITY name out of the environment of the commands the relay's Codex runs.
 
-    The tools hold no key since D-CX-KEYS; the one such name left is HA_MCP_CAPABILITY, the Supervisor token
+    The tools hold no key since 0.4.0; the one such name left is HA_MCP_CAPABILITY, the Supervisor token
     that relay_env gives the bundled hass-mcp server.
     """
     return ["--config", "shell_environment_policy.exclude=" + json.dumps(list(SHELL_EXCLUDED_ENV))]
@@ -5030,7 +5070,7 @@ def count_new_prompts(counts: Any, records: list[dict[str, Any]], previous: dict
     """Add each newly announced permission request to the conversation's prompt counts by kind.
 
     The counts belong to the whole conversation (every exchange of the task),
-    so CX-TEST can read how many prompts one scripted session raised.
+    so the end-to-end test can read how many prompts one scripted session raised.
     """
     totals = {kind: 0 for kind in PROMPT_KINDS}
     if isinstance(counts, dict):
@@ -5190,7 +5230,7 @@ def create_approval_session(
         if found:
             bind_chat_thread(task_id, found)
         if event.get("type") == "agent.threads" and event.get("parent") == session_holder.get("session_id"):
-            # A sub-agent of this chat: its tool calls name its own thread (design CX-SPEED cut 3, review F2).
+            # A sub-agent of this chat: its tool calls name its own thread.
             for child in event.get("threads") or []:
                 bind_chat_thread(task_id, child)
 
@@ -5737,7 +5777,7 @@ def launch_policy_diagnostic_rule(problem):
     return 'other'
 
 
-# The live Codex process (design CX-SPEED cut 3, step 5): one `codex app-server` stays up between messages and each
+# The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
 # (start_background_task), so here the cap of live chats only pauses idle chats. The owner's warm_start option turns
@@ -7123,6 +7163,7 @@ def get_agents() -> Response:
             "content": content,
             # Shown read-only above the editor; the editor never saves it into AGENTS.md.
             "builtin": BUILTIN_INSTRUCTIONS,
+            "notice": legacy_agents_notice(),
         }
     )
 
@@ -7951,7 +7992,7 @@ def relay_env() -> dict[str, str]:
     """Return the environment of one relay launch; a read of the earlier launch can no longer finish.
 
     Only Supervisor._loop calls it, just before the process starts (launch_env_factory); the probes use
-    relay_probe_env. The call bridge gets the app's own socket here; no tool gets a key (D-CX-KEYS).
+    relay_probe_env. The call bridge gets the app's own socket here; no tool gets a key.
     """
     refresh_core_address()
     relay_reads.new_launch()

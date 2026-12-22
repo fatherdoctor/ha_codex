@@ -31,7 +31,7 @@ APP_TOKEN = "ghu_" + "A1b2C3d4E5" * 4  # synthetic
 PAT = "github_pat_" + "Z9y8X7w6V5" * 8  # synthetic
 REPO = "example-owner/house"
 OTHER = "example-owner/garage"
-# The kit's guard at fatherdoctor/whole_home_assistant afb8282 (templates/guard/push_guard.py), copied unchanged.
+# The starter kit's push guard (templates/guard/push_guard.py at its commit afb8282), copied unchanged.
 KIT_GUARD_SHA256 = "c864ae31dd0190d71235aad389379c487dc8ca7090eef2e06cb8068e85a5c3e9"
 GIT_ID = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}

@@ -10,7 +10,7 @@ a Unix socket. This test runs that claim on the pinned Codex CLI, for every sock
 - An escalated command (review F1): in Default and Auto-review, a command may ask to run outside the sandbox
   (`require_escalated`). The test approves it, as a person or Codex's reviewer could, and records what it can
   reach. Outside the sandbox there is no seccomp filter, so the expected answer is "every socket". This is the
-  case that needs the owner's answer before the keys go (D-CX-KEYS); the test makes it visible and keeps it so.
+  case that needs the owner's answer before the keys go; the test makes it visible and keeps it so.
 - A control: the same probe run directly, outside Codex, reaches every socket, so a refusal above is the
   sandbox and not a broken probe.
 
@@ -311,7 +311,7 @@ class SandboxSockets(unittest.TestCase):
         print(f"\nP8 Full access: the probe reached all {len(self.paths)} sockets, as expected with no sandbox.")
 
     def test_escalated_command_in_default_reaches_every_socket(self) -> None:
-        """Review F1: an approved escalated command runs outside the sandbox. Recorded for D-CX-KEYS."""
+        """Review F1: an approved escalated command runs outside the sandbox. Recorded for the tool-key decision."""
         before = self.accepted()
         result, requests = self.run_probe("Default escalated", {"sandbox": "workspace-write"},
                                           {"sandboxPolicy": self.workspace_policy(),
@@ -322,7 +322,7 @@ class SandboxSockets(unittest.TestCase):
         self.assertEqual(set(result.values()), {"connected"}, result)
         self.assertEqual(self.accepted(before + len(self.paths)) - before, len(self.paths))
         print(f"\nP8 Default, escalated and approved by the person: the command reached all {len(self.paths)} "
-              "sockets. Without the keys, an approved escalated command can call any tool socket (D-CX-KEYS).")
+              "sockets. Without the keys, an approved escalated command can call any tool socket.")
 
     def escalated_auto_review(self, outcome: str) -> tuple[dict[str, str] | None, int]:
         """Run the escalated probe in Auto-review with the reviewer's answer set; return its output and reach."""
@@ -345,13 +345,13 @@ class SandboxSockets(unittest.TestCase):
         return result, self.accepted(reach) - before
 
     def test_escalated_command_in_auto_review_allowed_by_the_reviewer(self) -> None:
-        """Review F1: in Auto-review, Codex's reviewer decides the escalation. Recorded for D-CX-KEYS."""
+        """Review F1: in Auto-review, Codex's reviewer decides the escalation. Recorded for the tool-key decision."""
         result, reached = self.escalated_auto_review("allow")
         self.assertIsNotNone(result, "the allowed escalated command printed nothing")
         self.assertEqual(set(result.values()), {"connected"}, result)
         self.assertEqual(reached, len(self.paths))
         print(f"\nP8 Auto-review, escalated and allowed by Codex's reviewer: the command reached all "
-              f"{len(self.paths)} sockets, with no person asked (D-CX-KEYS).")
+              f"{len(self.paths)} sockets, with no person asked.")
 
     def test_escalated_command_in_auto_review_denied_by_the_reviewer(self) -> None:
         result, reached = self.escalated_auto_review("deny")
@@ -401,7 +401,7 @@ class RelaySandboxSockets(SandboxSockets):
     The relay runs `codex app-server --remote-control` inside its own Bubblewrap: a new user namespace with uid
     and gid 1000, its own host name, and every capability dropped (remote_control.build_command). Codex then
     starts each command in its own sandbox inside that namespace. This class proves that the nested sandbox
-    still refuses every socket, so the relay's keys can go on the same terms as the chat's (D-CX-KEYS).
+    still refuses every socket, so the relay's keys can go on the same terms as the chat's.
 
     The relay launcher in front of Bubblewrap is left out: it enters the relay's AppArmor label and drops
     capabilities, and both only take abilities away, so they cannot turn a refused connect into an accepted one.
