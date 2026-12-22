@@ -1,9 +1,9 @@
 """The home_assistant_call tool in the ChatGPT app: how the relay starts it, its own socket, and the exact request.
 
 The relay (remote control) is one long Codex process. Its call tool talks to the app's own socket, which
-holds no key (D-CX-KEYS) and answers only while the relay runs, and the tool is not approved ahead, so Codex asks the person in the app before each
+holds no key and answers only while the relay runs, and the tool is not approved ahead, so Codex asks the person in the app before each
 call. The tests run the tool as the relay's command line starts it, against a fake Home Assistant
-that records each request (plan CX-SIMPLE, step C, and CX-TEST-E2E.f). The fake stands in for
+that records each request (the end-to-end test of the relay). The fake stands in for
 requests.post, so no test opens a network socket.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ import tomllib
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
-from test_ha_call import WORKER_TOKEN, FakeHomeAssistant, call_worker
+from test_ha_call import WORKER_TOKEN, FakeHomeAssistant, call_store
 import ha_call
 import remote_control as rc
 from ha_call import RELAY_TASK, RelayCall
@@ -72,7 +72,7 @@ def fake_home_assistant(test):
     return fake
 
 
-def fake_states(path, token):
+def fake_states(path, token, timeout=None):
     """Answer a state read: one entity for /states/<id>, and an empty list for /states."""
     if path.startswith("/states/"):
         return {"entity_id": path.removeprefix("/states/"), "state": "off", "attributes": {}}
@@ -96,7 +96,7 @@ class RelaySocketTests(unittest.TestCase):
         self.fake = fake_home_assistant(self)
         self.running = True
         # No page chat runs: the app's calls must not depend on one.
-        self.calls = RelayCall(call_worker(status="completed"), relay_running=lambda: self.running)
+        self.calls = RelayCall(call_store(status="completed"), lambda: WORKER_TOKEN, relay_running=lambda: self.running)
 
     def call(self, thread="019a0000-0000-7000-8000-00000000abcd"):
         return self.calls.dispatch({"thread_id": thread, "arguments": LIGHT_OFF})
@@ -228,7 +228,7 @@ class RelayInstructionTests(unittest.TestCase):
 
 
 class RelayToolEndToEndTests(unittest.TestCase):
-    """CX-TEST-E2E.f: start the tool exactly as the relay's command line says, and check what reaches Home Assistant."""
+    """Start the tool exactly as the relay's command line says, and check what reaches Home Assistant."""
 
     def setUp(self):
         allow_unix_sockets()
@@ -236,7 +236,7 @@ class RelayToolEndToEndTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(dir="/tmp"))  # A short path: a Unix socket path has a length limit.
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         self.socket = folder / "call.sock"
-        for patcher in (patch.object(server, "ha_token", return_value=WORKER_TOKEN),
+        for patcher in (patch.object(server.relay_call, "ha_token", return_value=WORKER_TOKEN),
                         patch.object(server, "refresh_core_address"),
                         patch.object(server, "read_options", return_value={}),
                         patch.object(server, "relay_process_state", side_effect=live_relay)):
@@ -332,7 +332,7 @@ class RepeatedStartTests(unittest.TestCase):
             popen=self.popen, run=self.namespace_probe,
             control_factory=lambda path: control, launch_env_factory=server.relay_env)
         for patcher in (patch.object(server, "remote_control_supervisor", self.supervisor),
-                        patch.object(server, "ha_token", return_value=WORKER_TOKEN),
+                        patch.object(server.relay_call, "ha_token", return_value=WORKER_TOKEN),
                         patch.object(server, "refresh_core_address"),
                         patch.object(server, "read_options", return_value={})):
             patcher.start()

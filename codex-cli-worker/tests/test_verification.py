@@ -8,8 +8,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_server import server
+from chat_stores import fresh_verification
 import tool_threads
-from verification import Verification
+import verification
 import verification_mcp
 
 
@@ -27,8 +28,11 @@ class VerificationTests(unittest.TestCase):
         self.config = self.root / "config"
         self.config.mkdir()
         self.options = {**server.DEFAULT_OPTIONS, "task_root": str(self.root / "tasks")}
+        patcher = patch.dict(server.tasks, {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for key, value in {"CONFIG_ROOT": self.config, "DATA_ROOT": self.root,
-                           "TASK_STATE_FILE": self.root / "index.json", "tasks": {}}.items():
+                           "TASK_STATE_FILE": self.root / "index.json"}.items():
             patcher = patch.object(server, key, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -39,10 +43,16 @@ class VerificationTests(unittest.TestCase):
         turn = server.new_turn("Check my dashboard")
         server.tasks["chat"] = {"task_id": "chat", "status": "running",
                                 "current_turn_id": turn["turn_id"], "turns": [turn]}
-        self.engine = Verification(server)
+        self.engine = fresh_verification(server, self.config)
         tool_threads.CHATS.bind("chat", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
         self.capability = self.engine.begin("chat")
+
+    def test_diagnostic_read_limits(self):
+        with patch.object(self.engine, "ha_token", return_value="test-token"), \
+                patch("ha_client.read_limited", return_value=(200, b"{}")) as read:
+            self.engine.core("GET", "config")
+        read.assert_called_once_with("test-token", "GET", "config", max_bytes=256 * 1024, timeout=20)
 
     def test_an_ended_exchange_is_refused_and_unsupported_operations_are_not_run(self):
         """Reject an unbound thread and an ended exchange, and refuse operations outside the supported set."""
@@ -80,7 +90,7 @@ class VerificationTests(unittest.TestCase):
     def test_find_runs_as_a_check_and_is_recorded_in_this_turn(self):
         """Look an entity up by name through the same capability, limits and record as every other check."""
         states = [{"entity_id": "light.kitchen_ceiling", "state": "on", "attributes": {"friendly_name": "Kitchen Ceiling"}}]
-        with patch("verification.fetch_states", return_value=states), patch.object(server, "ha_token", return_value="synthetic"):
+        with patch("verification.fetch_states", return_value=states), patch.object(self.engine, "ha_token", return_value="synthetic"):
             result = self.engine.dispatch({"thread_id": THREAD, "operation": "find", "name": "kitchen ceiling"})
         self.assertEqual(result["matches"], [{"entity_id": "light.kitchen_ceiling", "name": "Kitchen Ceiling", "state": "on"}])
         recorded = server.tasks["chat"]["turns"][0]["verification"]
@@ -133,16 +143,51 @@ class VerificationTests(unittest.TestCase):
             '{"type":"auth_required"}', '{"type":"auth_ok"}',
             '{"id":1,"type":"result","success":true,"result":{"views":[]}}',
         ]
-        with patch("verification.websocket.create_connection", return_value=ws), patch.object(server, "ha_token", return_value="supervisor-secret"):
+        with patch("ha_client.websocket.create_connection", return_value=ws), patch.object(self.engine, "ha_token", return_value="supervisor-secret"):
             self.assertEqual(self.engine.ws_read({"type": "lovelace/config"}), {"views": []})
         self.assertEqual(json.loads(ws.send.call_args_list[0].args[0]), {"type": "auth", "access_token": "supervisor-secret"})
         ws.close.assert_called_once()
+
+    def readback_error(self, *replies):
+        """Run ws_read against a stand-in connection that answers with replies; return the ValueError text."""
+        ws = Mock(spec=["recv", "send", "close", "settimeout"])
+        ws.recv.side_effect = [reply if isinstance(reply, str) else json.dumps(reply) for reply in replies]
+        with patch("ha_client.websocket.create_connection", return_value=ws), \
+                patch.object(self.engine, "ha_token", return_value="supervisor-secret"), \
+                self.assertRaises(ValueError) as caught:
+            self.engine.ws_read({"type": "lovelace/config"})
+        return str(caught.exception)
+
+    def test_websocket_read_keeps_home_assistant_error_text_out(self):
+        """A failed reply gives the fixed message: Home Assistant's own error text never reaches the agent."""
+        failure = {"id": 1, "type": "result", "success": False,
+                   "error": {"code": "config_not_found", "message": "synthetic-ha-detail"}}
+        message = self.readback_error({"type": "auth_required"}, {"type": "auth_ok"}, failure)
+        self.assertEqual(message, "Home Assistant could not read this dashboard")
+        self.assertNotIn("synthetic-ha-detail", message)
+
+    def test_websocket_read_refuses_a_frame_over_one_mebibyte(self):
+        """A dashboard reply larger than 1 MiB ends the read with the limit message; one just under it is read."""
+        login = ({"type": "auth_required"}, {"type": "auth_ok"})
+        reply = '{"id":1,"type":"result","success":true,"result":{"pad":"%s"}}'
+        envelope = len(reply % "")
+        over = reply % ("x" * (1024 * 1024 - envelope + 1))
+        self.assertEqual(self.readback_error(*login, over), "Dashboard response exceeds the verification limit")
+        ws = Mock(spec=["recv", "send", "close", "settimeout"])
+        ws.recv.side_effect = [*map(json.dumps, login), reply % ("x" * (1024 * 1024 - envelope))]
+        with patch("ha_client.websocket.create_connection", return_value=ws), \
+                patch.object(self.engine, "ha_token", return_value="supervisor-secret"):
+            self.assertEqual(len(self.engine.ws_read({"type": "lovelace/config"})["pad"]), 1024 * 1024 - envelope)
+
+    def test_websocket_read_refuses_a_login_without_auth_required(self):
+        """A direct auth_ok is an authentication failure, and no dashboard command is sent."""
+        self.assertEqual(self.readback_error({"type": "auth_ok"}), "Home Assistant WebSocket authentication failed")
 
     def test_no_operation_renders_or_screenshots_a_dashboard(self):
         """The dashboard capture is gone: the tool does not offer it and the worker refuses it without a Core call."""
         self.assertNotIn("dashboard", verification_mcp.TOOL["inputSchema"]["properties"]["operation"]["enum"])
         self.assertNotIn("screenshot", verification_mcp.TOOL["description"])
-        with patch.object(self.engine, "core") as core, patch("verification.requests.request") as request:
+        with patch.object(self.engine, "core") as core, patch("ha_client.requests.request") as request:
             result = self.engine.run("chat", {"operation": "dashboard", "path": "/lovelace/0"})
         self.assertEqual(result["status"], "unavailable")
         self.assertNotIn("dashboard,", result["message"])
@@ -181,16 +226,6 @@ class VerificationTests(unittest.TestCase):
                 save.assert_not_called()
                 read.assert_not_called()
 
-    def test_readback_refuses_save_pending_when_auto_save_is_off(self):
-        """A refused save is reported, and the readback does not run as if the edit were saved."""
-        self.options["auto_save_lovelace"] = False
-        with patch.object(self.engine, "ws_read") as read:
-            result = self.engine.run("chat", {"operation": "dashboard_readback", "path": "/lovelace/0",
-                                              "save_pending": True})
-        self.assertEqual(result["status"], "unavailable")
-        self.assertIn("auto-save is disabled", result["message"])
-        read.assert_not_called()
-
     def test_snapshot_excludes_credentials_but_manifest_detects_changes(self):
         """Secret files (secrets.yaml and all of .storage) stay out of the archive but in change detection."""
         for name in ("secrets.yaml", ".storage/auth", ".storage/auth_provider.homeassistant", ".storage/core.config_entries", ".storage/lovelace",
@@ -204,11 +239,6 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(archive.getnames(), ["automations.yaml"])
         self.assertIn("secrets.yaml", server.build_manifest())
         self.assertEqual(snapshot["file_count"], 1)
-        recovery = server.recovery_copies(server.get_run_dir("chat"),
-            {"added": [], "changed": ["secrets.yaml"], "deleted": []}, ["secrets.yaml"], {})
-        details = server.validation_details(["secrets.yaml: bad YAML"], {}, recovery)
-        self.assertIn("have no recovery copies", details)
-        self.assertNotIn("New files", details)
 
     def test_supervisor_token_is_not_in_subprocess_environment(self):
         """Keep the Supervisor tokens out of the environment Codex runs in."""
@@ -242,27 +272,15 @@ class VerificationTests(unittest.TestCase):
                 with self.subTest(ha_url=value), patch.dict(self.options, {"HA_TOKEN": " token ", "ha_url": value}):
                     environment = server.codex_env()
                     self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
-        # The worker's own calls keep going through the Supervisor proxy with its token.
-        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "private"}), patch.dict(self.options, {"ha_url": "https://ha.example.test"}):
-            self.assertEqual(server.ha_base_url(), "http://supervisor/core")
 
     def test_pending_dashboard_cannot_save_unrelated_or_unvalidated_files(self):
-        """Refuse to save a pending dashboard in read-only mode, with auto-save off, or without a turn baseline."""
+        """Refuse to save a pending dashboard in read-only mode, or without a turn baseline."""
         self.options["codex_sandbox"] = "read-only"
         with self.assertRaisesRegex(ValueError, "read-only"):
             self.engine.save_pending_dashboard("chat", "/lovelace/0")
         self.options["codex_sandbox"] = "workspace-write"
-        self.options["auto_save_lovelace"] = False
-        with self.assertRaisesRegex(ValueError, "disabled"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
-        self.options["auto_save_lovelace"] = True
         with self.assertRaisesRegex(ValueError, "baseline"):
             self.engine.save_pending_dashboard("chat", "/lovelace/0")
-
-    def test_supervisor_websocket_uses_its_websocket_proxy(self):
-        """Use the Supervisor's WebSocket proxy when the token comes from the Supervisor."""
-        with patch.object(server, "ha_token_source", return_value="supervisor"):
-            self.assertEqual(server.ha_ws_url(), "ws://supervisor/core/websocket")
 
     def test_default_storage_dashboard_is_discovered(self):
         """Find the default dashboard in .storage/lovelace when that file changed."""
@@ -284,3 +302,20 @@ class VerificationTests(unittest.TestCase):
         self.engine.cleanup()
         self.assertFalse((root / "expired.png").exists())
         self.assertTrue((root / "user.png").exists())
+
+
+class WiringTests(unittest.TestCase):
+    """The worker builds its check tool from its own store and functions, each passed by name."""
+
+    def test_the_tool_holds_the_worker_store_and_functions(self):
+        tool = server.verification
+        self.assertIs(tool.store, server.store)
+        for name, function in {"ha_token": server.ha_token, "api_token": server.api_token, "redact": server.redact,
+                               "check_config": server.check_home_assistant_config,
+                               "task_options": server.task_options}.items():
+            self.assertIs(getattr(tool, name), function, name)
+        self.assertEqual(tool.dashboards, verification.DashboardFiles(
+            config_root=server.CONFIG_ROOT, build_manifest=server.build_manifest,
+            diff_manifests=server.diff_manifests, find_refs=server.find_lovelace_dashboard_refs,
+            validate=server.validate_changed_files, save=server.save_lovelace_dashboard))
+

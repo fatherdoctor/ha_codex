@@ -3,6 +3,7 @@
 // 1. No hint line sits under the box ("Continue this conversation with its saved context." is gone).
 // 2. The permissions button's chevron is an icon centered on its label, as on the reasoning-level button.
 // 3. The send button's arrow is an icon centered in its circle, not a text glyph on the font's baseline.
+// 4. On a phone at the middle text size, the row under the box and the hint in it cut no text.
 // Screenshots go to COMPOSER_SHOTS (default: a folder in the system temporary directory).
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
@@ -71,10 +72,54 @@ async function checkComposer(page, label) {
   }
 }
 
+/** The parts of the row under the message box that are wider than their place, and the hint when it does not fit. */
+function cutText(page) {
+  return page.evaluate(() => {
+    const row = ['.compose-tools', '#permission-button', '#permission-label', '#chat-picker', '#picker-button',
+      '.picker-text', '#picker-model', '#effort-label'];
+    const cut = row.filter(selector => {
+      const part = document.querySelector(selector);
+      return part.scrollWidth > part.clientWidth;
+    });
+    const box = document.getElementById('message');
+    const style = getComputedStyle(box);
+    const pen = document.createElement('canvas').getContext('2d');
+    pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const room = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (pen.measureText(box.placeholder).width > room) cut.push('#message placeholder');
+    return cut;
+  });
+}
+
+/** Check a touch phone at one text size, with the usual choices and with long ones. */
+async function checkWholeWords(browser, theme, width, size) {
+  const context = await browser.newContext({viewport: {width, height: 844}, colorScheme: theme, hasTouch: true, isMobile: true});
+  await context.addInitScript(value => localStorage.setItem('codex-text-size', value), size);
+  const page = await context.newPage();
+  await page.goto(base);
+  await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
+  for (const [mode, settings] of [
+    ['default', {model: null, reasoning_effort: null, fast: null}],
+    ['auto-review', {model: 'gpt-6.3-astra', reasoning_effort: 'xhigh', fast: true}],
+  ]) {
+    await page.evaluate(([mode, settings]) => {
+      state.permissionModes.set(state.id, mode);
+      state.chatSettings.set(state.id, settings);
+      controls();
+    }, [mode, settings]);
+    assert.deepEqual(await cutText(page), [], `${theme} phone of ${width} px, ${size}, ${mode}: cut text`);
+    await page.locator('#composer').screenshot({path: path.join(SHOTS, `composer-words-${mode}-${theme}-${width}.png`)});
+  }
+  await context.close();
+}
+
 (async () => {
   fs.mkdirSync(SHOTS, {recursive: true});
   const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   try {
+    for (const theme of ['light', 'dark'])
+      for (const [width, size] of [[390, 'larger'], [390, 'largest'], [320, 'larger'], [320, 'largest']])
+        await checkWholeWords(browser, theme, width, size);
     for (const [width, height] of [[390, 844], [1280, 900]]) for (const theme of ['light', 'dark']) {
       const context = await browser.newContext({viewport: {width, height}, colorScheme: theme});
       const page = await context.newPage();

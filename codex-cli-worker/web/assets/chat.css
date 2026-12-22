@@ -110,7 +110,8 @@ textarea:focus-visible,
   display: grid;
   grid-template-columns: var(--sidebar-width) 5px minmax(0, 1fr);
   height: 100vh;
-  height: 100dvh;
+  /* keyboard.js sets --visible-height while an on-screen keyboard covers the bottom of the page. */
+  height: var(--visible-height, 100dvh);
   overflow: hidden;
 }
 aside {
@@ -770,8 +771,26 @@ h1 {
   background: var(--surface);
   overflow: hidden;
 }
+.md-code-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px 0;
+  user-select: none;
+}
+.md-copy {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(11px * var(--text-scale));
+  cursor: pointer;
+}
+.md-copy:hover { color: var(--text); }
 .md-lang {
-  padding: 7px 14px 0;
   color: var(--muted);
   font-size: calc(10px * var(--text-scale));
   line-height: 1.5;
@@ -794,6 +813,29 @@ h1 {
 .md-table {
   overflow-x: auto;
   scrollbar-width: thin;
+}
+/* Math from the bundled KaTeX, drawn by the browser as MathML in the text color.
+   The bundled font comes first, so brackets and roots stretch on every device. */
+@font-face {
+  font-family: "Codex Math";
+  src: url("vendor/noto-sans-math.woff2") format("woff2");
+  font-display: swap;
+}
+.md-math math {
+  font-family: "Codex Math", math;
+}
+.md-math-display {
+  display: block;
+  margin: 0 0 12px;
+  /* A wide formula scrolls sideways inside the message. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  font-size: 1.1em;
+  text-align: center;
+  scrollbar-width: thin;
+}
+.markdown > .md-math-display:last-child {
+  margin-bottom: 0;
 }
 .markdown table {
   border-collapse: collapse;
@@ -1006,7 +1048,7 @@ h1 {
 .activity-steps {
   margin: 6px 0 4px;
 }
-/* The rows sit indented behind a rule; the text messages between the groups start where the answer starts (CX-BLEED-FIX). */
+/* The rows sit indented behind a rule; the text messages between the groups start where the answer starts. */
 .step-group {
   padding-left: 2px;
   border-left: 2px solid var(--line);
@@ -1073,7 +1115,7 @@ h1 {
 .step-message .step-text {
   color: var(--text);
 }
-/* A command shows on one line, as in the desktop app; all of it once its output is open (CX-WORKLOG-GROUPS). */
+/* A command shows on one line, as in the desktop app; all of it once its output is open. */
 .step-command .step-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: calc(12px * var(--text-scale));
@@ -1291,6 +1333,12 @@ textarea::placeholder {
   font-size: calc(12px * var(--text-scale));
   white-space: nowrap;
 }
+.picker-text {
+  display: flex;
+  align-items: center;
+  gap: 0 6px;
+  min-width: 0;
+}
 #picker-model {
   min-width: 0;
   overflow: hidden;
@@ -1325,10 +1373,15 @@ textarea::placeholder {
   padding: 6px;
   z-index: 10;
 }
-.picker-heading {
-  color: var(--muted);
-  font-size: calc(12px * var(--text-scale));
-  margin: 5px 6px 6px;
+/* The model panel: the models, the thinking time, Fast and the link to the default. placePicker() sets its height. */
+.model-popover {
+  width: min(360px, calc(100vw - 16px));
+  padding: 12px;
+}
+.panel-title {
+  margin: 2px 7px 8px;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
 }
 .model-option {
   display: block;
@@ -1355,73 +1408,101 @@ textarea::placeholder {
   font-size: calc(15px * var(--text-scale));
   line-height: 1;
 }
-.effort-popover {
-  padding: 10px 12px;
-}
-.effort-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.effort-heading > div {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  padding-top: 2px;
-}
-.effort-heading label {
+.model-option-help,
+#fast-help {
   display: block;
-  color: #467ced;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.4;
+}
+.effort-part {
+  margin-top: 8px;
+  padding: 12px 7px 8px;
+  border-top: 1px solid var(--line);
+}
+.effort-part label {
   font-size: calc(13px * var(--text-scale));
   font-weight: 600;
 }
-/* Keeps the effort name centered while the lightning (fast mode) toggle is hidden; it returns in 0.6 with a working toggle (CX-04-FB-MODEL). */
-.effort-heading-spacer {
-  width: 24px;
-  flex-shrink: 0;
-}
-/* The model name under the effort name; it opens the model list. */
-#effort-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  min-height: 28px;
-  margin-top: 1px;
-  padding: 3px 4px 3px 8px;
-  border-radius: 10px;
-  background: transparent;
+.effort-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
   color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
+  font-size: calc(12px * var(--text-scale));
 }
-#effort-model:hover:not(:disabled),
-#effort-model:focus-visible {
-  background: var(--surface);
+#effort-level {
   color: var(--text);
+  font-weight: 600;
 }
-#effort-model-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.effort-model-chevron {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-#effort-reset {
+/* The Fast row, with a switch at its end; dimmed when the model has no Fast tier. */
+.fast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 7px;
+  border-radius: 11px;
   background: transparent;
-  color: var(--muted);
-  padding: 1px 3px;
-  font-size: calc(20px * var(--text-scale));
-  width: 24px;
+  color: var(--text);
+  text-align: left;
+  font-size: calc(13px * var(--text-scale));
+}
+#fast-name {
+  font-weight: 600;
+}
+.fast-switch {
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--muted);
+}
+.fast-switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: margin 0.15s;
+}
+.fast-row[aria-checked="true"] .fast-switch {
+  background: var(--accent);
+}
+.fast-row[aria-checked="true"] .fast-switch::before {
+  margin-left: 16px;
+}
+/* The chip's small bolt while the chat runs on Fast. */
+#picker-fast {
+  display: inline-flex;
   flex-shrink: 0;
+  color: #467ced;
+}
+#picker-fast[hidden] {
+  display: none;
+}
+#picker-fast svg {
+  width: 13px;
+  height: 13px;
+}
+/* A text link at the end of the model panel. */
+#effort-reset {
+  padding: 6px 7px;
+  background: transparent;
+  color: var(--accent);
+  font-size: calc(12px * var(--text-scale));
+}
+#effort-reset:hover:not(:disabled) {
+  text-decoration: underline;
 }
 .effort-track {
   position: relative;
-  margin: 15px 0 0;
+  margin: 10px 0 0;
   height: 26px;
 }
 #effort-slider {
@@ -1491,17 +1572,6 @@ textarea::placeholder {
   border-radius: 50%;
   background: #9999;
 }
-#effort-description {
-  color: var(--muted);
-  font-size: calc(10px * var(--text-scale));
-  line-height: 1.5;
-  margin: 9px 1px 0;
-}
-@media (prefers-color-scheme: dark) {
-  .effort-heading label {
-    color: #8cafff;
-  }
-}
 @media (max-width: 400px) {
   .picker-pill {
     font-size: calc(11px * var(--text-scale));
@@ -1565,6 +1635,11 @@ dialog {
 }
 dialog::backdrop {
   background: #0007;
+}
+/* While a keyboard is open, a dialog sits above it, so a text field in the dialog can scroll into view. */
+:root[data-keyboard="open"] dialog[open]:not(#permissions-dialog) {
+  margin-top: 8px;
+  max-height: calc(var(--visible-height) - 16px);
 }
 .small-dialog {
   width: min(420px, calc(100% - 28px));
@@ -1839,12 +1914,13 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 /* Keep verification evidence readable in narrow Ingress panels. */
 .verification { margin: 10px 0; min-width: 0; }
 .verification > summary { cursor: pointer; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
-/* A failed check shows on the closed line, in the error color. */
+/* A failed check shows on the closed line, in the error color; a check that could not confirm stays calm. */
 .verification > summary.has-failed { color: var(--error); }
+.verification > summary.has-unconfirmed { color: var(--text); }
 .verification-result { border: 1px solid var(--border, #8885); border-radius: 8px; margin: 6px 0; padding: 10px; overflow-wrap: anywhere; }
 .verification-result summary { cursor: pointer; font-size: calc(13px * var(--text-scale)); }
 .verification-result pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--text-scale)); max-height: 260px; overflow: auto; }
-.verification-result.is-failed, .verification-result.is-issues { border-color: #d18a48; }
+.verification-result.is-failed { border-color: #d18a48; }
 .text-size-options {
   border: 0;
   margin: 0;
@@ -1969,15 +2045,16 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   padding: 0.75rem 1rem;
   border: 1px solid var(--line);
   border-radius: 8px;
-  /* The window clips the chat column and nothing else scrolls it, so a tall banner (a sign-in code on
-   * a phone) stops at 60 % of the window height and scrolls inside itself. */
+  /* The window clips the chat column and nothing else scrolls it, so a tall banner on
+   * a phone stops at 60 % of the window height and scrolls inside itself. */
   flex-shrink: 0;
   max-height: 60vh;
   max-height: 60dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-#agents-hint {
+#agents-hint,
+#agents-notice {
   margin: 0 0 10px;
 }
 /* The update banner's link to the app's Info page looks like the banner's other buttons. */
@@ -2040,6 +2117,129 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   font-weight: 500;
   text-decoration: none;
 }
+/* The sign-in page: one column of 640 px at most, in place of the messages and the message box. */
+.signin-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 32px max(20px, calc((100% - 640px) / 2)) max(24px, env(safe-area-inset-bottom));
+}
+.signin-bars {
+  display: flex;
+  gap: 8px;
+}
+.signin-bars span {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.signin-page[data-step="1"] .signin-bars span:nth-child(-n + 1),
+.signin-page[data-step="2"] .signin-bars span:nth-child(-n + 2),
+.signin-page[data-step="3"] .signin-bars span {
+  background: var(--accent);
+}
+#signin-step {
+  margin: 10px 0 20px;
+  font-size: calc(12px * var(--text-scale));
+}
+.signin-page h2 {
+  margin: 0 0 8px;
+  font-size: calc(24px * var(--text-scale));
+  font-weight: 500;
+}
+.signin-page h2:focus {
+  outline: none;
+}
+.signin-page p {
+  overflow-wrap: anywhere;
+}
+#signin-help {
+  margin: 0 0 20px;
+}
+.signin-body {
+  display: grid;
+  gap: 16px;
+}
+.signin-body > p {
+  margin: 0;
+  line-height: 1.6;
+}
+/* The code sits in a box, on one line. */
+.github-flow-card > .signin-code,
+.signin-body > .signin-code {
+  padding: 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: clamp(1.25rem, 7vw, 2.75rem);
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+/* The one main action of each step, a link or a button. */
+.signin-body > .signin-go,
+.signin-body > .signin-expiry + button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.signin-body > .signin-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.signin-copied:empty {
+  display: none;
+}
+.signin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.signin-text-button {
+  min-height: 44px;
+  padding: 8px 0;
+  background: transparent;
+  color: var(--accent);
+}
+.signin-page .signin-qr-fold > summary {
+  color: var(--accent);
+}
+/* A code that ran out goes with its link and QR code; its reason and "Get a new code" stay. */
+:is(.signin-body, .signin-card):has(> .signin-expiry.signin-expired) .signin-live {
+  display: none;
+}
+.signin-error {
+  color: var(--error);
+}
+/* The sign-in ended: one line above the message box; the chat and the draft stay. */
+.signin-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 0 10px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.signin-line p {
+  flex: 1 1 14rem;
+  margin: 0;
+  line-height: 1.5;
+}
 /* While a sign-in waits, a section shows only its card and Cancel. */
 .signing-in .signin-hide {
   display: none;
@@ -2048,7 +2248,7 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 /*
  * Settings and its dialogs (Status, Remote connection, Permissions, Workspace rules) look like Home Assistant's
  * own settings pages. The page copies the look with plain HTML and CSS: Home Assistant's own components are not
- * published for add-on pages and change between releases. haTheme() in chat.js copies the theme variables used
+ * published for add-on pages and change between releases. haTheme() in chat-core.js copies the theme variables used
  * here; every use has a fallback, so the standalone preview and an older frontend still draw each part.
  */
 
@@ -2106,17 +2306,131 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   outline: 0;
   border-bottom: 2px solid var(--accent);
 }
-/* The schedule editor: the trigger, its day and its time share one row, and wrap on a phone. */
-.schedule-trigger {
+/* The schedule editor: four round choices, then the day or date, the time and the next run in one row that wraps. */
+.schedule-approval {
+  margin: 12px 0 0;
+  color: var(--needs-owner);
+  font-weight: 600;
+}
+.schedule-when {
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.schedule-when legend {
+  padding: 0;
+  color: var(--input-label-ink-color, var(--muted));
+  font-size: calc(var(--ha-font-size-s, 12px) * var(--text-scale));
+}
+.schedule-choices {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-sheet .schedule-choice {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--text);
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+/* The radio button covers its whole pill, unseen, so a press and the keyboard reach it. */
+.schedule-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.studio-sheet .schedule-choice:has(input:checked) {
+  border-color: transparent;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+}
+.schedule-choice:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.schedule-choice:has(input:disabled) {
+  opacity: 0.45;
+}
+.schedule-moment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 0 12px;
 }
-.schedule-trigger > div {
+.schedule-moment > div {
   flex: 1 1 8.5rem;
 }
-.schedule-trigger > [hidden] {
+#schedule-next {
+  flex: 1 1 12rem;
+  margin: 12px 0;
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+#schedule-next:empty {
   display: none;
+}
+.schedule-facts p {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-facts {
+  margin: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.schedule-facts strong,
+.schedule-facts span {
+  display: block;
+  line-height: 1.5;
+}
+.schedule-facts strong {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 500;
+}
+.schedule-facts span {
+  color: var(--muted);
+}
+.schedule-done {
+  width: 100%;
+  min-height: 52px;
+  margin: 4px 0 12px;
+  border-radius: 26px;
+}
+#schedule-advanced > summary {
+  width: fit-content;
+  padding: 12px 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+/* One schedule in Settings: its name, when it runs, its last and its next run, and its buttons. */
+.schedule-row {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-row p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.schedule-row .schedule-name {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.schedule-row .schedule-name a {
+  color: var(--accent);
 }
 #settings label,
 .studio-sheet label {
@@ -2189,13 +2503,88 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* Connect GitHub: the three lines, each with its mark. The present one is bold. */
+.github-headline {
+  margin: 0 0 4px;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+#github-status {
+  margin-top: 0;
+}
+.github-steps {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.github-step {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  line-height: 24px;
+}
+.github-step[aria-current] {
+  color: var(--text);
+  font-weight: 600;
+}
+.github-step-mark {
+  flex: 0 0 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: center;
+}
+.github-step.done .github-step-mark {
+  color: var(--accent);
+}
+.github-step.stopped .github-step-mark {
+  color: var(--needs-owner);
+}
+.github-step small {
+  display: block;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 400;
+  line-height: 1.5;
+}
+.github-flow-card {
+  margin-bottom: 12px;
+}
+.github-flow-card > .signin-code {
+  justify-self: stretch;
+}
+.github-flow-card > p {
+  margin: 0;
+}
+/* Links to GitHub's page that stand in the button row and look like its buttons. */
+.github-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--accent);
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.github-main-action {
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+}
 .github-repositories {
   margin: 4px 0 8px;
   padding-left: 1.25rem;
   font-size: calc(12px * var(--text-scale));
   overflow-wrap: anywhere;
 }
-.github-repositories .github-extra,
 .github-repositories .github-missing {
   font-weight: 600;
 }
@@ -2260,7 +2649,7 @@ details.disclosure > summary::-webkit-details-marker {
   display: none;
 }
 
-/* FB2-BAND: the top bands move to the foot of the side bar (CX-FB2-BAND).
+/* The top bands move to the foot of the side bar.
  * The chat keeps one thin title row; Home Assistant status, the remote connection, the quota and Settings
  * are rows at the side bar's foot; the stop button takes the send button's place while a task runs. */
 :root {
@@ -2285,7 +2674,7 @@ details.disclosure > summary::-webkit-details-marker {
   mask: var(--mdi-cog) center / 18px no-repeat;
 }
 /*
- * While something needs the owner (body[data-attention], set by showAttention in chat.js),
+ * While something needs the owner (body[data-attention], set by showAttention in chat-settings.js),
  * a small dot shows at the top right of the Settings cog and of the phone's chat-list buttons:
  * yellow while something waits, red on a sign-out. The dismiss row under Settings carries the
  * same dot in front of its label. No warning symbol replaces an icon.
@@ -2380,6 +2769,20 @@ main > .chat-header h1 {
   font-weight: 500;
 }
 
+/* The button with three dots at the end of the title row, on a wide screen and on a phone. */
+.title-menu {
+  flex: none;
+  min-width: 44px;
+}
+.title-menu[aria-expanded="true"] {
+  background: var(--hover);
+}
+@media (max-width: 700px) {
+  .title-menu {
+    min-height: 44px;
+  }
+}
+
 /* The side bar's foot, top to bottom: Home Assistant, remote connection, quota, Settings. */
 .sidebar-footer {
   display: flex;
@@ -2460,7 +2863,7 @@ main > .chat-header h1 {
   border-radius: 50%;
   border: 0;
   background: var(--accent);
-  color: var(--text-light-primary-color, #212121);
+  color: var(--on-accent);
 }
 #composer #cancel.stop-button[hidden],
 #composer #send[hidden] {
@@ -2681,7 +3084,7 @@ body.resizing {
 }
 /* FB2-FLOW */
 /*
- * The chat flow, with the desktop app as the model (CX-FB2 design, sections 4 and 6). The chat column and
+ * The chat flow, with the desktop app as the model (the chat-flow design, sections 4 and 6). The chat column and
  * the prompt box share one 720 px column; the owner's message is a bubble up to 70 % of it on a wide screen.
  * Each answer has one gray "Worked for" line above it that opens its steps and checks. A failed check keeps
  * one short line under the answer, and an answered permission request is one closed line.
@@ -2728,6 +3131,9 @@ body.resizing {
   font: inherit;
   font-size: calc(13px * var(--text-scale));
   cursor: pointer;
+}
+.check-failed-line.is-unconfirmed {
+  color: var(--muted);
 }
 .check-failed-line:hover {
   text-decoration: underline;
@@ -2817,7 +3223,7 @@ a.ha-nav-row:focus-visible {
   border-radius: 8px;
   background: var(--bg);
 }
-/* Text messages of the running exchange, shown outside the closed step list (CX-04-SHOW-TEXT); a finished exchange keeps them in its list. */
+/* Text messages of the running exchange, shown outside the closed step list; a finished exchange keeps them in its list. */
 .activity-text:empty {
   display: none;
 }
@@ -2840,7 +3246,7 @@ a.ha-nav-row:focus-visible {
 .activity.running ~ .answer .turn-meta {
   margin-top: 22px;
 }
-/* CX-04-PHONE-LIST: at phone width the rows are 48 px (--fb2-row-height) and the menu button 44 px, and the selected chat shows its menu button in place of its date. */
+/* At phone width the rows are 48 px (--fb2-row-height) and the menu button 44 px, and the selected chat shows its menu button in place of its date. */
 @media (max-width: 700px) {
   .chats-card .chat-row .row-menu {
     min-width: 44px;
@@ -2857,7 +3263,28 @@ a.ha-nav-row:focus-visible {
   }
 }
 
-/* CX-04-REMOTE-WIN: the Back control sits left of the title; the title takes the space between it and the X. */
+/* On a touch screen every button is at least 44 x 44 px, the size of a finger. The named buttons set a smaller
+   least size of their own above; the two pills of the message box are in studio.css. */
+@media (pointer: coarse) {
+  button,
+  .md-copy,
+  .model-option,
+  .sidebar-footer .foot-row {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .step-meta {
+    align-items: center;
+  }
+}
+/* The drawer's title keeps clear of the larger close button beside it. */
+@media (pointer: coarse) and (max-width: 700px) {
+  .brand {
+    padding-right: 52px;
+  }
+}
+
+/* The Back control sits left of the title; the title takes the space between it and the X. */
 #connection-dialog .dialog-header h2 {
   flex: 1;
   min-width: 0;

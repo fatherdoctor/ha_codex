@@ -1,15 +1,18 @@
-"""A scheduled run is a normal chat: the same tools, and the same question before each Home Assistant action.
+"""A scheduled run is a normal chat with nobody there: the same tools, but a step that needs a yes is refused.
 
 The owner's rule: a schedule wakes a chat, and that chat can do what a chat on the page can do in the same
 permission mode. So a scheduled run starts Codex with the page's command line, the home_assistant_call tool
 included, and the worker answers its calls like a page chat's. Nothing runs unasked that a chat on the page would
-ask about: Codex's question before a call becomes the same card, and it waits in the run's chat for a person.
+ask about. On the page Codex's question waits for a person. In a scheduled run it is recorded and refused at once,
+so the run ends, says what needs a yes, and never holds back the next run.
 
 KeptDifferenceTests holds the differences that remain between a scheduled run and a chat on the page. Each one is
 a limit the app makes; removing one changes a test there.
 """
 from __future__ import annotations
 
+import io
+import json
 import tempfile
 import threading
 import unittest
@@ -21,11 +24,14 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 # isort: split
 import policy
 import scheduling
+import test_backups as whole_runs
 import test_ha_call as ha_calls
 import tool_threads
-from approvals import AppServerSession
+from app_server_fixture import StubAppServer
+from approvals import COMMAND_APPROVAL, FILE_APPROVAL, AppServerSession, decision_result
 from ha_call import HomeAssistantCall
 from test_approvals import Transport
+from test_scheduling import NOW, proposal
 from test_tool_card import QUESTION, tool_params
 
 CALL_PREFIX = "mcp_servers.home_assistant_call."
@@ -72,7 +78,7 @@ class LaunchParityTests(unittest.TestCase):
         options = {"HA_TOKEN": "invented-token"}
         texts = {}
         for name, task in (("schedule", scheduled_task()), ("page", page_task())):
-            with patch.object(server, "tasks", {"t": task}), patch.object(server, "read_options", return_value=options):
+            with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value=options):
                 texts[name] = server.exchange_info("t", None)["home_assistant_api"]
         self.assertIn("home_assistant_call call tool", texts["schedule"])
         self.assertEqual(texts["schedule"], texts["page"])
@@ -83,7 +89,7 @@ class WorkerGateTests(ha_calls.CallTestCase):
 
     def setUp(self):
         super().setUp()
-        self.worker.tasks["run"] = scheduled_task(task_id="run")
+        self.store.tasks["run"] = scheduled_task(task_id="run")
         tool_threads.CHATS.bind("run", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "run")
         self.addCleanup(tool_threads.CHATS.release, "t1")
@@ -105,7 +111,7 @@ class WorkerGateTests(ha_calls.CallTestCase):
 
     def test_a_cancelled_scheduled_run_sends_nothing(self):
         self.calls.begin("run")
-        self.worker.task_cancellation_requested = lambda task_id: task_id == "run"
+        self.store.tasks["run"]["cancellation_requested"] = True
         self.assertEqual(self.call()["status"], "unavailable")
         self.assertEqual(self.fake.requests, [])
 
@@ -117,19 +123,20 @@ class ModeTestCase(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.full_access = self.enterContext(patch.object(server.full_access, "is_on", return_value=False))
 
-    def session_settings(self, task, app_options=None):
-        """Return the thread and turn settings create_approval_session passes to Codex for this task."""
+    def session_arguments(self, task, app_options=None):
+        """Return the named arguments create_approval_session gives the session of this task."""
         process = type("Process", (), {"stdin": Mock(), "poll": lambda _: None})()
-        with patch.object(server, "tasks", {"t": task}), \
+        with patch.dict(server.tasks, {"t": task}, clear=True), \
                 patch.object(server, "read_options", return_value=app_options or {}), \
                 patch.object(server, "AppServerSession") as session:
             server.create_approval_session("t", process, "Turn off the kitchen light", self.root / "final", None, {},
                                            server.task_options("t"))
-        return session.call_args.kwargs["thread_params"], session.call_args.kwargs["turn_params"]
+        return session.call_args.kwargs
 
     def mode_of(self, task, app_options=None):
         """Return the three settings that make a permission mode (policy.MODES) as Codex receives them."""
-        thread, turn = self.session_settings(task, app_options)
+        arguments = self.session_arguments(task, app_options)
+        thread, turn = arguments["thread_params"], arguments["turn_params"]
         self.assertEqual((thread["approvalPolicy"], thread["approvalsReviewer"]),
                          (turn["approvalPolicy"], turn["approvalsReviewer"]))
         return {"sandbox": thread["sandbox"], "approval_policy": thread["approvalPolicy"],
@@ -154,69 +161,156 @@ class ModeParityTests(ModeTestCase):
                 self.assertEqual((settings["approval_policy"], settings["approvals_reviewer"]), ("on-request", "user"))
 
 
-class CardTests(ModeTestCase):
-    """A call from a scheduled run waits for a card, as it does in a chat on the page."""
+def codex_requests(thread, turn):
+    """Codex's three requests that need a yes, by kind: the messages it sends for each, the request itself last."""
+    context = {"threadId": thread, "turnId": turn}
+    return {
+        "tool": [{"id": 71, "method": "mcpServer/elicitation/request", "params": {
+            **context, "serverName": "home_assistant_call", "mode": "form",
+            "message": QUESTION, "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                      "tool_params": tool_params()}}}],
+        "command": [{"id": 72, "method": COMMAND_APPROVAL, "params": {
+            **context, "itemId": "command", "startedAtMs": 1, "command": "touch /other/file", "cwd": "/homeassistant",
+            "reason": "Make a file"}}],
+        "file_change": [
+            {"method": "item/started", "params": {**context, "item": {
+                "id": "change", "type": "fileChange", "status": "inProgress",
+                "changes": [{"path": "/other/file.yaml", "kind": {"type": "update"}, "diff": "-old\n+new"}]}}},
+            {"id": 73, "method": FILE_APPROVAL, "params": {**context, "itemId": "change", "startedAtMs": 1}}],
+    }
 
-    def ask(self, task):
-        """Start a session with the task's own settings and send Codex's question before a call."""
-        thread, turn = self.session_settings(task)
+
+class NeedsYesTests(ModeTestCase):
+    """A step that needs a yes: refused at once in a scheduled run, a waiting card when a person sent the message."""
+
+    def start(self, task, on_approvals):
+        """Start a session as the worker does for this task, up to its running turn."""
+        arguments = self.session_arguments(task)
+        thread = arguments["thread_params"]
         self.writer = Transport()
-        self.saved = []
         session = AppServerSession(
-            self.writer, lock=threading.RLock(), thread_params=thread, turn_params=turn,
-            on_event=lambda event: None, on_approvals=self.saved.append, on_final=lambda text: None,
-            is_active=lambda: True, redact=lambda text: text)
+            self.writer, lock=threading.RLock(), thread_params=thread, turn_params=arguments["turn_params"],
+            on_event=lambda event: None, on_approvals=on_approvals, on_final=lambda text: None,
+            is_active=lambda: True, redact=lambda text: text, unattended=arguments["unattended"])
         session.start()
         session.receive({"id": "worker-1", "result": {}})
         session.receive({"id": "worker-2", "result": {
             "thread": {"id": "thread"}, "approvalPolicy": thread["approvalPolicy"],
             "approvalsReviewer": thread["approvalsReviewer"]}})
         session.receive({"id": "worker-3", "result": {"turn": {"id": "turn"}}})
-        self.before = len(self.writer.messages())
-        session.receive({"id": 7, "method": "mcpServer/elicitation/request", "params": {
-            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
-            "message": QUESTION, "requestedSchema": {"type": "object", "properties": {}},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
-                      "tool_params": tool_params()}}})
         return session
 
     def answers(self):
-        """What the worker has answered Codex since the question."""
-        return self.writer.messages()[self.before:]
+        """The worker's answers to Codex's requests."""
+        return [message for message in self.writer.messages() if "result" in message]
 
-    def test_a_call_from_a_scheduled_run_waits_for_a_card(self):
+    def test_a_scheduled_run_is_refused_every_step_at_once(self):
         for name, background_mode in SCHEDULE_MODES.items():
-            with self.subTest(mode=name):
-                session = self.ask(scheduled_task(background_mode))
-                card = self.saved[-1][-1]
-                self.assertEqual((card["kind"], card["status"], card["tool"]),
-                                 ("tool", "pending", "home_assistant_call.call"))
-                self.assertTrue(session.waiting_for_user())
-                self.assertEqual(self.answers(), [])  # Codex has no answer, so the call has not run.
+            saved = []
+            session = self.start(scheduled_task(background_mode), saved.append)
+            for kind, messages in codex_requests("thread", "turn").items():
+                with self.subTest(mode=name, kind=kind):
+                    for message in messages:
+                        session.receive(message)
+                    self.assertEqual(self.answers()[-1],
+                                     {"id": messages[-1]["id"], "result": decision_result(kind, "deny")})
+                    self.assertFalse(session.waiting_for_user())
+                    record = saved[-1][-1]
+                    self.assertEqual((record["kind"], record["status"]), (kind, "needs_yes"))
+                    with self.assertRaises(LookupError):
+                        session.decide(record["approval_id"], "allow")
+            self.assertEqual(len(self.answers()), 3)
 
-    def test_the_card_of_a_scheduled_run_is_the_page_chats_card(self):
-        self.ask(scheduled_task())
-        scheduled = self.saved[-1][-1]
-        self.ask(page_task())
-        page = self.saved[-1][-1]
-        identity = {"approval_id", "requested_at"}
-        self.assertEqual({key: value for key, value in scheduled.items() if key not in identity},
-                         {key: value for key, value in page.items() if key not in identity})
+    def test_a_persons_message_waits_for_a_card(self):
+        turns = [{"turn_id": "run", "task_source": "schedule", "background_mode": "default"}, {"turn_id": "own"}]
+        after_run = {"turns": turns, "current_turn_id": "own"}
+        chats = {"a page chat": page_task(), "a page chat after a run": page_task(**after_run),
+                 "a chat a schedule opened, after its run": scheduled_task(**after_run)}
+        for name, task in chats.items():
+            for kind, messages in codex_requests("thread", "turn").items():
+                with self.subTest(chat=name, kind=kind):
+                    saved = []
+                    session = self.start(task, saved.append)
+                    for message in messages:
+                        session.receive(message)
+                    self.assertEqual((saved[-1][-1]["kind"], saved[-1][-1]["status"]), (kind, "pending"))
+                    self.assertTrue(session.waiting_for_user())
+                    self.assertEqual(self.answers(), [])
 
-    def test_a_persons_answer_decides_the_call(self):
-        for decision, action in (("allow", "accept"), ("deny", "decline")):
-            with self.subTest(decision=decision):
-                session = self.ask(scheduled_task())
-                session.decide(self.saved[-1][-1]["approval_id"], decision)
-                self.assertEqual(self.answers(), [{"id": 7, "result": {"action": action, "content": None,
-                                                                         "_meta": None}}])
+    def test_a_step_that_cannot_be_saved_gets_no_answer(self):
+        for kind, messages in codex_requests("thread", "turn").items():
+            with self.subTest(kind=kind):
+                session = self.start(scheduled_task(), Mock(side_effect=OSError("disk full")))
+                session.read(io.StringIO("".join(json.dumps(message) + "\n" for message in messages)))
+                self.assertEqual(self.answers(), [])
+                self.assertTrue(session.error)
+                self.assertTrue(session.finished.is_set())
 
-    def test_the_waiting_run_is_marked_like_any_chat_that_needs_permission(self):
-        """The page's yellow warning reads permission_required of every chat, whoever started it."""
-        waiting = [{"approval_id": "a", "status": "pending"}]
-        for name, task in (("schedule", scheduled_task(approvals=waiting)), ("page", page_task(approvals=waiting))):
-            with self.subTest(task=name):
-                self.assertTrue(server.task_payload(task, summary=True)["permission_required"])
+
+class AskingAppServer(StubAppServer):
+    """Codex asks for the three steps in one turn, and ends the turn when each has an answer."""
+
+    def start_turn(self, message):
+        self.hold = True
+        super().start_turn(message)
+        self.waiting = set()
+        for messages in codex_requests(self.session_id, self.turn_id).values():
+            self.waiting.add(messages[-1]["id"])
+            for request in messages:
+                self.emit(**request)
+
+    def write(self, line):
+        message = json.loads(line)
+        if "result" in message:
+            self.waiting.discard(message["id"])
+            if not self.waiting:
+                self.emit(method="item/completed", params={
+                    "threadId": self.session_id, "turnId": self.turn_id, "item": {
+                        "id": "final", "type": "agentMessage", "phase": "final_answer", "text": json.dumps(self.final)}})
+                self.emit(method="turn/completed", params={
+                    "threadId": self.session_id, "turn": {"id": self.turn_id, "status": "completed"}})
+        return super().write(line)
+
+
+class StoppedEarlyTests(unittest.TestCase):
+    """A whole scheduled run with refused steps, from the scheduler's pass to the next run."""
+
+    def setUp(self):
+        whole_runs.RunTests.setUp(self)
+        server.tasks.clear()
+        worker = server.schedule_service.worker
+        for target, name, value in (
+                (scheduling, "SCHEDULED_RUNS", True), (worker, "schedule_timezone", lambda: "UTC"),
+                (worker, "read_options", lambda: dict(self.options)), (worker, "start_background_task", Mock())):
+            self.stack.enter_context(patch.object(target, name, value))
+
+    def test_the_run_ends_says_so_once_and_the_next_one_starts(self):
+        engine = server.schedule_service.engine()
+        engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
+        engine.tick(NOW + 3601)
+        (task_id, task), = server.tasks.items()
+        # Codex ends with a question; with a refused step that must not leave the run waiting either.
+        codex = AskingAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
+            "status": "needs_input", "summary": "Three steps are left.", "question": "Shall I do them?", "details": ""})
+        with patch.object(server.subprocess, "Popen", return_value=codex):
+            server.run_task(task_id, task["prompt"])
+        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        engine.tick(NOW + 7300)
+
+        task = server.tasks[task_id]
+        self.assertEqual(task["status"], "completed")
+        steps = task["turns"][0]["needs_yes"]
+        self.assertEqual([step["approval_id"] for step in steps], [item["approval_id"] for item in task["approvals"]])
+        self.assertEqual({frozenset(step) for step in steps}, {frozenset({"approval_id", "what", "where", "effect"})})
+        self.assertEqual(len(steps), 3)
+        runs = {run["task_id"]: run["status"] for run in engine.store.runs()}
+        self.assertEqual(runs.pop(task_id), "stopped_early")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(server.schedule_service.worker.start_background_task.call_count, 2)
+        server.notify.assert_called_once()
+        self.assertIn("Evening check", server.notify.call_args.args[1])
+        self.assertIn("stopped early", server.notify.call_args.args[1])
 
 
 class KeptDifferenceTests(ModeTestCase):
@@ -233,8 +327,8 @@ class KeptDifferenceTests(ModeTestCase):
     def test_a_scheduled_run_never_runs_in_full_access_or_auto_review(self):
         """Even with the Full access switch on and the mode saved on the task, the run uses Default.
 
-        So a call from a scheduled run always waits for a card. In a Full access chat on the page Codex does not
-        ask (approval policy "never"); a scheduled run cannot be put in that mode.
+        So Codex always asks before a call in a scheduled run, and the call is refused. In a Full access chat on the
+        page Codex does not ask (approval policy "never"); a scheduled run cannot be put in that mode.
         """
         self.full_access.return_value = True
         for mode in ("full-access", "auto-review"):
@@ -243,9 +337,9 @@ class KeptDifferenceTests(ModeTestCase):
                 self.assertEqual(self.mode_of(scheduled_task(permission_mode=mode)), policy.MODES["default"])
 
     def test_a_scheduled_runs_question_sends_no_notification(self):
-        """A permission request of a scheduled run notifies; a question it asks at the end of its turn does not."""
+        """A scheduled run with a refused step notifies when it ends; a question alone does not."""
         for name, task, notified in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
-            with self.subTest(task=name), patch.object(server, "tasks", {"t": task}), \
+            with self.subTest(task=name), patch.dict(server.tasks, {"t": task}, clear=True), \
                     patch.object(server, "notify_question") as notify:
                 server.notify_task_outcome("t", "needs_input", "", question="Which door?")
                 self.assertEqual(notify.called, notified)

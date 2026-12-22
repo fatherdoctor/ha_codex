@@ -23,7 +23,7 @@ const login = ok => ({status_ok: ok, has_auth_file: ok, message: ok ? 'Signed in
 const AUTH = {
   'signed out': {status: 'idle', pending: false, codex_login: login(false)},
   'signing in': {
-    status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'TEST-0000',
+    status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'WXYZ-ABCD',
     verification_url: 'https://auth.openai.com/codex/device', qr_path: 'auth/qr.svg?login=L1', expires_in: 900,
     expires_at: '2099-01-01T00:00:00Z', codex_login: login(false),
   },
@@ -37,7 +37,7 @@ const githubBase = {
 };
 const GITHUB = {
   'signed out': githubBase,
-  'signing in': {...githubBase, state: 'connecting', flow: {status: 'waiting_for_user', user_code: 'TEST-0001',
+  'signing in': {...githubBase, state: 'connecting', flow: {status: 'waiting_for_user', user_code: 'TEST-CODE',
     verification_uri: 'https://github.com/login/device', expires_at: '2099-01-01T00:00:00Z', expires_in: 900, error: ''}},
   'signed in': {...githubBase, state: 'connected', kind: 'app', account: {login: 'example-owner'},
     connected_at: '2026-11-15T13:15:00Z', expires_at: '2099-01-01T00:00:00Z', permissions: {contents: 'write'}},
@@ -54,7 +54,7 @@ const CHATGPT_CONTROLS = {
 };
 const GITHUB_CONTROLS = {
   'signed out': {exact: false, names: ['Connect GitHub']},
-  'signing in': {exact: true, names: ['Open github.com/login/device', 'code', 'Cancel']},
+  'signing in': {exact: true, names: ['code', 'Copy code and open GitHub', 'Cancel']},
   'signed in': {exact: false, names: ['Sign in', 'Sign out']},
 };
 const SECTIONS = ['Accounts and connections', 'Full access', 'Text size', 'Scheduled runs', 'Workspace instructions'];
@@ -176,6 +176,11 @@ async function checkSettings(browser, viewport, label) {
 /** The ChatGPT and GitHub panels in one state. */
 async function checkAccounts(browser, viewport, state, label) {
   const {page, errors} = await openPage(browser, viewport, {auth: AUTH[state], github: GITHUB[state]});
+  // The fixture has saved chats: signed out, the chat stays and one line above the message box offers the sign-in.
+  await page.locator('#codex-status-summary').filter({hasNotText: 'Loading'}).waitFor({state: 'attached'});
+  await page.locator('#signin-line').waitFor({state: state === 'signed in' ? 'hidden' : 'visible'});
+  assert.ok(await page.locator('#composer').isVisible(), `${label} ${state}: the message box shows`);
+  assert.deepEqual(await page.locator('#signin-line').evaluate(outsideWindow), [], `${label} ${state}: the line fits`);
   await openSettings(page);
   for (const id of ['accounts-section', 'chatgpt-section', 'github-section']) await unfold(page, id);
   if (state === 'signing in') {

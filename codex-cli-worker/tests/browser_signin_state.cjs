@@ -1,7 +1,8 @@
 // The signing-in state of the ChatGPT and GitHub panels in Settings: only the sign-in link, the code with its timer
 // and (ChatGPT) the folded QR code show, then one quiet Cancel. No Sign out, no Codex requirement paragraph and no
 // account-access line while signing in; the signed-out and signed-in states keep them. Runs at phone width and
-// on a desktop. browser_settings_phone.cjs runs this file; it also runs alone. Run with tests/web_fixture.py
+// on a desktop. Then the sign-in page and the line above the message box, one row for each state of the worker
+// (PAGE_CASES). browser_settings_phone.cjs runs this file; it also runs alone. Run with tests/web_fixture.py
 // serving the page. Every code, name and address is synthetic.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
@@ -12,7 +13,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect wi
 // The worker names an account-access line only when a sign-in is needed (account_access.py).
 const ACCESS = 'Sign in with a ChatGPT account that has Codex access.';
 const waiting = {
-  status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'TEST-0000',
+  status: 'waiting_for_user', pending: true, process_running: true, login_id: 'L1', user_code: 'WXYZ-ABCD',
   verification_url: 'https://auth.openai.com/codex/device', qr_path: 'auth/qr.svg?login=L1', expires_in: 900,
   expires_at: '2026-11-16T13:15:00Z', codex_login: {status_ok: false, has_auth_file: false, message: ''},
 };
@@ -28,7 +29,7 @@ const githubBase = {
   connected_at: null, last_check: null, last_test: null, revoke_url: 'https://github.com/settings/apps/authorizations',
   flow: {status: 'idle'},
 };
-const githubWaiting = {...githubBase, state: 'connecting', flow: {status: 'waiting_for_user', user_code: 'TEST-0001',
+const githubWaiting = {...githubBase, state: 'connecting', flow: {status: 'waiting_for_user', user_code: 'TEST-CODE',
   verification_uri: 'https://github.com/login/device', expires_at: '2026-11-16T13:15:00Z', expires_in: 900, error: ''}};
 const githubConnected = {...githubBase, state: 'connected', kind: 'app', account: {login: 'example-owner'},
   connected_at: '2026-11-15T13:15:00Z', expires_at: '2026-12-15T13:15:00Z', permissions: {contents: 'write'}};
@@ -86,7 +87,6 @@ async function checkChatgptSigningIn(page, phone, label) {
   const background = await link.evaluate(a => getComputedStyle(a).backgroundColor);
   assert.notEqual(background, 'rgba(0, 0, 0, 0)', `${label}: the sign-in link is a filled button`);
   await assertLinkLabelShows(page, '#login-card a.signin-link', `${label} Settings ChatGPT`);
-  await assertLinkLabelShows(page, '#signin-banner-card a.signin-link', `${label} banner`);
   if (phone) {
     const height = await link.evaluate(a => a.getBoundingClientRect().height);
     assert.ok(height >= 44, `${label}: the sign-in link is ${height} px tall, under 44`);
@@ -98,7 +98,7 @@ async function checkChatgptSigningIn(page, phone, label) {
   assert.ok(order[0] < order[1], `${label}: Cancel sits below the card`);
 }
 
-/** The GitHub panel while signing in: link, code with timer, one quiet Cancel; nothing else. */
+/** The GitHub panel while signing in: code, the button to GitHub, the timer, one quiet Cancel; nothing else. */
 async function checkGithubSigningIn(page, label) {
   await page.locator('#github-flow .signin-code').waitFor();
   const names = await page.locator('#github-section').evaluate(root => [...root.querySelectorAll(
@@ -107,8 +107,8 @@ async function checkGithubSigningIn(page, label) {
     '#github-accept, #github-disconnect, p.muted')]
     .filter(element => element.getClientRects().length > 0)
     .map(element => element.id || element.className || element.tagName.toLowerCase()));
-  assert.deepEqual(names, ['signin-link', 'signin-code', 'muted signin-expiry', 'github-cancel'],
-    `${label}: GitHub panel shows the link, the code and Cancel, in that order`);
+  assert.deepEqual(names, ['signin-code signin-live', 'signin-link signin-live', 'muted signin-expiry', 'github-cancel'],
+    `${label}: GitHub panel shows the code, the button that copies it and opens GitHub, and Cancel, in that order`);
   assert.ok(await page.locator('#github-flow .signin-expiry').isVisible(), `${label}: the code timer shows`);
   const text = await page.locator('#github-section').innerText();
   for (const gone of ['Sign out', 'Use a token instead', 'Lets the assistant'])
@@ -169,6 +169,132 @@ async function checkOtherStates(browser) {
   await page.close();
 }
 
+const REASON = 'Codex stopped the sign-in: synthetic refusal.';
+const failed = {...signedOut, status: 'failed', error: REASON};
+const savedChat = {task_id: 'synthetic-chat', title: 'Synthetic chat', status: 'completed', summary: '',
+  created_at: '2026-11-16T12:00:00Z', updated_at: '2026-11-16T12:00:00Z'};
+
+/** The chat page with this worker state; world.auth can change later, and auth/start makes a code wait. */
+async function openChat(browser, {auth, chats = [], clipboard = true}) {
+  const context = await browser.newContext({viewport: VIEWPORTS[0]});
+  if (clipboard) await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: new URL(PAGE).origin});
+  const page = await context.newPage();
+  const world = {auth, posts: [], errors: []};
+  page.on('pageerror', error => world.errors.push(error.message));
+  if (!clipboard) await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {value: undefined}));
+  await context.route('https://auth.openai.com/**', route => route.fulfill({contentType: 'text/html', body: 'Synthetic page'}));
+  await page.route('**/auth/status', route => route.fulfill({json: {ok: true, auth: world.auth}}));
+  await page.route(/\/auth\/(start|cancel)$/, route => {
+    world.posts.push(new URL(route.request().url()).pathname.split('/').at(-1));
+    world.auth = world.posts.at(-1) === 'start' ? waiting : signedOut;
+    return route.fulfill({json: {ok: true, auth: world.auth}});
+  });
+  await page.route('**/auth/qr.svg*', route => route.fulfill({contentType: 'image/svg+xml', body: QR}));
+  await page.route(/\/tasks\?/, route => route.fulfill({json: {ok: true, tasks: chats, total: chats.length,
+    next_offset: null, active_task_id: null, queue: []}}));
+  await page.goto(PAGE);
+  await page.locator('#codex-status-summary').filter({hasNotText: 'Loading'}).waitFor({state: 'attached'});
+  return {page, world, context};
+}
+
+/** Exactly one of the two shows: the sign-in page, or the chat with its message box. */
+async function assertPageShows(page, shown, label) {
+  await page.locator('#signin-page').waitFor({state: shown ? 'visible' : 'hidden'});
+  for (const id of ['#messages', '#composer'])
+    assert.equal(await page.locator(id).isVisible(), !shown, `${label}: ${id}`);
+}
+
+/** The page at step 2 shows the code the worker holds. */
+async function assertCode(page) {
+  await page.locator('#signin-page[data-step="2"] .signin-code').filter({hasText: waiting.user_code}).waitFor();
+}
+
+const pressed = (page, name) => page.locator('#signin-page').getByRole('button', {name, exact: true}).click();
+const largeLink = page => page.locator('#signin-page a.signin-go');
+
+/** Press the large link and return the address of the tab that it opens. */
+async function pressLargeLink(page, context) {
+  const [tab] = await Promise.all([context.waitForEvent('page'), largeLink(page).click()]);
+  await tab.waitForLoadState();
+  const url = tab.url();
+  await tab.close();
+  return url;
+}
+
+const PAGE_CASES = [
+  {name: 'signed out, no chat', world: {auth: signedOut}, check: async ({page, world}, label) => {
+    await assertPageShows(page, true, label);
+    await page.locator('#signin-page[data-step="1"]').waitFor();
+    assert.match(await largeLink(page).getAttribute('href'), /^https:\/\/chatgpt\.com\//, `${label}: the settings link`);
+    await pressed(page, 'I did this');
+    await assertCode(page);
+    // The worker holds the code: a reload shows it again and asks for no new one.
+    await page.reload();
+    await assertCode(page);
+    assert.deepEqual(world.posts, ['start'], `${label}: one code was asked for`);
+    const stored = await page.evaluate(() => JSON.stringify([{...localStorage}, {...sessionStorage}]));
+    assert.ok(!stored.includes(waiting.user_code), `${label}: the code is in browser storage`);
+    await pressed(page, 'Back');
+    await page.locator('#signin-page[data-step="1"]').waitFor();
+  }},
+  {name: 'signed out, with chats and a draft', world: {auth: signedIn, chats: [savedChat]}, check: async ({page, world}, label) => {
+    await page.locator('.chat-row').first().waitFor({state: 'attached'});
+    await page.locator('#message').fill('A synthetic draft');
+    world.auth = signedOut;
+    await page.evaluate(() => loadLogin());
+    await page.locator('#signin-line').waitFor();
+    await assertPageShows(page, false, label);
+    // Sign in again opens the page; Back returns to the chat. The draft stays through both.
+    await page.locator('#signin-again').click();
+    await assertPageShows(page, true, label);
+    await pressed(page, 'Back');
+    await assertPageShows(page, false, label);
+    assert.equal(await page.locator('#message').inputValue(), 'A synthetic draft', `${label}: the draft`);
+    assert.ok((await page.locator('#message').boundingBox()).height > 10, `${label}: the draft can be read`);
+  }},
+  {name: 'code waits, then signed in', world: {auth: waiting}, check: async ({page, world, context}, label) => {
+    await assertCode(page);
+    assert.equal(await pressLargeLink(page, context), waiting.verification_url, `${label}: the link`);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), waiting.user_code, `${label}: the copied code`);
+    // The press alone signs nobody in; only the worker's status does.
+    await assertPageShows(page, true, label);
+    // Settings opened and closed over the page does not stop the wait for the worker.
+    await page.evaluate(() => document.getElementById('settings-button').onclick());
+    await page.evaluate(() => document.getElementById('settings').close());
+    world.auth = signedIn;
+    await page.locator('#signin-page[data-step="3"]').waitFor({timeout: 10000});
+    await assertPageShows(page, false, label);
+    assert.equal(await page.locator('#signin-line').isVisible(), false, `${label}: no line`);
+  }},
+  {name: 'code ended', world: {auth: failed}, check: async ({page}, label) => {
+    await page.locator('#signin-page').getByText(REASON, {exact: true}).waitFor();
+    assert.equal(await page.locator('#signin-page .signin-code').count(), 0, `${label}: no code`);
+    await pressed(page, 'Get a new code');
+    await assertCode(page);
+  }},
+  {name: 'no clipboard', world: {auth: waiting, clipboard: false}, check: async ({page, context}, label) => {
+    await assertCode(page);
+    assert.equal(await pressLargeLink(page, context), waiting.verification_url, `${label}: the link`);
+    assert.equal(await page.evaluate(() => getSelection().toString().trim()), waiting.user_code, `${label}: the selection`);
+    assert.ok(await page.locator('#signin-page .signin-copied').isVisible(), `${label}: the page asks for a copy by hand`);
+  }},
+  {name: 'a link that is not https', world: {auth: {...waiting, verification_url: 'http://auth.example/device'}},
+    check: async ({page}, label) => {
+      await assertCode(page);
+      assert.equal(await largeLink(page).count(), 0, `${label}: no link`);
+    }},
+];
+
+/** The sign-in page and the line, one row of PAGE_CASES at a time. */
+async function checkPageStates(browser) {
+  for (const {name, world, check} of PAGE_CASES) {
+    const opened = await openChat(browser, world);
+    await check(opened, name);
+    assert.deepEqual(opened.world.errors, [], `${name}: no script error`);
+    await opened.context.close();
+  }
+}
+
 /** Run every check in an open browser. */
 async function run(browser) {
   for (const viewport of VIEWPORTS) {
@@ -185,6 +311,8 @@ async function run(browser) {
     await page.close();
   }
   await checkOtherStates(browser);
+  await checkPageStates(browser);
+  console.log(`PASS: the sign-in page and the line above the message box: ${PAGE_CASES.map(row => row.name).join('; ')}`);
   console.log('PASS: signing-in panels (ChatGPT and GitHub) at 360 and 1280 px show the link, the code with its timer, '
     + 'the folded QR code (ChatGPT) and one Cancel; signed-out and signed-in panels keep their text and buttons; Sign in '
     + 'only while signed out, and the ChatGPT details only while signed in');

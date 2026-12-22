@@ -52,6 +52,12 @@ const assert = require('node:assert/strict');
 
     await phone.mouse.click(380, 600);
     assert.equal(await open(), false, 'a tap on the page right of the side bar closes it');
+    // The open chat's own menu button is in reach with the side bar closed.
+    const own = await phone.locator('#phone-title-menu').boundingBox();
+    assert.ok(own.width >= 44 && own.height >= 44 && own.x + own.width <= 390, `the title row's menu button: ${JSON.stringify(own)}`);
+    await phone.locator('#phone-title-menu').click();
+    await phone.locator('#chat-menu.sheet').waitFor({state: 'visible'});
+    await phone.keyboard.press('Escape');
     assert.deepEqual(errors, []);
 
     const desktop = await browser.newPage({viewport: {width: 1280, height: 860}});

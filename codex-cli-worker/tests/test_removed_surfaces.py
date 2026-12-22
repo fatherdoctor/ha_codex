@@ -1,9 +1,9 @@
 """Parts the add-on removed stay removed; each test fails if one comes back by mistake.
 
-- 0.3.5 removed the add-on's own grant layer: the action groups, the permission overrides and the
+- 0.3.6 removed the add-on's own grant layer: the action groups, the permission overrides and the
   ``act`` tool (``home_assistant_actions``). No launch approves a house action ahead of Codex's own
   permissions.
-- 0.3.6 (CX-SIMPLE.G) removed the add-on's own guards: the command check (hook) and its rules, the
+- 0.3.6 removed the add-on's own guards: the command check (hook) and its rules, the
   managed command-prefix rules, the refusal of named paths on the approval card, the check after
   each exchange, and the gate in front of remote control. Codex's modes and the sandbox are the
   protection. The GitHub read-only limit is covered in test_github_access.py
@@ -48,11 +48,11 @@ def configured_servers(args: list[str]) -> set[str]:
 
 
 class GrantLayerLaunchTests(unittest.TestCase):
-    """0.3.5: no launch registers the act tool. Each way Codex starts: the chat page (and a schedule run, which starts the same way) and the ChatGPT app."""
+    """0.3.6: no launch registers the act tool. Each way Codex starts: the chat page (and a schedule run, which starts the same way) and the ChatGPT app."""
 
     def page_launches(self) -> dict[str, list[str]]:
         task = {"task_id": "t", "turns": [], "chat_settings": server.DEFAULT_CHAT_SETTINGS}
-        with patch.object(server, "tasks", {"t": task}), patch.object(server, "read_options", return_value={}):
+        with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
             return {
                 "page": server.build_app_server_args(),
             }
@@ -77,7 +77,7 @@ class GrantLayerLaunchTests(unittest.TestCase):
 
 
 class GrantLayerPartsTests(unittest.TestCase):
-    """0.3.5: the settings route, the modules and the overrides socket of the grant layer are gone."""
+    """0.3.6: the settings route, the modules and the overrides socket of the grant layer are gone."""
 
     def test_the_settings_route_is_gone(self):
         rules = {rule.rule for rule in server.app.url_map.iter_rules()}
@@ -220,10 +220,7 @@ class HouseRulesTests(unittest.TestCase):
         text = server.PAGE_INSTRUCTIONS
         self.assertIn("Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it.", text)
         self.assertIn("Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, "
-                      "and validate changed YAML/JSON when practical. After you finish, the worker asks Home "
-                      "Assistant to check its configuration whenever YAML files changed; if that check fails, the "
-                      "task is reported as failed, so prefer a change you are confident is valid over a "
-                      "speculative one.", text)
+                      "and validate changed YAML/JSON when practical.", text)
 
     def test_page_rules_are_the_same_with_and_without_the_owner_file(self):
         # Codex reads the page's rules once for each thread, and the owner can add or remove

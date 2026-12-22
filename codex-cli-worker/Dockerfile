@@ -7,10 +7,10 @@ ARG BUILD_VERSION=dev
 ARG BUILD_ARCH=amd64
 # Codex CLI pinned (fatherdoctor fork, CG-6): the packaged build from OpenAI's GitHub release,
 # checked against these SHA-256 sums. The npm build cannot run `codex remote-control`.
-ARG CODEX_VERSION=0.166.0
+ARG CODEX_VERSION=0.179.0
 ENV ADDON_VERSION=${BUILD_VERSION} CODEX_VERSION=${CODEX_VERSION}
-ARG CODEX_SHA256_AMD64=1d44b28bc4ac9937d7d3532264baa68a507ce364956a0d4ebb856f331cdee254
-ARG CODEX_SHA256_AARCH64=7821b77dda2e6283fb1f63f3165177a271da8833e857cf673c6ca1c9db3bfcc6
+ARG CODEX_SHA256_AMD64=415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
+ARG CODEX_SHA256_AARCH64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179
 
 LABEL \
     io.hass.version="${BUILD_VERSION}" \
@@ -97,31 +97,31 @@ RUN chmod 0555 /usr/share/ha_codex/hass_mcp_launch.py && chown root:root /usr/sh
 WORKDIR /data
 
 COPY run.sh /
-COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md /
+COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
-# config (the tool keys kept out of commands), read-only, outside /config and every sandbox's writable roots.
+# config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
 # The shipped requirements, from which full_access.py writes /etc/codex/requirements.toml at start.
 COPY gate/requirements.toml /usr/share/ha_codex/requirements.toml
 RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/share/ha_codex/requirements.toml \
     && chown -R root:root /etc/codex /usr/share/ha_codex
 
-# The GitHub sign-in (CX-GITHUB): the worker side, the stdio tool Codex calls, git's askpass helper, and the
+# The GitHub sign-in: the worker side, the stdio tool Codex calls, git's askpass helper, and the
 # kit's push guard, read-only in /usr/share/ha_codex. Every push the worker makes for Codex runs that guard first.
-COPY github_access.py github_mcp.py /
+COPY github_access.py github_local.py github_mcp.py /
 COPY github_askpass.py /usr/local/bin/codex-github-askpass
 COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY full_access.py core_address.py hass_mcp.py relay_reads.py relay_reads_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py policy.py remote_control.py relay_diagnostics.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py name_match.py tool_threads.py update_status.py /
+COPY app_paths.py ha_client.py old_path_scan.py memory_home.py full_access.py core_address.py hass_mcp.py relay_reads.py relay_reads_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py policy.py remote_control.py relay_diagnostics.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py name_match.py tool_threads.py update_status.py task_store.py /
 COPY web /web
-# The Codex integration of the same release, which integration_sync.py installs in /config at start.
+# The Codex integration of the same release, which integration_sync.py installs in /homeassistant at start.
 # The build copies custom_components/codex_cli into integration/ first (see integration/README.md).
 COPY integration /usr/share/ha_codex/integration
 COPY integration_sync.py /
-# The protected permission policy: read-only, outside /config and every sandbox's writable roots.
+# The protected permission policy: read-only, outside /homeassistant and every sandbox's writable roots.
 COPY policy/policy.json /usr/share/ha_codex/policy.json
 RUN chmod 0444 /usr/share/ha_codex/policy.json
 

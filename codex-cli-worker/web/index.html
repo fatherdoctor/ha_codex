@@ -14,12 +14,18 @@
     <link rel="stylesheet" href="assets/studio.css" />
     <script src="assets/text-size.js"></script>
     <script src="assets/vendor/marked.umd.js" defer></script>
+    <script src="assets/vendor/katex.min.js" defer></script>
     <script src="assets/markdown.js" defer></script>
-    <script src="assets/chat.js" defer></script>
+    <script src="assets/chat-core.js" defer></script>
+    <script src="assets/chat-thread.js" defer></script>
+    <script src="assets/chat-settings.js" defer></script>
+    <script src="assets/chat-compose.js" defer></script>
+    <script src="assets/chat-shell.js" defer></script>
     <script src="assets/studio.js" defer></script>
     <script src="assets/schedules.js" defer></script>
     <script src="assets/full_access.js" defer></script>
     <script src="assets/update_banner.js" defer></script>
+    <script src="assets/keyboard.js" defer></script>
   </head>
   <body>
     <div class="app">
@@ -120,23 +126,17 @@
             ☰
           </button>
           <h1 id="chat-title">New chat</h1>
+          <button id="title-menu" type="button" class="icon title-menu" aria-label="Menu of this chat" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-menu" hidden>⋯</button>
           <p id="chat-status" class="sr-only" role="status">Your Home Assistant, with a little help.</p>
         </header>
         <div class="phone-thread-tools"><button id="phone-history" class="icon" aria-label="Open conversations" aria-describedby="attention-label">☰</button>
-          <span id="phone-title">New chat</span></div>
+          <span id="phone-title">New chat</span>
+          <button id="phone-title-menu" type="button" class="icon title-menu" aria-label="Menu of this chat" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-menu" hidden>⋯</button></div>
         <p id="integration-notice" role="status" hidden></p>
         <p id="retention-warning" role="status" hidden></p>
         <section id="session-banner" class="page-banner" role="alert" hidden>
           <p><strong>Your Home Assistant session expired.</strong> Reload the page to continue.</p>
           <div class="settings-actions"><button id="session-reload">Reload</button></div>
-        </section>
-        <section id="signin-banner" class="page-banner" role="status" hidden>
-          <p><strong id="signin-banner-text">The assistant is not signed in to ChatGPT.</strong></p>
-          <div id="signin-banner-card"></div>
-          <div class="settings-actions">
-            <button id="banner-login">Sign in</button
-            ><button id="banner-cancel" class="subtle" hidden>Cancel</button>
-          </div>
         </section>
         <section id="github-banner" class="page-banner" role="status" hidden>
           <p><strong id="github-banner-text">The add-on's GitHub sign-in needs attention.</strong></p>
@@ -150,6 +150,15 @@
           <p><strong id="update-banner-text">An app update is available.</strong></p>
           <div class="settings-actions"><a id="update-banner-open" class="banner-link" target="_top" hidden>Open the app's Info page</a
             ><button id="update-banner-dismiss" class="subtle">Dismiss</button></div>
+        </section>
+        <!-- The ChatGPT sign-in, in place of the messages and the message box (renderSigninPage in chat-settings.js). -->
+        <section id="signin-page" class="signin-page" aria-labelledby="signin-title" data-step="1" hidden>
+          <div class="signin-bars" aria-hidden="true"><span></span><span></span><span></span></div>
+          <p id="signin-step" class="muted">Step 1 of 3</p>
+          <h2 id="signin-title" tabindex="-1"></h2>
+          <p id="signin-help" class="muted"></p>
+          <div id="signin-body" class="signin-body"></div>
+          <p id="signin-error" class="signin-error" role="alert" hidden></p>
         </section>
         <div
           id="messages"
@@ -166,8 +175,17 @@
             <div class="settings-actions"><button id="agents-hint-open">Write instructions</button
               ><button id="agents-hint-dismiss" class="subtle">Dismiss</button></div>
           </section>
+          <section id="agents-notice" class="page-banner" role="status" hidden>
+            <p><strong>About AGENTS.md in /homeassistant.</strong> <span id="agents-notice-text"></span></p>
+            <div class="settings-actions"><button id="agents-notice-open">Open instructions</button
+              ><button id="agents-notice-dismiss" class="subtle">Dismiss</button></div>
+          </section>
           <p id="notice" role="status" hidden></p>
           <p id="error" role="alert" hidden></p>
+          <section id="signin-line" class="signin-line" role="status" hidden>
+            <p><strong>Your ChatGPT sign-in ended</strong> <span class="muted">Your chats and settings are safe.</span></p>
+            <button id="signin-again" type="button">Sign in again</button>
+          </section>
           <form id="composer">
             <div id="pending-files" class="pending-files" hidden></div>
             <div
@@ -181,7 +199,7 @@
             ><textarea
               id="message"
               rows="1"
-              placeholder="Ask Codex about your Home Assistant…"
+              placeholder="Ask about your home…"
               aria-autocomplete="list"
               aria-controls="slash-popover"
               aria-expanded="false"
@@ -220,13 +238,17 @@
                   type="button"
                   aria-haspopup="dialog"
                   aria-expanded="false"
-                  aria-controls="effort-popover"
+                  aria-controls="model-popover"
                   aria-keyshortcuts="Control+Shift+M"
                   title="Model and reasoning (Ctrl+Shift+M)"
                 >
-                  <span id="picker-model">Model</span
-                  ><span id="effort-label">Medium</span
-                  ><span id="picker-open-label" hidden>Select effort</span
+                  <span class="picker-text"
+                    ><span id="picker-model">Model</span
+                    ><span id="picker-fast" hidden
+                      ><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="m13 3-8 10h6l-1 8 9-11h-6l1-7Z" /></svg></span
+                    ><span id="effort-label">Medium</span
+                  ></span
                   ><svg
                     class="picker-chevron"
                     aria-hidden="true"
@@ -237,72 +259,52 @@
                   </svg>
                 </button>
                 <div
-                  id="effort-popover"
-                  class="picker-popover effort-popover"
-                  role="dialog"
-                  aria-label="Select reasoning level"
-                  hidden
-                >
-                  <div class="effort-heading">
-                    <span class="effort-heading-spacer" aria-hidden="true"></span>
-                    <div>
-                      <label id="effort-title" for="effort-slider">Medium</label>
-                      <button
-                        id="effort-model"
-                        type="button"
-                        aria-haspopup="dialog"
-                        aria-controls="model-popover"
-                        title="Select model"
-                      >
-                        <span id="effort-model-name">Model</span
-                        ><svg
-                          class="effort-model-chevron"
-                          aria-hidden="true"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                        >
-                          <path d="M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z" />
-                        </svg>
-                      </button>
-                    </div>
-                    <button
-                      id="effort-reset"
-                      type="button"
-                      aria-label="Use the default model and reasoning"
-                      title="Use the default model and reasoning"
-                    >
-                      ↺
-                    </button>
-                  </div>
-                  <div class="effort-track">
-                    <div id="effort-dots" aria-hidden="true"></div>
-                    <input
-                      id="effort-slider"
-                      type="range"
-                      min="0"
-                      max="3"
-                      step="1"
-                      value="1"
-                      aria-describedby="effort-description"
-                    />
-                  </div>
-                  <p id="effort-description">
-                    Balances speed and reasoning depth.
-                  </p>
-                </div>
-                <div
                   id="model-popover"
                   class="picker-popover model-popover"
                   role="dialog"
-                  aria-label="Select model"
+                  aria-labelledby="model-title"
                   hidden
                 >
-                  <p class="picker-heading">Select model</p>
+                  <h2 id="model-title" class="panel-title">Model for this chat and new chats</h2>
                   <div
                     id="model-options"
                     role="group"
                     aria-label="Models"
                   ></div>
+                  <div class="effort-part">
+                    <label for="effort-slider">How long it thinks</label>
+                    <div class="effort-track">
+                      <div id="effort-dots" aria-hidden="true"></div>
+                      <input
+                        id="effort-slider"
+                        type="range"
+                        min="0"
+                        max="3"
+                        step="1"
+                        value="1"
+                      />
+                    </div>
+                    <div class="effort-scale" aria-hidden="true">
+                      <span>Faster</span><strong id="effort-level">Medium</strong><span>Deeper</span>
+                    </div>
+                  </div>
+                  <button
+                    id="effort-fast"
+                    class="fast-row"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-labelledby="fast-name"
+                    aria-describedby="fast-help"
+                  >
+                    <span><span id="fast-name">Fast</span><span id="fast-help"></span></span>
+                    <span class="fast-switch" aria-hidden="true"></span>
+                  </button>
+                  <button
+                    id="effort-reset"
+                    type="button"
+                    title="Use the default model, thinking time and Fast setting"
+                  >Use the default</button>
                 </div>
               </div>
               </div>
@@ -324,6 +326,8 @@
       aria-label="Close chat actions"
       hidden
     ></button>
+    <!-- The dark layer behind the mode and model panels on a phone (studio.css shows it only there). -->
+    <div id="sheet-scrim" class="sheet-scrim" hidden></div>
     <div
       id="chat-menu"
       class="chat-menu"
@@ -395,25 +399,44 @@
     <dialog id="schedule-dialog" class="studio-sheet" aria-labelledby="schedule-title">
       <div class="dialog-header"><h2 id="schedule-title">Schedule this chat</h2><button type="button" class="icon icon-close" data-close="schedule-dialog" aria-label="Close schedule"></button></div>
       <form id="schedule-form">
-        <input id="schedule-id" type="hidden" /><input id="schedule-chat" type="hidden" />
-        <label for="schedule-name">Name</label><input id="schedule-name" maxlength="80" autocomplete="off" required />
-        <label for="schedule-prompt">Prompt</label><textarea id="schedule-prompt" rows="6" maxlength="16000" required></textarea>
+        <input id="schedule-id" type="hidden" />
+        <p id="schedule-approval" class="schedule-approval" hidden>Needs your approval</p>
+        <label for="schedule-prompt">What should it do?</label><textarea id="schedule-prompt" rows="4" maxlength="16000" required></textarea>
         <p id="schedule-masked" class="muted" hidden>This prompt contains masked credentials, so it cannot be edited here. Delete this schedule and make a new one with a complete prompt.</p>
-        <label for="schedule-model">Model</label><select id="schedule-model"></select>
-        <div class="schedule-trigger">
-          <div><label for="schedule-trigger">Trigger</label><select id="schedule-trigger"><option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom</option></select></div>
-          <div id="schedule-weekday-field"><label for="schedule-weekday">Day</label><select id="schedule-weekday"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></div>
-          <div id="schedule-time-field"><label for="schedule-time">Time</label><input id="schedule-time" type="time" value="09:00" /></div>
+        <fieldset class="schedule-when">
+          <legend>When?</legend>
+          <div class="schedule-choices">
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="daily" checked />Every day</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="weekdays" />Weekdays</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="weekly" />Every week</label>
+            <label class="schedule-choice"><input type="radio" name="schedule-when" value="once" />Once</label>
+          </div>
+          <div id="schedule-moment" class="schedule-moment">
+            <div id="schedule-weekday-field"><label for="schedule-weekday">Day</label><select id="schedule-weekday"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></div>
+            <div id="schedule-date-field"><label for="schedule-date">Date</label><input id="schedule-date" type="date" /></div>
+            <div><label for="schedule-time">Time</label><input id="schedule-time" type="time" value="07:00" /></div>
+            <p id="schedule-next" role="status"></p>
+          </div>
+        </fieldset>
+        <div class="schedule-facts">
+          <p><strong id="schedule-answers"></strong><span id="schedule-answers-note"></span></p>
+          <p><strong>It never waits for you</strong><span>If it needs a yes, it stops and tells you.</span></p>
         </div>
-        <div id="schedule-custom">
-          <label for="schedule-kind">Repeat</label><select id="schedule-kind"><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron (Home Assistant time)</option><option value="once">Once (Home Assistant time)</option></select>
-          <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" value="60" />
-        </div>
-        <p id="schedule-format-note" class="muted"></p>
+        <p id="schedule-error" class="dialog-error" role="alert" hidden></p>
+        <button id="schedule-save" type="submit" class="schedule-done">Done</button>
         <details id="schedule-advanced" class="disclosure">
-          <summary>Advanced settings</summary>
+          <summary>More options</summary>
+          <label for="schedule-name">Name</label><input id="schedule-name" maxlength="80" autocomplete="off" required />
+          <label for="schedule-model">Model</label><select id="schedule-model"></select>
+          <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
+          <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
+          <p id="schedule-chat-note" class="muted"></p>
           <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="read-only">Read only</option></select>
-          <p class="muted">Each run starts a new chat. A permission request waits in that chat; it is never allowed automatically.</p>
+          <label for="schedule-kind">Other timing</label><select id="schedule-kind"><option value="">None: use the choice under "When?"</option><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron line (Home Assistant time)</option></select>
+          <div id="schedule-custom" hidden>
+            <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
+            <p id="schedule-format-note" class="muted"></p>
+          </div>
           <p class="muted">Up to 24 runs per schedule and 64 scheduled runs per UTC day. The assistant runs one task at a time.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
@@ -421,18 +444,15 @@
             <h3>Recent runs</h3><div id="schedule-own-runs"></div>
           </div>
         </details>
-        <p id="schedule-error" class="dialog-error" role="alert" hidden></p>
-        <div class="dialog-actions"><button type="button" class="subtle" data-close="schedule-dialog">Cancel</button><button id="schedule-save" type="submit">Create schedule</button></div>
       </form>
     </dialog>
     <!-- scheduling:end -->
     <dialog id="permissions-dialog" class="studio-sheet" aria-labelledby="permissions-title">
-      <div class="dialog-header"><h2 id="permissions-title">How should ChatGPT actions be approved?</h2><button class="icon icon-close" data-close="permissions-dialog" aria-label="Close permissions"></button></div>
-      <p class="muted">Choose how this chat starts its next turn. These are the four modes of the ChatGPT app, with Codex's own settings.</p>
-      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Codex edits files in your config folder on its own, and asks before anything beyond that.</span></button>
-      <button class="permission-option" data-mode="auto-review"><strong>Approve for me</strong><span>As Ask for approval, but Codex's own reviewer allows or denies each request. It does not ask you.</span></button>
+      <h2 id="permissions-title" class="panel-title">What may it do in this chat?</h2>
+      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Edits Home Assistant's files. Asks before anything else.</span></button>
+      <button class="permission-option" data-mode="auto-review"><strong>Approve for me</strong><span>Codex's own reviewer decides. It does not ask you.</span></button>
+      <button class="permission-option" data-mode="read-only"><strong>Read only</strong><span>Looks at everything. Asks before every change.</span></button>
       <button class="permission-option" data-mode="full-access" disabled><strong>Full access</strong><span id="full-access-option-text">Off. An administrator can turn it on in Settings.</span></button>
-      <button class="permission-option" data-mode="read-only"><strong>Read only</strong><span>Codex asks before every change, even in the config folder.</span></button>
       <p id="permission-result" role="status"></p>
     </dialog>
     <dialog id="full-access-dialog" aria-labelledby="full-access-title">
@@ -444,7 +464,7 @@
       </div>
     </dialog>
     <dialog id="connection-dialog" data-remote class="studio-sheet" aria-labelledby="connection-title"><div class="dialog-header"><button id="connection-back" class="icon icon-back" type="button" aria-label="Back to Settings"></button><h2 id="connection-title">Remote connection</h2><button class="icon icon-close" data-close="connection-dialog" aria-label="Close remote connection"></button></div><div id="connection-content"></div><p id="connection-result" role="alert"></p></dialog>
-    <dialog id="workspace-dialog" class="studio-sheet" aria-labelledby="workspace-title"><div class="dialog-header"><h2 id="workspace-title">Workspace rules (Codex AGENTS.md)</h2><button class="icon icon-close" data-close="workspace-dialog" aria-label="Close workspace rules"></button></div><div id="workspace-content"><label for="agents">AGENTS.md</label
+    <dialog id="workspace-dialog" class="studio-sheet" aria-labelledby="workspace-title"><div class="dialog-header"><h2 id="workspace-title">Workspace rules (Codex AGENTS.md)</h2><button class="icon icon-close" data-close="workspace-dialog" aria-label="Close workspace rules"></button></div><div id="workspace-content"><section id="builtin-instructions" aria-labelledby="builtin-label"><p id="builtin-label">Built in, updated with the app. Your AGENTS.md below takes priority.</p><pre id="builtin-text" tabindex="0"></pre></section><label for="agents">AGENTS.md</label
       ><textarea id="agents" rows="12" spellcheck="false"></textarea
       ><div class="dialog-actions"><button type="button" class="subtle" data-close="workspace-dialog">Cancel</button><button id="save-agents">Save instructions</button></div></div><p id="workspace-result" role="status"></p></dialog>
     <dialog id="settings">
@@ -469,22 +489,28 @@
         </section>
         <section id="github-section" aria-labelledby="github-title">
           <h4 id="github-title">GitHub</h4>
+          <p id="github-headline" class="github-headline" hidden></p>
           <p id="github-status" class="muted signin-hide">Loading GitHub status…</p>
+          <ol id="github-steps" class="github-steps" aria-label="Connect GitHub" hidden></ol>
           <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it, and every push goes through the push guard first.</p>
           <dl id="github-details" class="github-details signin-hide" hidden></dl>
           <ul id="github-repositories" class="github-repositories signin-hide" hidden></ul>
+          <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. After you add one on GitHub, press Accept this access when it appears.</p>
           <div id="github-flow"></div>
           <div class="settings-actions">
-            <button id="github-connect">Connect GitHub</button
+            <a id="github-choose" class="github-action github-main-action signin-hide" target="_blank" rel="noopener noreferrer" hidden>Choose on GitHub</a
+            ><button id="github-connect">Connect GitHub</button
+            ><button id="github-test" class="subtle signin-hide" hidden>Test again</button
+            ><a id="github-add" class="github-action signin-hide" target="_blank" rel="noopener noreferrer" hidden>Add a repository</a
             ><button id="github-cancel" class="subtle" hidden>Cancel</button
             ><button id="github-accept" class="subtle signin-hide" hidden>Accept this access</button
             ><button id="github-disconnect" class="subtle signin-hide" hidden>Sign out</button>
           </div>
           <details id="github-token" class="disclosure signin-hide">
             <summary>Use a token instead</summary>
-            <p class="muted">For an account that cannot install the GitHub App. On github.com open Settings, Developer settings, Fine-grained tokens. Choose Only select repositories with one repository, Contents: Read and write, and an expiry of 90 days or less. Paste it here once. It is not shown again.</p>
+            <p class="muted">For an account that cannot install the GitHub App. On github.com open Settings, Developer settings, Personal access tokens. A fine-grained token needs Contents: Read and write on at least one repository; a classic token needs the repo scope, or public_repo for public repositories. A token that opens more works too. Paste it here once. It is not shown again. The card lists the repositories the token opens. Enter a repository name to choose it now, or choose with Clone or Link.</p>
             <form id="github-token-form" class="github-form" autocomplete="off">
-              <label>Repository (owner/name)<input id="github-token-repository" name="repository" autocomplete="off" spellcheck="false" placeholder="owner/repository" required></label>
+              <label>Repository (owner/name, optional)<input id="github-token-repository" name="repository" autocomplete="off" spellcheck="false" placeholder="owner/repository"></label>
               <label>Token<input id="github-token-value" name="token" type="password" autocomplete="off" spellcheck="false" required></label>
               <button id="github-token-save" type="submit">Use this token</button>
             </form>
@@ -499,7 +525,8 @@
             </form>
             <form id="github-link-form" class="github-form" autocomplete="off">
               <label>Repository<select id="github-link-repository" name="repository" required></select></label>
-              <label>Existing folder under /share or /config<input id="github-link-path" name="path" autocomplete="off" spellcheck="false" placeholder="/share/repository" required></label>
+              <label>Existing folder under /share or /homeassistant<input id="github-link-path" name="path" list="github-link-paths" autocomplete="off" spellcheck="false" placeholder="/share/repository" required></label>
+              <datalist id="github-link-paths"></datalist>
               <button id="github-link" type="submit">Link</button>
             </form>
           </details>
@@ -591,7 +618,7 @@
       <!-- scheduling:begin -->
       <section id="scheduled-work">
         <h3>Scheduled runs</h3>
-        <p class="muted">To schedule a chat, open its menu in the chat list and choose Schedule. Proposals from agents stay off until you approve them here.</p>
+        <p class="muted">Tap a name to open its chat.</p>
         <p id="schedule-timezone" class="muted"></p>
         <div id="schedule-list"></div>
         <h4>Run log</h4><div id="schedule-runs"></div>

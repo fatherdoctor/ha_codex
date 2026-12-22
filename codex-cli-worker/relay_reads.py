@@ -1,6 +1,6 @@
 """Bounded Core state reads for the active relay; credentials stay in the worker.
 
-The read socket serves only the ChatGPT app's remote control, and holds no key (D-CX-KEYS): a command in a
+The read socket serves only the ChatGPT app's remote control, and holds no key: a command in a
 Codex sandbox cannot connect to it (tests/test_sandbox_sockets.py), and a request answers only while the relay
 that started the read runs. Each launch starts a new session, so a read that began under one launch never
 finishes under the next.
@@ -14,8 +14,10 @@ import secrets
 import socketserver
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
-from core_address import get_json, ResponseTooLarge
+from core_address import TRANSPORT_TIMEOUT, get_json, ResponseTooLarge
 
 ENTITY = re.compile(r'^[a-z_][a-z0-9_]*\.[a-z0-9_]+$')
 DOMAIN = re.compile(r'^[a-z_][a-z0-9_]*$')
@@ -36,7 +38,7 @@ class ReadError(ValueError):
 READ_FIELDS = frozenset(('operation', 'entity_id', 'attributes', 'domain', 'offset', 'limit'))
 
 
-def operation_arguments(args, allowed, reason):
+def operation_arguments(args: dict[str, Any], allowed: set[str], reason: str) -> dict[str, Any]:
     """Ignore only known, inapplicable fields whose values carry no request."""
     for key, value in args.items():
         if key in allowed:
@@ -47,27 +49,35 @@ def operation_arguments(args, allowed, reason):
     return {key: value for key, value in args.items() if key in allowed}
 
 
-def fetch_states(path, token):
+def fetch_states(path: str, token: str, timeout: tuple[float, float] = TRANSPORT_TIMEOUT) -> Any:
+    """Read /states or one /states/<entity> from Core with a 16 MiB cap; any other path is refused.
+
+    timeout is (connect, whole read) in seconds, as core_address.get_json takes it."""
     if path != '/states' and not (path.startswith('/states/') and ENTITY.fullmatch(path[8:])):
         raise ReadError('Unsupported Core read path.')
     try:
-        return get_json('http://supervisor/core/api' + path, token, 16 * 1024 * 1024)
+        return get_json('http://supervisor/core/api' + path, token, 16 * 1024 * 1024, timeout)
     except ResponseTooLarge:
         raise StateResponseTooLarge('Core state response exceeds 16 MiB. Request a single entity instead.') from None
 
 
 class StateResponseTooLarge(ReadError):
-    pass
+    """Core's state list passed the 16 MiB cap; ask for one entity instead."""
 
 
-def password_state(row):
+def password_state(row: dict[str, Any]) -> bool:
+    """True for a text entity that is, or may be, password mode; its state is never returned."""
     attrs = row.get('attributes')
     return str(row.get('entity_id', '')).startswith(('input_text.', 'text.')) and (
         not isinstance(attrs, dict) or str(attrs.get('mode', '')).lower() == 'password')
 
 
 class RelayReads:
-    def __init__(self, state, token, redact, fetch=fetch_states, observer=None):
+    """Serve bounded, read-only Core state reads to the active relay, gated by the current launch session."""
+
+    def __init__(self, state: Callable[[], tuple[Any, bool]], token: Callable[[], str | None],
+                 redact: Callable[[str], str], fetch: Callable[[str, str], Any] = fetch_states,
+                 observer: Callable[..., None] | None = None) -> None:
         self.state = state; self.token = token; self.redact = redact; self.fetch = fetch
         self.lock = threading.Lock()
         self.inflight = threading.Lock()
@@ -77,7 +87,7 @@ class RelayReads:
         self.launch_session = None
         self.observation_session = None
 
-    def new_launch(self):
+    def new_launch(self) -> None:
         """Start the session of a new relay launch; a read of the earlier launch can no longer finish.
 
         Only server.relay_env calls it, just before the process starts; a probe never does.
@@ -87,7 +97,8 @@ class RelayReads:
             self.launch_session = secrets.token_hex(16)
             self.observation_session = self.launch_session
 
-    def end_observation(self):
+    def end_observation(self) -> None:
+        """Tell the observer that the current relay session ended, once."""
         session = self.observation_session
         self.observation_session = None
         if session is not None and self.observer is not None:
@@ -96,12 +107,13 @@ class RelayReads:
             except Exception:
                 pass
 
-    def finish_observation_if_stopped(self):
+    def finish_observation_if_stopped(self) -> None:
+        """End the observation when the relay process is gone or stopping."""
         proc, stopping = self.state()
         if proc is None or stopping or proc.poll() is not None:
             self.end_observation()
 
-    def active(self, session):
+    def active(self, session: str | None) -> bool:
         """Return whether the launch of session is the current one, and its relay runs and is not stopping."""
         if session is None:
             return False
@@ -116,12 +128,14 @@ class RelayReads:
             return session == self.launch_session
 
     @staticmethod
-    def entity_id(value):
+    def entity_id(value: Any) -> str:
+        """Return value when it is a well-formed entity id with no credential-like name; else ValueError."""
         if not isinstance(value, str) or len(value) > 255 or not ENTITY.fullmatch(value) or PRIVATE.search(value.split('.', 1)[1]):
             raise ValueError('Use a noncredential entity id.')
         return value
 
-    def clean(self, value):
+    def clean(self, value: Any) -> Any:
+        """Redact every string inside a nested result."""
         if isinstance(value, str):
             return self.redact(value)
         if isinstance(value, list):
@@ -130,7 +144,7 @@ class RelayReads:
             return {key: self.clean(item) for key, item in value.items()}
         return value
 
-    def dispatch(self, request):
+    def dispatch(self, request: Any) -> dict[str, Any]:
         """Keep observations separate from authorization and readback behavior."""
         observation = {}
         started = time.time()
@@ -152,7 +166,8 @@ class RelayReads:
                 except Exception:
                     pass  # Diagnostic failures must not change the read result.
 
-    def _dispatch(self, request, observation):
+    def _dispatch(self, request: Any, observation: dict[str, Any]) -> dict[str, Any]:
+        """Validate one read request, fetch from Core, filter and bound the result; raise ReadError on refusal."""
         session = self.launch_session
         if not isinstance(request, dict) or set(request) != {'arguments'} or not self.active(session):
             raise ReadError('Remote control is not running.')
@@ -252,7 +267,8 @@ class RelayReads:
         finally:
             self.inflight.release()
 
-    def serve(self, path):
+    def serve(self, path: str | Path) -> socketserver.BaseServer:
+        """Serve one read per connection on an owner-only Unix socket; the caller keeps the returned server."""
         broker = self
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):

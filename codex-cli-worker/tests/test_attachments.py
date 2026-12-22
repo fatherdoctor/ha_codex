@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
+from chat_stores import own_runners
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
 # The real name of the upload folder, read before any test patches ATTACHMENTS_ROOT to a temporary folder.
@@ -49,8 +50,9 @@ class AttachmentTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        for name, value in (("tasks", {}), ("active_task_runners", set()), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
@@ -313,7 +315,7 @@ class AttachmentTests(unittest.TestCase):
         return {"name": name, "data": base64.b64encode(data).decode()}
 
     def test_uploads_live_outside_the_task_folder(self):
-        """A photo is stored under the app's data folder, never under the task folder in /config."""
+        """A photo is stored under the app's data folder, never under the task folder in /homeassistant."""
         response = self.client.post("/tasks", json={"prompt": "Look", "attachments": [self.upload("a.png", png_bytes())]},
                                     headers=self.headers)
         task_id = response.json["task_id"]
@@ -374,7 +376,7 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(record["store"], "data")
 
     def test_a_chat_that_appears_at_a_later_start_gets_its_uploads_moved(self):
-        """A chat that moves out of /config only at the second start still has its old uploads moved then."""
+        """A chat that moves out of /homeassistant only at the second start still has its old uploads moved then."""
         self.assertEqual(server.migrate_attachments(), 0)
         legacy, record = self.legacy_upload("c" * 32)
         self.assertEqual(server.migrate_attachments(), 1)

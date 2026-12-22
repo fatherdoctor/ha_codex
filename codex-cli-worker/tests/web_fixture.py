@@ -46,6 +46,8 @@ def main():
         # Scheduled runs are on; a test of the pages without them starts the fixture with CODEX_FIXTURE_SCHEDULED_RUNS=0.
         server.scheduling.SCHEDULED_RUNS = os.environ.get("CODEX_FIXTURE_SCHEDULED_RUNS") != "0"
         server.DATA_ROOT = root
+        # Never start a Codex program that this computer has.
+        server.CODEX_BINARY = str(root / "no-codex")
         server.CONFIG_ROOT = root
         # These were fixed from /data when the module loaded, so point them at the temporary folder too.
         server.ATTACHMENTS_ROOT = root / "chat_uploads"
@@ -62,6 +64,8 @@ def main():
         server.TASK_STATE_FILE = root / "index.json"
         server.MESSAGE_QUEUE_FILE = root / "queue.json"
         server.AGENTS_PATH = root / "AGENTS.md"
+        # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
+        server.OPTIONS_PATH = root / "options.json"
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}
@@ -98,7 +102,7 @@ def main():
 
         def preview_events(text):
             """The events, in the shape record_activity_event reads, that a short review of the config would produce."""
-            command = "/bin/sh -lc 'cat /config/automations.yaml'"
+            command = "/bin/sh -lc 'cat /homeassistant/automations.yaml'"
             return [
                 {"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "text": "**Checking the automation**"}},
                 {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "I'll read the automation before changing anything."}},
@@ -110,7 +114,7 @@ def main():
                 {"type": "item.completed", "item": {"id": "item_2b", "type": "agent_message",
                                                     "text": "The file reads fine. See the [Home Assistant docs](https://www.home-assistant.io/docs/automation/) next."}},
                 {"type": "item.completed", "item": {"id": "item_3", "type": "file_change", "status": "completed",
-                                                    "changes": [{"path": "/config/automations.yaml", "kind": "update"}]}},
+                                                    "changes": [{"path": "/homeassistant/automations.yaml", "kind": "update"}]}},
                 {"type": "item.completed", "item": {"id": "item_4", "type": "agent_message",
                                                     "text": json.dumps({"status": "completed", "summary": text, "question": "", "details": ""})}},
             ]
@@ -123,13 +127,13 @@ def main():
         release = threading.Event()
 
         def spreadsheet_answer(task_id):
-            """Save an invented workbook and a hidden file in the chat's files folder; answer with links (CX-FILE-LINK)."""
+            """Save an invented workbook and a hidden file in the chat's files folder; answer with links."""
             folder = server.chat_files_dir(task_id)
             (folder / "2025").mkdir(parents=True, exist_ok=True)
             (folder / "2025" / "park visits.xlsx").write_bytes(b"PK\x03\x04 invented workbook")
             (folder / ".notes.txt").write_text("hidden")
             return (f"**Done.** [Download the workbook]({folder}/2025/park%20visits.xlsx)\n\n"
-                    f"Not offered: [secrets](/config/secrets.yaml), [hidden]({folder}/.notes.txt), "
+                    f"Not offered: [secrets](/homeassistant/secrets.yaml), [hidden]({folder}/.notes.txt), "
                     f"[missing]({folder}/missing.xlsx) and [outside]({folder}/../task.json).")
 
         def finish(task_id, prompt, session_id=session_id, reply=None):
@@ -221,8 +225,8 @@ def main():
                     else:
                         command = "curl '$HA_URL/api/history/period' -H 'Authorization: Bearer $HA_TOKEN'\n# <img src=x onerror=alert(1)>"
                     if (reply or prompt).startswith("Request permission to use a ChatGPT app"):
-                        # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it
-                        # (CX-TOOL-CARD-ANY); the repository is invented.
+                        # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it;
+                        # the repository is invented.
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
                             "threadId": session_id, "turnId": "preview-native", "serverName": "codex_apps",
                             "mode": "form", "message": 'Allow GitHub to run tool "create_pull_request"?',
@@ -232,7 +236,7 @@ def main():
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
                     elif (reply or prompt).startswith("Request permission to call"):
-                        # Codex's own request before a tool call, as Codex 0.166.0 sends it (CX-SIMPLE.B). A clipped
+                        # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
                         text = "x" * 40000 if "clipped" in (reply or prompt) else "Dinner is ready.\n<img src=x onerror=alert(1)>"
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
@@ -251,7 +255,9 @@ def main():
                         session.receive({"id": 0, "method": "item/fileChange/requestApproval" if file_permission else "item/commandExecution/requestApproval", "params": {
                             "threadId": session_id, "turnId": "preview-native", "itemId": "preview-command",
                             "command": command,
-                            "cwd": "/config", "reason": "Read historical sensor states from Home Assistant", "startedAtMs": 1,
+                            "cwd": "/homeassistant", "reason": "Read historical sensor states from Home Assistant", "startedAtMs": 1,
+                            # Codex lists no session answer for a plain command; the page still offers one.
+                            **({} if file_permission else {"availableDecisions": ["accept", "cancel"]}),
                         }})
                     answered.wait(120)
                     session.close()
@@ -378,7 +384,7 @@ def main():
             if index == 3:
                 # A YAML edit that Home Assistant rejected. Codex saved the previous
                 # version of the file, and the failed check points to it.
-                saved_copy = "/config/codex_tasks/preview-03/turns/x/backups/automations.yaml"
+                saved_copy = "/homeassistant/codex_tasks/preview-03/turns/x/backups/automations.yaml"
                 extra.update(config_check={"result": "invalid", "warnings": "",
                                            "errors": "Invalid config for 'automation' at automations.yaml, line 12: required key 'trigger' not provided"},
                              validation_errors=["Home Assistant configuration check failed: required key 'trigger' not provided"],
@@ -390,7 +396,7 @@ def main():
                                turns=[turn], current_turn_id=turn["turn_id"],
                                status="failed" if index == 3 else "completed",
                                session_id=task_session, summary=summary, question="",
-                               details="Validation errors: Home Assistant configuration check failed. Pre-change copies of the affected files are kept for 7 days at: `/config/codex_tasks/preview-03/turns/x/backups/automations.yaml`" if index == 3 else details,
+                               details="Validation errors: Home Assistant configuration check failed. Pre-change copies of the affected files are kept for 7 days at: `/homeassistant/codex_tasks/preview-03/turns/x/backups/automations.yaml`" if index == 3 else details,
                                attachments=attachments, **extra)
             server.tasks[f"preview-{index:02}"]["updated_at"] = f"2026-09-{20 - index % 19:02}T10:00:00+00:00"
             if index == 0:
@@ -403,6 +409,17 @@ def main():
                     "id": "saved-answer", "type": "agent_message", "text": f" {summary}\n",
                 }})
                 server.finish_activity("preview-00")
+
+        @server.app.post("/fixture/options")
+        @server.require_auth
+        def fixture_options():
+            """Replace the add-on options, as Supervisor does after a save; only the preview has this route."""
+            payload = server.request.get_json(silent=True)
+            if not isinstance(payload, dict):
+                return server.jsonify({"ok": False, "error": "an object of options is required"}), 400
+            server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
+            return server.jsonify({"ok": True})
+
         # A prefix checks that every browser URL works under Home Assistant Ingress.
         mounted = DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
 

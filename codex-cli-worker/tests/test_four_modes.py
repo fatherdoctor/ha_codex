@@ -5,6 +5,7 @@ worker keeps no check of its own on those settings. These tests hold the exact s
 access switch, the managed requirements written for it, and what the chat shows of each Auto-review decision.
 """
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -60,8 +61,23 @@ class ModeTableTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(policy.mode_settings(mode), EXPECTED_MODES["default"])
 
+    def test_unknown_mode_error_names_the_current_choices(self):
+        with self.assertRaisesRegex(ValueError, "Ask for approval, Approve for me, Read only or Full access"):
+            server.parse_permission_mode({"permission_mode": "not-a-mode"})
+
+    def test_shipped_files_do_not_use_old_mode_descriptions(self):
+        repo = ROOT.parent
+        result = subprocess.run(
+            # A copy of the files without git holds shipped files only.
+            ["git", "grep", *([] if (repo / ".git").exists() else ["--no-index"]), "-n", "-i", "-e", "four modes of the ChatGPT app",
+             "-e", "Choose Default, Auto-review", "--", ":!**/CHANGELOG.md",
+             ":!**/tests/**", ":!**/test_*.py"],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout or result.stderr)
+
     def test_the_removed_checks_are_gone(self):
-        """No add-on check of its own on the mode settings is left (plan section 3, David 18:42)."""
+        """No add-on check of its own on the mode settings is left (plan section 3)."""
         self.assertFalse(hasattr(approvals, "require_supported_policy"))
         self.assertFalse(hasattr(rc, "requirements_problem"))
         self.assertFalse(hasattr(policy, "effective_policy"))
@@ -254,7 +270,7 @@ class SessionTests(unittest.TestCase):
         return {"method": method, "params": {
             "threadId": thread, "turnId": turn, "startedAtMs": 1, "reviewId": "review-1", "targetItemId": "item",
             "review": {"status": "inProgress", "riskLevel": None, "userAuthorization": None, "rationale": None, **review},
-            "action": {"type": "command", "source": "shell", "command": "ls", "cwd": "/config"}}}
+            "action": {"type": "command", "source": "shell", "command": "ls", "cwd": "/homeassistant"}}}
 
     def auto_review_session(self):
         settings = {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review"}
@@ -494,7 +510,7 @@ class StandInCodex:
     """What Codex 0.166.0 does before it runs the call tool, for the device-call contract tests.
 
     A test double, not Codex. It follows the pinned source, codex-rs/core/src/mcp_tool_call.rs at rust-v0.166.0
-    (plan CX-SIMPLE, step 0): with approval policy "never" and the danger-full-access sandbox, a tool runs with
+    (the step-0 check of the plan): with approval policy "never" and the danger-full-access sandbox, a tool runs with
     no question (mcp_permission_prompt_is_auto_approved). With the reviewer auto_review, the reviewer answers and
     the client sees only its two events. Otherwise Codex sends mcpServer/elicitation/request and runs the tool once
     only when the answer is "accept" (request_mcp_tool_user_approval, parse_mcp_tool_approval_elicitation_response).
@@ -555,9 +571,9 @@ class DeviceCallContractTests(unittest.TestCase):
         self.setUp_launch()
         self.fake = ha_calls.FakeHomeAssistant(answer=[])
         self.stack.enter_context(patch.object(ha_call.requests, "post", self.fake.post))
-        self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token: {
+        self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token, timeout=None: {
             "entity_id": path[8:], "state": "off", "attributes": {}}))
-        self.calls = ha_call.HomeAssistantCall(ha_calls.call_worker())
+        self.calls = ha_calls.chat_calls()
         tool_threads.CHATS.bind("t1", ha_calls.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "t1")
         self.key = self.calls.begin("t1")
@@ -655,7 +671,7 @@ class PageTests(unittest.TestCase):
         start = html.index('id="permissions-dialog"')
         dialog = html[start:html.index("</dialog>", start)]
         modes = [part.split('"', 1)[0] for part in dialog.split('data-mode="')[1:]]
-        self.assertEqual(modes, ["default", "auto-review", "full-access", "read-only"])
+        self.assertEqual(modes, ["default", "auto-review", "read-only", "full-access"])
         self.assertNotIn("Coming", dialog)
         self.assertIn("It does not ask you.", dialog)
         self.assertNotIn("Administrators only", dialog)

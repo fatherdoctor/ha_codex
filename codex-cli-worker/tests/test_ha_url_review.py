@@ -1,4 +1,4 @@
-"""CX-HA-URL.f: manifest, transport, attribution, privacy and relay locking."""
+"""The Home Assistant URL change, after review: manifest, transport, attribution, privacy and relay locking."""
 import io
 import os
 import hashlib
@@ -58,7 +58,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((paragraph + '\n\n' + next(
             x for x in docs.split('\n\n') if x.startswith('From **0.1.81.2**')
         )).encode()).hexdigest(), 'a6806005f34bc7047dd7e3de83c8cab174483221c814554a074120183f55dcc5')
-        # The long option description moved to DOCS.md above (CX-04-FB-CONFIG.f); the label stays as upstream had it.
+        # The long option description moved to DOCS.md above; the label stays as upstream had it.
         self.assertEqual(yaml.safe_load((ROOT/'translations/en.yaml').read_text())['configuration']['ha_url']['name'],'Home Assistant API URL')
 
     def test_f4_credential_substrings_and_password_mode_are_never_returned(self):
@@ -93,24 +93,47 @@ class ReviewTests(unittest.TestCase):
         self.assertIn('certificate hostname',docs);self.assertIn('Never disable TLS verification',docs)
 
     def test_f8_design_note_has_no_private_mail_filename(self):
-        design=(ROOT.parent/'docs/design/CX-HA-URL.md').read_text()
+        design=(ROOT.parent/'docs/design/core-address.md').read_text()
         self.assertNotRegex(design,r'\b\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9-]+\.md\b')
 
 
 class TransportEdges(unittest.TestCase):
     def test_f1_probe_is_bounded_fixed_and_never_sends_supervisor_credential(self):
-        raw,client,session=response(b'401: Unauthorized');raw.status_code=401
+        for port in (8123,80):
+            _,client,session=response(b'{"name":"Home Assistant"}')
+            with self.subTest(port=port),patch.object(core_address.requests,'Session',return_value=session):
+                self.assertTrue(core_address.probe_core(port))
+                self.assertIs(client.trust_env,False)
+                client.get.assert_called_once_with(f'http://homeassistant:{port}/manifest.json',headers={},
+                    timeout=(1,2),allow_redirects=False,stream=True)
+
+    def test_f1_probe_accepts_only_the_core_manifest_or_the_ban_answer(self):
+        manifest=b'{"name":"Home Assistant","short_name":"Home Assistant"}'
+        # Valid JSON with the right name, so only the size limit can refuse the longer one.
+        at_limit=manifest+b' '*(65536-len(manifest))
+        for label,code,body,accepted in (
+                ('manifest',200,manifest,True),
+                ('ban answer',403,b'403: Forbidden',True),
+                ('65536 bytes',200,at_limit,True),
+                ('65537 bytes',200,at_limit+b' ',False),
+                ('another name',200,b'{"name":"Another app"}',False),
+                ('no name',200,b'{"message":"API running."}',False),
+                ('list',200,b'["Home Assistant"]',False),
+                ('not JSON',200,b'<html>Home Assistant</html>',False),
+                ('sign-in needed',401,b'401: Unauthorized',False),
+                ('redirect',302,manifest,False),
+                ('not found',404,manifest,False),
+                ('other 403 text',403,b'Forbidden',False),
+                ('403 with a manifest',403,manifest,False),
+                ('200 with the ban text',200,b'403: Forbidden',False)):
+            raw,_,session=response(body);raw.status_code=code
+            with self.subTest(label),patch.object(core_address.requests,'Session',return_value=session):
+                self.assertIs(core_address.probe_core(8123),accepted)
+
+    def test_f1_probe_that_cannot_connect_is_refused(self):
+        _,client,session=response(b'');client.get.side_effect=core_address.requests.ConnectionError('synthetic')
         with patch.object(core_address.requests,'Session',return_value=session):
-            self.assertTrue(core_address.probe_core(80))
-        self.assertFalse(client.trust_env)
-        args,kwargs=client.get.call_args
-        self.assertEqual(args,('http://homeassistant:80/api/',))
-        self.assertEqual(kwargs['headers'],{});self.assertFalse(kwargs['allow_redirects'])
-        self.assertEqual(kwargs['timeout'],(1,2))
-        for code,body in ((200,b'{"message":"API running."}'),(302,b''),(200,b'{"message":"unrelated"}'),(401,b'unrelated'),(200,b'x'*65537)):
-            with self.subTest(code=code,length=len(body)),patch.object(core_address.requests,'Session',return_value=session):
-                raw.status_code=code;raw.iter_content.return_value=[body]
-                self.assertEqual(core_address.probe_core(8123),code==200 and body==b'{"message":"API running."}')
+            self.assertIs(core_address.probe_core(8123),False)
 
     def test_f1_fallback_order_and_both_failed_probes_stay_unavailable(self):
         for failure in (ValueError('403'),TimeoutError(),ValueError('JSON')):

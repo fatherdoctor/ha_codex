@@ -16,15 +16,15 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.locator("#message").fill("Request permission to read sensor history");
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
-  // CX-04-FB-THINK: the step list starts closed, and the waiting request stays visible outside it.
+  // The step list starts closed, and the waiting request stays visible outside it.
   assert.equal(await approvalPage.locator("#activity-steps").isHidden(), true);
-  // CX-FB4-APPROVE: the waiting request is the last child of the latest exchange, below the working lines.
+  // The waiting request is the last child of the latest exchange, below the working lines.
   assert.equal(await approvalPage.locator(".exchange:last-child > :last-child").evaluate(el => el.classList.contains("permission-card")), true);
   const pendingBox = await approvalPage.locator(".permission-card").boundingBox();
   const messagesBox = await approvalPage.locator("#messages").boundingBox();
   assert.ok(pendingBox.y + pendingBox.height <= messagesBox.y + messagesBox.height + 1, "pending request is in view");
   assert.equal(await approvalPage.evaluate(() => document.querySelectorAll(".permission-card").length), 1);
-  // CX-FB4-APPROVE: the chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
+  // The chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
   await approvalPage.setViewportSize({width: 1440, height: 420});
   const overflow = await approvalPage.evaluate(() => {
     const area = document.getElementById("messages");
@@ -49,6 +49,11 @@ async function testApprovals(browser, output, errors) {
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.match(await approvalPage.locator(".permission-command").textContent(), /<img src=x onerror=alert\(1\)>/);
   assert.match(await approvalPage.locator(".permission-scope").textContent(), /outside the configured sandbox/);
+  // CX-APPROVE-CHAT: a command offers the chat-wide answer after Allow once and Deny, with what it means. The
+  // fixture runs each exchange in its own Codex process, so the worker names it for this message.
+  const answers = await approvalPage.locator(".permission-action").allTextContents();
+  assert.deepEqual(answers, ["Allow once", "Deny", "Allow for this message"]);
+  assert.match(await approvalPage.locator(".permission-card").textContent(), /Allow for this message: Codex runs this same command in this folder without asking again/);
   assert.equal(await approvalPage.locator("#cancel").isVisible(), true);
   await approvalPage.locator("#message").fill("Keep this draft while permission is answered");
   await approvalPage.screenshot({path: path.join(output, "permission-desktop.png"), fullPage: true});
@@ -92,6 +97,7 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
   await approvalPage.getByRole("button", {name: "Deny", exact: true}).waitFor();
   assert.equal(await approvalPage.getByRole("button", {name: "Allow once", exact: true}).isDisabled(), true);
+  assert.equal(await approvalPage.getByRole("button", {name: "Allow for this message", exact: true}).count(), 0);
   assert.match(await approvalPage.locator(".permission-note").textContent(), /redacted/);
   assert.doesNotMatch(await approvalPage.locator(".permission-card").textContent(), /private password/);
   await approvalPage.getByRole("button", {name: "Deny", exact: true}).click();
@@ -102,9 +108,10 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
   assert.match(await approvalPage.locator(".permission-card").textContent(), /update: \/other\/original.yaml/);
   assert.match(await approvalPage.locator(".permission-card").textContent(), /Move to: \/other\/renamed.yaml/);
-  await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
-  await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
-  // CX-SIMPLE.B: Codex's own request before a tool call shows the tool and every argument, as text.
+  // A file change can be allowed for the rest of the exchange; the closed line says so.
+  await approvalPage.getByRole("button", {name: "Allow for this message", exact: true}).click();
+  await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed for this message$/}).waitFor();
+  // Codex's own request before a tool call shows the tool and every argument, as text.
   await approvalPage.locator("#new-chat").click();
   await approvalPage.locator("#message").fill("Request permission to call a tool");
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
@@ -116,6 +123,8 @@ async function testApprovals(browser, output, errors) {
   assert.equal(JSON.parse(toolArguments).data.message, "Dinner is ready.\n<img src=x onerror=alert(1)>");
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.equal(await approvalPage.getByRole("button", {name: "Allow once", exact: true}).isDisabled(), false);
+  // CX-APPROVE-CHAT: a tool request has no chat-wide answer.
+  assert.deepEqual(await approvalPage.locator(".permission-action").allTextContents(), ["Allow once", "Deny"]);
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
   // A request too long to show in full can only be denied.
@@ -127,7 +136,7 @@ async function testApprovals(browser, output, errors) {
   assert.match(await approvalPage.locator(".permission-card").textContent(), /cannot be allowed here/);
   await approvalPage.getByRole("button", {name: "Deny", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Denied$/}).waitFor();
-  // CX-TOOL-CARD-ANY: a tool of a ChatGPT app gets the same card, on a desktop and on a phone.
+  // A tool of a ChatGPT app gets the same card, on a desktop and on a phone.
   for (const viewport of [{width: 1440, height: 950}, {width: 390, height: 844}]) {
     // The chat starts at desktop width, where the side bar and its New chat button show; then the screen narrows.
     await approvalPage.setViewportSize({width: 1440, height: 950});
@@ -147,7 +156,44 @@ async function testApprovals(browser, output, errors) {
     await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
     await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
   }
+  await testStoppedEarly(approvalPage);
   await approvalPage.close();
+}
+/** Check the card under a scheduled run whose steps were refused: safe text, the message it sends, and Leave it. */
+async function testStoppedEarly(page) {
+  await page.setViewportSize({width: 1440, height: 950});
+  await page.waitForFunction(() => state.task?.status === "completed" && !state.busy);
+  const id = await page.evaluate(() => localStorage.getItem("codex-last-chat"));
+  const steps = [
+    {approval_id: "invented-1", what: "Lock the back door.", where: "lock.back_door.", effect: "The door locks."},
+    {approval_id: "invented-2", what: "Change 1 file.", where: "<img src=x onerror=alert(1)>", effect: "One file changes."},
+  ];
+  await page.route(`**/preview/tasks/${id}`, async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.task?.turns?.length) body.task.turns.at(-1).needs_yes = steps;
+    await route.fulfill({response, json: body});
+  });
+  let sent = null;
+  await page.route(`**/preview/tasks/${id}/continue`, async route => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({json: {ok: true, task_id: id, status: "in_queue"}});
+  });
+  await page.reload();
+  const card = page.locator("section.permission-card").filter({hasText: "This run stopped early"});
+  await card.waitFor();
+  assert.match(await card.textContent(), /<img src=x onerror=alert\(1\)>/);
+  assert.equal(await card.locator("img").count(), 0);
+  // Do it now sends the owner's own message, not a decision, and only that step leaves the card.
+  await card.getByRole("button", {name: /^Do it now\s*Lock the back door/}).click();
+  await page.waitForFunction(() => document.querySelectorAll("section.permission-card .choice").length === 1);
+  assert.equal(sent.message, "Do this step now: Lock the back door. lock.back_door.");
+  assert.equal("decision" in sent, false);
+  await card.getByRole("button", {name: "Leave it", exact: true}).click();
+  await card.waitFor({state: "detached"});
+  await page.reload();
+  await page.locator(".exchange .answer").first().waitFor();
+  assert.equal(await card.count(), 0);
 }
 module.exports = testApprovals;
 

@@ -35,6 +35,8 @@ HOUSE = [
     light("cafe_lamp", "Café Lamp"),
     light("porch", "Porch"),
     light("porch_2", "Porch"),
+    light("den", "Den"),
+    light("den_light", "Den Light"),
     {"entity_id": "switch.office_overhead", "state": "on", "attributes": {"friendly_name": "Office Overhead"}},
     {"entity_id": "button.media_room_overhead_identify", "state": "unknown",
      "attributes": {"friendly_name": "Media Room Overhead Identify"}},
@@ -74,7 +76,17 @@ CORPUS = [
     ("domain-from-service", "office overhead", "switch.turn_off", "switch.office_overhead", "domain"),
     ("button-not-light", "media room overhead identify", "light.turn_on", "none", "domain"),
     ("no-own-domain", "office overhead", "homeassistant.turn_on", "error", "domain"),
-    ("private-object-id", "hall", "light.turn_on", "none", "private"),
+    ("kind-said", "office overhead light", "light.turn_on", "light.office_overhead", "domain word"),
+    ("kind-said-plural", "media room overhead lights", "light.turn_on", "light.media_room_overhead", "domain word"),
+    ("kind-in-name", "den light", "light.turn_on", "light.den_light", "domain word"),
+    ("kind-in-name-other-form", "den lights", "light.turn_on", "light.den_light", "domain word"),
+    ("kind-not-said", "den", "light.turn_on", "light.den", "domain word"),
+    ("kind-said-two-exact", "porch light", "light.turn_on", "several", "domain word"),
+    ("kind-only", "light", "light.turn_on", "several", "domain word"),
+    ("kind-with-es", "office overhead switches", "switch.turn_off", "switch.office_overhead", "domain word"),
+    ("kind-of-other-domain", "office overhead light", "switch.turn_off", "none", "domain word"),
+    ("kind-said-private", "hall light", "light.turn_on", "none", "private"),
+    ("private-object-id","hall", "light.turn_on", "none", "private"),
     ("private-by-word", "hall pin", "light.turn_on", "none", "private"),
     ("password-text", "hall", "text.set_value", "none", "private"),
     ("empty", "", "light.turn_on", "error", "size and empty"),
@@ -82,7 +94,7 @@ CORPUS = [
     ("only-punctuation", "--_!!", "light.turn_on", "error", "size and empty"),
     ("too-long", "a" * 121, "light.turn_on", "error", "size and empty"),
     ("not-text", ["office"], "light.turn_on", "error", "size and empty"),
-    # A vowel or tone mark is part of its word (review CX-SPEED.br F1, case R15). Cut at the mark, the
+    # A vowel or tone mark is part of its word. Cut at the mark, the
     # Thai names "กัน" and "กิน" are both the words "ก" "น", and the Hindi "कमर" is the name "कमरा".
     ("thai-mark-differs", "กิน", "light.turn_on", "none", "combining marks"),
     ("thai-same-marks", "กัน", "light.turn_on", "light.thai_table", "combining marks"),
@@ -115,7 +127,7 @@ class CorpusTests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
-    """The design's own cases (CX-SPEED section 8), one rule each."""
+    """The design's own cases, one rule each."""
 
     def test_lamp_with_lamp_and_lamppost_acts_on_lamp(self):
         states = [light("lamppost", "Lamppost"), light("lamp", "Lamp")]
@@ -139,6 +151,22 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(set(found["candidates"][0]), {"entity_id", "name", "state"})
         hidden = resolve(HOUSE, "hall", "light.turn_on")
         self.assertEqual(hidden, {"candidates": [], "total": 0})
+
+    def test_the_exact_name_wins_over_the_other_form_of_the_domain_word(self):
+        states = [light("den", "Den"), light("den_a", "Den Light"), light("den_b", "Den Lights")]
+        self.assertEqual(outcome("den lights", "light.turn_on", states), "light.den_b")
+        self.assertEqual(outcome("den light", "light.turn_on", states), "light.den_a")
+
+    def test_a_request_of_domain_words_only_keeps_them(self):
+        states = [light("den", "Den"), light("den_light", "Den Light")]
+        self.assertEqual(outcome("light", "light.turn_on", states), "light.den_light")
+        self.assertEqual(outcome("lights", "light.turn_on", states), "none")
+
+    def test_a_domain_with_an_underscore_has_no_domain_word(self):
+        states = [{"entity_id": "media_player.den", "state": "off", "attributes": {"friendly_name": "Den"}}]
+        self.assertEqual(outcome("den", "media_player.turn_on", states), "media_player.den")
+        for name in ("den player", "den media player", "den media_player"):
+            self.assertEqual(outcome(name, "media_player.turn_on", states), "none")
 
     def test_words_are_whole_and_folded(self):
         self.assertEqual(name_words("Café-Lamp_2 ​X"), ["café", "lamp", "2", "x"])

@@ -15,6 +15,7 @@ from unittest.mock import patch
 import yaml
 
 from app_server_fixture import StubAppServer
+from chat_stores import own_runners
 
 SERVER_PATH = Path(__file__).resolve().parents[1] / "server.py"
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yaml"
@@ -41,9 +42,11 @@ class _Worker(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        for name, value in (("tasks", {}), ("active_task_runners", set()), ("running_processes", {}),
+        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        for name, value in (("running_processes", {}),
                             ("message_queue", []), ("auth_state", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "auth_process", None))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
@@ -274,7 +277,7 @@ class ModelPinTests(_Worker):
     def test_default_resolves_to_the_pin_and_is_passed_to_codex(self):
         execution = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, self.options)
         self.assertEqual(execution["model"], PIN)
-        with patch.object(server, "tasks", {"t": {"turns": [{"execution_settings": execution}]}}):
+        with patch.dict(server.tasks, {"t": {"turns": [{"execution_settings": execution}]}}, clear=True):
             session = server.create_approval_session("t", StubAppServer("thread"), "Prompt", Path("f"), None, {}, self.options)
         self.assertEqual(session.thread_params["model"], PIN)
 

@@ -1,14 +1,15 @@
 """The protected permission policy: what the worker allows, read from a file Codex cannot edit.
 
-The policy ships inside the app image (read-only, outside /config and outside
+The policy ships inside the app image (read-only, outside /homeassistant and outside
 every sandbox's writable roots). The worker reads it at startup and before
-every exchange. Nothing in /config, the app options or a chat message can
+every exchange. Nothing in /homeassistant, the app options or a chat message can
 loosen it: a setting the policy does not allow stops the worker at startup and
 refuses each task with a "needs support" state.
 
 Owner instructions live in the app's own folder, /addon_config/AGENTS.md; no house
 rules ship with the app. The starter text a new install gets there (server.py: write_starter_agents_file)
-is an owner file from then on and is not part of this policy.
+is an owner file from then on, and the built-in instructions (builtin_instructions.md) are text
+for Codex; neither is part of this policy.
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ NEEDS_SUPPORT = "needs_support"
 
 # The four permission modes of the ChatGPT app, with the same names. Each one is
 # only the Codex settings below, passed when the worker starts Codex for a chat
-# turn. The worker adds no check of its own to any of them (David 2026-11-17:
-# "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
+# turn. The worker adds no check of its own to any of them (the
+# owner's decision: "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
 # Default and Auto-review to read-only (mode_settings).
 MODES: dict[str, dict[str, str]] = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},

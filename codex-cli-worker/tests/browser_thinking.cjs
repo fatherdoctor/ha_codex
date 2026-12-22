@@ -1,4 +1,4 @@
-// The live "Thinking:" line shows Codex's newest reasoning summary while a turn runs (CX-THINK-LINE).
+// The live "Thinking:" line shows Codex's newest reasoning summary while a turn runs.
 // Called from browser_smoke.cjs against web_fixture.py. The chat's live steps are replaced in the browser with
 // invented reasoning and command steps. At 320 and 1280 px:
 // 1. A running reasoning step with text shows as one line, its line breaks folded into spaces.
@@ -18,8 +18,7 @@ const PAGE = "http://127.0.0.1:9137/preview/";
 async function showSteps(page, steps, running = true) {
   await page.evaluate(
     ({ steps, running }) => {
-      clearTimeout(activityTimer);
-      activityTimer = null;
+      polls.activity.stop();
       state.task.status = running ? "running" : "completed";
       state.latestChecks = null;
       const activity = state.activity?.id === state.id ? state.activity : null;

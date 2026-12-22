@@ -1,6 +1,8 @@
 """Schedule time edges, durable reservations, owner authority and agent boundaries."""
+import ast
 import concurrent.futures
 import copy
+import dataclasses
 from datetime import datetime, timezone
 import io
 import os
@@ -8,7 +10,7 @@ from pathlib import Path
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server
 import scheduling
@@ -176,6 +178,18 @@ class ScheduleStoreTests(unittest.TestCase):
         self.worker.tasks[task_id] = {'status': 'failed', 'approvals': [{'status': 'expired'}]}
         self.engine.reconcile(); self.assertEqual(self.store.runs()[0]['status'], 'failed')
 
+    def test_a_run_with_a_step_that_needs_a_yes_stopped_early_once_it_ended(self):
+        cases = (('running', 'run', 'running'), ('completed', 'run', 'stopped_early'),
+                 ('completed', 'owner', 'stopped_early'))  # The last: a message of the owner follows the run.
+        for status, current, expected in cases:
+            with self.subTest(status=status, current=current):
+                turns = [{'turn_id': 'run', 'status': status, 'needs_yes': [{'approval_id': 'a'}]},
+                         {'turn_id': 'owner', 'status': 'running'}]
+                task = {'status': status if current == 'run' else 'running', 'current_turn_id': current,
+                        'turns': turns[:1] if current == 'run' else turns}
+                self.assertEqual(scheduling.run_status(task, 'run'), expected)
+        self.assertNotIn('stopped_early', scheduling.ACTIVE)
+
     def test_once_disables_after_claim_and_busy_skips(self):
         self.save(spec={'kind': 'once', 'at': NOW + 60})
         self.worker.blocked = True; self.engine.tick(NOW + 61)
@@ -220,12 +234,18 @@ class SchedulingApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.patches = [patch.object(server, 'schedule_timezone', return_value='UTC'), patch.object(server, 'DATA_ROOT', self.root), patch.object(server, 'TASK_STATE_FILE', self.root / 'tasks.json'),
+        # The schedule service holds the worker's functions by name, so the two it shares with the worker's own
+        # code are replaced in both places by one mock.
+        worker = server.schedule_service.worker
+        read_options = Mock(return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'workspace-write'})
+        start = Mock()
+        self.patches = [patch.object(worker, 'schedule_timezone', return_value='UTC'), patch.object(server, 'DATA_ROOT', self.root), patch.object(server, 'TASK_STATE_FILE', self.root / 'tasks.json'),
                         patch.object(server, 'task_root', return_value=self.root / 'tasks'),
-                        patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'workspace-write'}),
+                        patch.object(server, 'read_options', read_options), patch.object(worker, 'read_options', read_options),
                         patch.object(server, 'api_token', return_value='synthetic-worker-credential'),
                         patch.object(server, 'lookup_ha_users', return_value=[{'id': 'synthetic-admin', 'is_active': True, 'group_ids': ['system-admin']}]),
-                        patch.object(server, 'start_background_task'), patch.object(server, 'notify_permission_async')]
+                        patch.object(server, 'start_background_task', start), patch.object(worker, 'start_background_task', start),
+                        patch.object(server, 'notify_permission_async')]
         for item in self.patches:
             item.start(); self.addCleanup(item.stop)
         server.tasks.clear(); server.active_task_runners.clear(); server.running_processes.clear(); server.message_queue.clear(); server.admin_cache.clear()
@@ -270,7 +290,7 @@ class SchedulingApiTests(unittest.TestCase):
     def test_redacted_agent_prompt_cannot_be_blindly_approved(self):
         self.agent()('propose_schedule', proposal(prompt='A sample that must be hidden.'))
         value = self.service.engine().store.schedules()[0]
-        with patch.object(server, 'redact', side_effect=lambda text: '[redacted]' if 'must be hidden' in text else text):
+        with patch.object(server.schedule_service.worker, 'redact', side_effect=lambda text: '[redacted]' if 'must be hidden' in text else text):
             result = self.request_owner('POST', '/schedules/' + value['id'] + '/approve', {'revision': value['revision']})
         self.assertEqual(result.status_code, 400)
         self.assertFalse(self.service.engine().store.schedules()[0]['approved'])
@@ -372,3 +392,59 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(kwargs['turn_params']['approvalPolicy'], 'on-request')
         args = server.build_app_server_args()
         self.assertTrue(any('scheduling_mcp.py' in a for a in args))
+
+
+class ScheduleWorkerInterfaceTests(unittest.TestCase):
+    """ScheduleWorker lists exactly what schedule_api.py reads from the worker, and server.py passes each by name."""
+
+    def setUp(self):
+        """Collect the fields of the interface and the names that the module reads from the worker."""
+        tree = ast.parse(Path(schedule_api.__file__).read_text(encoding='utf-8'))
+        self.fields = {field.name for field in dataclasses.fields(schedule_api.ScheduleWorker)}
+
+        def reads_worker(node):
+            """True for `self.worker.<name>` and for `worker.<name>`, the two ways the module holds the worker."""
+            held = node.value
+            if isinstance(held, ast.Name):
+                return held.id == 'worker'
+            return (isinstance(held, ast.Attribute) and held.attr == 'worker'
+                    and isinstance(held.value, ast.Name) and held.value.id == 'self')
+
+        self.used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute) and reads_worker(node)}
+
+    def test_the_interface_lists_each_name_that_the_module_reads_and_no_other(self):
+        """A new use of the worker must be added to the interface; a name no longer used must leave it."""
+        self.assertEqual(self.used, self.fields)
+
+    def test_the_worker_passes_its_own_object_for_each_field(self):
+        """Each field holds the object that server.py has under that name; the store and the data folder differ."""
+        worker = server.schedule_service.worker
+        self.assertIs(worker.store, server.store)
+        self.assertEqual(worker.data_root(), server.DATA_ROOT)
+        for name in sorted(self.fields - {'store', 'data_root'}):
+            self.assertIs(getattr(worker, name), getattr(server, name), name)
+
+
+class RouteTableTests(unittest.TestCase):
+    """The route table adds the four owner routes under the endpoint names they had before."""
+
+    def test_each_route_has_its_method_and_endpoint(self):
+        rules = {(rule.rule, method): rule.endpoint for rule in server.app.url_map.iter_rules()
+                 if rule.rule.startswith('/schedules') for method in rule.methods - {'HEAD', 'OPTIONS'}}
+        self.assertEqual(rules, {
+            ('/schedules', 'GET'): 'schedules_list',
+            ('/schedules', 'POST'): 'schedules_create',
+            ('/schedules/<schedule_id>', 'PATCH'): 'schedules_edit',
+            ('/schedules/<schedule_id>/<action>', 'POST'): 'schedules_action',
+        })
+
+    def test_each_route_asks_for_the_token_outside_ingress(self):
+        """Without Ingress and without the worker API token, every route answers 401 and calls no handler."""
+        client = server.app.test_client()
+        with patch.object(server, 'is_ingress_request', return_value=False), \
+                patch.object(server, 'api_token', return_value='sample-token'), \
+                patch.object(schedule_api, 'state', side_effect=AssertionError('handler ran')):
+            for method, path in (('get', '/schedules'), ('post', '/schedules'), ('patch', '/schedules/abc'),
+                                 ('post', '/schedules/abc/approve')):
+                with self.subTest(method=method, path=path):
+                    self.assertEqual(getattr(client, method)(path, json={}).status_code, 401)

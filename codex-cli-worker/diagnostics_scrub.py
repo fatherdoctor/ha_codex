@@ -25,7 +25,7 @@ ERRORS = {
     'RuntimeError': 'Operation failed.',
 }
 RULES = frozenset(('credential', 'full_access', 'approval_policy_never', 'policy_parse', 'other'))
-MODELS = frozenset(('gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.5', 'gpt-6.1', 'gpt-6-astra', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'default'))
+MODELS = frozenset(('gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.5', 'gpt-6.1', 'gpt-6-astra', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'default'))
 
 
 def choice(value, allowed, default='unknown'):
@@ -71,7 +71,9 @@ def path_categories(values):
         if isinstance(value, dict):
             folder = choice(value.get('folder'), FOLDERS, 'other')
             extension = choice(value.get('extension'), EXTENSIONS, 'other')
-        elif isinstance(value, str) and value.startswith('/config/') and ('..' not in Path(value).parts):
+        # The app's mount point for Home Assistant's configuration (app_paths.CONFIG_ROOT), written out: the
+        # integration has its own copy of this file and cannot import the app's modules.
+        elif isinstance(value, str) and value.startswith('/homeassistant/') and ('..' not in Path(value).parts):
             parts = Path(value).parts[2:]
             folder = choice(parts[0], FOLDERS, 'other') if len(parts) > 1 else 'root'
             extension = choice(Path(value).suffix, EXTENSIONS, 'other')

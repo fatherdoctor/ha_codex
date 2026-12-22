@@ -43,28 +43,24 @@ function pngBuffer(width = 8, height = 6) {
   ]);
 }
 
-/** Open the model and reasoning panel from the chip (CX-PICKER-PARITY). */
+/** Open the model panel from the chip. */
 async function openPicker(page) {
   await page.locator("#picker-button").click();
-  await page.locator("#effort-popover").waitFor();
+  await page.locator("#model-popover").waitFor();
 }
-/** The model row in the picker's model list whose name is label. */
+/** The row in the model panel whose name is label. */
 function modelRow(page, label) {
   return page
     .locator("#model-options .model-option")
     .filter({ has: page.getByText(label, { exact: true }) });
 }
 /**
- * Choose a model the way the desktop app does: the chip opens the panel, the
- * model name in the panel opens the list, and a model returns to the panel.
- * Returns once the choice is saved.
+ * Choose a model in the panel, which stays open. Returns once the choice is
+ * saved.
  */
 async function chooseModel(page, label) {
-  if (await page.locator("#effort-popover").isHidden()) await openPicker(page);
-  await page.locator("#effort-model").click();
-  await page.locator("#model-popover").waitFor();
+  if (await page.locator("#model-popover").isHidden()) await openPicker(page);
   await modelRow(page, label).click();
-  await page.locator("#effort-popover").waitFor();
   await page.waitForFunction(
     (label) =>
       document.querySelector("#picker-model").textContent === label &&
@@ -185,6 +181,10 @@ async function effortSaved(page, label) {
         usage?.status === "ok" ? "" : "Quota is currently unavailable.",
       );
     }
+    // A failed read shows the worker's reason in place of the general note.
+    const reason = "Codex usage is unavailable. Codex is not signed in.";
+    assert.deepEqual(await quotaRows({ status: "unavailable", error: reason }), [missing, missing]);
+    assert.equal(await page.locator("#usage-note").textContent(), reason);
     await page.evaluate(() => loadUsage());
     await page.waitForFunction(
       () => document.querySelector("#usage-weekly").textContent === "3% left",
@@ -486,7 +486,7 @@ async function effortSaved(page, label) {
       animations: "disabled",
     });
     await page.setViewportSize({ width: 1440, height: 950 });
-    // Laundry schedule: preserve the equations and the Markdown around them.
+    // Laundry schedule: typeset the equations and keep the Markdown around them.
     const inlineMath = String.raw`\(30 + 45 + 20 = 95\)`;
     const displayMath = String.raw`\[
 15 + 95 = 110
@@ -500,16 +500,19 @@ async function effortSaved(page, label) {
         dollarMath,
         "The supply budget is $15.",
       ].join("\n\n"), "message");
+      const source = selector => [...answer.querySelectorAll(selector)].map(node => node.textContent.trim());
       return {
-        inline: [...answer.querySelectorAll("p > code")].map(node => node.textContent),
-        blocks: [...answer.querySelectorAll("pre > code")].map(node => node.textContent),
+        inline: source(".md-math:not(.md-math-display) annotation"),
+        blocks: source(".md-math-display annotation"),
+        code: answer.querySelectorAll("code").length,
         label: answer.querySelector("strong")?.textContent,
         lastLine: answer.lastElementChild.textContent,
       };
     }, { inlineMath, displayMath, dollarMath });
     assert.deepEqual(laundry, {
-      inline: [inlineMath],
-      blocks: [displayMath, dollarMath],
+      inline: ["30 + 45 + 20 = 95"],
+      blocks: ["15 + 95 = 110", "15 + 95 = 110"],
+      code: 0,
       label: "Earliest finish:",
       lastLine: "The supply budget is $15.",
     });
@@ -528,7 +531,7 @@ async function effortSaved(page, label) {
       }),
       ["message", 0, 48000, "message", 0],
     );
-    // CX-REPLY-ALIGN: at phone and desktop widths a finished reply (its "Worked for" line, its text and its
+    // At phone and desktop widths a finished reply (its "Worked for" line, its text and its
     // "Completed" line) starts at the left edge of the message column, with no indent, and no part of it is cut off.
     await page.locator('[data-task-id="preview-01"]').click();
     await page.locator("#activity.worked .activity-toggle").waitFor();
@@ -661,7 +664,7 @@ async function effortSaved(page, label) {
     // The numbered suggestions of this answer are a list.
     assert.equal(await page.locator("#messages .details ol > li").count(), 2);
     // A finished exchange keeps its steps behind a collapsed toggle. This saved chat has no start time,
-    // so the line counts the steps instead of reading "Worked for" (CX-FB2-FLOW).
+    // so the line counts the steps instead of reading "Worked for".
     const storedToggle = page.locator("#activity .activity-toggle");
     await storedToggle.waitFor();
     assert.equal(await storedToggle.textContent(), "Activity (3 steps)");
@@ -670,7 +673,7 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .step").count(), 3);
     assert.equal(
       await page.locator("#activity .step-command .step-text").textContent(),
-      "cat /config/automations.yaml",
+      "cat /homeassistant/automations.yaml",
     );
     await page.getByRole("button", { name: "Show output" }).click();
     await page.locator("#activity .step-output").waitFor();
@@ -680,63 +683,37 @@ async function effortSaved(page, label) {
     });
     await storedToggle.click();
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
-    // CX-PICKER-PARITY: one chip, the model name and then the level. It opens one panel above it:
-    // the level in bold, the model name with a ">" under it, and a slider with one stop per level.
+    // One chip, the model name and then the level. It opens one panel above it:
+    // the models, a slider with one stop per level, and the Fast switch.
     assert.equal(await page.locator("#model-button, #effort-button").count(), 0);
     assert.equal(await page.locator("#chat-picker button.picker-pill").count(), 1);
     assert.equal(await page.locator("#picker-model").isVisible(), true);
     assert.equal(await page.locator("#effort-label").isVisible(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), false);
     await openPicker(page);
     assert.equal(await page.locator("#picker-button").getAttribute("aria-expanded"), "true");
-    // While the panel is open the chip reads "Select effort".
-    assert.equal(await page.locator("#picker-open-label").isVisible(), true);
-    assert.equal(await page.locator("#picker-model").isVisible(), false);
-    assert.equal(await page.locator("#effort-label").isVisible(), false);
-    assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(
-      await page.locator("#effort-title").evaluate((node) => Number(getComputedStyle(node).fontWeight) >= 600),
-      true,
+    // The Fast switch turns Fast mode on for this chat and keeps the panel open; the chip
+    // shows a small bolt. Fast stays on to the run checked below.
+    assert.equal(await page.locator("#effort-fast").getAttribute("aria-checked"), "false");
+    await page.locator("#effort-fast").click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#effort-fast").getAttribute("aria-checked") === "true" &&
+        !document.querySelector("#picker-button").disabled,
     );
-    assert.equal(
-      await page.locator("#effort-model-name").textContent(),
-      await page.locator("#picker-model").textContent(),
-    );
-    assert.equal(await page.locator("#effort-model svg.effort-model-chevron").count(), 1);
-    // No lightning (fast mode) toggle anywhere on the page, in the composer or the panel, until it
-    // works: the Codex CLI has no setting for it (returns in 0.6, CX-04-FB-MODEL).
-    assert.equal(
-      await page.evaluate(() =>
-        [...document.querySelectorAll(".effort-bolt, [class*='bolt'], [id*='bolt'], [id*='fast'], .mdi-lightning-bolt, .mdi-flash, path")]
-          .filter((node) =>
-            node.tagName.toLowerCase() !== "path" ||
-            /^m13 3-8 10h6l-1 8 9-11h-6l1-7z$/i.test(node.getAttribute("d") || ""),
-          )
-          .filter((node) => node.getClientRects().length > 0 || node.closest("#effort-popover")).length,
-      ),
-      0,
-    );
-    assert.equal(await page.getByRole("button", { name: /fast|lightning/i }).count(), 0);
+    assert.equal(await page.locator("#model-popover").isVisible(), true);
+    assert.equal(await page.locator("#picker-fast").isVisible(), true);
     assert.equal(
       await page.locator("#effort-dots span").count(),
       Number(await page.locator("#effort-slider").getAttribute("max")) + 1,
     );
-    // The model name opens the model list; a model returns to the panel.
     await chooseModel(page, "GPT-6 Astra");
-    assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(await page.locator("#effort-model-name").textContent(), "GPT-6 Astra");
     assert.equal(await page.locator("#effort-slider").getAttribute("max"), "5");
     assert.equal(await page.locator("#effort-dots span").count(), 6);
     await page.locator("#effort-slider").fill("3");
     await effortSaved(page, "Extra High");
     // Changing the level keeps the panel open, as in the desktop app.
-    assert.equal(await page.locator("#effort-popover").isVisible(), true);
-    assert.equal(await page.locator("#effort-title").textContent(), "Extra High");
-    await page.locator("#effort-model").click();
-    await page.locator("#model-popover").waitFor();
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), true);
-    assert.equal(await page.locator("#model-popover .picker-heading").textContent(), "Select model");
+    assert.equal(await page.locator("#model-popover").isVisible(), true);
+    assert.equal(await page.locator("#effort-level").textContent(), "Extra High");
     assert.deepEqual(
       await page
         .locator('#model-options .model-option[aria-pressed="true"]')
@@ -749,7 +726,6 @@ async function effortSaved(page, label) {
     });
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#model-popover").isHidden(), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
     assert.equal(
       await page.locator("#picker-button").getAttribute("aria-expanded"),
       "false",
@@ -757,67 +733,54 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#picker-model").textContent(), "GPT-6 Astra");
     assert.equal(await page.locator("#picker-model").isVisible(), true);
     assert.equal(await page.locator("#effort-label").textContent(), "Extra High");
-    // On a desktop (1280 px) the panel and the model list open right above the chip, with their right
-    // edges on the chip's right edge, as in the desktop app, and inside the window.
+    // On a desktop (1280 px) the panel's right edge is on the chip's right edge, as in the desktop app.
     await page.setViewportSize({ width: 1280, height: 900 });
     await openPicker(page);
-    for (const id of ["#effort-popover", "#model-popover"]) {
-      if (id === "#model-popover") {
-        await page.locator("#effort-model").click();
-        await page.locator(id).waitFor();
-      }
-      const chip = await page.locator("#picker-button").boundingBox();
-      const box = await page.locator(id).boundingBox();
-      assert.ok(
-        Math.abs(box.x + box.width - (chip.x + chip.width)) <= 4,
-        `${id} right edge ${box.x + box.width} is on the chip's right edge ${chip.x + chip.width}`,
-      );
-      assert.ok(
-        box.y + box.height <= chip.y && chip.y - (box.y + box.height) <= 30,
-        `${id} sits right above the chip (${box.y + box.height} vs ${chip.y})`,
-      );
-      assert.ok(box.x >= 0 && box.x + box.width <= 1280, `${id} is inside the window`);
-    }
+    const chip = await page.locator("#picker-button").boundingBox();
+    const desktopPanel = await page.locator("#model-popover").boundingBox();
+    assert.ok(
+      Math.abs(desktopPanel.x + desktopPanel.width - (chip.x + chip.width)) <= 4,
+      `the panel's right edge ${desktopPanel.x + desktopPanel.width} is on the chip's right edge ${chip.x + chip.width}`,
+    );
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 950 });
     // Ctrl+Shift+M opens the panel too; a press outside closes it.
     await page.locator("#message").focus();
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     await page.screenshot({
       path: path.join(output, "reasoning-picker.png"),
       fullPage: true,
     });
     const outside = await page.locator("#messages").boundingBox();
     await page.mouse.click(outside.x + 4, outside.y + outside.height / 2);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
-    assert.equal(await page.locator("#picker-open-label").isVisible(), false);
+    assert.equal(await page.locator("#model-popover").isHidden(), true);
     // One menu at a time: opening the picker, by any route, closes the add menu
     // and the permissions pop-up, and opening one of those closes the picker.
     await page.locator("#attach").click();
     assert.equal(await page.locator("#plus-menu").isVisible(), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#plus-menu").isHidden(), true, "Ctrl+Shift+M closes the add menu");
     await page.locator("#attach").click();
     assert.equal(await page.locator("#plus-menu").isVisible(), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true, "the add menu closes the picker");
+    assert.equal(await page.locator("#model-popover").isHidden(), true, "the add menu closes the picker");
     await page.locator("#picker-button").click();
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#plus-menu").isHidden(), true, "the chip closes the add menu");
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
     await page.locator("#message").pressSequentially("/");
     assert.equal(await page.locator("#slash-popover").isHidden(), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(await page.locator("#message").inputValue(), "/");
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
     await page.locator("#permission-button").click();
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), true);
     await page.keyboard.press("Control+Shift+M");
-    await page.locator("#effort-popover").waitFor();
+    await page.locator("#model-popover").waitFor();
     assert.equal(
       await page.locator("#permissions-dialog").evaluate((node) => node.open),
       false,
@@ -825,7 +788,7 @@ async function effortSaved(page, label) {
     );
     await page.locator("#permission-button").click();
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), true);
-    assert.equal(await page.locator("#effort-popover").isHidden(), true, "the permissions pop-up closes the picker");
+    assert.equal(await page.locator("#model-popover").isHidden(), true, "the permissions pop-up closes the picker");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#permissions-dialog").evaluate((node) => node.open), false);
     await page.locator("#message").fill("Draft that should stay in this chat");
@@ -844,7 +807,7 @@ async function effortSaved(page, label) {
       await page.locator("#messages .check-invalid .check-detail").textContent(),
       /required key 'trigger'/,
     );
-    // The answer gives no verdict on saved copies (CX-04-NO-CHECKS).
+    // The answer gives no verdict on saved copies.
     assert.equal(await page.locator("#messages .backups-saved, #messages .backups-missing").count(), 0);
     await page.screenshot({
       path: path.join(output, "config-check-failed.png"),
@@ -907,8 +870,7 @@ async function effortSaved(page, label) {
       }),
       ["activity-pulse", "activity-pulse"],
     );
-    // Steps appear one by one while the simulated run works, closed under the working line until it is tapped
-    // (CX-04-FB-THINK).
+    // Steps appear one by one while the simulated run works, closed under the working line until it is tapped.
     await page
       .locator("#activity.running .step-command.is-running")
       .waitFor({ timeout: 15000, state: "attached" });
@@ -945,7 +907,7 @@ async function effortSaved(page, label) {
       })
       .waitFor();
     // Three steps from Codex and four from the worker (its text messages show outside the list); the timer stops with the run,
-    // and the closed line reads the exchange's total time (CX-FB2-FLOW).
+    // and the closed line reads the exchange's total time.
     await page.waitForFunction(() =>
       /^Worked for \d+s$/.test(
         document.querySelector("#activity .activity-toggle")?.textContent || "",
@@ -961,9 +923,9 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .step.is-running").count(), 0);
     assert.equal(await page.locator(".message.user").count(), 2);
     assert.equal(await page.locator(".answer").count(), 2);
-    // CX-REPLY-ALIGN: the text messages Codex wrote along the way ("I'll look for …", "I found …") are blocks of
+    // The text messages Codex wrote along the way ("I'll look for …", "I found …") are blocks of
     // their own, spaced apart from each other and from the answer, and start where it starts. Once the exchange is
-    // over they sit inside the open list, between its step groups (CX-BLEED-FIX).
+    // over they sit inside the open list, between its step groups.
     const narration = await page.evaluate(() => {
       const exchange = [...document.querySelectorAll("#messages .exchange")].at(-1);
       const blocks = [...exchange.querySelectorAll("#activity-steps > .message.interim"), exchange.querySelector(".answer > .message")];
@@ -983,7 +945,7 @@ async function effortSaved(page, label) {
         return { top: rect.top, bottom: rect.bottom, left: firstCharacter(node), margin: parseFloat(getComputedStyle(node).marginBottom) };
       });
     });
-    // The upper bound (N1 of CX-REPLY-ALIGNc): step groups sit between these blocks, so the gap itself varies; what
+    // The upper bound (a review note): step groups sit between these blocks, so the gap itself varies; what
     // is compared with a paragraph gap is the space each narration block leaves below itself. The answer is last.
     const paragraphGap = await require("./browser_reply_layout.cjs").paragraphGap(page);
     assert.ok(paragraphGap > 0, "no paragraph gap to compare with");
@@ -1004,7 +966,9 @@ async function effortSaved(page, label) {
     assert.deepEqual(saved.chat_settings, {
       model: "gpt-6-astra",
       reasoning_effort: "xhigh",
+      fast: true,
     });
+    // The run took the chat's Fast choice with it.
     assert.deepEqual(
       saved.turns.at(-1).execution_settings,
       saved.chat_settings,
@@ -1019,7 +983,7 @@ async function effortSaved(page, label) {
         async () =>
           (await (await fetch("tasks/preview-00")).json()).task.chat_settings,
       ),
-      { model: "gpt-6.1-terra", reasoning_effort: "ultra" },
+      { model: "gpt-6.1-terra", reasoning_effort: "ultra", fast: true },
     );
     // Choosing the model the add-on runs anyway clears the chat's own selection.
     await chooseModel(page, "GPT-6.2 Sol");
@@ -1028,7 +992,7 @@ async function effortSaved(page, label) {
         async () =>
           (await (await fetch("tasks/preview-00")).json()).task.chat_settings,
       ),
-      { model: null, reasoning_effort: "ultra" },
+      { model: null, reasoning_effort: "ultra", fast: true },
     );
     await chooseModel(page, "GPT-6 Luna");
     assert.equal(await page.locator("#effort-label").textContent(), "Medium");
@@ -1039,21 +1003,22 @@ async function effortSaved(page, label) {
     await effortSaved(page, "High");
     await page
       .getByRole("button", {
-        name: "Use the default model and reasoning",
+        name: "Use the default",
         exact: true,
       })
       .click();
     await effortSaved(page, "Medium");
-    // Reset goes back to the default model too, not only its level.
+    // Reset goes back to the default model too, not only its level, and clears the Fast choice the chat made
+    // earlier in this flow, so the chat follows the model's own Fast setting again.
     assert.deepEqual(
       await page.evaluate(
         async () =>
           (await (await fetch("tasks/preview-00")).json()).task.chat_settings,
       ),
-      { model: null, reasoning_effort: null },
+      { model: null, reasoning_effort: null, fast: null },
     );
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator("#effort-popover").isHidden(), true);
+    assert.equal(await page.locator("#model-popover").isHidden(), true);
     const divider = await page.locator("#divider").boundingBox();
     await page.mouse.move(divider.x + 2, 300);
     await page.mouse.down();
@@ -1085,7 +1050,6 @@ async function effortSaved(page, label) {
     });
     assert.equal(await page.locator("#picker-model").textContent(), "gone");
     await openPicker(page);
-    await page.locator("#effort-model").click();
     assert.equal(
       await page.locator('#model-options [aria-pressed="true"]').count(),
       0,
@@ -1105,7 +1069,6 @@ async function effortSaved(page, label) {
       "GPT-6.2 Sol",
     );
     await openPicker(page);
-    await page.locator("#effort-model").click();
     assert.deepEqual(
       await page
         .locator("#model-options .model-option")
@@ -1117,11 +1080,7 @@ async function effortSaved(page, label) {
       ["GPT-6.2 Sol✓"],
     );
     assert.equal(await page.locator("#model-options .model-option").count(), 9);
-    await modelRow(page, "GPT-5.6 Luna").click();
-    await page.locator("#effort-popover").waitFor();
-    await page.waitForFunction(
-      () => document.querySelector("#picker-model").textContent === "GPT-5.6 Luna",
-    );
+    await chooseModel(page, "GPT-5.6 Luna");
     await page.locator("#effort-slider").fill("4");
     await effortSaved(page, "Max");
     await page.keyboard.press("Escape");
@@ -1156,7 +1115,7 @@ async function effortSaved(page, label) {
       "<i>code</i> **stays** as typed",
       "```",
       "",
-      "[script](javascript:window.untrustedRan=true) [file](/config/automations.yaml)",
+      "[script](javascript:window.untrustedRan=true) [file](/homeassistant/automations.yaml)",
       "![remote image](https://example.invalid/pixel.png)",
       "<b>raw</b> <script>window.untrustedRan=true</script>",
       "[site](https://www.home-assistant.io/)",
@@ -1475,8 +1434,16 @@ async function effortSaved(page, label) {
     await page.locator("#queued-edit").fill("Discarded edit");
     await page.locator("#queued-edit").press("Escape");
     assert.equal(await queuedBubble.textContent(), typo);
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
-    await page.locator("#queued-edit").fill(corrected);
+    // Select the text before the first frame, as fill can do when the editor opens.
+    await page
+      .getByRole("button", { name: "Edit", exact: true })
+      .evaluate(async (button) => {
+        button.click();
+        document.querySelector("#queued-edit").select();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+    await page.keyboard.insertText(corrected);
+    assert.equal(await page.locator("#queued-edit").inputValue(), corrected);
     await page.locator("#queued-edit").press("Enter");
     await page.waitForFunction(
       (text) =>
@@ -1767,7 +1734,7 @@ async function effortSaved(page, label) {
     // preview-00 was reset to the default model above, so it shows that model.
     assert.equal(await page.locator("#picker-model").textContent(), "GPT-6.2 Sol");
     assert.equal(await page.locator("#effort-label").textContent(), "Medium");
-    // A tap on a chat keeps the side bar open (CX-04-PHONE-LIST); the scrim closes it.
+    // A tap on a chat keeps the side bar open; the scrim closes it.
     assert.equal(await page.locator("#scrim").isHidden(), false);
     await page.locator("#scrim").click({ position: { x: 380, y: 600 } });
     assert.equal(await page.locator("#scrim").isHidden(), true);
@@ -1807,13 +1774,8 @@ async function effortSaved(page, label) {
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 320, height: 568 });
     await openPicker(page);
-    const panel = await page.locator("#effort-popover").boundingBox();
+    const panel = await page.locator("#model-popover").boundingBox();
     assert(panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= 320);
-    await page.locator("#effort-model").click();
-    const popover = await page.locator("#model-popover").boundingBox();
-    assert(
-      popover.x >= 0 && popover.y >= 0 && popover.x + popover.width <= 320,
-    );
     assert.equal(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -1874,32 +1836,23 @@ async function effortSaved(page, label) {
     phone.on("pageerror", (error) => errors.push(error.message));
     await phone.goto("http://127.0.0.1:9137/preview/");
     await phone.locator(".chat-row").first().waitFor({ state: "attached" });
-    // CX-PICKER-PARITY on a phone, by touch only: the chip opens the panel, the model name opens the
-    // list, a model returns to the panel, the slider sets the level, and a tap outside closes it.
+    // The model panel on a phone, by touch only: the chip opens it, a row sets the model, the slider sets
+    // the level, and a tap on the dark layer closes it.
     // This page opened on a new chat, so the choices stay in the page and the fixture's chats keep theirs.
     await phone.waitForFunction(
       () => !document.querySelector("#picker-button").disabled,
     );
     await phone.locator("#picker-button").tap();
-    await phone.locator("#effort-popover").waitFor();
-    assert.equal(await phone.locator("#picker-open-label").isVisible(), true);
-    const phonePanel = await phone.locator("#effort-popover").boundingBox();
+    await phone.locator("#model-popover").waitFor();
+    const phonePanel = await phone.locator("#model-popover").boundingBox();
     assert.ok(
       phonePanel.x >= 0 && phonePanel.y >= 0 && phonePanel.x + phonePanel.width <= 390,
       `phone picker panel is inside the screen (${JSON.stringify(phonePanel)})`,
     );
-    await phone.locator("#effort-model").tap();
-    await phone.locator("#model-popover").waitFor();
-    const phoneList = await phone.locator("#model-popover").boundingBox();
-    assert.ok(
-      phoneList.x >= 0 && phoneList.y >= 0 && phoneList.x + phoneList.width <= 390,
-      `phone model list is inside the screen (${JSON.stringify(phoneList)})`,
-    );
     await modelRow(phone, "GPT-6 Luna").tap();
-    await phone.locator("#effort-popover").waitFor();
     await phone.waitForFunction(
       () =>
-        document.querySelector("#effort-model-name").textContent === "GPT-6 Luna" &&
+        document.querySelector("#picker-model").textContent === "GPT-6 Luna" &&
         !document.querySelector("#effort-slider").disabled,
     );
     assert.equal(await phone.locator("#effort-slider").getAttribute("max"), "4");
@@ -1909,8 +1862,8 @@ async function effortSaved(page, label) {
       await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
     );
-    await phone.locator("#greeting").tap();
-    assert.equal(await phone.locator("#effort-popover").isHidden(), true);
+    await phone.locator("#sheet-scrim").tap({ position: { x: 195, y: 10 } });
+    assert.equal(await phone.locator("#model-popover").isHidden(), true);
     assert.equal(await phone.locator("#picker-model").textContent(), "GPT-6 Luna");
     assert.equal(await phone.locator("#effort-label").textContent(), "High");
     await phone
@@ -1950,11 +1903,11 @@ async function effortSaved(page, label) {
       .locator("#messages")
       .getByText("The dashboard configuration is valid.", { exact: true })
       .waitFor();
-    // The tap kept the side bar open (CX-04-PHONE-LIST); close it to reach the chat area.
+    // The tap kept the side bar open; close it to reach the chat area.
     await phone.locator("#scrim").click({ position: { x: 380, y: 600 } });
     // The screenshot the user attached shows with their message.
     // No bold Verification box under the answer: the checks sit in one closed block, readback and note inside.
-    // CX-FB2-FLOW: that block is inside the answer's closed "Worked for" line, and a failed check keeps one
+    // That block is inside the answer's closed "Worked for" line, and a failed check keeps one
     // short line under the answer, in the error color.
     const errorColor = await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
       document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
@@ -1962,7 +1915,8 @@ async function effortSaved(page, label) {
     await failedLine.waitFor();
     assert.equal(await failedLine.textContent(), "1 check failed");
     assert.equal(await failedLine.evaluate(node => getComputedStyle(node).color), errorColor);
-    assert.ok(await failedLine.evaluate(node => node.getBoundingClientRect().height) <= 24);
+    const failedHeight = await failedLine.evaluate(node => node.getBoundingClientRect().height);
+    assert.ok(failedHeight >= 44 && failedHeight < 50, `a finger can press the failed check: ${failedHeight}`);
     assert.equal(await phone.locator(".verification > summary").isVisible(), false);
     await phone.locator("#activity > .activity-toggle").click();
     await phone.locator(".verification > summary").waitFor();
@@ -2026,9 +1980,11 @@ async function effortSaved(page, label) {
     await require("./browser_answer_bleed.cjs")(browser, output, errors);
     await require("./browser_thinking.cjs")(browser, output, errors);
     await require("./browser_reply_layout.cjs")(browser, output, errors);
+    await require("./browser_poll.cjs")(browser, output, errors);
+    await require("./browser_keyboard.cjs")(browser, output, errors);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash-prefixed messages (Enter and Send), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), resize, mobile and dark mode. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash-prefixed messages (Enter and Send), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the on-screen keyboard (message box and token field above it, also in a frame), resize, mobile and dark mode. Screenshots: " +
         output,
     );
   } finally {

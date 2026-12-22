@@ -1,4 +1,4 @@
-// A chat that is working shows no "Codex is working" line above the message box (CX-04-NO-WORKNOTE).
+// A chat that is working shows no "Codex is working" line above the message box.
 // Run with tests/web_fixture.py serving the page; every chat in the fixture is synthetic.
 // 1. While the chat works (Stop task visible), the #notice line is hidden and empty.
 // 2. The in-chat "Working on your request..." line is still shown.

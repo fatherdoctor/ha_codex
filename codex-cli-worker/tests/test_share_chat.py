@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from test_activity import command, item
 from test_server import server
+from chat_stores import own_runners
 
 
 # The mask corpus of the Share file. The real reader is a person: the owner sends the Markdown file to someone
@@ -77,7 +78,7 @@ SHARE_MASK_CORPUS = [
     ("T1", "time", "a-" * 50_000 + "done", "done", "kept"),
     ("T2", "time", "-".join(f"id{n:04d}" for n in range(16_000)), "id15999", "kept"),
     ("T3", "time", "x." * 50_000 + "y", "x.x.x.y", "kept"),
-    # P cases: the corpus card after 0.3 (CX-FB6.cp). P1 to P3: a value whose first word another rule already
+    # P cases: the corpus card after 0.3. P1 to P3: a value whose first word another rule already
     # masked keeps no tail. P4 and P5: a quoted value over two lines. P6 and P7: a run of the secret word itself,
     # which took more than 1 s at 100,000 characters. P8 to P10 look close to these and must stay as they are.
     ("P1", "masked start", "password: [redacted] tailZ7", "tailZ7", "masked"),
@@ -91,7 +92,7 @@ SHARE_MASK_CORPUS = [
     ("P9", "allow", '{"password": "[redacted]", "user": "visible_user"}', "visible_user", "kept"),
     ("P10", "allow", 'password: "synthOk2"\n\nA new paragraph with a "quote" in it.', 'A new paragraph with a "quote"', "kept"),
 ]
-# The longest time one Share file may spend in the mask for one case of the corpus.
+# The longest processor time one Share file may spend in the mask for one case. A busy computer does not count.
 SHARE_MASK_TIME_LIMIT = 1.0
 
 
@@ -103,9 +104,9 @@ class ShareMaskCorpusTests(unittest.TestCase):
         failing = []
         with patch.dict(os.environ, {"SUPERVISOR_TOKEN": SYNTHETIC_SUPERVISOR}):
             for case_id, _family, text, secret, expected in SHARE_MASK_CORPUS:
-                started = time.perf_counter()
+                started = time.process_time()
                 result = server.share_redact(text)
-                seconds = time.perf_counter() - started
+                seconds = time.process_time() - started
                 kept = secret in result
                 if kept != (expected == "kept"):
                     failing.append(f"{case_id}: {result[:200]!r}")
@@ -129,8 +130,10 @@ class ShareChatTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        for name, value in (("tasks", {}), ("task_activity", {}), ("active_task_runners", set()), ("running_processes", {})):
+        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        for name, value in (("task_activity", {}), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
+        self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))

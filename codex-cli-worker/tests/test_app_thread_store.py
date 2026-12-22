@@ -18,11 +18,11 @@ from unittest.mock import patch
 
 from test_server import server
 import tool_threads
+from ha_data import DataError
 import test_approvals as approvals
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
-from ha_data import DataError, HomeAssistantData
 
 OWNER_TEXT = "Turn the porch light on at sunset"
 
@@ -34,7 +34,10 @@ class ProtocolTests(unittest.TestCase):
         """A running task and a fake app-server transport that keeps what the worker writes."""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        for name, value in (("tasks", {}), ("running_processes", {})):
+        patcher = patch.dict(server.tasks, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name, value in (("running_processes", {}),):
             patcher = patch.object(server, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -74,11 +77,25 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(thread["method"], "thread/resume")
         self.assertEqual(thread["params"]["threadId"], "thread")
         self.assertEqual(thread["params"]["developerInstructions"], server.PAGE_INSTRUCTIONS)
+        # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean
+        # (CX-HA-PATH).
+        self.assertEqual(thread["params"]["cwd"], server.codex_workdir())
+        self.assertIn(server.old_config_note(), thread["params"]["developerInstructions"])
         self.assertEqual(turn["params"]["input"], [{"type": "text", "text": OWNER_TEXT}])
 
 
 class FixedTextTests(unittest.TestCase):
     """The fixed rules hold nothing that changes from one message to the next."""
+
+    def test_the_rules_map_an_old_config_path_and_keep_home_assistants_own_yaml(self):
+        """Since 0.6 the folder is /homeassistant; /config/ in Home Assistant's own YAML stays (CX-HA-PATH)."""
+        text = server.PAGE_INSTRUCTIONS
+        self.assertIn("Home Assistant configuration: /homeassistant\n", text)
+        self.assertIn("Home Assistant's configuration folder is /homeassistant. /config does not exist here; a path "
+                      "in this chat or in the owner's text that starts with /config/ means the same file under "
+                      "/homeassistant/. Inside Home Assistant's own YAML, /config/ is Home Assistant's own path and "
+                      "stays as it is.", text)
+        self.assertNotIn("@@", text)
 
     def test_the_rules_name_no_per_message_detail(self):
         """No task id, backup folder, attachment, token note, documentation date, GitHub note or user message."""
@@ -104,22 +121,24 @@ class FixedTextTests(unittest.TestCase):
                       "command to look for it or to read it.", text)
 
     def test_any_command_file_change_or_tool_call_still_gets_this_message_details_first(self):
-        """A message that acts (a Home Assistant call, a file edit, a command) still calls exchange_info first.
+        """A session that acts (a Home Assistant call, a file edit, a command) still calls exchange_info once first.
 
-        Only the two status tools are exempt.
+        Only the two status tools are exempt; later messages in the same session reuse that answer unless changing
+        configuration files, referencing an attachment, or notified of changed session details.
         """
         text = server.PAGE_INSTRUCTIONS
-        self.assertIn("before your first command, file change or tool call in a message (ask_owner and "
-                      "report_failure excepted), and when the message can refer to a file", text)
+        self.assertIn("before your first command, file change or tool call in a session (ask_owner and "
+                      "report_failure excepted), and when a message can refer to a file", text)
         self.assertIn("call the home_assistant_data exchange_info tool once.", text)
-        self.assertIn("Follow its backups text before you change, move, or delete a file under /config.", text)
+        self.assertIn("Reuse that answer on later messages in the same session;", text)
+        self.assertIn("Follow its backups text before you change, move, or delete a file under /homeassistant.", text)
 
     def test_a_message_about_a_document_calls_exchange_info_without_the_word_attached(self):
         """Only exchange_info names an attached document (images go in the turn input), so "Summarize this" with a
         document must call it: the rule follows what the message can refer to, not the word "attached"."""
         text = server.PAGE_INSTRUCTIONS
         self.assertNotIn("when the user says they attached or uploaded a file", text)
-        self.assertIn("when the message can refer to a file, a document or something that you cannot see in this "
+        self.assertIn("when a message can refer to a file, a document or something that you cannot see in this "
                       "chat (only exchange_info names the documents the user attached), call the home_assistant_data "
                       "exchange_info tool once.", text)
 
@@ -152,11 +171,12 @@ class ExchangeRecordTests(unittest.TestCase):
     run_codex = attachments.AttachmentTests.run_codex
 
     def test_a_page_thread_has_the_rules_and_its_messages_are_the_owner_text(self):
-        """The first exchange marks the thread; a follow-up gets no pointer and exchange_info holds no rules."""
+        """The first exchange records the rules it was told; a follow-up gets no pointer and exchange_info holds no rules."""
         task_id = self.create(OWNER_TEXT)
         info, message = self.run_and_record_plain(task_id)
         self.assertEqual(message, "Draw a sheep")
-        self.assertTrue(server.tasks[task_id]["page_instructions"])
+        self.assertEqual(server.tasks[task_id]["told_rules"], server.rules_stamp(server.build_page_instructions()))
+        self.assertTrue(server.tasks[task_id]["page_instructions"])  # still written, for 0.5 after a rollback
         self.assertNotIn("rules", info)
         self.assertEqual(info["task_id"], task_id)
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="And now the porch")
@@ -170,14 +190,33 @@ class ExchangeRecordTests(unittest.TestCase):
         """
         task_id = self.create(OWNER_TEXT)
         server.update_task(task_id, session_id=attachments.SESSION_ID)
-        self.assertNotIn("page_instructions", server.tasks[task_id])
+        self.assertNotIn("told_rules", server.tasks[task_id])
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Check the porch light")
         # Its permissions are told once too: what the app set for the thread is not known here.
         changed = server.PERMISSIONS_CHANGED.format(note=info["permissions"])
         self.assertEqual(message, server.RULES_POINTER + "\n\n" + changed + "\n\nCheck the porch light")
-        self.assertEqual(info["rules"], server.PAGE_INSTRUCTIONS)
-        # A resume never marks the thread: only a thread this page starts gets the rules at its first turn.
-        self.assertNotIn("page_instructions", server.tasks[task_id])
+        self.assertEqual(info["rules"], server.build_page_instructions())
+        # Told once: the next message has no pointer and exchange_info no rules.
+        info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="And the gate")
+        self.assertEqual(message, "And the gate")
+        self.assertNotIn("rules", info)
+
+    def test_a_chat_from_before_an_update_gets_the_new_rules_once(self):
+        """A chat whose thread was told older rules (0.5 kept only a page_instructions flag) is pointed to the new ones.
+
+        Codex keeps a thread's first developer instructions until a compaction, so the resume alone does not reach it.
+        """
+        for record in ({"page_instructions": True}, {"told_rules": server.rules_stamp("rules of an older version")}):
+            with self.subTest(record=record):
+                task_id = self.create(OWNER_TEXT)
+                server.update_task(task_id, session_id=attachments.SESSION_ID, **record)
+                info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Fix it")
+                self.assertTrue(message.startswith(server.RULES_POINTER + "\n\n"))
+                self.assertEqual(info["rules"], server.build_page_instructions())
+                self.assertIn(server.BUILTIN_INSTRUCTIONS, info["rules"])
+                info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Again")
+                self.assertEqual(message, "Again")
+                self.assertNotIn("rules", info)
 
     def test_a_chat_switched_to_full_access_is_told_once_on_its_next_message(self):
         """A chat that started in Read only and is switched to Full access is told so on the next message only."""
@@ -210,7 +249,8 @@ class ExchangeRecordTests(unittest.TestCase):
     def test_a_resumed_thread_with_no_record_is_told_its_permissions_once(self):
         """A thread from the ChatGPT app or an earlier version has no record of what it was told."""
         task_id = self.create(OWNER_TEXT)
-        server.update_task(task_id, session_id=attachments.SESSION_ID, page_instructions=True)
+        server.update_task(task_id, session_id=attachments.SESSION_ID,
+                           told_rules=server.rules_stamp(server.build_page_instructions()))
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Check the porch")
         self.assertEqual(message, server.PERMISSIONS_CHANGED.format(note=info["permissions"]) + "\n\nCheck the porch")
         _, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="And the gate")
@@ -250,10 +290,10 @@ class ExchangeRecordTests(unittest.TestCase):
         session = server.create_approval_session(
             task_id, attachments.StubAppServer(attachments.SESSION_ID), "Prompt", Path("final"), None, {},
             {"codex_sandbox": "workspace-write"})
-        self.assertEqual(session.thread_params["developerInstructions"], server.PAGE_INSTRUCTIONS)
+        self.assertEqual(session.thread_params["developerInstructions"], server.build_page_instructions())
 
     def test_codex_starts_in_its_working_folder_and_keeps_config_writable(self):
-        """The thread starts in its working folder; /config, /share and /media are the writable roots."""
+        """The thread starts in its working folder; /homeassistant, /share and /media are the writable roots."""
         task_id = self.create(OWNER_TEXT)
         workdir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "codex"
         workdir.mkdir()
@@ -262,7 +302,7 @@ class ExchangeRecordTests(unittest.TestCase):
                 task_id, attachments.StubAppServer(attachments.SESSION_ID), "Prompt", Path("final"), None, {},
                 {"codex_sandbox": "workspace-write"})
         self.assertEqual(session.thread_params["cwd"], str(workdir))
-        self.assertEqual(session.turn_params["sandboxPolicy"]["writableRoots"][:4], ["/config", "/share", "/media", "/media/.agents"])
+        self.assertEqual(session.turn_params["sandboxPolicy"]["writableRoots"][:4], ["/homeassistant", "/share", "/media", "/media/.agents"])
 
     def run_and_record_plain(self, task_id, session_id=None, reply=None):
         """Run one exchange through run_codex's fake process and return exchange_info's details and the message."""
@@ -280,15 +320,14 @@ class ExchangeInfoToolTests(unittest.TestCase):
 
     def setUp(self):
         """Begin an isolated exchange with its own data capability and recorded details."""
-        self.worker = data.data_worker()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.engine = HomeAssistantData(self.worker, Path(temporary.name) / "exports")
+        self.engine = data.data_engine(Path(temporary.name) / "exports")
         self.addCleanup(self.engine.end, "chat")
         tool_threads.CHATS.bind("chat", data.THREAD)
         self.addCleanup(tool_threads.CHATS.release, "chat")
         self.capability = self.engine.begin("chat")
-        self.engine.set_exchange_info("chat", {"task_id": "chat", "backups": "Copy files to /config/backup-a."})
+        self.engine.set_exchange_info("chat", {"task_id": "chat", "backups": "Copy files to /homeassistant/backup-a."})
 
     def call(self, **fields):
         """Send one exchange_info request as the MCP bridge does."""
@@ -298,14 +337,14 @@ class ExchangeInfoToolTests(unittest.TestCase):
         """The reply holds the recorded details, reads no Home Assistant data and uses no query budget."""
         result = self.call()
         self.assertEqual(result, {"status": "observed", "operation": "exchange_info", "task_id": "chat",
-                                  "backups": "Copy files to /config/backup-a."})
-        self.worker.ha_token.assert_not_called()
+                                  "backups": "Copy files to /homeassistant/backup-a."})
+        self.engine.ha_token.assert_not_called()
         self.assertEqual(self.engine.queries["chat"], 0)
 
     def test_arguments_and_a_wrong_thread_or_ended_exchange_are_refused(self):
         """Arguments are refused; a wrong thread and an ended or released exchange get nothing."""
         with self.assertRaises(DataError):
-            self.call(path="/config")
+            self.call(path="/homeassistant")
         for thread in ("not-a-thread", "", None, "99999999-2222-4333-8444-555555555555"):
             with self.assertRaises(DataError):
                 self.engine.dispatch({"operation": "exchange_info", "thread_id": thread})
@@ -575,13 +614,10 @@ class StatusRunTests(unittest.TestCase):
 
         return Process()
 
-    def run_exchange(self, items, final_text, *, validation_errors=(), message="Tidy up my automations"):
+    def run_exchange(self, items, final_text, *, message="Tidy up my automations"):
         """Run one page exchange and return the stored task."""
         proc = self.process(items, final_text)
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        self.stack.enter_context(patch.object(server, "assess_changes", return_value={
-            "validation_errors": list(validation_errors), "recovery_files": [], "lovelace_results": [],
-            "config_check": {"result": "invalid" if validation_errors else "skipped", "errors": "", "warnings": ""}}))
         server.run_task("task", message)
         return server.tasks["task"]
 
@@ -638,21 +674,6 @@ class StatusRunTests(unittest.TestCase):
         self.assertEqual((task["status"], task["summary"], task["question"], task["choices"]),
                          ("waiting_for_input", "Two automations match.", "Remove one?", ["Yes", "No"]))
 
-    def test_a_failed_configuration_check_wins_over_a_question(self):
-        """F3.3: the worker's own failure comes first, so the owner is not asked a question over a broken file.
-
-        The same holds for a question in an old JSON answer, which version 0.3.2 and earlier kept.
-        """
-        old_question = json.dumps({"status": "needs_input", "summary": "Edited.", "question": "Remove one?",
-                                   "details": "", "choices": ["Yes"]})
-        for items, text in (([self.mcp_item(ASK)], "Remove the duplicate automation?"), ([], old_question)):
-            with self.subTest(text=text):
-                server.tasks["task"].update(status="queued", question="", choices=[])
-                task = self.run_exchange(items, text, validation_errors=["automations.yaml: invalid YAML"])
-                self.assertEqual(task["status"], "failed")
-                self.assertEqual((task["question"], task["choices"]), ("", []))
-                self.assertIn("automations.yaml", task["error"])
-
     def test_a_failed_turn_wins_over_a_question_in_an_old_json_answer(self):
         """A turn that ends as failed fails the task, also when an old JSON answer asks a question."""
         old_question = {"status": "needs_input", "summary": "Edited.", "question": "Remove one?",
@@ -660,9 +681,6 @@ class StatusRunTests(unittest.TestCase):
         proc = attachments.StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", old_question,
                                          turn_error="Model connection lost")
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        self.stack.enter_context(patch.object(server, "assess_changes", return_value={
-            "validation_errors": [], "recovery_files": [], "lovelace_results": [],
-            "config_check": {"result": "skipped", "errors": "", "warnings": ""}}))
         server.run_task("task", "Tidy up my automations")
         task = server.tasks["task"]
         self.assertEqual(task["status"], "failed")

@@ -1,4 +1,4 @@
-// Reply geometry for transcript-shaped examples, kept apart from the shared chat fixture (CX-REPLY-FIXTURES).
+// Reply geometry for transcript-shaped examples, kept apart from the shared chat fixture.
 // Called from browser_smoke.cjs with its browser, against web_fixture.py, like browser_slash.cjs. By hand:
 //   python tests/web_fixture.py            (in one terminal)
 //   REPLY_LAYOUT_CAPTURE=/some/folder node tests/browser_reply_layout.cjs
@@ -23,8 +23,7 @@ const GAP_TOLERANCE = 2;
 /** Put the fixture in the open chat as a finished exchange with its narration inside the open step list. */
 async function showFixture(page, fixture) {
   await page.evaluate((data) => {
-    clearTimeout(activityTimer);
-    activityTimer = null;
+    polls.activity.stop();
     const turn = (id, message, summary) => ({
       turn_id: id, message, summary, status: "completed",
       created_at: "2026-01-01T12:00:00Z", started_at: "2026-01-01T12:00:00Z", completed_at: "2026-01-01T12:00:09Z",

@@ -1,5 +1,6 @@
 """A schedule made in a chat wakes that chat: its runs continue the chat's Codex thread instead of opening new chats."""
 import sqlite3
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,15 +150,14 @@ class WorkerTests(unittest.TestCase):
         self.addCleanup(lambda: (server.tasks.clear(), server.tasks.update(saved)))
         self.addCleanup(server.active_task_runners.clear)
         self.started = []
-        for name, value in (('save_task_index', None), ('read_options', {}),
-                            ('session_available', True)):
+        for name, value in (('save_task_index', None), ('read_options', {})):
             self.enter(patch.object(server, name, return_value=value))
-        self.enter(patch.object(server, 'start_background_task',
-                                side_effect=lambda *args, **kwargs: self.started.append((args, kwargs))))
-        self.enter(patch.object(server, 'resolve_chat_settings',
-                                side_effect=lambda settings, options: {'model': settings.get('model') or 'default'}))
         self.enter(patch.object(server.protected_policy, 'policy_problem', return_value=None))
-        self.worker = schedule_api.Worker(server)
+        # The worker's own objects and functions, except the four that would read the options or start Codex.
+        self.worker = schedule_api.Worker(replace(
+            server.schedule_service.worker, read_options=server.read_options, session_available=lambda session_id: True,
+            start_background_task=lambda *args, **kwargs: self.started.append((args, kwargs)),
+            resolve_chat_settings=lambda settings, options: {'model': settings.get('model') or 'default'}))
 
     def enter(self, context):
         context.start(); self.addCleanup(context.stop)
@@ -221,6 +221,16 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(self.started, [((NEW, PROMPT), {})])
                 if changes is not None:
                     self.assertEqual(len(server.tasks[CHAT]['turns']), 1)
+
+    def test_a_run_whose_chat_is_mid_exchange_waits_and_never_opens_a_new_chat(self):
+        for status in ('queued', 'running'):
+            with self.subTest(status):
+                server.tasks.clear(); self.started.clear(); server.active_task_runners.clear()
+                self.owner_chat(status=status)
+                with self.assertRaises(scheduling.Busy):
+                    self.submit()
+                self.assertEqual((list(server.tasks), self.started), ([CHAT], []))
+                self.assertEqual(len(server.tasks[CHAT]['turns']), 1)
 
     def test_a_busy_worker_refuses_the_run_so_it_stays_due(self):
         self.owner_chat()

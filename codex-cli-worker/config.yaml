@@ -1,8 +1,9 @@
-name: ChatGPT (0.4 drop)
-description: Daily test build of release/0.4, built on this box. Not a release.
-version: "0.5.1.1-drop.20261124"
+name: Codex for Home Assistant
+description: Run Codex CLI tasks against the Home Assistant config folder.
+version: "0.6.0"
 slug: codex_cli_worker
 url: https://github.com/fatherdoctor/ha_codex
+image: ghcr.io/fatherdoctor/codex-cli-worker
 init: false
 startup: services
 boot: auto
@@ -17,7 +18,7 @@ arch:
 map:
   - type: homeassistant_config
     read_only: false
-    path: /config
+    path: /homeassistant
   - type: addon_config
     read_only: false
     path: /addon_config
@@ -39,13 +40,12 @@ discovery:
 options:
   model_choice: Account default
   codex_model: default
+  reasoning_effort_choice: Account default
   model_reasoning_effort: medium
   reasoning_summary: concise
   codex_sandbox: workspace-write
   task_timeout_seconds: 3600
   task_stall_seconds: 600
-  auto_save_lovelace: true
-  config_check: true
   full_snapshot: false
   backup_retention_days: 7
   chat_retention_days: 14
@@ -56,9 +56,11 @@ options:
   install_integration: true
   home_assistant_mcp: true
 schema:
-  model_choice: list(Account default|gpt-6.2-sol|gpt-6-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-sol|gpt-6-luna|gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|custom)
+  # Never remove a name: the Supervisor does not start an app whose saved option is not in the list.
+  model_choice: list(Account default|gpt-6.2-sol|gpt-6.3-astra|gpt-6.2-astra|gpt-6-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-sol|gpt-6-luna|gpt-5.6-luna|gpt-5.6-sol|gpt-5.6-terra|custom)
   codex_model: str?
   model_pin: str?
+  reasoning_effort_choice: list(Account default|minimal|low|medium|high|xhigh|max|ultra|custom)
   model_reasoning_effort: str
   reasoning_summary: list(concise|detailed|none)
   codex_sandbox: list(workspace-write|read-only)
@@ -68,8 +70,6 @@ schema:
   git_author_email: str?
   task_timeout_seconds: int
   task_stall_seconds: int(0,86400)
-  auto_save_lovelace: bool
-  config_check: bool
   full_snapshot: bool
   backup_retention_days: int(1,365)
   chat_retention_days: int(1,365)

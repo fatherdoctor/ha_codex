@@ -1,4 +1,4 @@
-// The text messages Codex writes along the way (narration) stay out of the final answer (CX-BLEED-FIX).
+// The text messages Codex writes along the way (narration) stay out of the final answer.
 // Called from browser_smoke.cjs against web_fixture.py. The chat's saved record and steps are replaced in the
 // browser with invented transcripts shaped like four owner reports:
 //   steps-between: narration, tool steps, narration, a step, then an answer of three paragraphs;
@@ -23,9 +23,9 @@ const SHAPES = {
     steps: [
       ["message", "I'll check the visitor counts against the official records, then build and check the workbook."],
       ["web_search", "Searched: sample visitor statistics"],
-      ["command", "ls /config/www"],
+      ["command", "ls /homeassistant/www"],
       ["message", "The ranking holds. I will chart both totals and the changes."],
-      ["file_change", "Edited /config/www/sample.xlsx"],
+      ["file_change", "Edited /homeassistant/www/sample.xlsx"],
     ],
     summary: "**Park C grew fastest.** The workbook has both years, the change as formulas, and a chart.",
     details: "Sources: [sample statistics](https://example.com/stats).\n\nThe change uses the first year as its base.",

@@ -10,9 +10,8 @@ from unittest.mock import patch
 import pytest
 import pytest_socket
 
-from test_ha_data import START, END, THREAD, data_worker
+from test_ha_data import START, END, THREAD, data_engine
 import tool_threads
-from ha_data import HomeAssistantData
 from ha_data_mcp import fetch
 
 
@@ -20,8 +19,7 @@ from ha_data_mcp import fetch
 def test_mcp_bridge_authenticates_to_owner_only_worker_socket(tmp_path, monkeypatch):
     """Use the actual stdio bridge's forwarding code, refusing an unknown thread and an ended exchange."""
     pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
-    worker = data_worker()
-    engine = HomeAssistantData(worker, tmp_path / "exports")
+    engine = data_engine(tmp_path / "exports")
     engine.begin("chat")
     tool_threads.CHATS.bind("chat", THREAD)
     path = tmp_path / "data.sock"
@@ -51,8 +49,7 @@ def test_mcp_bridge_authenticates_to_owner_only_worker_socket(tmp_path, monkeypa
 def test_parallel_query_is_refused_and_cancelled_read_is_discarded(tmp_path, monkeypatch):
     """Keep one active read and discard its late data when the user cancels the exchange."""
     pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
-    worker = data_worker()
-    engine = HomeAssistantData(worker, tmp_path / "exports")
+    engine = data_engine(tmp_path / "exports")
     engine.begin("chat")
     tool_threads.CHATS.bind("chat", THREAD)
     path = tmp_path / "data.sock"
@@ -75,8 +72,8 @@ def test_parallel_query_is_refused_and_cancelled_read_is_discarded(tmp_path, mon
             first.start()
             assert entered.wait(3)
             assert fetch("history", args, THREAD) == {"status": "unavailable", "message": "Another historical data query is running"}
-            with worker.lock:
-                worker.tasks["chat"]["cancellation_requested"] = True
+            with engine.store.lock:
+                engine.store.tasks["chat"]["cancellation_requested"] = True
             release.set()
             first.join(3)
             assert not first.is_alive()
@@ -97,7 +94,7 @@ def test_parallel_query_is_refused_and_cancelled_read_is_discarded(tmp_path, mon
 def test_malformed_socket_requests_cannot_reach_home_assistant(tmp_path, raw):
     """Bound and reject raw transport input before any authenticated API read."""
     pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
-    engine = HomeAssistantData(data_worker(), tmp_path / "exports")
+    engine = data_engine(tmp_path / "exports")
     path = tmp_path / "data.sock"
     with patch.object(engine, "history") as history:
         service = engine.serve(path)

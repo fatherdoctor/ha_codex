@@ -1,4 +1,4 @@
-"""scripts/fork_release.py: a tag only after a lab pass, and a rollback that is the old code under a new number."""
+"""scripts/fork_release.py: a tag only after its checks, and a rollback that is the old code under a new number."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +29,7 @@ class ForkReleaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
+        self.asked: list[str] = []
         run(self.repo, "init", "-q", "-b", "main")
         run(self.repo, "config", "user.email", "test@example.com")
         run(self.repo, "config", "user.name", "Test")
@@ -63,37 +65,149 @@ class ForkReleaseTests(unittest.TestCase):
             run(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         return run(self.repo, "rev-parse", "HEAD")
 
-    def record(self, version: str, commit: str, result: str = "pass") -> str:
-        self.write(f"{fr.RECORD_DIR}/v{version}.json",
-                   json.dumps({"version": version, "commit": commit, "result": result, "lab": "HAOS lab VM"}))
+    def record(self, version: str, commit: str, **changes: object) -> str:
+        """A good release record, as it is before the tag. A change to None drops a field."""
+        needed = fr.BETA_CHECKS if fr.is_beta(version) else fr.STABLE_CHECKS
+        data = {"version": version, "commit": commit, "kind": "canary", "result": "pass",
+                "checks": dict.fromkeys(needed, "pass"), **changes}
+        self.write(f"{fr.CANARY_DIR}/v{version}.json",
+                   json.dumps({key: value for key, value in data.items() if value is not None}))
+        return self.commit(f"release record {version}")
+
+    def lab_record(self, version: str, commit: str, **changes: object) -> str:
+        """A record of the old lab test."""
+        self.write(f"{fr.RECORD_DIR}/v{version}.json", json.dumps(
+            {"version": version, "commit": commit, "result": "pass", "lab": "HAOS lab VM", **changes}))
         return self.commit(f"lab pass {version}")
 
+    def plan(self, version: str) -> tuple[str, str]:
+        """Plan a tag with a stand-in for GitHub; self.asked holds the commits it was asked about."""
+        return fr.plan_tag(version, self.repo, check_ci=self.asked.append)
+
+    def assert_refused(self, message: str, version: str = "0.1.81.1") -> None:
+        with self.assertRaisesRegex(fr.ReleaseError, message):
+            self.plan(version)
+
     def release(self, version: str) -> str:
-        commit, _ = fr.plan_tag(version, self.repo)
+        """Tag a version; then the maintainer updates to a stable one and records the checks."""
+        commit, _ = self.plan(version)
         run(self.repo, "tag", "-a", f"v{version}", commit, "-m", f"v{version}")
+        if fr.read_record(version, self.repo).kind == "canary" and not fr.is_beta(version):
+            self.record(version, commit, after_update=self.after_update())
         return commit
 
     # tagging
 
-    def test_no_tag_without_a_lab_pass(self) -> None:
-        with self.assertRaisesRegex(fr.ReleaseError, "no lab-pass record"):
-            fr.plan_tag("0.1.81.1", self.repo)
+    def test_no_tag_without_a_release_record(self) -> None:
+        self.assert_refused("no release record")
 
-    def test_tag_goes_on_the_tested_commit_not_on_the_record(self) -> None:
+    def test_tag_goes_on_the_recorded_commit_not_on_the_record(self) -> None:
         self.record("0.1.81.1", self.good)
-        commit, why = fr.plan_tag("0.1.81.1", self.repo)
+        commit, why = self.plan("0.1.81.1")
         self.assertEqual(commit, self.good)
-        self.assertIn("lab pass", why)
+        self.assertIn("release record release/canary-passes/v0.1.81.1.json", why)
+        self.assertEqual(self.asked, [self.good], "GitHub is asked about the commit that gets the tag")
 
-    def test_failed_lab_run_is_not_tagged(self) -> None:
+    def test_a_red_or_missing_check_on_github_stops_the_tag(self) -> None:
+        self.record("0.1.81.1", self.good)
+        names = [need + "Core 1)" if need.endswith("(") else need for need in fr.REQUIRED_CHECKS]
+
+        def run_of(name: str, conclusion: str | None = "success", hour: int = 1) -> dict[str, object]:
+            return {"name": name, "conclusion": conclusion, "started_at": f"2026-12-01T{hour:02}:00:00Z",
+                    "status": "completed" if conclusion else "in_progress"}
+
+        green = [run_of(name) for name in names]
+        for what, runs, message in (
+            ("all green", green, None),
+            ("the daily run skips a job", [run_of(names[0], "skipped", 5), *green], None),
+            ("the upstream watch failed", [*green, run_of("watch", "failure")], None),
+            ("a second try is green", [run_of(names[1], "failure", 0), *green], None),
+            ("a second try is red", [*green, run_of(names[1], "failure", 2)], "release-package \\(failure\\)"),
+            ("still running", [*green[1:], run_of(names[0], None)], "worker-tests \\(in_progress\\)"),
+            ("a job that nobody listed is red", [*green, run_of("new job", "timed_out")], "new job \\(timed_out\\)"),
+            ("one is missing", green[:-1], "no result for .* from: Container \\(aarch64\\)"),
+            ("only skipped", [run_of(names[0], "skipped"), *green[1:]], "from: worker-tests"),
+            ("none", [], "no result for"),
+        ):
+            def check(commit: str, runs: list[dict[str, object]] = runs) -> None:
+                self.assertEqual(commit, self.good)
+                fr.require_green_checks(commit, fetch=lambda _commit: runs)
+
+            with self.subTest(what):
+                if message is None:
+                    fr.plan_tag("0.1.81.1", self.repo, check_ci=check)
+                else:
+                    with self.assertRaisesRegex(fr.ReleaseError, message):
+                        fr.plan_tag("0.1.81.1", self.repo, check_ci=check)
+
+    def test_github_that_does_not_answer_stops_the_tag(self) -> None:
+        with (unittest.mock.patch.object(fr.urllib.request, "urlopen", side_effect=OSError("no route")),
+              self.assertRaisesRegex(fr.ReleaseError, "could not read the checks")):
+            fr.require_green_checks(self.good)
+
+    def test_a_stable_tag_needs_green_ci_and_the_update_test(self) -> None:
+        passed = {"ci": "pass", "update test": "pass"}
+        for checks, message in (
+            (None, "lists no checks"), ({}, "lists no checks"), (["pass"], "lists no checks"),
+            ({"ci": "pass"}, "does not have the check: update test"),
+            ({"update test": "pass"}, "does not have the check: ci"),
+            ({**passed, "update test": "fail"}, "not 'pass': update test"),
+            ({**passed, "GitHub": "not run"}, "not 'pass': GitHub"),
+        ):
+            with self.subTest(checks=checks):
+                self.record("0.1.81.1", self.good, checks=checks)
+                self.assert_refused(message)
+
+    def test_checks_after_the_update_cannot_be_recorded_before_the_tag(self) -> None:
+        self.record("0.1.81.1", self.good, after_update=self.after_update())
+        self.assert_refused("nobody can have updated")
+
+    @staticmethod
+    def after_update(**changes: object) -> dict[str, object]:
+        """The maintainer's checks after the update. A change replaces the result of a check."""
+        return {"on": "2026-12-01", "checks": {**dict.fromkeys(fr.AFTER_UPDATE_CHECKS, "pass"), **changes}}
+
+    def test_a_rollback_target_needs_the_checks_after_its_update(self) -> None:
+        self.record("0.1.81.1", self.good)
+        with self.assertRaisesRegex(fr.ReleaseError, "has no after_update"):
+            fr.read_restorable_record("0.1.81.1", self.repo)
+        good = self.after_update()
+        short = {"on": good["on"], "checks": {"GitHub": "pass"}}
+        for after, message in (
+            ({**good, "on": "soon"}, "as a date"), ({**good, "checks": {}}, "lists no checks"),
+            (short, "does not have the check: sign in"), (self.after_update(GitHub="fail"), "not 'pass': GitHub"),
+        ):
+            with self.subTest(after=after):
+                self.record("0.1.81.1", self.good, after_update=after)
+                with self.assertRaisesRegex(fr.ReleaseError, message):
+                    fr.read_restorable_record("0.1.81.1", self.repo)
+        self.record("0.1.81.1", self.good, after_update=good)
+        self.assertEqual(fr.read_restorable_record("0.1.81.1", self.repo).commit, self.good)
+
+    def test_a_release_record_must_say_its_kind(self) -> None:
+        for kind in (None, "lab-pass", "rollback"):
+            with self.subTest(kind=kind):
+                self.record("0.1.81.1", self.good, kind=kind)
+                self.assert_refused("expected canary")
+
+    def test_a_new_version_with_only_a_lab_record_is_refused(self) -> None:
+        self.lab_record("0.1.81.1", self.good)
+        self.assert_refused("only a lab record; a new release needs a release record")
+
+    def test_two_records_for_one_version_are_refused(self) -> None:
+        self.lab_record("0.1.81.1", self.good)
+        self.record("0.1.81.1", self.good)
+        self.assert_refused("two records for 0.1.81.1")
+
+    def test_failed_record_is_not_tagged(self) -> None:
         self.record("0.1.81.1", self.good, result="fail")
         with self.assertRaisesRegex(fr.ReleaseError, "not 'pass'"):
-            fr.plan_tag("0.1.81.1", self.repo)
+            self.plan("0.1.81.1")
 
     def test_record_must_name_a_full_commit(self) -> None:
         self.record("0.1.81.1", self.good[:12])
         with self.assertRaisesRegex(fr.ReleaseError, "40-character"):
-            fr.plan_tag("0.1.81.1", self.repo)
+            self.plan("0.1.81.1")
 
     def test_tested_commit_must_be_merged(self) -> None:
         run(self.repo, "checkout", "-q", "-b", "side")
@@ -102,14 +216,14 @@ class ForkReleaseTests(unittest.TestCase):
         run(self.repo, "checkout", "-q", "main")
         self.record("0.1.81.1", side)
         with self.assertRaisesRegex(fr.ReleaseError, "not on HEAD"):
-            fr.plan_tag("0.1.81.1", self.repo)
+            self.plan("0.1.81.1")
 
     def test_versions_must_agree_at_the_tested_commit(self) -> None:
         self.write(fr.MANIFEST, MANIFEST.format(v="0.1.81.0"))
         bad = self.commit("mismatch")
         self.record("0.1.81.1", bad)
         with self.assertRaisesRegex(fr.ReleaseError, "integration says 0.1.81.0"):
-            fr.plan_tag("0.1.81.1", self.repo)
+            self.plan("0.1.81.1")
 
     def test_an_unreleased_changelog_heading_is_not_tagged(self) -> None:
         self.write_version("0.1.81.2", code="print('next')\n")
@@ -119,18 +233,18 @@ class ForkReleaseTests(unittest.TestCase):
         marked = self.commit("0.1.81.2 still unreleased")
         self.record("0.1.81.2", marked)
         with self.assertRaisesRegex(fr.ReleaseError, r"still marks 0\.1\.81\.2 as \(unreleased\)"):
-            fr.plan_tag("0.1.81.2", self.repo)
+            self.plan("0.1.81.2")
 
     def test_a_version_is_never_tagged_twice_or_backwards(self) -> None:
         self.record("0.1.81.1", self.good)
         self.release("0.1.81.1")
         with self.assertRaisesRegex(fr.ReleaseError, "already exists"):
-            fr.plan_tag("0.1.81.1", self.repo)
+            self.plan("0.1.81.1")
         self.write_version("0.1.81.0")
         older = self.commit("older")
         self.record("0.1.81.0", older)
         with self.assertRaisesRegex(fr.ReleaseError, "not newer"):
-            fr.plan_tag("0.1.81.0", self.repo)
+            self.plan("0.1.81.0")
 
     # beta channel
 
@@ -145,18 +259,21 @@ class ForkReleaseTests(unittest.TestCase):
         ordered = ["0.1.81.2", "0.2.0-beta.1", "0.2.0-beta.2", "0.2.0-beta.10", "0.2.0", "0.2.0.1", "0.2.1-beta.1"]
         self.assertEqual(sorted(reversed(ordered), key=fr.version_key), ordered)
 
-    def test_beta_is_tagged_after_its_lab_pass(self) -> None:
+    def test_beta_is_tagged_after_green_ci_alone(self) -> None:
         self.write_version("0.2.0-beta.1", code="print('beta')\n")
         beta = self.commit("0.2.0-beta.1")
-        with self.assertRaisesRegex(fr.ReleaseError, "no lab-pass record"):
-            fr.plan_tag("0.2.0-beta.1", self.repo)
+        self.assert_refused("no release record", "0.2.0-beta.1")
+        self.record("0.2.0-beta.1", beta, checks={"ci": "fail"})
+        self.assert_refused("not 'pass': ci", "0.2.0-beta.1")
+        self.record("0.2.0-beta.1", beta, checks={"sign in": "pass"})
+        self.assert_refused("does not have the check: ci", "0.2.0-beta.1")
         self.record("0.2.0-beta.1", beta)
-        commit, _ = fr.plan_tag("0.2.0-beta.1", self.repo)
+        commit, _ = self.plan("0.2.0-beta.1")
         self.assertEqual(commit, beta)
 
     def test_beta_on_four_numbers_is_refused(self) -> None:
         with self.assertRaisesRegex(fr.ReleaseError, "expected a version like"):
-            fr.plan_tag("0.1.81.2-beta.1", self.repo)
+            self.plan("0.1.81.2-beta.1")
 
     def test_beta_must_be_newer_than_every_tag(self) -> None:
         self.make_release("0.2.0")
@@ -164,7 +281,7 @@ class ForkReleaseTests(unittest.TestCase):
         late = self.commit("late beta")
         self.record("0.2.0-beta.3", late)
         with self.assertRaisesRegex(fr.ReleaseError, "0.2.0-beta.3 is not newer than 0.2.0"):
-            fr.plan_tag("0.2.0-beta.3", self.repo)
+            self.plan("0.2.0-beta.3")
 
     def test_beta_must_be_newer_than_the_last_beta(self) -> None:
         self.make_release("0.2.0-beta.2")
@@ -172,7 +289,7 @@ class ForkReleaseTests(unittest.TestCase):
         older = self.commit("older beta")
         self.record("0.2.0-beta.1", older)
         with self.assertRaisesRegex(fr.ReleaseError, "not newer than 0.2.0-beta.2"):
-            fr.plan_tag("0.2.0-beta.1", self.repo)
+            self.plan("0.2.0-beta.1")
 
     def test_stable_fix_is_not_held_back_by_a_newer_beta(self) -> None:
         self.record("0.1.81.1", self.good)
@@ -181,7 +298,7 @@ class ForkReleaseTests(unittest.TestCase):
         self.write_version("0.1.81.2", code="print('fix')\n")
         fix = self.commit("0.1.81.2")
         self.record("0.1.81.2", fix)
-        commit, _ = fr.plan_tag("0.1.81.2", self.repo)
+        commit, _ = self.plan("0.1.81.2")
         self.assertEqual(commit, fix)
 
     def test_stable_after_its_betas(self) -> None:
@@ -190,7 +307,7 @@ class ForkReleaseTests(unittest.TestCase):
         self.write_version("0.2.0", code="print('stable')\n")
         stable = self.commit("0.2.0")
         self.record("0.2.0", stable)
-        commit, _ = fr.plan_tag("0.2.0", self.repo)
+        commit, _ = self.plan("0.2.0")
         self.assertEqual(commit, stable)
 
     def test_stable_version_must_be_on_main(self) -> None:
@@ -199,14 +316,14 @@ class ForkReleaseTests(unittest.TestCase):
         on_beta = self.commit("0.1.81.2 on beta")
         self.record("0.1.81.2", on_beta)
         with self.assertRaisesRegex(fr.ReleaseError, "not on origin/main: a stable release comes from main"):
-            fr.plan_tag("0.1.81.2", self.repo)
+            self.plan("0.1.81.2")
 
     def test_beta_may_come_from_the_beta_branch(self) -> None:
         run(self.repo, "checkout", "-q", "-b", "beta")
         self.write_version("0.2.0-beta.1", code="print('beta')\n")
         beta = self.commit("0.2.0-beta.1")
         self.record("0.2.0-beta.1", beta)
-        commit, _ = fr.plan_tag("0.2.0-beta.1", self.repo)
+        commit, _ = self.plan("0.2.0-beta.1")
         self.assertEqual(commit, beta)
 
     def test_rollback_with_a_beta_version_is_refused(self) -> None:
@@ -218,7 +335,7 @@ class ForkReleaseTests(unittest.TestCase):
              "commit": rolled}))
         self.commit("rollback record")
         with self.assertRaisesRegex(fr.ReleaseError, "a rollback is a stable release"):
-            fr.plan_tag("0.2.0-beta.1", self.repo)
+            self.plan("0.2.0-beta.1")
 
     def test_rollback_skips_beta_tags(self) -> None:
         self.make_bad_release()
@@ -252,7 +369,7 @@ class ForkReleaseTests(unittest.TestCase):
         self.assertLess(changelog.index("## 0.1.81.3"), changelog.index("## 0.1.81.2"), "history is kept, newest first")
         self.assertIn("exactly 0.1.81.1 again", changelog)
         self.commit("rollback to 0.1.81.1 as 0.1.81.3")
-        commit, why = fr.plan_tag("0.1.81.3", self.repo)
+        commit, why = self.plan("0.1.81.3")
         self.assertEqual(commit, run(self.repo, "rev-parse", "HEAD"))
         self.assertIn("same app and integration code as v0.1.81.1", why)
 
@@ -262,12 +379,46 @@ class ForkReleaseTests(unittest.TestCase):
         self.write("codex-cli-worker/server.py", "print('good, mostly')\n")
         self.commit("rollback plus an edit")
         with self.assertRaisesRegex(fr.ReleaseError, "differs from v0.1.81.1 in codex-cli-worker/server.py"):
-            fr.plan_tag("0.1.81.3", self.repo)
+            self.plan("0.1.81.3")
 
     def test_rollback_only_to_a_build_that_passed(self) -> None:
         self.make_bad_release()
         with self.assertRaisesRegex(fr.ReleaseError, "v0.1.80 is not tagged"):
             fr.rollback("0.1.80", None, False, self.repo)
+
+    def make_old_release(self, **changes: object) -> None:
+        """0.1.81.1 as released by the old process: tagged, with a lab record only; then a newer version."""
+        self.lab_record("0.1.81.1", self.good, **changes)
+        run(self.repo, "tag", "-a", "v0.1.81.1", self.good, "-m", "v0.1.81.1")
+        self.make_release("0.1.81.2")
+
+    def test_rollback_to_a_tagged_version_with_a_lab_record(self) -> None:
+        self.make_old_release(kind="lab-pass")
+        self.assertEqual(fr.rollback("0.1.81.1", None, False, self.repo), "0.1.81.3")
+        self.commit("rollback to 0.1.81.1 as 0.1.81.3")
+        commit, why = self.plan("0.1.81.3")
+        self.assertEqual(commit, run(self.repo, "rev-parse", "HEAD"))
+        self.assertIn("release/lab-passes/v0.1.81.1.json", why)
+
+    def test_rollback_to_a_version_that_failed_its_lab_test_is_refused(self) -> None:
+        self.make_old_release(result="fail")
+        with self.assertRaisesRegex(fr.ReleaseError, "0.1.81.1 has no passed record"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+
+    def test_rollback_to_a_version_with_two_records_is_refused(self) -> None:
+        self.make_old_release()
+        self.record("0.1.81.1", self.good)
+        with self.assertRaisesRegex(fr.ReleaseError, "two records for 0.1.81.1"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+
+    def test_rollback_record_that_restores_a_beta_is_refused(self) -> None:
+        """A beta passed CI only, so it is never the good version of a stable rollback."""
+        self.make_release("0.2.0-beta.1")
+        self.write_version("0.2.0")
+        self.write(f"{fr.RECORD_DIR}/v0.2.0.json", json.dumps(
+            {"version": "0.2.0", "kind": "rollback", "rollback_of": "0.2.0-beta.1", "result": "pass"}))
+        self.commit("rollback to a beta")
+        self.assert_refused("expected a version like", "0.2.0")
 
     def test_rollback_stops_at_a_stored_data_change(self) -> None:
         self.make_bad_release(notes="- Stored data: conversations move to a new format.")

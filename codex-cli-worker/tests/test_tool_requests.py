@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+from chat_stores import fresh_data, fresh_verification
 import approvals
 import github_access
 import ha_call_mcp
@@ -25,8 +26,7 @@ import ha_data_mcp
 import tool_threads
 import verification_mcp
 from ha_call import RELAY_TASK, HomeAssistantCall, RelayCall
-from ha_data import DataError, HomeAssistantData
-from verification import Verification
+from ha_data import DataError
 
 CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
 OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
@@ -53,7 +53,7 @@ CORPUS = [
     ("T17", CHAT * 2, "refuse", "size"),
     ("T18", "x" * 100000, "refuse", "size"),
     ("T19", CHAT + "," + OTHER, "refuse", "separators"),
-    # Reviewer cases of the second read (CX-SPEED.c3.kc addendum).
+    # Reviewer cases of the second read.
     ("T20", CHAT + "\r", "refuse", "form"),
     ("T21", CHAT.encode(), "refuse", "nesting"),
     ("T22", True, "refuse", "nesting"),
@@ -175,7 +175,10 @@ class TwoChats(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for key, value in {"DATA_ROOT": self.root, "TASK_STATE_FILE": self.root / "index.json", "tasks": {}}.items():
+        patcher = patch.dict(server.tasks, {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for key, value in {"DATA_ROOT": self.root, "TASK_STATE_FILE": self.root / "index.json"}.items():
             patcher = patch.object(server, key, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -183,9 +186,9 @@ class TwoChats(unittest.TestCase):
                                                                        "task_root": str(self.root / "tasks")})
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.data = HomeAssistantData(server, self.root / "ha-data")
-        self.checks = Verification(server)
-        self.calls = HomeAssistantCall(server)
+        self.data = fresh_data(server, self.root / "ha-data")
+        self.checks = fresh_verification(server)
+        self.calls = HomeAssistantCall(server.store, server.ha_token)
         for task_id, thread_id in (("a", CHAT), ("b", OTHER)):
             server.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
             tool_threads.CHATS.bind(task_id, thread_id)
@@ -272,13 +275,13 @@ class ModulesFindTheChat(TwoChats):
         self.assertEqual(self.calls.task_for({"capability": "invented-key", "thread_id": CHAT, "arguments": {}}), "a")
         # The app's socket answers while the relay runs, and never names a chat, even with a chat's thread id.
         running = [True]
-        relay = RelayCall(server, relay_running=lambda: running[0])
+        relay = RelayCall(server.store, server.ha_token, relay_running=lambda: running[0])
         self.assertEqual(relay.task_for({"thread_id": CHAT, "arguments": {}}), RELAY_TASK)
         running[0] = False
         self.assertIsNone(relay.task_for({"thread_id": CHAT, "arguments": {}}))
 
     def test_a_scheduling_request_needs_the_thread_id(self):
-        with patch.object(server, "ha_data", self.data):
+        with patch.object(server.schedule_service.worker, "ha_data", self.data):
             with self.assertRaises(ValueError):
                 server.schedule_service.dispatch({"operation": "list_schedules", "arguments": {},
                                                   "capability": self.data.capabilities["a"]})
@@ -288,7 +291,7 @@ class ModulesFindTheChat(TwoChats):
 
 
 class TheChatHoldsNoKey(unittest.TestCase):
-    """No tool key in the chat's Codex command line or in remote control's (D-CX-KEYS)."""
+    """No tool key in the chat's Codex command line or in remote control's."""
 
     def test_the_chat_command_line(self):
         text = " ".join(server.build_app_server_args())
@@ -306,7 +309,8 @@ class TheChatHoldsNoKey(unittest.TestCase):
 
     def test_run_task_puts_no_key_in_the_environment(self):
         source = Path(server.__file__).read_text(encoding="utf-8")
-        body = source[source.index("def run_task("):source.index("def _run_background_task(")]
+        # The exchange's stages (preflight, launch, run_task) sit between these two lines of server.py.
+        body = source[source.index("class Cancelled("):source.index("def _run_background_task(")]
         self.assertNotIn("_CAPABILITY", body)
         self.assertIn("env=codex_env(),", body)
 
@@ -438,7 +442,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         self.assertFalse(server.tasks["b"].get("verification"))
 
     def test_r8_a_key_field_neither_opens_nor_closes_a_chat(self):
-        # D-CX-KEYS: the chat socket reads no key; the thread id alone names the chat.
+        # The chat socket reads no key; the thread id alone names the chat.
         self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
         self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))
 

@@ -1,7 +1,6 @@
 """Task-scoped, read-only recorder access using credentials kept in the worker."""
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -15,19 +14,30 @@ import socketserver
 import sys
 import tempfile
 import threading
-import time
+from typing import Any, Callable
 from urllib.parse import quote
 
-import requests
-import websocket
 
+import ha_client
 import tool_threads
+from task_store import TaskStore
 from ha_data_mcp import DEFAULT_POINTS, MAX_IDS, MAX_POINTS, MAX_RESPONSE_BYTES, PERIODS, STATISTIC_TYPES, TOOLS
 
 MAX_QUERIES = 64
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_EXPORT_BYTES = 4 * 1024 * 1024
 MAX_TURN_BYTES = 32 * 1024 * 1024
+# A statistics read: 15 seconds a frame, 45 for the whole read, MAX_SOURCE_BYTES a frame, 8 frames for each reply.
+STATISTICS_LIMITS = ha_client.WsLimits(timeout=15, deadline=45, max_frame_bytes=MAX_SOURCE_BYTES, max_frames=8)
+# What the agent sees for each way a statistics read can fail; Home Assistant's own text stays out.
+STATISTICS_ERRORS = {
+    "auth": "Home Assistant WebSocket authentication failed",
+    "timeout": "Statistics query timed out",
+    "too_large": "Statistics response exceeds the query limit; use fewer IDs or a coarser period",
+    "invalid": "Home Assistant returned an invalid statistics reply",
+    "failed": "Home Assistant could not read statistics; check Recorder and the requested IDs",
+    "no_result": "Home Assistant did not return statistics",
+}
 ENTITY_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})")
 
@@ -36,7 +46,7 @@ class DataError(ValueError):
     """Carry a controlled, credential-free explanation suitable for a tool response."""
 
 
-def timestamp(value):
+def timestamp(value: Any) -> datetime:
     """Parse an explicit ISO timestamp and normalize its timezone to UTC."""
     if not isinstance(value, str) or not TIMESTAMP_RE.fullmatch(value):
         raise DataError("Use ISO timestamps with seconds and a timezone, such as 2026-10-01T00:00:00+03:00")
@@ -46,7 +56,7 @@ def timestamp(value):
         raise DataError("Invalid timestamp") from exc
 
 
-def iso_milliseconds(value):
+def iso_milliseconds(value: Any) -> str:
     """Convert a recorder WebSocket millisecond timestamp to explicit UTC."""
     if type(value) not in (int, float) or not math.isfinite(value):
         raise DataError("Home Assistant returned an invalid statistics timestamp")
@@ -56,9 +66,21 @@ def iso_milliseconds(value):
 class HomeAssistantData:
     """Read only history/statistics for an active turn, without exposing Supervisor credentials."""
 
-    def __init__(self, worker, export_root):
-        """Bind worker services to an explicit private storage root outside the configuration workspace."""
-        self.worker = worker
+    def __init__(self, store: TaskStore, export_root: str | Path, *, ha_token: Callable[[], str],
+                 api_token: Callable[[], str], read_options: Callable[[], dict[str, Any]],
+                 redact: Callable[[str], str], diagnostics: Any = None) -> None:
+        """Bind the chat store and the worker's services to a private storage root outside the configuration folder.
+
+        ha_token and api_token return the worker's Home Assistant token and its own API token, and read_options
+        the app options; a result never shows those tokens or the option HA_TOKEN. redact removes labelled
+        secrets from text. diagnostics, when given, records which domains a query read.
+        """
+        self.store = store
+        self.ha_token = ha_token
+        self.api_token = api_token
+        self.read_options = read_options
+        self.redact = redact
+        self.diagnostics = diagnostics
         self.lock = threading.RLock()
         self.execution_lock = threading.Lock()
         # One private exchange id per running task. A chat's tool request no longer carries it (it names its
@@ -70,15 +92,17 @@ class HomeAssistantData:
         self.export_dirs = {}
         self.export_bytes = {}
         self.exchange_notes = {}
+        # The notes Codex read in each exchange (read_exchange_info), so the worker can record what a thread knows.
+        self.exchange_reads = {}
         self.diagnostic_failures = 0
 
-    def begin(self, task_id):
+    def begin(self, task_id: str) -> str:
         """Start the exchange's tool state: a new exchange id, the turn, and a fresh data-query budget.
 
         The exchange id stays in the worker. A request names its chat by thread id (tool_threads).
         """
-        with self.worker.lock:
-            turn = self.worker.tasks.get(task_id, {}).get("current_turn_id")
+        with self.store.lock:
+            turn = self.store.tasks.get(task_id, {}).get("current_turn_id")
             with self.lock:
                 self.end(task_id)
                 capability = secrets.token_urlsafe(32)
@@ -88,21 +112,29 @@ class HomeAssistantData:
                 self.export_bytes[task_id] = 0
         return capability
 
-    def end(self, task_id):
+    def end(self, task_id: str) -> None:
         """Revoke access and remove the exchange's temporary files, including on cancellation."""
         with self.lock:
-            for records in (self.capabilities, self.turns, self.queries, self.export_bytes, self.exchange_notes):
+            for records in (self.capabilities, self.turns, self.queries, self.export_bytes, self.exchange_notes,
+                            self.exchange_reads):
                 records.pop(task_id, None)
             directory = self.export_dirs.pop(task_id, None)
             if directory is not None:
                 self.remove_exports(directory)
 
-    def set_exchange_info(self, task_id, info):
+    def set_exchange_info(self, task_id: str, info: dict[str, Any]) -> None:
         """Keep what exchange_info returns for the task's running exchange; end() removes it."""
         with self.lock:
             self.exchange_notes[task_id] = dict(info)
+            self.exchange_reads.pop(task_id, None)
 
-    def remove_exports(self, directory):
+    def exchange_info_read(self, task_id: str) -> dict[str, Any] | None:
+        """The notes Codex read in the running exchange, or None when it did not call exchange_info."""
+        with self.lock:
+            read = self.exchange_reads.get(task_id)
+        return None if read is None else dict(read)
+
+    def remove_exports(self, directory: Path) -> None:
         """Delete only a direct export directory; never follow a replacement symlink."""
         if directory.parent != self.export_root or not directory.name.startswith("turn-"):
             raise ValueError("Invalid data export directory")
@@ -120,7 +152,7 @@ class HomeAssistantData:
             # preventing the worker from finishing the task or starting the next one.
             print("Could not remove temporary historical data files", file=sys.stderr, flush=True)
 
-    def cleanup(self):
+    def cleanup(self) -> None:
         """Remove orphan exports, preserving active files and skipping unsafe storage at startup."""
         with self.lock:
             if self.export_root.is_symlink():
@@ -133,7 +165,7 @@ class HomeAssistantData:
                 if directory not in self.export_dirs.values() and (directory.is_dir() or directory.is_symlink()):
                     self.remove_exports(directory)
 
-    def exchange_for(self, thread_id):
+    def exchange_for(self, thread_id: str) -> tuple[str | None, str | None]:
         """Return (task, exchange id) for the chat that the thread belongs to, or (None, None).
 
         The chat must have a running exchange that is not canceled. The exchange id never leaves the worker:
@@ -148,16 +180,16 @@ class HomeAssistantData:
             return None, None
         return task_id, exchange
 
-    def active(self, task_id, capability):
+    def active(self, task_id: str, capability: str | None) -> bool:
         """Require the original running turn and refuse cancellation or a replaced credential."""
-        with self.worker.lock:
+        with self.store.lock:
             with self.lock:
                 current, turn = self.capabilities.get(task_id), self.turns.get(task_id)
-                task = self.worker.tasks.get(task_id, {})
+                task = self.store.tasks.get(task_id, {})
                 return bool(current == capability and turn and task.get("current_turn_id") == turn
                             and task.get("status") == "running" and not task.get("cancellation_requested"))
 
-    def validate(self, payload):
+    def validate(self, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Validate every field before any network call and bound IDs, time range and output points."""
         operation = payload.get("operation")
         tool = next((tool for tool in TOOLS if tool["name"] == operation and operation in ("history", "statistics")), None)
@@ -197,7 +229,7 @@ class HomeAssistantData:
             query.update(period=period, types=list(types))
         return operation, query
 
-    def dispatch(self, payload):
+    def dispatch(self, payload: Any) -> dict[str, Any]:
         """Authenticate, run one bounded query, redact its result and discard data from expired turns."""
         if not isinstance(payload, dict):
             raise DataError("Expected a data request")
@@ -211,7 +243,7 @@ class HomeAssistantData:
         try:
             try:
                 operation, query = self.validate(payload)
-                with self.worker.lock:
+                with self.store.lock:
                     with self.lock:
                         if not self.active(task_id, supplied):
                             raise DataError("Data capability expired")
@@ -219,7 +251,7 @@ class HomeAssistantData:
                             raise DataError("Historical data query limit reached for this turn")
                         self.queries[task_id] += 1
                 try:
-                    observer = getattr(self.worker, 'diagnostics', None)
+                    observer = self.diagnostics
                     if observer is not None:
                         ids = query.get('entity_ids') or query.get('statistic_ids') or []
                         for domain in sorted({x.split('.', 1)[0] for x in ids}):
@@ -230,10 +262,10 @@ class HomeAssistantData:
                 result = self.history(query) if operation == "history" else self.statistics(query)
                 encoded = json.dumps(result, allow_nan=False)
                 # Bare configured credentials may occur as sensor values, not just in labelled fields.
-                for value in (self.worker.ha_token(), self.worker.api_token(), self.worker.read_options().get("HA_TOKEN"), supplied):
+                for value in (self.ha_token(), self.api_token(), self.read_options().get("HA_TOKEN"), supplied):
                     if value:
                         encoded = encoded.replace(json.dumps(str(value))[1:-1], "[redacted]")
-                encoded = self.worker.redact(encoded)
+                encoded = self.redact(encoded)
                 encoded = (encoded + "\n").encode()
                 if len(encoded) > MAX_EXPORT_BYTES:
                     raise DataError("Data output is too large; lower max_points, shorten the window or use fewer IDs")
@@ -252,24 +284,27 @@ class HomeAssistantData:
         finally:
             self.execution_lock.release()
 
-    def read_exchange_info(self, task_id, payload):
+    def read_exchange_info(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Return the running exchange's notes. It reads no Home Assistant data and has no query budget."""
         if set(payload) - {"operation", "thread_id"}:
             raise DataError("exchange_info takes no arguments")
         with self.lock:
             info = self.exchange_notes.get(task_id)
+            if info is not None:
+                self.exchange_reads[task_id] = dict(info)
         if info is None:
             return {"status": "unavailable", "message": "No details are recorded for this exchange"}
         return {"status": "observed", "operation": "exchange_info", **info}
 
-    def save_result(self, task_id, capability, operation, query, result, encoded):
+    def save_result(self, task_id: str, capability: str, operation: str, query: dict[str, Any],
+                    result: dict[str, Any], encoded: bytes) -> dict[str, Any]:
         """Atomically save redacted data for this turn and return a small model-visible receipt.
 
         The CLI truncates large tool outputs, including file reads. Keep the data
         out of the tool result so shell analysis can use every saved point while
         printing only a compact calculation or a selected slice.
         """
-        with self.worker.lock:
+        with self.store.lock:
             with self.lock:
                 if not self.active(task_id, capability):
                     raise DataError("Data capability expired")
@@ -321,28 +356,25 @@ class HomeAssistantData:
                 self.export_bytes[task_id] += len(encoded)
                 return summary
 
-    def token(self):
+    def token(self) -> str:
         """Get the worker-only Supervisor credential, failing before network access when unavailable."""
-        token = self.worker.ha_token()
+        token = self.ha_token()
         if not token:
             raise DataError("Home Assistant authentication is unavailable")
         return token
 
-    def history(self, query):
+    def history(self, query: dict[str, Any]) -> dict[str, Any]:
         """GET the fixed REST history route, retaining only timestamped state values for requested entities."""
-        url = "http://supervisor/core/api/history/period/" + quote(query["start_time"], safe="")
+        path = "history/period/" + quote(query["start_time"], safe="")
         params = {"filter_entity_id": ",".join(query["entity_ids"]), "end_time": query["end_time"],
                   "minimal_response": "1", "no_attributes": "1", "significant_changes_only": "0"}
-        deadline = time.monotonic() + 45
-        with requests.get(url, params=params, headers={"Authorization": f"Bearer {self.token()}"},
-                          timeout=(5, 20), stream=True, allow_redirects=False) as response:
-            if response.status_code != 200:
-                raise DataError(f"Home Assistant history returned HTTP {response.status_code}; check Recorder and API access")
-            content = bytearray()
-            for chunk in response.iter_content(8192):
-                content.extend(chunk)
-                if len(content) > MAX_SOURCE_BYTES or time.monotonic() > deadline:
-                    raise DataError("History response exceeds the query limit; use fewer IDs, a shorter window or statistics")
+        try:
+            status, content = ha_client.read_limited(self.token(), "GET", path, params=params, max_bytes=MAX_SOURCE_BYTES,
+                                                     timeout=(5, 20), deadline=45)
+        except ha_client.ResponseTooLarge:
+            raise DataError("History response exceeds the query limit; use fewer IDs, a shorter window or statistics") from None
+        if status != 200:
+            raise DataError(f"Home Assistant history returned HTTP {status}; check Recorder and API access")
         raw = json.loads(content)
         if not isinstance(raw, list):
             raise DataError("Home Assistant returned invalid history data")
@@ -369,49 +401,18 @@ class HomeAssistantData:
                 series[entity_id]["points"].append(point)
         return self.result("history", query, series)
 
-    def ws_read(self, messages):
-        """Authenticate once and send only the two fixed recorder read commands with bounded replies."""
+    def ws_read(self, messages: list[dict[str, Any]]) -> list[Any]:
+        """Authenticate once and send only the two fixed recorder read commands, inside STATISTICS_LIMITS."""
         token = self.token()
         if any(message.get("type") not in {"recorder/get_statistics_metadata", "recorder/statistics_during_period"}
                for message in messages):
             raise DataError("Unsupported recorder command")
-        deadline = time.monotonic() + 45
-        with closing(websocket.create_connection("ws://supervisor/core/websocket", timeout=15)) as ws:
-            def receive():
-                """Bound every frame, including authentication, and enforce a total query deadline."""
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise DataError("Statistics query timed out")
-                ws.settimeout(min(15, remaining))
-                raw = ws.recv()
-                if len(raw.encode() if isinstance(raw, str) else raw) > MAX_SOURCE_BYTES:
-                    raise DataError("Statistics response exceeds the query limit; use fewer IDs or a coarser period")
-                reply = json.loads(raw)
-                if not isinstance(reply, dict):
-                    raise DataError("Home Assistant returned an invalid statistics reply")
-                return reply
-            first = receive()
-            if first.get("type") != "auth_required":
-                raise DataError("Home Assistant WebSocket authentication failed")
-            ws.send(json.dumps({"type": "auth", "access_token": token}))
-            if receive().get("type") != "auth_ok":
-                raise DataError("Home Assistant WebSocket authentication failed")
-            results = []
-            for request_id, message in enumerate(messages, 1):
-                ws.send(json.dumps({**message, "id": request_id}))
-                for _ in range(8):
-                    reply = receive()
-                    if reply.get("id") != request_id or reply.get("type") != "result":
-                        continue
-                    if not reply.get("success"):
-                        raise DataError("Home Assistant could not read statistics; check Recorder and the requested IDs")
-                    results.append(reply.get("result"))
-                    break
-                else:
-                    raise DataError("Home Assistant did not return statistics")
-            return results
+        try:
+            return ha_client.ws(token, messages, STATISTICS_LIMITS)
+        except ha_client.WsError as exc:
+            raise DataError(STATISTICS_ERRORS[exc.kind]) from None
 
-    def statistics(self, query):
+    def statistics(self, query: dict[str, Any]) -> dict[str, Any]:
         """Read recorder metadata and statistics, preserving missing fields, units and bucket boundaries."""
         ids = query["statistic_ids"]
         metadata, raw = self.ws_read([
@@ -445,7 +446,7 @@ class HomeAssistantData:
                                     "has_sum": meta.get("has_sum") if meta else None}
         return self.result("statistics", query, series)
 
-    def result(self, operation, query, series):
+    def result(self, operation: str, query: dict[str, Any], series: dict[str, dict[str, Any]]) -> dict[str, Any]:
         """Share the point budget fairly, reporting exact truncation and empty/missing series."""
         # Water-fill the shared budget: short/empty series release their unused
         # share, and integer remainders go to the remaining series in ID order.
@@ -478,7 +479,7 @@ class HomeAssistantData:
                 "message": "Truncated series are incomplete. Narrow the window, use fewer IDs or coarser statistics. "
                            "Empty history can mean no recording, no access or purged data; it does not prove a constant state."}
 
-    def serve(self, path):
+    def serve(self, path: str | Path) -> socketserver.BaseServer:
         """Start an owner-only Unix socket serving one bounded query per connection for a running exchange."""
         engine = self
 

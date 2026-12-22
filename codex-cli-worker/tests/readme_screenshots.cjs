@@ -18,8 +18,8 @@ const sizes = {desktop: {width: 1280, height: 800}, phone: {width: 390, height: 
 // Script errors from every page opened in this run; the run fails if any page reported one.
 const pageErrors = [];
 
-// A fixed date keeps the "next run" time the same on every refresh. 12:00 UTC is 07:00 in
-// New York on that date, so the daily 07:00 proposal shows 07:00 as its next run.
+// A fixed date, a Monday, keeps the "next run" time the same on every refresh. 12:00 UTC is 07:00 in New York on that
+// date. The page's clock stands an hour before it in the schedule shots, so they say "Today" and "Tomorrow".
 const sampleTime = Date.parse('2026-11-16T12:00:00Z') / 1000;
 const sampleProposal = {
   id: 'sample-proposal', name: 'Morning battery check', approved: false, enabled: false, revision: 'sample',
@@ -29,7 +29,7 @@ const sampleProposal = {
 const sampleSchedule = {
   id: 'sample-on', name: 'Weekly configuration check', approved: true, enabled: true, revision: 'sample',
   prompt: 'Run the configuration check and report anything new.', mode: 'read-only',
-  spec: {kind: 'interval', seconds: 7 * 24 * 3600}, next_due: sampleTime + 86400,
+  spec: {kind: 'cron', expression: '0 7 * * 2'}, next_due: sampleTime + 86400,
 };
 /** Answer the schedule routes with the sample data above; nothing is saved. */
 async function sampleScheduling(page) {
@@ -37,7 +37,7 @@ async function sampleScheduling(page) {
     if (new URL(route.request().url()).pathname.includes('/assets/')) return route.continue();
     return route.fulfill({json: {
       ok: true, timezone: 'America/New_York', schedules: [sampleProposal, sampleSchedule],
-      runs: [{created: sampleTime - 7200, status: 'completed', task_id: 'sample-task', error: ''}],
+      runs: [{created: sampleTime - 6 * 86400, status: 'completed', task_id: 'preview-04', schedule_id: 'sample-on', error: ''}],
     }});
   });
 }
@@ -212,6 +212,7 @@ async function deleteCurrentChat(page) {
 /** Settings: a schedule proposal waiting for approval. */
 async function settings(browser, size, scheme) {
   const page = await openPage(browser, size, scheme);
+  await page.clock.setFixedTime(new Date((sampleTime - 3600) * 1000));
   await tallWindow(page, size);
   await openSettings(page);
   await expandSection(page, 'scheduled-work');
