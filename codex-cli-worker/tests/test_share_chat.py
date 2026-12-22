@@ -92,7 +92,7 @@ SHARE_MASK_CORPUS = [
     ("P9", "allow", '{"password": "[redacted]", "user": "visible_user"}', "visible_user", "kept"),
     ("P10", "allow", 'password: "synthOk2"\n\nA new paragraph with a "quote" in it.', 'A new paragraph with a "quote"', "kept"),
 ]
-# The longest time one Share file may spend in the mask for one case of the corpus.
+# The longest processor time one Share file may spend in the mask for one case. A busy computer does not count.
 SHARE_MASK_TIME_LIMIT = 1.0
 
 
@@ -104,9 +104,9 @@ class ShareMaskCorpusTests(unittest.TestCase):
         failing = []
         with patch.dict(os.environ, {"SUPERVISOR_TOKEN": SYNTHETIC_SUPERVISOR}):
             for case_id, _family, text, secret, expected in SHARE_MASK_CORPUS:
-                started = time.perf_counter()
+                started = time.process_time()
                 result = server.share_redact(text)
-                seconds = time.perf_counter() - started
+                seconds = time.process_time() - started
                 kept = secret in result
                 if kept != (expected == "kept"):
                     failing.append(f"{case_id}: {result[:200]!r}")

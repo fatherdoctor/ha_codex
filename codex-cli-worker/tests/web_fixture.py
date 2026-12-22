@@ -46,6 +46,8 @@ def main():
         # Scheduled runs are on; a test of the pages without them starts the fixture with CODEX_FIXTURE_SCHEDULED_RUNS=0.
         server.scheduling.SCHEDULED_RUNS = os.environ.get("CODEX_FIXTURE_SCHEDULED_RUNS") != "0"
         server.DATA_ROOT = root
+        # Never start a Codex program that this computer has.
+        server.CODEX_BINARY = str(root / "no-codex")
         server.CONFIG_ROOT = root
         # These were fixed from /data when the module loaded, so point them at the temporary folder too.
         server.ATTACHMENTS_ROOT = root / "chat_uploads"

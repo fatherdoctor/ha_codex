@@ -222,7 +222,8 @@ class CodexBinaryTests(unittest.TestCase):
 
     def test_app_server_uses_fixed_binary(self) -> None:
         """The Codex command line starts with the fixed path /usr/local/bin/codex and the app-server subcommand."""
-        self.assertEqual(server.build_app_server_args()[:2], ["/usr/local/bin/codex", "app-server"])
+        with patch.object(server, "CODEX_BINARY", "/usr/local/bin/codex"):  # conftest.py hides the real path
+            self.assertEqual(server.build_app_server_args()[:2], ["/usr/local/bin/codex", "app-server"])
 
 
 class RuntimeDiagnosticsTests(unittest.TestCase):
