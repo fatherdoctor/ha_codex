@@ -56,10 +56,7 @@ function planName(planType) {
   const plan = typeof planType === "string" ? planType.trim() : "";
   return plan && `${plan[0].toUpperCase()}${plan.slice(1)}`;
 }
-/**
- * The plan line under the quota bars, for example "Pro plan · Weekly resets Mon 9:00 AM · 5h resets 2:30 PM". The plan
- * is information only; a reset time shows only for a window the read reported.
- */
+/** The plan line, for example "Pro plan · Weekly resets Mon 9:00 AM"; a reset shows only for a reported window. */
 function planLine(usage, planType) {
   const plan = planName(planType);
   const parts = [plan ? `${plan} plan` : "Plan unknown"];
@@ -70,10 +67,8 @@ function planLine(usage, planType) {
   }
   return parts.join(" · ");
 }
-/*
- * The three rows at the foot of the side bar: Codex (the ChatGPT sign-in), GitHub and Remote (the ChatGPT app
- * connection). Each shows one word or two and a dot: ready, starting, needs-owner, error or off.
- */
+// The three rows at the foot of the side bar: Codex (the ChatGPT sign-in), GitHub and Remote (the ChatGPT app
+// connection). Each shows one word or two and a dot: ready, starting, needs-owner, error or off.
 function setFootRow(id, dot, text) {
   $(id).dataset.state = dot;
   $(id.replace("-row", "-summary")).textContent = text;
@@ -140,10 +135,7 @@ for (const id of ["codex-status-row", "github-status-row", "remote-status-row"])
   $(id).onclick = () => openAccountItem($(id).dataset.section);
 // Where the line at the top of the chat sends someone to install the integration.
 const INTEGRATION_INSTALL_URL = "https://github.com/fatherdoctor/ha_codex#installation";
-/**
- * Show a line at the top of the chat while the Codex integration is not installed, is older than the worker needs, or
- * is not in touch with the worker. Any other state hides the line.
- */
+/** Show a line at the top of the chat while the Codex integration is not installed, too old or not connected. */
 function renderIntegration(integration) {
   const notice = $("integration-notice");
   const state = integration?.state;
@@ -154,8 +146,7 @@ function renderIntegration(integration) {
     reason = `is out of date. Update it${minimum ? ` to ${minimum} or newer` : ""}, then restart Home Assistant.`;
   else if (state === "not_connected")
     reason = "is installed but not connected. Restart Home Assistant, then add Codex under Settings > Devices & services.";
-  // The status is read every minute. An unchanged line is left alone, so that
-  // a screen reader does not announce it again.
+  // Read every minute: an unchanged line is left alone, so that a screen reader does not announce it again.
   const signature = reason ? `${state} ${minimum || ""}` : "";
   if (notice.dataset.shown !== signature) {
     notice.dataset.shown = signature;
@@ -168,10 +159,8 @@ function renderIntegration(integration) {
   notice.hidden = !reason;
 }
 /**
- * Fetch the worker status, show its quota and the state of the Codex integration, and reload the chat options.
- * polls.usage runs it every minute while the page is shown. A failed check shows the quota as unavailable and leaves
- * the integration line as it is. A reply to a read that started before a change of ChatGPT sign-in is dropped, and
- * the status is read again.
+ * Fetch the worker status every minute, show its quota and the integration line, and reload the chat options. A failed
+ * check shows the quota as unavailable. A reply from before a change of ChatGPT sign-in is dropped and read again.
  */
 async function loadUsage() {
   if (usageLoading) return;
@@ -204,6 +193,48 @@ async function loadUsage() {
 }
 poll("usage", loadUsage, () => 60000);
 /*
+ * While the open chat works, the worker refuses a model, level or Fast choice, so saveSelection (chat-compose.js) only
+ * holds it on the page. It is saved here once the chat is free; if that fails, the chip shows the worker's choice again.
+ */
+const heldChoices = new Set(); // The ids of the chats with a held choice.
+let choiceSaving = false; // state.settingsBusy at the last chat-view event, to see a save start.
+/** Whether two chat settings hold the same choice; a missing value follows the add-on, as null does. */
+const sameChoice = (one, other) =>
+  ["model", "reasoning_effort", "fast"].every((key) => (one?.[key] ?? null) === (other?.[key] ?? null));
+/** Hold a choice made here while the chat works, and save it after. A choice from another tab is not overwritten. */
+function followHeldChoice() {
+  const starts = state.settingsBusy && !choiceSaving;
+  choiceSaving = state.settingsBusy;
+  const { id, task } = state;
+  if (!id || !task) return;
+  const choice = state.chatSettings.get(id);
+  if (!choice || sameChoice(choice, task.chat_settings)) heldChoices.delete(id);
+  else if (starts && chatWorking()) heldChoices.add(id);
+  // A moment later, so that the control that made the choice has its focus back first.
+  if (heldChoices.has(id) && !chatWorking() && !choiceLocked()) setTimeout(saveHeldChoice);
+}
+/** Save the open chat's held choice, unless the chat works again or its choices are locked. */
+async function saveHeldChoice() {
+  const { id, task } = state;
+  const choice = state.chatSettings.get(id);
+  if (!heldChoices.has(id) || !task || !choice || chatWorking() || choiceLocked()) return;
+  heldChoices.delete(id);
+  const focused = document.activeElement;
+  const onModel = $("model-options").contains(focused);
+  // saveSelection goes back to the choice it finds here when the save fails, so that must be the worker's.
+  state.chatSettings.set(id, task.chat_settings || NO_SELECTION);
+  await saveSelection(choice);
+  // The save disabled the panel's controls, which takes the focus away.
+  if (!pickerOpen() || document.activeElement !== document.body) return;
+  if (onModel) focusModel();
+  else focused.focus();
+}
+document.addEventListener("chat-view", followHeldChoice);
+// The list says which chat works: read it when the answer ends, so that a choice made right after is saved at once.
+document.addEventListener("chat-exchange-end", () => {
+  if (state.id && state.active === state.id) loadList().catch(() => {}); // The refresh reports worker problems.
+});
+/*
  * Settings sections start collapsed (add-on 0.3.2). Each section's first heading becomes a button with the title and a
  * one-line status; the rest of the section opens under it on tap. A section that needs the owner says so in its
  * header, so nothing important hides in a closed section. One top-level section is open at a time.
@@ -228,10 +259,7 @@ function collapseSettingsSections() {
     heading.replaceChildren(toggle);
   });
 }
-/**
- * Open or close one settings section. Opening a part, such as GitHub, opens the section that holds it too.
- * Opening a top-level section closes the other top-level sections, so one is open at a time.
- */
+/** Open or close one settings section. A part opens its section too; a top-level section closes the others. */
 function openSettingsSection(section, open = true) {
   const toggle = section.querySelector(":scope > :is(h3, h4) > .settings-toggle");
   const body = section.querySelector(":scope > .settings-body");
@@ -256,10 +284,8 @@ function setSectionStatus(sectionId, text, attention = false) {
   status.textContent = text;
   section.classList.toggle("needs-attention", Boolean(attention));
 }
-/*
- * Accounts and connections holds three parts. Its header joins a few words for each part, for example "ChatGPT signed
- * in · GitHub not connected · app off". When a part needs the owner, the header is marked and names only those parts.
- */
+// Accounts and connections holds three parts. Its header joins a few words for each part, for example "ChatGPT signed
+// in · GitHub not connected · app off". When a part needs the owner, the header is marked and names only those parts.
 const accountParts = {
   "chatgpt-section": { label: "ChatGPT", word: "", attention: false },
   "github-section": { label: "GitHub", word: "", attention: false },
@@ -297,11 +323,8 @@ function setTextSize(value, save = false) {
 setTextSize(document.documentElement.dataset.textSize);
 for (const input of document.querySelectorAll("input[data-text-size-choice]"))
   input.addEventListener("change", () => setTextSize(input.value, true));
-/*
- * The time left on a sign-in code. The worker sends the seconds left, by its own clock; the page counts down from
- * when that reply arrived, so a phone with a wrong clock still shows the right time. One poll, codeTimes, serves
- * every countdown on the page and ends when the last card has left it.
- */
+// The time left on a sign-in code. The page counts down the worker's seconds from when the reply arrived, so a wrong
+// clock on a phone does no harm. One poll, codeTimes, serves every countdown and ends when the last card is gone.
 const codeDeadlines = new Map();
 /**
  * Build the expiry line and the hidden "Get a new code" button for a card; nothing when the time is unknown. kind
@@ -322,10 +345,7 @@ function codeExpiry(secondsLeft, getNewCode, kind, words = clockWords, onEnd = (
   if (!polls.codeTimes.waiting) polls.codeTimes.after(1000);
   return [line, button];
 }
-/**
- * Set the time left on the shown codes of one kind from the worker's latest reply. The card is built once per code,
- * and the page's own count can stop while a phone sleeps, so each status reply corrects it.
- */
+/** Correct the shown codes of one kind from the worker's reply: the page's count can stop while a phone sleeps. */
 function followCodeTime(kind, secondsLeft) {
   if (typeof secondsLeft !== "number" || !Number.isFinite(secondsLeft)) return;
   for (const [line, entry] of codeDeadlines) {
@@ -372,8 +392,7 @@ async function newChatgptCode() {
   await api("auth/cancel", {});
   await startChatgptSignIn();
 }
-// What the sign-in card shows now; the card is rebuilt only when this changes,
-// so a code being read or a QR being scanned never jumps under the user's thumb.
+// What the sign-in card shows now. The card is rebuilt only when this changes, so a code being read never jumps.
 let shownLogin = null;
 /** The address of the ChatGPT sign-in page, or "" unless the worker sent an https one. */
 function chatgptSignInUrl(auth) {
@@ -408,10 +427,7 @@ function copyCodeLink(label, url, code, className) {
   });
   return [link, copied];
 }
-/**
- * Build the sign-in card: the code in large letters that stay put until the sign-in ends or is canceled, the link to
- * the sign-in page, and the QR code of the same page. The link comes first, so a phone shows it without a scroll.
- */
+/** Build the sign-in card: the link first, so that a phone shows it without a scroll, then the code and the QR code. */
 function signInCard(auth) {
   const card = textNode("div", "", "signin-card");
   const url = chatgptSignInUrl(auth);
@@ -481,10 +497,7 @@ function setSigninAgain(again) {
 function showChatColumn() {
   delete document.documentElement.dataset.signinWait;
 }
-/**
- * Ask the worker once whether there is a saved chat, unless the list already shows one. A failed read changes nothing,
- * so the next check asks again.
- */
+/** Ask the worker once for a saved chat, unless the list shows one; after a failed read the next check asks again. */
 async function readSavedChats() {
   if (signinPage.savedChats !== null || state.chats.length || state.queue.length) return;
   const data = await api("tasks?summary=true&limit=1").catch(() => null);
@@ -708,8 +721,7 @@ async function loadLogin() {
 /** The sign-in method in the Codex CLI's "login status" line, or "" when it names none. */
 function chatgptSignInMethod(message) {
   if (/\bChatGPT\b/i.test(message || "")) return "ChatGPT account";
-  if (/\bAPI key\b/i.test(message || "")) return "API key";
-  return "";
+  return /\bAPI key\b/i.test(message || "") ? "API key" : "";
 }
 /** The rows of the ChatGPT details list while signed in; none while signed out. */
 function chatgptDetailRows(auth, status) {
@@ -734,11 +746,8 @@ function renderChatgptDetails() {
 }
 poll("login", loadLogin,
   (auth) => (!auth || auth.codex_login?.status_ok ? 300000 : signInRuns(auth) ? 3000 : 30000), { whileHidden: true });
-/*
- * A sign-out or a new sign-in clears the plan and quota of the account before it, in Settings and in the side bar,
- * and reads them again. A read already running for the earlier account is dropped when it returns (see loadUsage),
- * so the page never shows one account's plan beside another's sign-in.
- */
+// A sign-out or a new sign-in clears the plan and quota of the account before it and reads them again. A read already
+// running for the earlier account is dropped (see loadUsage), so one account's plan never shows beside another's sign-in.
 function forgetAccountOnChange(signedIn) {
   const before = chatgptAccount.signedIn;
   chatgptAccount.signedIn = signedIn;
@@ -1010,10 +1019,7 @@ function githubRepositoryLine(github, repo, note = "") {
   }[access];
   return `${repo.private ? "🔒 " : ""}${repo.full_name}${note} · ${tested && write ? `Test read worked. ${write}` : access}`;
 }
-/**
- * The repository list: the repositories in use here, each one no longer reached, then the others the sign-in
- * opens, and one line with their number. None of these lines is an error.
- */
+/** The repository list: those in use here, those no longer reached, the others the sign-in opens, and their number. */
 function githubRepositoryItems(github) {
   const working = new Set(Array.isArray(github.working) ? github.working : []);
   const usable = Array.isArray(github.usable_repositories) ? new Set(github.usable_repositories) : null;
@@ -1394,10 +1400,7 @@ function renderRemoteControlName(rc) {
   else if (note.textContent === REMOTE_NAME_LOCKED) note.textContent = "";
 }
 $("remote-control-name").oninput = () => { $("remote-control-name").dataset.edited = "1"; };
-/**
- * Save the name in the field to the one add-on option (Remote control machine name) the Configuration tab also
- * sets. True when it is saved; a failed save shows its error under the field.
- */
+/** Save the name to the add-on option that the Configuration tab also sets. False, with an error shown, on failure. */
 async function saveRemoteControlName() {
   const input = $("remote-control-name");
   $("remote-control-name-save").disabled = true;
@@ -1448,10 +1451,7 @@ for (const [id, action, prepare] of [
     polls.remote.run().catch(settingsError);
   };
 }
-/**
- * The ChatGPT app pairing part of Accounts and connections: the same state as the remote connection window, a button
- * for a new pairing code while remote control is on, and Turn off.
- */
+/** The ChatGPT app pairing part of Accounts and connections: the remote state, a new pairing code and Turn off. */
 function renderAppPairing(rc, status) {
   const ready = rc.enabled && ["ready", "pairing"].includes(rc.state);
   const failed = rc.enabled && rc.available && !ready && !["starting", "reconnecting"].includes(rc.state);
