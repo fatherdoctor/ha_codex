@@ -57,7 +57,7 @@ OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link")
 BAD_STATES = ("near_expiry", "expired", "revoked", "access_changed", "failed")
 STATE_WORDS = {
     "ok": "working", "near_expiry": "expires within 7 days", "expired": "expired",
-    "revoked": "refused by GitHub (revoked)", "access_changed": "has no repository in use that it can read and write",
+    "revoked": "refused by GitHub (revoked)", "access_changed": "has no repository that it can read and write",
     "failed": "cannot be checked", "disconnected": "not connected",
 }
 # States in which git may still work: each repository is then judged on its own.
@@ -407,13 +407,8 @@ def add_repositories_url(state: dict[str, Any]) -> str:
 
 
 def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | None, token_repository: str | None,
-                   watched: list[str], pushes: dict[str, str]) -> dict[str, Any]:
-    """The repositories of a pasted token.
-
-    With a name the owner gave, only that repository, as long as a push to it is possible. Without one, or when it
-    is gone or read only (pushes: also when GitHub refused its last push), every repository the token lists, up to
-    REPOSITORY_LIMIT; past that limit the watched ones are read by name, so none of them seems gone.
-    """
+                   watched: list[str]) -> dict[str, Any]:
+    """List the token inventory, keeping individually checked repositories beyond the page limit."""
     def read(name: str) -> tuple[Any, dict[str, Any] | None]:
         response = http.get(f"{API}/repos/{name}", token)
         if response.status_code == 401:
@@ -434,28 +429,18 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
             found[entry["full_name"].lower()] = entry
         else:
             problem = f"the token cannot read {repository} (HTTP {response.status_code})"
-    if not writable_names(with_pushes(list(found.values()), pushes)):
-        try:
-            items = _paged(http, API + "/user/repos", token)
-        except Revoked:
-            raise
-        except GitHubError:
-            if problem:  # neither the repository nor the list was read, so nothing is known about the access
-                raise GitHubError(f"T{problem[1:]}.") from None
-            if not token_repository:
-                raise
-            items = []  # the named repository was read, and its own entry says what is wrong
-        for item in items:
-            entry = _token_entry(item, scopes)
-            if entry:
-                found[entry["full_name"].lower()] = entry
-        live["repositories_capped"] = len(items) >= REPOSITORY_LIMIT
-        if live["repositories_capped"]:
-            for name in watched:
-                if name.lower() not in found:
-                    entry = read(name)[1]
-                    if entry:
-                        found[entry["full_name"].lower()] = entry
+    items = _paged(http, API + "/user/repos", token)
+    for item in items:
+        entry = _token_entry(item, scopes)
+        if entry:
+            found[entry["full_name"].lower()] = entry
+    live["repositories_capped"] = len(items) >= REPOSITORY_LIMIT
+    if live["repositories_capped"]:
+        for name in watched:
+            if name.lower() not in found:
+                entry = read(name)[1]
+                if entry:
+                    found[entry["full_name"].lower()] = entry
     live["repositories"] = sorted(found.values(), key=lambda r: r["full_name"].lower())
     if not any(entry["push"] for entry in found.values()):
         live["permission_problem"] = NO_REPO_SCOPE if scopes is not None and "repo" not in scopes else problem
@@ -463,7 +448,7 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
 
 
 def inspect_access(http, token: str, kind: str, token_repository: str | None = None,
-                   watched: list[str] | None = None, pushes: dict[str, str] | None = None) -> dict[str, Any]:
+                   watched: list[str] | None = None) -> dict[str, Any]:
     """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error.
 
     F2: repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
@@ -516,7 +501,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
         # GitHub documents X-OAuth-Scopes as the scopes a token has; only a classic token has scopes.
         scopes = {part.strip() for part in response.headers.get("X-OAuth-Scopes", "").split(",") if part.strip()} \
             if token.startswith(CLASSIC_PREFIX) else None
-        return _inspect_token(http, token, live, scopes, token_repository, watched or [], pushes or {})
+        return _inspect_token(http, token, live, scopes, token_repository, watched or [])
     except (Revoked, GitHubError):
         raise
     except Exception as exc:  # requests' connection and timeout errors, without their text
@@ -562,7 +547,7 @@ def picked_repositories(state: dict[str, Any]) -> list[str]:
 
 def watched_repositories(state: dict[str, Any]) -> list[str]:
     """The repositories whose loss the page shows: the ones git works with, and the ones the owner picked."""
-    names = {name.lower(): name for name in state.get("picked") or [] if isinstance(name, str)}
+    names = {name.lower(): name for name in picked_repositories(state)}
     names.update({name.lower(): name for name in working_repositories(state)})
     return list(names.values())
 
@@ -584,12 +569,10 @@ def can_accept(state: dict[str, Any]) -> bool:
 
 
 def next_step(state: dict[str, Any], credential: dict[str, Any] | None) -> str:
-    """The one step that corrects a sign-in with no writable repository in use; "" in every other state."""
+    """The one step that corrects a sign-in with no writable repository; "" in every other state."""
     if not credential or (state.get("last_check") or {}).get("state") != "access_changed":
         return ""
     repositories = stored_repositories(state)
-    if writable_names(repositories) and not state.get("permission_problem"):
-        return "Restore the repository's access on GitHub, or choose Accept this access to stop using it."
     kind = token_type(credential)
     if kind is None:
         if not state.get("installations"):
@@ -613,22 +596,10 @@ def working_repositories(state: dict[str, Any]) -> list[str]:
 
 
 def judge(live: dict[str, Any], expected: dict[str, Any], working: list[str],
-          now: datetime | None = None, watched: list[str] | None = None,
-          picked: list[str] | None = None) -> dict[str, Any]:
-    """The sign-in is good while it can write to a repository in use here or picked by the owner, or, with none in
-    use yet, to any.
-
-    One lost repository is named (missing, or its own read-only line) and changes nothing for the others. A new
-    repository is a note (extra). watched: the working repositories and the picked ones, for those lines.
-    """
+          now: datetime | None = None, watched: list[str] | None = None) -> dict[str, Any]:
+    """Judge the sign-in across the inventory and track losses on watched repositories."""
     now = now or utc_now()
     watched = working if watched is None else watched
-    needed = {name.lower() for name in working}
-    chosen = {name.lower() for name in picked or []}
-    # Git works only with picked repositories, so the picked ones count together with the used ones. A used one
-    # outside the pick stands alone: nothing in the pick replaces it.
-    if needed & chosen:
-        needed |= chosen
     live_repos = {repo["full_name"].lower(): repo for repo in live.get("repositories") or []}
     writable = writable_names(list(live_repos.values()))
     expected_names = {name.lower() for name in expected.get("repositories") or []}
@@ -636,13 +607,15 @@ def judge(live: dict[str, Any], expected: dict[str, Any], working: list[str],
     extra = sorted(repo["full_name"] for key, repo in live_repos.items() if key not in expected_names)
     expires = parse_time(live.get("expires_at"))
     problem = live.get("permission_problem")
-    if not problem and not writable:
+    if writable:
+        problem = None
+    elif not problem:
         problem = "read only" if live_repos else "no repository is reached"
     loss = "read only" if lost_names(list(live_repos.values()), watched) else "repositories removed" if missing else ""
     if expires and expires <= now:
         state, reason = "expired", "the sign-in has expired"
-    elif problem or (needed and not needed & writable):
-        state, reason = "access_changed", problem or loss
+    elif problem:
+        state, reason = "access_changed", problem
     elif expires and expires - now <= timedelta(days=NEAR_EXPIRY_DAYS):
         state, reason = "near_expiry", "the sign-in expires within 7 days"
     else:
@@ -1079,17 +1052,12 @@ class GitHubService:
                 return
             state["picked"] = [*picked, next(repo["full_name"] for repo in stored_repositories(state)
                                              if repo["full_name"].lower() == name)]
-            previous = (state.get("last_check") or {}).get("state")
-            if previous == "access_changed":  # the new choice is writable, so it corrects the sign-in now
-                self._judge_stored(state)
             self.store.write_state(state)
-        if previous == "access_changed":
-            self._announce(previous, state)
 
     def _judge_stored(self, state: dict[str, Any]) -> None:
         """Judge the stored repositories again, with no request, after a pick or a push changed what they say."""
         result = judge({**state, "permission_problem": None}, state.get("expected") or {}, working_repositories(state),
-                       watched=watched_repositories(state), picked=picked_repositories(state))
+                       watched=watched_repositories(state))
         state.update(permission_problem=result["problem"], missing=result["missing"], extra=result["extra"],
                      last_check={"at": iso(utc_now()), "state": result["state"], "reason": result["reason"]})
 
@@ -1188,8 +1156,9 @@ class GitHubService:
         """
         names = [repo["full_name"] for repo in live.get("repositories") or []]
         writable = writable_names(live.get("repositories") or [])
-        if (token_repository or "").lower() not in writable:
-            token_repository = None
+        if token_repository:
+            token_repository = next((name for name in names if name.lower() == token_repository.lower()),
+                                    token_repository)
         with self.store.lock:
             # A new sign-in keeps the repositories git already works with here, when it can write to them. The list
             # still shows the others with their own word; they do not make a sign-in that works look broken.
@@ -1202,7 +1171,7 @@ class GitHubService:
             if not picked and len(writable) == 1:
                 picked = [name for name in names if name.lower() in writable]
         working = working_repositories({"token_repository": token_repository, "working": kept})
-        result = judge(live, {"repositories": names}, working, picked=picked)
+        result = judge(live, {"repositories": names}, working)
         now = iso(utc_now())
         state = {
             "account": live.get("account"), "client_id": self.client_id_value()[0] if kind == "app" else "",
@@ -1215,7 +1184,7 @@ class GitHubService:
             "last_check": {"at": now, "state": result["state"], "reason": result["reason"]},
             "expected": {"repositories": names, "permissions": live.get("permissions")},
         }
-        # access_changed too: the stored sign-in may still write to another repository than the lost one.
+        # Preserve a working sign-in even if a previous version marked it access_changed.
         if not writable and self.current_state() in USABLE_STATES and writable_names(stored_repositories(before)):
             raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps the "
                               "one it has. " + next_step(state, {"kind": kind, "token": token}))
@@ -1258,8 +1227,7 @@ class GitHubService:
         return self.status()
 
     def paste_token(self, token: Any, repository: Any = None) -> dict[str, Any]:
-        """A fine-grained or classic token, however broad. The repository name is optional: with one that works,
-        the app looks at that repository only; without one, at every repository the token opens."""
+        """List the repositories a classic or fine-grained token opens and optionally choose one by name."""
         repository = None if repository is None or repository == "" else valid_repository(repository)
         if not isinstance(token, str) or not TOKEN_RE.fullmatch(token.strip()):
             raise GitHubError("Paste a personal access token (it starts with github_pat_ or ghp_).")
@@ -1331,7 +1299,7 @@ class GitHubService:
         result = None
         try:
             live = inspect_access(self.http, credential["token"], credential["kind"], state.get("token_repository"),
-                                  watched_repositories(state), state.get("pushes"))
+                                  watched_repositories(state))
         except Revoked:
             result = {"state": "revoked", "reason": "GitHub refused the stored sign-in", "missing": [], "extra": []}
             self.failures = 0
@@ -1356,8 +1324,14 @@ class GitHubService:
                     live["expires_at"] = credential["expires_at"]
                 if token_type(credential) == "fine_grained":
                     live["repositories"] = with_pushes(live["repositories"], state.get("pushes") or {})
+                if state.get("token_repository") and not isinstance(state.get("picked"), list):
+                    # Older named connections hid the rest of the inventory. Keep their selection as the list expands.
+                    state["picked"] = picked_repositories(state)
+                    state["expected"] = {**(state.get("expected") or {}), "repositories": [
+                        repo["full_name"] for repo in live["repositories"]
+                    ]}
                 result = judge(live, state.get("expected") or {}, working_repositories(state), now,
-                               watched_repositories(state), picked_repositories(state))
+                               watched_repositories(state))
                 for key in ("account", "installations", "repositories", "repositories_capped", "permissions", "expires_at"):
                     state[key] = live.get(key)
                 state["permission_problem"] = result["problem"]

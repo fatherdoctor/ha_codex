@@ -203,7 +203,7 @@ function status(state, extra = {}) {
         can_accept: false, next_step: 'On GitHub, add the repo scope to this token.'});
       await reread();
       assert.match(await page.locator('#github-status').textContent(),
-        /has no repository in use that it can read and write\. On GitHub, add the repo scope to this token\./);
+        /has no repository that it can read and write\. On GitHub, add the repo scope to this token\./);
       assert.equal(await page.locator('#github-banner').isHidden(), false);
       // One lost repository among several has its own line and Accept, and no banner.
       github = status('ok', {missing: ['synthetic-owner/old'], can_accept: true});

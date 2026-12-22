@@ -719,10 +719,10 @@ The code appears only on the page. The app does not write it to a log, and the p
 
 If you cannot install the App (for example, an organization forbids third-party Apps), open **Use a token instead**. Make a token on github.com under **Settings > Developer settings > Personal access tokens**: a fine-grained token with **Contents: Read and write** on at least one repository, or a classic token with the `repo` scope (`public_repo` is enough for public repositories). Paste it and press **Use this token**. The page clears the field at once and never shows the token again.
 
-One repository with read and write access is all that is needed. A token with more repositories or more permissions is no error. The repository name is optional:
+One repository with read and write access is all that is needed. A token with more repositories or more permissions is no error. The app lists the repositories the token opens, up to 1,000, plus previously chosen repositories checked by name. The repository name is optional:
 
-- **With a name**, the app looks at that repository only and Codex may use it at once. If the token cannot read or write it, the app looks at every repository the token opens instead.
-- **Without a name**, the app lists every repository the token opens, up to 1,000. With one writable repository, Codex may use it at once. With several, you choose: **Clone** or **Link** a repository on the card, and Codex may use that one from then on.
+- **With a name**, you choose that repository. Codex can use it if the token allows it. You can choose additional repositories with **Clone** or **Link**.
+- **Without a name**, with one writable repository, Codex may use it at once. With several, you choose: **Clone** or **Link** a repository on the card, and Codex may use that one from then on.
 
 A token that can write to no repository is kept too, and the card names the one step that corrects it. Only when a working sign-in is saved does the app refuse such a token, so the working one stays.
 
@@ -732,7 +732,7 @@ A token that can write to no repository is kept too, and the card names the one 
 
 - **The repository list** starts with the repositories the app works with: the one named with a token, and each repository that a clone, link, fetch, pull or push used through the app. The others that the sign-in opens follow: 20 at once, and the rest under **Show more**. Each line says what works there: **Read and write**, **Read only** or **Not tested**. **not chosen** marks one that Codex may not use yet, **new** one that was added on GitHub since you signed in. One last line gives the number, for example "This token opens 14 repositories."
 - **Choosing repositories.** With several writable repositories in a new sign-in, Codex may use only those you choose: **Clone** or **Link** one on the card. The assistant cannot choose one itself. A new sign-in keeps the ones you chose before. A connection made before 0.6 keeps every repository it had.
-- **The access check** (at start and every hour) judges each repository on its own. A repository that is gone or read only gets its own line, and the others go on. The sign-in as a whole needs attention only when none of the repositories the app works with or you chose is writable any more (or, with none in use yet, when the sign-in can write to none at all). More permissions or more repositories are never a problem: they raise no Home Assistant notice or repair and do not stop GitHub work.
+- **The access check** (at start and every hour) judges each repository on its own. A repository that is gone or read only gets its own line, and the others go on. The sign-in as a whole needs attention only when the sign-in can write to no repository. More permissions or more repositories are never a problem: they raise no Home Assistant notice or repair and do not stop GitHub work.
 - **Add repositories**, under the list of repositories, opens the App installation's **Configure** page on GitHub. The sign-in reaches only the repositories that the App is installed on, so the header can say **1 repository** (the header counts the repositories the app works with). Add a repository on that page, then press **Accept this access** when it appears. The link is the address GitHub gives for the installation, and the card shows it only for an App sign-in on `github.com`. A token has no such link; change its repositories in GitHub's token settings.
 - **Sign in** starts a new GitHub App sign-in while one is saved; the saved one stays until the new one finishes.
 - **Accept this access** appears when the sign-in reaches new repositories, or a repository you chose is gone or read only, and the sign-in can still write to at least one. It makes the current set the one the check expects: a new repository becomes usable by Codex only after you accept it, and a gone or read-only one is no longer watched. If the sign-in can write to no repository, change its access on GitHub instead. A new sign-in keeps watching only the repositories it can still write to.
@@ -753,7 +753,7 @@ Limits of a push:
 
 ### Monitoring
 
-The app checks the sign-in at start, and every hour. The states are: OK, expires within 7 days, expired, revoked, access changed (no repository in use or chosen can be read and written any more), and cannot be checked (GitHub unreachable three times in a row).
+The app checks the sign-in at start, and every hour. The states are: OK, expires within 7 days, expired, revoked, access changed (no repository can be read and written), and cannot be checked (GitHub unreachable three times in a row).
 
 When the state changes, and only then:
 
@@ -773,7 +773,7 @@ Open **Settings > Accounts and connections > GitHub** in the app page. The card 
 - **The GitHub sign-in expired** or **This GitHub token expired:** The saved sign-in is past its expiry. For the App, press **Sign in**. For a token, create a new one on GitHub, then open **Use a token instead**.
 - **GitHub no longer accepts this sign-in (or token):** GitHub refused the saved sign-in (revoked). For the App, press **Sign in**; if GitHub still refuses it, restore the App's repository access on GitHub. For a token, create a new one, then open **Use a token instead**.
 - **The new GitHub sign-in failed:** A new **Sign in** did not finish. The card gives GitHub's reason, and the previous sign-in stays as it was.
-- **The GitHub sign-in has no repository in use that it can read and write:** every repository the app works with or you chose is gone or read only, or the sign-in can write to none at all. If the sign-in can still write to another repository, choosing that one with **Clone** or **Link** corrects it at once. Added repositories, more permissions and one lost repository among several never raise this. The sentence after it names the one step that corrects it, for example adding the `repo` scope to a classic token. If the change is intended and **Accept this access** is available, press it; the lost repository is then no longer watched. The next hourly check sees a change you make on GitHub.
+- **The GitHub sign-in has no repository that it can read and write:** the sign-in can write to none of the listed repositories. Added repositories, more permissions and one lost repository among several never raise this. The sentence after it names the one step that corrects it, for example adding the `repo` scope to a classic token. If the change is intended and **Accept this access** is available, press it; the lost repository is then no longer watched. The next hourly check sees a change you make on GitHub.
 - **The GitHub sign-in cannot be checked:** GitHub could not be reached repeatedly, or the check found another error. Check the last-check reason and your connection. The app tries again every hour; **Sign in** makes a new sign-in at once.
 
 ### Backups

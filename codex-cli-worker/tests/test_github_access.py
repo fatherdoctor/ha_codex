@@ -486,7 +486,9 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
                 self.service.store.clear()
                 status = self.paste(PAT, *([named] if named else []), repo_item(OTHER), repository=REPO)
                 self.assertEqual(status["state"], "ok")
-                self.assertEqual(status["usable_repositories"], [OTHER])
+                self.assertEqual(status["usable_repositories"], [])
+                self.service.pick(OTHER)
+                self.assertEqual(self.service.connected_repositories(), [OTHER])
 
     def test_a_worse_sign_in_never_replaces_one_that_works(self):
         self.paste(CLASSIC, repo_item(REPO), scopes="repo")
@@ -539,17 +541,17 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
             self.assertEqual((status["state"], words(status)), ("ok", {REPO: "Read only", OTHER: "Not tested"}))
         self.assertEqual(self.notices, [])
 
-    def test_choosing_another_repository_corrects_the_sign_in_at_once(self):
+    def test_an_unchosen_writable_repository_keeps_the_sign_in_connected(self):
         self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
+        self.events.clear()
         self.service.pick(REPO)
         self.service.remember_working(REPO)
         self.http.gets = listing(repo_item(REPO, push=False), repo_item(OTHER), scopes="repo")
-        self.assertEqual(self.service.check()["state"], "access_changed")
-        self.events.clear()
+        status = self.service.check()
+        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", []))
         self.service.pick(OTHER)
-        status = self.service.status()
-        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
-        self.assertEqual([event[1]["state"] for event in self.events], ["ok"])
+        self.assertEqual(self.service.connected_repositories(), [OTHER])
+        self.assertEqual((self.events, self.notices), ([], []))
 
     def test_a_new_sign_in_that_only_reads_the_used_repository_is_connected(self):
         self.paste(CLASSIC, repo_item(REPO), scopes="repo")
@@ -560,16 +562,16 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         self.assertEqual(self.service.check()["state"], "ok")
         self.assertEqual(self.notices, [])
 
-    def test_a_named_repository_with_a_refused_push_lists_the_others(self):
+    def test_a_named_repository_with_a_refused_push_preserves_the_selection(self):
         status = self.paste(PAT, repo_item(REPO), repo_item(OTHER), repository=REPO)
-        self.assertEqual(words(status), {REPO: "Not tested"})
+        self.assertEqual(words(status), {REPO: "Not tested", OTHER: "Not tested"})
         self.service.record_push(REPO, False)
         status = self.service.check()
         self.assertEqual(words(status), {REPO: "Read only", OTHER: "Not tested"})
-        self.assertEqual((status["extra"], status["usable_repositories"]), ([OTHER], [REPO]))
+        self.assertEqual((status["extra"], status["usable_repositories"]), ([], [REPO]))
         self.assertTrue(status["can_accept"])
-        status = self.service.accept()  # the new one is usable only after the owner accepts it
-        self.assertEqual((status["state"], status["usable_repositories"]), ("ok", [OTHER]))
+        self.service.pick(OTHER)
+        self.assertEqual(self.service.connected_repositories(), [OTHER, REPO])
 
     def test_the_first_push_decides_for_a_fine_grained_token(self):
         """The user may push and the token may not: never shown as "Read and write"."""
@@ -634,7 +636,7 @@ class EarlierConnectionTests(ServiceCase):
             with self.subTest(extra=extra):
                 self.stored("token", PAT, [REPO], token_repository=REPO, **extra)
                 self.assert_unchanged([REPO])
-                self.assertEqual(words(self.service.status()), {REPO: "Not tested"})
+                self.assertEqual(words(self.service.status()), {REPO: "Not tested", OTHER: "Not tested"})
 
     def test_an_app_with_two_repositories(self):
         self.http.gets = app_answers(repos=(REPO, OTHER))

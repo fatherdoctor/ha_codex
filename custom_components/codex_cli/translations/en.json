@@ -109,7 +109,7 @@
     },
     "github_access_changed": {
       "title": "The Codex add-on has no GitHub repository it can write to",
-      "description": "The GitHub sign-in of the Codex add-on ({account}) has no repository in use that it can both read and write: {reason}. The assistant cannot fetch, pull or push a repository that lost this access. One repository with read and write access is enough. Open the Codex panel in the sidebar, then Settings, GitHub: the card names the step that corrects it. After a change on GitHub, the add-on checks again within the hour. This repair clears itself once the check is OK or the sign-in is disconnected."
+      "description": "The GitHub sign-in of the Codex add-on ({account}) has no repository that it can both read and write: {reason}. The assistant cannot fetch, pull or push a repository that lost this access. One repository with read and write access is enough. Open the Codex panel in the sidebar, then Settings, GitHub: the card names the step that corrects it. After a change on GitHub, the add-on checks again within the hour. This repair clears itself once the check is OK or the sign-in is disconnected."
     },
     "github_access_check_failed": {
       "title": "The Codex add-on cannot check its GitHub sign-in",

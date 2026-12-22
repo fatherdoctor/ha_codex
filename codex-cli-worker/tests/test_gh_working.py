@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    APP_TOKEN, OTHER, PAT, REPO, THREAD, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
+    APP_TOKEN, OTHER, PAT, REPO, THREAD, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, repo_item, token_answers,
 )
 
 import github_access as gh  # noqa: E402
@@ -73,14 +73,14 @@ class ExtraAccessIsNotAProblemTests(ServiceCase):
             {"full_name": OTHER, "private": True, "permissions": {"push": False}}]})
         self.assert_quiet_ok(self.check_with(answers))
 
-    def test_a_wider_token_is_accepted_with_no_probe_beyond_its_repository(self):
+    def test_a_named_repository_does_not_hide_the_token_inventory(self):
         self.http.gets = token_answers()
+        self.http.gets[gh.API + "/user/repos"] = Response(200, [repo_item(REPO), repo_item(OTHER)])
         status = self.service.paste_token(PAT, REPO)
         self.assertEqual(status["state"], "ok")
         self.assertEqual(status["working"], [REPO])
-        urls = [call[1] for call in self.http.calls]
-        self.assertNotIn(gh.API + "/user/repos", urls)
-        self.assertFalse(any(url.endswith("/hooks") for url in urls))
+        self.assertEqual({repo["full_name"] for repo in status["repositories"]}, {REPO, OTHER})
+        self.assertEqual(status["usable_repositories"], [REPO])
         self.assertNotIn(PAT, json.dumps(status))
 
 
@@ -240,9 +240,9 @@ class FollowUpTests(ServiceCase):
         self.service._complete_app(APP_TOKEN)
         self.service.remember_working(OTHER)
         status = self.check_with(answers)
-        self.assertEqual(status["state"], "access_changed")
-        self.assertEqual(status["last_check"]["reason"], "read only")
-        self.assertNotIn(OTHER, self.service.connected_repositories())
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+        self.assertEqual(self.notices, [])
 
     def test_the_repos_operation_lists_only_accepted_repositories(self):
         self.connect_app()

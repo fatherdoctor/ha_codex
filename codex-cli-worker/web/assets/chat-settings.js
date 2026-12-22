@@ -640,7 +640,7 @@ const GITHUB_STATE_TEXT = {
   near_expiry: "GitHub still works, but this sign-in expires within 7 days. Choose Sign in before then.",
   expired: "The GitHub sign-in expired. Choose Sign in.",
   revoked: "GitHub no longer accepts this sign-in. Choose Sign in. If needed, restore the App's repository access on GitHub.",
-  access_changed: "The GitHub sign-in has no repository in use that it can read and write.",
+  access_changed: "The GitHub sign-in has no repository that it can read and write.",
   failed: "The GitHub sign-in cannot be checked.",
 };
 // Sign in starts a GitHub App sign-in, so a token connection is sent to the token form instead.
@@ -803,7 +803,7 @@ function githubRepositoryItems(github) {
   }
   if (others.length) {
     const total = repositories.length.toLocaleString("en-US");
-    const opens = github.repositories_capped ? `at least ${total} repositories; the list stops there`
+    const opens = github.repositories_capped ? `at least ${total} repositories; the inventory is capped at 1,000 plus any repositories checked by name`
       : repositories.length === 1 ? "1 repository" : `${total} repositories`;
     const added = fresh.size === 1 ? " 1 is new: choose Accept this access to let Codex use it."
       : fresh.size ? ` ${fresh.size} are new: choose Accept this access to let Codex use them.` : "";
@@ -880,7 +880,6 @@ function renderGithub(github) {
   const added = (github.extra || []).length > 0;
   // The worker says when Accept has something to do; an older one leaves it to the state.
   $("github-accept").hidden = !(github.can_accept ?? ((state === "access_changed" || added) && !github.permission_problem));
-  // With access_changed another repository may still work, and choosing it here corrects the sign-in.
   const usable = ["ok", "near_expiry", "access_changed"].includes(state);
   // Clone and Link offer only accepted repositories: the worker refuses one added on GitHub until Accept.
   const accepted = new Set((github.expected_repositories || []).map((name) => String(name).toLowerCase()));

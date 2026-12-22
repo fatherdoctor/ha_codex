@@ -51,10 +51,10 @@ Use a token instead (only if your organization does not allow the App):
    Under **Permissions**, set **Contents** to **Read and write**. Choose **Generate token** and copy it. One
    repository, nothing more than Contents and an expiry of 90 days or less is the safest choice. It is advice, not a
    condition: a token that opens more works too, and so does a classic token with the `repo` scope.
-3. In the chat, choose **Use a token instead**. Paste the token. To limit the app to one repository, type it as
+3. In the chat, choose **Use a token instead**. Paste the token. To choose a repository now, type it as
    `owner/repository`, for example `myname/home-config`; or leave that field empty. Choose **Use this token**. The page
    clears the field and never shows the token again.
-4. Check that the card lists your repository, then continue as above. When the sign-in opens several repositories,
+4. The card lists all repositories the token opens, up to the inventory limit of 1,000. When the sign-in opens several repositories,
    Codex may use one only after you choose it with **Clone** or **Link**. **Not tested** beside a repository of a
    fine-grained token means that GitHub does not say whether the token may push; the first push shows it.
 
@@ -79,7 +79,7 @@ What to know:
   GitHub** again; install the App first if GitHub no longer has it. If you used a token, make a new token as above
   and choose **Use a token instead**. Then check that the card lists your repository.
 
-When the sign-in needs attention (expired, revoked, no writable repository in use or chosen, or cannot be checked), the app sends one
+When the sign-in needs attention (expired, revoked, no writable repository, or cannot be checked), the app sends one
 notification, or a persistent notification when no notify service is set, Home Assistant shows a repair, and the
 chat shows a banner. A recovery clears them. The card names the next step: **Connect GitHub** for the App, a new token
 for a token, or restoring the repository selection on GitHub. If GitHub could not be reached, wait for the hourly
