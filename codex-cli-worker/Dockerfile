@@ -32,6 +32,8 @@ RUN apk add --no-cache \
     py3-pip \
     rsync \
     tar \
+    tmux \
+    ttyd \
     util-linux-misc \
     tzdata
 
