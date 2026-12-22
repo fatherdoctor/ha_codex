@@ -43,9 +43,9 @@ function status(state, extra = {}) {
           verification_uri: 'https://github.com/login/device', expires_at: '2026-11-16T13:15:00Z', expires_in: 900, error: ''}}); return [200, {ok: true, github}]; },
         cancel: () => { github = status('disconnected', {flow: {...idle, status: 'canceled'}}); return [200, {ok: true, github}]; },
         accept: () => { github = status('ok'); return [200, {ok: true, github}]; },
-        token: (body) => body.token === TOKEN && body.repository === 'synthetic-owner/house'
+        token: (body) => body.token === TOKEN && body.repository === ''
           ? (github = status('ok', {kind: 'token', revoke_url: REVOKE_TOKEN}), [200, {ok: true, github}])
-          : [400, {ok: false, error: 'Paste a fine-grained personal access token (it starts with github_pat_).', github}],
+          : [400, {ok: false, error: 'Paste a personal access token (it starts with github_pat_ or ghp_).', github}],
         disconnect: () => posts.filter(p => p.name === 'disconnect').length === 1
           ? [409, {ok: false, error: 'Wait for the running task to end, then disconnect.', github}]
           : (github = status('disconnected', {revoke_url: REVOKE_APP}), [200, {ok: true, github}]),
@@ -149,32 +149,80 @@ function status(state, extra = {}) {
       assert.equal(await page.locator('#github-connect').textContent(), 'Sign in');
       assert.equal(await page.locator('#github-disconnect').textContent(), 'Sign out');
       assert.equal(await card.getByRole('button', {name: /Read test|Check now|Connect again|Disconnect/}).count(), 0);
-      // Added repositories are a note, not a problem: only the working one is listed, the rest are counted,
+      // Added repositories are a note, not a problem: each is listed with what works there, one line counts them,
       // there is no banner, and Accept lets Codex use the new one.
       github = status('ok', {extra: ['synthetic-owner/new'], expected_repositories: ['synthetic-owner/house', 'synthetic-owner/shed'],
         repositories: [{full_name: 'synthetic-owner/house', private: true, push: true}, {full_name: 'synthetic-owner/new', private: false, push: true},
           {full_name: 'synthetic-owner/shed', private: true, push: true}]});
       await reread();
       await page.locator('#github-accept').waitFor({state: 'visible'});
-      const listed = await page.locator('#github-repositories').textContent();
-      assert.match(listed, /synthetic-owner\/house · read and write/);
-      assert.doesNotMatch(listed, /synthetic-owner\/new|synthetic-owner\/shed/);
-      assert.match(listed, /The sign-in can also reach 2 other repositories\. 1 of them is new: choose Accept this access to let Codex use it\./);
+      assert.deepEqual(await page.locator('#github-repositories li').allTextContents(), [
+        '🔒 synthetic-owner/house · Read and write', 'synthetic-owner/new · Read and write · new',
+        '🔒 synthetic-owner/shed · Read and write',
+        'This sign-in opens 3 repositories. 1 is new: choose Accept this access to let Codex use it.']);
       assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner, 1 repository');
       assert.equal(await page.locator('#github-banner').isHidden(), true);
       // Clone and Link offer only accepted repositories, never the new one before Accept.
       const offered = await page.locator('#github-clone-repository option').allTextContents();
       assert.deepEqual(offered, ['synthetic-owner/house', 'synthetic-owner/shed']);
+      // A broad token is calm: the words per repository, 20 others and a fold with the rest, one line with the number,
+      // no banner.
+      const many = Array.from({length: 24}, (_, n) => ({full_name: `synthetic-owner/r${n}`, private: false, push: n !== 1,
+        access: n === 0 ? 'Not tested' : n === 1 ? 'Read only' : 'Read and write'}));
+      github = status('ok', {kind: 'token', token_type: 'classic', repositories: many, working: ['synthetic-owner/r0'],
+        usable_repositories: ['synthetic-owner/r0'], expected_repositories: many.map(repo => repo.full_name),
+        can_accept: false, next_step: ''});
+      await reread();
+      const broad = await page.locator('#github-repositories > li').allTextContents();
+      assert.equal(broad.length, 23);
+      const fold = page.locator('#github-repositories details');
+      assert.equal(await fold.locator('summary').textContent(), 'Show 3 more');
+      assert.deepEqual(await fold.locator('li').allTextContents(), [21, 22, 23]
+        .map(n => `synthetic-owner/r${n} · Read and write · not chosen`));
+      assert.equal(await fold.evaluate(d => d.open), false);
+      await fold.locator('summary').click();
+      await reread();
+      assert.equal(await fold.evaluate(d => d.open), true, 'an opened fold stays open');
+      assert.deepEqual(broad.slice(0, 3), ['synthetic-owner/r0 · Not tested', 'synthetic-owner/r1 · Read only',
+        'synthetic-owner/r2 · Read and write · not chosen']);
+      assert.equal(broad.at(-1), 'This token opens 24 repositories.');
+      assert.match(await page.locator('#github-details').textContent(), /Classic token/);
+      assert.equal(await page.locator('#github-banner').isHidden(), true);
+      assert.equal(await page.locator('#github-accept').isHidden(), true);
+      assert.equal(await page.locator('#github-clone-repository option').count(), 23);
+      // A repository whose last push was refused can still be cloned and linked; another read-only one cannot.
+      github = status('ok', {kind: 'token', token_type: 'fine_grained', repositories: ['house', 'refused', 'shut'].map(name =>
+        ({full_name: `synthetic-owner/${name}`, private: true, push: name === 'house', access: name === 'house' ? 'Not tested' : 'Read only'})),
+        usable_repositories: ['synthetic-owner/house', 'synthetic-owner/refused'],
+        expected_repositories: ['house', 'refused', 'shut'].map(name => `synthetic-owner/${name}`)});
+      await reread();
+      assert.deepEqual(await page.locator('#github-clone-repository option').allTextContents(),
+        ['synthetic-owner/house', 'synthetic-owner/refused']);
+      // A token that can write nowhere: red, with the worker's one step.
+      github = status('access_changed', {kind: 'token', token_type: 'classic', permission_problem: 'no repo scope',
+        can_accept: false, next_step: 'On GitHub, add the repo scope to this token.'});
+      await reread();
+      assert.match(await page.locator('#github-status').textContent(),
+        /has no repository that it can read and write\. On GitHub, add the repo scope to this token\./);
+      assert.equal(await page.locator('#github-banner').isHidden(), false);
+      // One lost repository among several has its own line and Accept, and no banner.
+      github = status('ok', {missing: ['synthetic-owner/old'], can_accept: true});
+      await reread();
+      assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/old · no longer reached/);
+      assert.equal(await page.locator('#github-repositories .github-missing').count(), 0, 'a sign-in that works shows no red line');
+      assert.equal(await page.locator('#github-accept').isVisible(), true);
+      assert.equal(await page.locator('#github-banner').isHidden(), true);
       // With no repository in use yet, the list says so and the header names no number.
       github = status('ok', {working: []});
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('No repository is in use'));
       assert.equal(await card.locator('.settings-status').textContent(), 'Connected as synthetic-owner');
-      // A working repository the sign-in no longer reaches shows the banner and Accept.
+      // An older worker (no can_accept) calls one lost repository access_changed: the banner and Accept still work.
       github = status('access_changed', {missing: ['synthetic-owner/old'], working: ['synthetic-owner/house', 'synthetic-owner/old']});
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-repositories').textContent.includes('no longer reached'));
       assert.match(await page.locator('#github-repositories').textContent(), /synthetic-owner\/old · no longer reached/);
+      assert.equal(await page.locator('#github-repositories .github-missing').count(), 1);
       assert.equal(await page.locator('#github-banner').isHidden(), false);
       await page.locator('#github-accept').click();
       await page.locator('#github-accept').waitFor({state: 'hidden'});
@@ -245,9 +293,8 @@ function status(state, extra = {}) {
       assert.match(await page.locator('#github-result').textContent(), /forgets the sign-in on this box/);
       await page.waitForFunction(() => document.querySelector('#github-status').textContent === 'Not connected to GitHub.');
 
-      // The token fallback: a refusal shows the reason; the field never keeps the token.
+      // The token fallback: a refusal shows the reason; the field never keeps the token; the name may stay empty.
       await page.locator('#github-token summary').click();
-      await page.locator('#github-token-repository').fill('synthetic-owner/house');
       await page.locator('#github-token-value').fill('not-a-token');
       await page.locator('#github-token-save').click();
       await page.waitForFunction(() => document.querySelector('#github-result').textContent.includes('github_pat_'));

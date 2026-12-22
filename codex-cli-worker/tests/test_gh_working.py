@@ -1,8 +1,8 @@
-"""The GitHub check asks for the minimum on the repositories the add-on works with, and nothing more.
+"""The GitHub check asks for one repository that the sign-in can read and write, and nothing more.
 
-The access check passes when each working repository (one git used through the add-on, or the pasted token's one)
-is reached and writable, and the sign-in holds at least Contents write and Metadata read. More permissions or more
-repositories are a note on the page, never a notice, an event or a refusal. Every name and token here is invented.
+A working repository (one git used through the add-on, or the one named with a token) that is lost or read only gets
+its own line; the sign-in needs attention only when no writable one is left. More permissions or more repositories
+are a note on the page, never a notice, an event or a refusal. Every name and token here is invented.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    APP_TOKEN, OTHER, PAT, REPO, THREAD, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, token_answers,
+    APP_TOKEN, OTHER, PAT, REPO, THREAD, FakeHttp, GitRunnerCase, Response, ServiceCase, app_answers, repo_item, token_answers,
 )
 
 import github_access as gh  # noqa: E402
@@ -73,14 +73,14 @@ class ExtraAccessIsNotAProblemTests(ServiceCase):
             {"full_name": OTHER, "private": True, "permissions": {"push": False}}]})
         self.assert_quiet_ok(self.check_with(answers))
 
-    def test_a_wider_token_is_accepted_with_no_probe_beyond_its_repository(self):
+    def test_a_named_repository_does_not_hide_the_token_inventory(self):
         self.http.gets = token_answers()
+        self.http.gets[gh.API + "/user/repos"] = Response(200, [repo_item(REPO), repo_item(OTHER)])
         status = self.service.paste_token(PAT, REPO)
         self.assertEqual(status["state"], "ok")
         self.assertEqual(status["working"], [REPO])
-        urls = [call[1] for call in self.http.calls]
-        self.assertNotIn(gh.API + "/user/repos", urls)
-        self.assertFalse(any(url.endswith("/hooks") for url in urls))
+        self.assertEqual({repo["full_name"] for repo in status["repositories"]}, {REPO, OTHER})
+        self.assertEqual(status["usable_repositories"], [REPO])
         self.assertNotIn(PAT, json.dumps(status))
 
 
@@ -96,9 +96,14 @@ class LostMinimumIsAProblemTests(ServiceCase):
         self.assertEqual(len(self.notices), 1)
 
     def test_the_working_repository_removed(self):
+        """Its own line while the sign-in can still write to another repository; one warning when none is left."""
         self.connect_app()
         status = self.check_with(app_answers(repos=(OTHER,)))
-        self.assert_one_warning(status, "repositories removed")
+        self.assertEqual((status["state"], status["missing"]), ("ok", [REPO]))
+        self.assertEqual(status["usable_repositories"], [])  # OTHER is new: it needs Accept
+        self.assertEqual((self.events, self.notices), ([], []))
+        status = self.check_with(app_answers(repos=()))
+        self.assert_one_warning(status, "no repository is reached")
         self.assertEqual(status["missing"], [REPO])
 
     def test_the_working_repository_read_only(self):
@@ -240,9 +245,9 @@ class FollowUpTests(ServiceCase):
         self.service._complete_app(APP_TOKEN)
         self.service.remember_working(OTHER)
         status = self.check_with(answers)
-        self.assertEqual(status["state"], "access_changed")
-        self.assertEqual(status["last_check"]["reason"], "read only")
-        self.assertNotIn(OTHER, self.service.connected_repositories())
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(self.service.connected_repositories(), [REPO])
+        self.assertEqual(self.notices, [])
 
     def test_the_repos_operation_lists_only_accepted_repositories(self):
         self.connect_app()

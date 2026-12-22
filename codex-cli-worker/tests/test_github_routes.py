@@ -12,11 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
-from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers
+from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers, listing, repo_item
 
 CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "working", "missing",
             "extra", "permissions", "permission_problem", "expires_at", "connected_at", "last_check", "last_test",
-            "revoke_url", "add_repositories_url", "flow"}
+            "revoke_url", "add_repositories_url", "flow", "token_type", "repository_count", "repositories_capped",
+            "usable_repositories", "can_accept", "next_step"}
 WRITES = ("/github/connect", "/github/cancel", "/github/token", "/github/test", "/github/check", "/github/accept",
           "/github/disconnect", "/github/repos/clone", "/github/repos/link")
 
@@ -156,6 +157,19 @@ class GitHubRouteTests(unittest.TestCase):
         response = self.ingress("POST", "/github/token", body={"token": pasted, "repository": REPO})
         self.assertEqual(response.status_code, 400)
         self.assertNotIn(pasted, response.get_data(as_text=True))
+
+    def test_a_token_needs_no_repository_name(self):
+        pasted = "ghp_" + "Q1w2E3r4T5" * 4
+        self.http.gets = listing(repo_item(REPO), repo_item("example-owner/garage"), scopes="repo")
+        response = self.ingress("POST", "/github/token", body={"token": pasted, "repository": ""})
+        self.assertEqual(response.status_code, 200, response.json)
+        github = response.json["github"]
+        self.assertEqual((github["state"], github["repository_count"], github["usable_repositories"]), ("ok", 2, []))
+        self.assertNotIn(pasted, response.get_data(as_text=True))
+        # Link on the page picks the repository, here with a path that is then refused.
+        response = self.ingress("POST", "/github/repos/link", body={"repository": REPO, "path": "/nowhere"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["github"]["usable_repositories"], [REPO])
 
     def test_clone_and_link_refuse_with_a_sentence_and_the_status(self):
         self.service._complete_app(APP_TOKEN)
