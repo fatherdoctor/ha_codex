@@ -20,15 +20,8 @@ class DashboardTurnPermissions(unittest.TestCase):
         server.tasks['chat']['permission_mode'] = mode
         path = self.config / '.storage/lovelace'
         path.parent.mkdir()
-        path.write_text(json.dumps({'data': {'config': {'views': []}}}))
-        run = server.get_run_dir('chat'); run.mkdir(parents=True)
-        before = server.record_baseline('chat')
-        self.assertIn('.storage/lovelace', before)
-        # Simulate another actor changing the file while this chat's turn runs.
+        # Another actor changed the file while this chat's turn runs.
         path.write_text(json.dumps({'data': {'config': {'views': [{'title': 'External change'}]}}}))
-        changes = server.diff_manifests(before, server.build_manifest())
-        self.assertIn('.storage/lovelace', changes['changed'])
-        return run, before, changes
 
     def test_read_only_thread_scoped_verification_does_not_save_external_change(self):
         self.external_edit()
@@ -45,7 +38,7 @@ class DashboardTurnPermissions(unittest.TestCase):
         # save_pending is the one way a dashboard gets saved: the app saves none at the end of a turn.
         self.external_edit('default')
         with patch.object(self.engine.dashboards, 'save', return_value=(True, 'synthetic accepted')) as save, \
-             patch.object(self.engine, 'dashboard_readback', return_value={'status': 'passed'}):
+             patch.object(self.engine, 'dashboard_readback', side_effect=[{'status': 'failed'}, {'status': 'passed'}]):
             self.engine.save_pending_dashboard('chat', '/lovelace/0')
         save.assert_called_once()
 
@@ -72,7 +65,7 @@ class DashboardTurnPermissions(unittest.TestCase):
             return []
         with patch.object(self.engine.dashboards, 'validate', side_effect=validate), \
              patch.object(self.engine.dashboards, 'save', return_value=(True, 'synthetic accepted')) as save, \
-             patch.object(self.engine, 'dashboard_readback', return_value={'status': 'passed'}):
+             patch.object(self.engine, 'dashboard_readback', return_value={'status': 'failed'}):
             with self.assertRaisesRegex(ValueError, 'read-only'):
                 self.engine.save_pending_dashboard('chat', '/lovelace/0')
         save.assert_not_called()

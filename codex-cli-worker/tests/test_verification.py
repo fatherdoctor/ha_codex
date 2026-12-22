@@ -1,6 +1,7 @@
 """Verification boundaries, result ownership, and credential protection."""
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -273,22 +274,64 @@ class VerificationTests(unittest.TestCase):
                     environment = server.codex_env()
                     self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
 
-    def test_pending_dashboard_cannot_save_unrelated_or_unvalidated_files(self):
-        """Refuse to save a pending dashboard in read-only mode, or without a turn baseline."""
-        self.options["codex_sandbox"] = "read-only"
-        with self.assertRaisesRegex(ValueError, "read-only"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
-        self.options["codex_sandbox"] = "workspace-write"
-        with self.assertRaisesRegex(ValueError, "baseline"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+    def test_save_pending_saves_only_the_named_dashboard_and_only_when_it_differs(self):
+        """A save needs no file list from before the turn: it compares the dashboard's own file with Home Assistant."""
+        old, new = {"views": []}, {"views": [{"title": "Edited"}]}
+        default, kitchen, moved = ".storage/lovelace", ".storage/lovelace.kitchen", ".storage/lovelace.lovelace"
+        both = {default: new, kitchen: new}
+        # name, path, files, URL paths in the registry, what Home Assistant has, mode, files saved
+        cases = [
+            ("differs", "/lovelace/0", {default: new}, [], {None: old}, "write", [default]),
+            ("equal", "/lovelace/0", {default: new}, [], {None: new}, "write", []),
+            ("left behind", "/lovelace/0", {".storage/lovelace.old": new}, [], {None: old}, "write", []),
+            ("named", "/kitchen/0", both, ["kitchen"], {None: old, "kitchen": old}, "write", [kitchen]),
+            ("no configuration yet", "/lovelace/0", {default: new}, [], {}, "write", [default]),
+            ("default has its own entry", "/lovelace/0", {default: old, moved: new}, ["lovelace"], {None: old}, "write", [moved]),
+            ("does not parse", "/lovelace/0", {default: None}, [], {None: old}, "write", []),
+            ("link", "/lovelace/0", {default: "link"}, [], {None: old}, "write", []),
+            ("read-only", "/lovelace/0", {default: new}, [], {None: old}, "read-only", []),
+            ("read-only after the check", "/lovelace/0", {default: new}, [], {None: old}, "turns read-only", []),
+        ]
+        storage = self.config / ".storage"
+        for name, path, files, registry, loaded, mode, expected in cases:
+            with self.subTest(name):
+                shutil.rmtree(storage, ignore_errors=True)
+                storage.mkdir()
+                for file, config in files.items():
+                    if config == "link":
+                        target = self.root / "elsewhere.json"
+                        target.write_text(json.dumps({"data": {"config": new}}))
+                        (self.config / file).symlink_to(target)
+                    else:
+                        (self.config / file).write_text(json.dumps({"data": {"config": config}}) if config else "{")
+                (storage / "lovelace_dashboards").write_text(json.dumps(
+                    {"data": {"items": [{"id": item, "url_path": item} for item in registry]}}))
+                self.options["codex_sandbox"] = "read-only" if mode == "read-only" else "workspace-write"
+                saved = []
 
-    def test_default_storage_dashboard_is_discovered(self):
-        """Find the default dashboard in .storage/lovelace when that file changed."""
-        path = self.config / ".storage" / "lovelace"
-        path.parent.mkdir()
-        path.write_text(json.dumps({"data": {"config": {"views": [{"title": "Home"}]}}}))
-        refs = server.find_lovelace_dashboard_refs({"added": [], "changed": [".storage/lovelace"]})
-        self.assertEqual(refs[0]["storage_file"], ".storage/lovelace")
+                def ws_read(message):
+                    """Answer with what Home Assistant has loaded, as the real read does."""
+                    if mode == "turns read-only":
+                        self.options["codex_sandbox"] = "read-only"
+                    if message.get("url_path") not in loaded:
+                        raise ValueError("Home Assistant could not read this dashboard")
+                    return loaded[message.get("url_path")]
+
+                def save(ref):
+                    """Load the saved file into Home Assistant; it answers for "lovelace" as the default dashboard."""
+                    saved.append(ref["storage_file"])
+                    url_path = ref["url_path"] if ref["url_path"] not in ("", "lovelace") else None
+                    loaded[url_path] = json.loads((self.config / ref["storage_file"]).read_text())["data"]["config"]
+                    return True, "saved"
+
+                with patch.object(self.engine, "ws_read", side_effect=ws_read), \
+                        patch.object(self.engine.dashboards, "save", side_effect=save):
+                    if mode == "write":
+                        self.engine.save_pending_dashboard("chat", path)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "read-only"):
+                            self.engine.save_pending_dashboard("chat", path)
+                self.assertEqual(saved, expected)
 
     def test_expired_screenshot_is_deleted_but_other_images_remain(self):
         """Delete an expired verification screenshot and keep an image the user attached."""
@@ -315,7 +358,6 @@ class WiringTests(unittest.TestCase):
                                "task_options": server.task_options}.items():
             self.assertIs(getattr(tool, name), function, name)
         self.assertEqual(tool.dashboards, verification.DashboardFiles(
-            config_root=server.CONFIG_ROOT, build_manifest=server.build_manifest,
-            diff_manifests=server.diff_manifests, find_refs=server.find_lovelace_dashboard_refs,
+            config_root=server.CONFIG_ROOT, find_refs=server.find_lovelace_dashboard_refs,
             validate=server.validate_changed_files, save=server.save_lovelace_dashboard))
 
