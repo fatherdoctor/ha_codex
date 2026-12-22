@@ -77,7 +77,8 @@ controls a device, calls a service, restarts Home Assistant or edits a dashboard
 - A card can show **Allow once** only when it shows the whole call. A write longer than 32,000 characters
   shows Allow turned off. A whole dashboard of ordinary size can be that long: about 70 small cards reach
   32,000 characters. Codex can still change the dashboard with the card and view tools.
-- In a scheduled run nobody watches the chat, so a request waits on the chat page until you answer it.
+- In a scheduled run nobody watches the chat, so a request is refused at once and the run says so
+  ([Scheduled runs](#scheduled-runs)).
 - The tools show what Home Assistant returns. That includes attributes such as a camera's picture link, which
   holds a short-lived access token. Your `AGENTS.md` can tell Codex how to treat such values.
 - The server uses the app's Supervisor token. Codex starts it outside the sandbox, and no command that Codex
@@ -447,8 +448,8 @@ Home Assistant action (a service call), for example `light.turn_off` with a targ
 `homeassistant.restart`. The app sets the tool's approval mode to `prompt`, so Codex asks you each time, with no
 remembered answer: the question has no "Allow for this session" and no "don't ask again". It shows the service,
 the target and the data.
-A scheduled run has the same tool. Its question waits in the run's chat until an administrator answers it
-([Scheduled runs](#scheduled-runs)).
+A scheduled run has the same tool, but nobody is there to answer: the worker refuses the question at once, and the
+run's chat shows the step that was not done ([Scheduled runs](#scheduled-runs)).
 
 The ChatGPT app has the same tool while remote control is on. There, Codex asks in the app before each call; the
 worker does not see that answer. In the app the tool uses its own socket, which answers only while the
@@ -481,8 +482,18 @@ list and sends the call only when exactly one entity of the service's domain fit
 
 - Each word must be a whole word of the entity's name or entity id: "lamp" does not fit "Lamppost". A vowel or
   tone mark (as in Thai or Hindi) is part of its word, so two names that differ only in a mark do not fit.
-- An entity whose name is exactly the words given wins over longer names: "office overhead" picks "Office
-  Overhead", not "Office Overhead Fan". Two entities with the same exact name are two candidates.
+- A word that only names the kind of device is not needed for a match. For a `light` service these words are "light"
+  and "lights": the domain itself, and the domain with "s" or "es". So "office overhead light" fits "Office
+  Overhead". A domain with an underscore, such as `media_player`, has no such words. When you say only such a word
+  ("light"), it counts like any other word.
+- When several entities fit, the first of these groups that is not empty counts:
+  1. The name is exactly the words given, in the same order: "office overhead" picks "Office Overhead", not
+     "Office Overhead Fan".
+  2. The name is the same when "light" and "lights" count as one word: "den lights" picks "Den Light" before "Den".
+  3. The name is exactly the words given without the kind: "den light" picks "Den" before "Den Corner".
+  4. Every other entity that fits.
+
+  One entity in that group is the match. Two or more are candidates, also when they have the same exact name.
 - The service picks the domain: `light.turn_on` with a name never changes a switch. `homeassistant` services
   act on many domains, so they need the entity id.
 - Credential-like and password-mode entities never match.
@@ -534,6 +545,7 @@ The app does not scan `/homeassistant` for planted commands. From 0.3.6 there is
 Codex can be reached three ways: the chat page, the ChatGPT app paired through remote control (hidden in this
 version, see [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app)), and the
 `codex_cli.start_task` action. Each way in gets its own set of Home Assistant tools. The table lists them.
+The optional [Terminal](#terminal) is a fourth way in, for administrators; it is not in the table.
 
 | Request | Chat page | ChatGPT app | codex_cli.start_task |
 |---|---|---|---|
@@ -558,12 +570,66 @@ version, see [Remote control from the ChatGPT app](#remote-control-from-the-chat
   [permission request](#permission-requests). The ChatGPT app shows Codex's own requests in the app instead, as
   [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app) describes.
 - A scheduled run also starts a task. It uses the same launcher as the chat page and gets the page's tools, the
-  `call` tool included; Codex asks before each `call`, and the question waits in the run's chat. A Read only
-  schedule narrows the sandbox, not the tools ([Scheduled runs](#scheduled-runs)).
+  `call` tool included; Codex asks before each `call`, and the worker refuses the question at once, because nobody is
+  there to answer. A Read only schedule narrows the sandbox, not the tools ([Scheduled runs](#scheduled-runs)).
 - "Not available" means the way in has no tool for that request.
 
 `tests/test_surface_matrix.py` starts each way in's tool servers and compares their tools with this table. A change
 that adds, removes or moves a tool updates this table and the test in the same pull request.
+
+## Terminal
+
+The option **Terminal (advanced)** (`terminal`, off by default) adds the Codex command line to the app's page. Codex
+runs in tmux, in the app's container, and ttyd shows it in the page. Turn the option on in the **Configuration** tab and
+restart the app; administrators then see a **Terminal** row above **Settings**. The first time in a browser, the page
+says what the terminal can do and waits for **Open the terminal**.
+
+**Who can open it.** Only an active Home Assistant administrator, from the app's own page through Ingress. The worker's
+API token does not open it. An open terminal checks this again once a minute, so a person who is no longer an
+administrator loses it within about two minutes. With the option off, every address of the terminal answers 404.
+
+**What it can reach.** A command that you type in the shell runs as root in the app's container, with no sandbox and no
+permission card. It can read and change every file the app can reach: `/homeassistant`, `/share`, `/media`, and the app's
+own `/data` with the ChatGPT and GitHub sign-ins. The Supervisor token is not in the shell's environment, but the shell
+can read the file that holds it. Codex in the terminal starts with the settings of Ask for approval, also when the
+**Sandbox mode** option is `read-only`. It asks its questions in the terminal and runs its commands in the
+[sandbox](#sandbox). The chat page's permission cards and modes do not cover it.
+
+**What it shares with the chat page:**
+
+- the ChatGPT sign-in, the app's `AGENTS.md` and Codex's memory folder;
+- the files: Codex starts in the same working folder and may write in `/homeassistant`, `/share`, `/media` and
+  `/addon_config`;
+- the saved Codex sessions: `codex resume` can list the page's threads too.
+
+**What it does not share:**
+
+- the list of chats: a conversation that you start in the terminal is not in the page's list;
+- the model and the reasoning level: the terminal uses Codex's own, not the app's options or a chat's choice.
+
+**Tools.** Codex in the terminal has its own shell and, while [Enable Home Assistant MCP](#home-assistant-mcp) is on, the
+Home Assistant MCP server. Its read tools run without a question, and Codex asks in the terminal before each write. The
+app's own tools, such as `call`, `ask_owner`, `github_git` and `propose_schedule`, are not there. When you set the
+`HA_TOKEN` option, the terminal gets it with `HA_URL`.
+
+**Full access** needs the owner's switch here too: Codex's managed requirements allow the full-access sandbox and the
+"never ask" policy only while **Settings > Full access** is on. This limits Codex, not a command that you type yourself.
+
+**The session.** Leaving the page or closing the browser ends only the view; Codex goes on in tmux, and the next visit
+finds it. All windows show one session, so two windows share one screen and both type into it. When Codex ends, a plain
+shell stays open. A restart or an update of the app ends the session and everything in it. To go on with the
+conversation, leave Codex and run `codex resume` in the shell.
+
+The app gives the Home Assistant MCP server and the writable folders to the Codex that it starts itself. A Codex that you
+start from the shell, `codex resume` included, does not get them: it has no Home Assistant tools, and outside its
+working folder, for example in `/homeassistant`, it asks before it changes a file.
+
+**Settings that Codex saves.** The app writes Codex's `config.toml` (`/data/codex-home/config.toml`) again at each start.
+A change that Codex writes there, such as a model that you choose in the terminal, lasts until the app starts again.
+
+**No open port.** ttyd and tmux listen on UNIX sockets in `/run/codex-terminal`, a folder that only the app's user can
+open. Every sandboxed command sees an empty folder there, also with network access. A command that runs outside the
+sandbox can reach the sockets. If the folder is not private, the terminal does not start, and the app's log says why.
 
 ## Remote control from the ChatGPT app
 
@@ -709,9 +775,11 @@ The app keeps the sign-in in its own private folder, `/data/github`. That folder
 
 ### Connect
 
-1. Install the **Codex for Home Assistant** GitHub App on the repositories of your choice. Use GitHub's own page for this. You can change the set there later.
-2. In **Settings > Accounts and connections > GitHub**, press **Connect GitHub**. The card shows a code in large letters, a link to `github.com/login/device` and a QR code of that page, as the ChatGPT sign-in does. The app draws the QR code itself (`github/qr.svg`, behind the Home Assistant sign-in) and serves it only while a GitHub sign-in waits. On a phone-sized window it starts folded under **Show QR code**.
-3. Open the link, or scan the QR code with another device, type the code and approve the App. The card checks every 5 seconds and shows your account, the repositories it reaches and their access as soon as GitHub confirms. Press **Cancel** to stop a sign-in that is waiting. The code works for 15 minutes; after that, press **Connect GitHub** again for a new code.
+1. In **Settings > Accounts and connections > GitHub**, press **Connect GitHub**. The card shows a code in large letters, the button **Copy code and open GitHub**, which opens `github.com/login/device`, and a QR code of that page. The app draws the QR code itself (`github/qr.svg`, behind the Home Assistant sign-in) and serves it only while a GitHub sign-in waits. On a phone-sized window it starts folded under **Show QR code**.
+2. Open the page, or scan the QR code with another device, type the code and approve the App. The card checks every 5 seconds. Press **Cancel** to stop a sign-in that is waiting. The code works for 15 minutes; after that, press **Get a new code**.
+3. Install the **Codex for Home Assistant** GitHub App on the repositories of your choice, on GitHub's own page. You can do this before you connect, or after you approved the code, and you can change the set there later.
+
+If the App is on no repository when you approve the code, the card says **Not connected yet**. Press **Choose on GitHub** and pick a repository. The app keeps the approval in memory and tries again every few seconds, so the sign-in then completes by itself; **Test again** checks at once. The app waits until the code's 15 minutes are over, and at least 2 minutes after the approval. After that, or when the app restarts, start again with a new code.
 
 The App asks for Contents read and write only (GitHub adds Metadata read). The sign-in reaches only what you can reach and what the App was installed on. An App sign-in does not expire. It lasts until you revoke it on GitHub or uninstall the App.
 
@@ -732,11 +800,22 @@ A token that can write to no repository is kept too, and the card names the one 
 
 ### The card
 
+The headline says what the last check showed, not only that a sign-in is saved:
+
+- **Connected and working:** the last check was good, and at least one repository can be read and written. For the App and a classic token, "written" is what GitHub allows; the check itself writes nothing.
+- **Reading works:** the last check was good, but no repository is known to accept a write. This is usual for a new fine-grained token: the first push shows whether it may write.
+- **Not connected yet:** GitHub approved you, but shared no repository that Codex can write to. Press **Choose on GitHub**.
+- **Not tested yet:** the sign-in is saved, and no check has run. Press **Test again**.
+- **The test failed:** the last check was not good, or it did not reach GitHub. The text under the headline says which.
+- **Not reached:** the page does not reach the app now. The card then shows the state it read last, with the time. When the app answers but its last check did not reach GitHub, the **GitHub** row at the foot of the side bar says **Not reached**, and the card says **The test failed**.
+
+The parts of the card:
+
 - **The repository list** starts with the repositories the app works with: the one named with a token, and each repository that a clone, link, fetch, pull or push used through the app. The others that the sign-in opens follow: 20 at once, and the rest under **Show more**. Each line says what works there: **Read and write**, **Read only** or **Not tested**. **not chosen** marks one that Codex may not use yet, **new** one that was added on GitHub since you signed in. One last line gives the number, for example "This token opens 14 repositories."
 - **Choosing repositories.** With several writable repositories in a new sign-in, Codex may use only those you choose: **Clone** or **Link** one on the card. The assistant cannot choose one itself. A new sign-in keeps the ones you chose before. A connection made before 0.6 keeps every repository it had.
 - **The access check** (at start and every hour) judges each repository on its own. A repository that is gone or read only gets its own line, and the others go on. The sign-in as a whole needs attention only when the sign-in can write to no repository. More permissions or more repositories are never a problem: they raise no Home Assistant notice or repair and do not stop GitHub work.
-- **Add repositories**, under the list of repositories, opens the App installation's **Configure** page on GitHub. The sign-in reaches only the repositories that the App is installed on, so the header can say **1 repository** (the header counts the repositories the app works with). Add a repository on that page, then press **Accept this access** when it appears. The link is the address GitHub gives for the installation, and the card shows it only for an App sign-in on `github.com`. A token has no such link; change its repositories in GitHub's token settings.
-- **Sign in** starts a new GitHub App sign-in while one is saved; the saved one stays until the new one finishes.
+- **Add a repository**, under the list of repositories, opens the App installation's **Configure** page on GitHub. The sign-in reaches only the repositories that the App is installed on, so the header can say **1 repository** (the header counts the repositories the app works with). Add a repository on that page, then press **Accept this access** when it appears. The link is the address GitHub gives for the installation, and the card shows it only for an App sign-in on `github.com`. A token has no such link; change its repositories in GitHub's token settings.
+- **Sign in** starts a new GitHub App sign-in while one is saved; the saved one stays until the new one finishes. The button is hidden while the saved sign-in works.
 - **Accept this access** appears when the sign-in reaches new repositories, or a repository you chose is gone or read only, and the sign-in can still write to at least one. It makes the current set the one the check expects: a new repository becomes usable by Codex only after you accept it, and a gone or read-only one is no longer watched. If the sign-in can write to no repository, change its access on GitHub instead. A new sign-in keeps watching only the repositories it can still write to.
 - **Sign out** forgets the sign-in on this box. It cannot revoke it on GitHub, because that needs a secret the app does not carry. So the card then shows the link to revoke it: `https://github.com/settings/apps/authorizations` for the App, `https://github.com/settings/tokens` for a token. Sign out waits while a task runs.
 - **Repositories on this box**: **Clone** copies a connected repository into a new folder directly under `/share`; the folder name starts as the repository's name, so a clone goes to `/share/<repository>`. **Link** points an existing git folder under `/share` or `/homeassistant` at a connected repository (it sets `origin`). Release 0.3 maps Home Assistant's `/share` folder read-write into the app for this. Neither writes a credential into the repository, so git on this box reaches GitHub with the sign-in only through the app. When you open **Repositories on this box**, the page reads the git folders the app finds: `/homeassistant` itself and each folder directly under `/share` or `/homeassistant` that has its own `.git` folder, not a link and not a protected folder. The **Link** path field suggests them, each with its origin's GitHub repository and "(linked)" when that repository is already a connected one; picking a linked folder picks its repository too. You can still type any path. The list (`GET /github/repos/local`, Ingress and an administrator only) reads each folder's own git settings file and returns the origin as a host and an owner/repository pair, never the URL, so a user name or token written into an origin URL never reaches the page. It shows at most 100 folders.
@@ -770,7 +849,9 @@ Open **Settings > Accounts and connections > GitHub** in the app page. The card 
 
 - **Not connected to GitHub:** No sign-in is saved, or the app was restored from a backup. Press **Connect GitHub** to connect the App. If you use a token, open **Use a token instead**.
 - **Connecting:** The App is waiting for you to finish on GitHub. Follow the link on the card. If the code expires, press **Get a new code**. To start over while it is waiting, press **Cancel**, then **Connect GitHub**.
-- **Connected to GitHub:** The access check is OK. If a repository operation still fails, check that the repository is in the list on the card.
+- **Not connected yet:** GitHub approved the App, but shared no repository that Codex can write to. Press **Choose on GitHub** and pick one ([Connect](#connect)).
+- **Connected and working** or **Reading works:** The access check is OK. If a repository operation still fails, check that the repository is in the list on the card.
+- **Not reached:** The page does not reach the app. It tries again every 30 seconds; check that the app runs.
 - **GitHub still works, but this sign-in (or token) expires within 7 days:** The assistant can still use GitHub. Before the date, press **Sign in** for the App, or create a new token and open **Use a token instead** for a token.
 - **The GitHub sign-in expired** or **This GitHub token expired:** The saved sign-in is past its expiry. For the App, press **Sign in**. For a token, create a new one on GitHub, then open **Use a token instead**.
 - **GitHub no longer accepts this sign-in (or token):** GitHub refused the saved sign-in (revoked). For the App, press **Sign in**; if GitHub still refuses it, restore the App's repository access on GitHub. For a token, create a new one, then open **Use a token instead**.
@@ -1078,9 +1159,18 @@ API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>
 
 ### Per-conversation model and reasoning
 
-From **0.1.48**, the pill below the message box opens a model menu and a reasoning slider. From **0.4.0** it works as in the ChatGPT desktop app: one chip shows the model name and then the reasoning level in grey. Select it, or press Ctrl+Shift+M, to open a small panel above it; the chip reads **Select effort** while the panel is open. The panel shows the reasoning level in bold, the model name with a **>** under it, and a slider with one stop per level that model offers. Select the model name to see the model list (**Select model**, the current model checked); choosing a model returns to the panel. The reset button returns the chat to the default model, its default reasoning level and the model's own Fast setting, whatever model the chat had selected, as in the ChatGPT apps. Esc or a press outside the panel closes it. From **0.6.0**, the lightning button at the left of the panel turns Fast mode on or off for the chat, as in the desktop app: Codex runs the model on its Fast service tier (about twice the speed, and it uses more of your ChatGPT plan). The button is filled while Fast is on, and the chip shows a small lightning bolt. A chat that never chose follows the model: GPT-6 Sol and GPT-6 Luna run on Fast by default in the bundled CLI's catalog, the other models do not. A chat keeps its choice when you change its model. When the chat's model has no Fast tier, the button is dimmed and does nothing. Selecting a value in a saved chat saves it immediately; selections for a new chat are saved with its first message. Both persist across worker restarts. From **0.6.0**, a new chat starts on the model, reasoning level and Fast choice you made last in the picker, in a saved chat or a new one, as in the ChatGPT desktop app. The worker keeps that choice in `/data`, so every browser and device that opens the page starts new chats on it. The reset button returns new chats to the defaults. While `model_pin` or the **Model** option sets the model, new chats start on the defaults as before; while the **Reasoning effort** option sets the level, new chats take that level. Chats that Home Assistant actions or the API start do not change the remembered choice. Changes apply to the next message and preserve the saved session. Controls are disabled while that conversation is running.
+One chip below the message box shows the model name and then the reasoning level in grey. Select it, or press Ctrl+Shift+M, to open one panel, **Model for this chat and new chats**; on a phone it opens as a sheet at the bottom. From top to bottom the panel holds:
 
-A chat without a model of its own follows the app's model setting. From **0.1.67**, the pill names that model instead of showing **Default**: the model set in the app options or, when that option is `default`, the model Codex picks for the signed-in account. The worker takes the latter from the model Codex's model list (`model/list`) marks as the account's default; before that list is read, from Codex's own status report when it checks the quota; then from the newest Sol model in the account's list; and last from the first model of the built-in list (GPT-6.2 Sol). The menu marks that model, and choosing it makes the chat follow the app setting again. The reasoning reset button sets the model, the level and Fast mode back to these defaults. New and older chats without saved overrides inherit both defaults. When an exchange starts, it records its resolved `execution_settings`; changing defaults later does not change that running exchange. Queued messages resolve inherited defaults when they start.
+- **The models**, one row each, with the chat's model checked. Choosing a model saves it, and the panel stays open.
+- **How long it thinks**, a slider from **Faster** to **Deeper** with one stop for each reasoning level that the model offers. The name of the level is under the slider.
+- **Fast**, a switch. Codex then runs the model on its Fast service tier: quicker answers, and it uses more of your ChatGPT plan. While Fast is on, the chip shows a small lightning bolt. For a model with no Fast tier, the switch is disabled and reads **Not available for this model.**
+- **Use the default**, which returns the chat to the default model, its default reasoning level and the model's own Fast setting, whatever the chat had selected.
+
+Esc or a press outside the panel closes it.
+
+A chat that never chose follows the model: GPT-6 Sol and GPT-6 Luna run on Fast by default in the bundled CLI's catalog, the other models do not. A chat keeps its choice when you change its model. Selecting a value in a saved chat saves it immediately; selections for a new chat are saved with its first message. Both persist across worker restarts. From **0.6.0**, a new chat starts on the model, reasoning level and Fast choice you made last in the picker, in a saved chat or a new one, as in the ChatGPT desktop app. The worker keeps that choice in `/data`, so every browser and device that opens the page starts new chats on it. **Use the default** returns new chats to the defaults. While `model_pin` or the **Model** option sets the model, new chats start on the defaults as before; while the **Reasoning effort** option sets the level, new chats take that level. Chats that Home Assistant actions or the API start do not change the remembered choice. Changes apply to the next message and preserve the saved session. While the chat works you can still choose: the choice goes with the next message, a line above the message box names it, and the running answer keeps its own. The panel is locked while a message of that chat waits in the queue.
+
+A chat without a model of its own follows the app's model setting. From **0.1.67**, the pill names that model instead of showing **Default**: the model set in the app options or, when that option is `default`, the model Codex picks for the signed-in account. The worker takes the latter from the model Codex's model list (`model/list`) marks as the account's default; before that list is read, from Codex's own status report when it checks the quota; then from the newest Sol model in the account's list; and last from the first model of the built-in list (GPT-6.2 Sol). Choosing that model in the panel makes the chat follow the app setting again. **Use the default** sets the model, the level and Fast mode back to these defaults. New and older chats without saved overrides inherit both defaults. When an exchange starts, it records its resolved `execution_settings`; changing defaults later does not change that running exchange. Queued messages resolve inherited defaults when they start.
 
 With a pin set, the picker offers only the pinned model; clear `model_pin` in the app configuration to use the other choices. With no pin (the default), the picker shows the models Codex lists for the signed-in account, with the levels each one supports. The worker asks Codex for this list (`model/list`) when the page first needs it and again after an hour, so a new model appears with no app update. Until the first answer, or when Codex cannot answer, the picker shows the built-in list below. The retired GPT-5.5, GPT-5.6 Sol and GPT-5.6 Terra are never offered. The built-in list follows the bundled CLI 0.179.0 catalog, with GPT-6.2 Sol first: Low, Medium, High, Extra High, Max and Ultra for GPT-6.2 Sol, GPT-6.3 Astra, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Sol; through Max for GPT-6 Luna and GPT-5.6 Luna. Ultra enables automatic task delegation. With the app model on `default`, the levels are those of the model Codex picks; a model the worker has no entry for gets the common Low through Extra High choices. If switching models makes a saved reasoning choice incompatible, the UI resets reasoning to the app default. An inherited reasoning level that the model does not support falls back to Medium. So does a level saved in a chat that follows the app model, when that model changes to one without the level; the saved level applies again once the model has it. A chat that had GPT-5.5 or GPT-5.6 Sol selected continues on GPT-6.2 Sol, and one on GPT-5.6 Terra continues on GPT-6.1 Terra; each keeps its reasoning level. Model availability still depends on the account; unavailable-model errors are reported by the CLI.
 
@@ -1148,8 +1238,8 @@ link, and returns HTTP 404 for a path outside the folder, a hidden name, a folde
 
 From **0.1.50**, each chat in the sidebar has an actions menu. On desktop, hover over a chat and choose the **⋯** button, or right-click the row. On phones, the selected chat shows a **⋯** button where its date was, and a long-press on any chat opens the same bottom sheet. With a keyboard, focus a chat and press Shift+F10; arrow keys move between items and Escape closes the menu.
 
-The menu lists, in this order: **Rename**, **Pin chat**, **Share**, **Archive** and **Delete**, as the ChatGPT app
-orders them. The conversation header has no menu of its own; open a chat's menu from the chat list.
+The menu lists, in this order: **Rename**, **Pin chat**, **Share**, **Schedule**, **Archive** and **Delete**. The **⋯**
+button in the title row opens the same menu for the open chat.
 
 **Share** downloads the chat as a Markdown file: the whole chat, or only its last lines (a number from 1 to
 100,000). The file has each of your messages, the steps Codex printed for it (thinking, commands, file changes and
@@ -1191,21 +1281,47 @@ The plain relay route still creates a user namespace and maps to the fixed non-r
 
 ## Scheduled runs
 
-To schedule a chat, open its menu in the chat list and choose **Schedule**. The schedule editor opens with the chat's title as the name and its first message as the prompt. Choose a **Model**, or leave **Add-on default**; each run uses that model at the app's reasoning level, the one a new chat starts with, never the chat's own level. **Runs in** names the chat the runs continue, **This chat** with its name, or **A new chat each run**; the line under it says what happens when that chat cannot go on. Choose a **Trigger**: **Hourly**, **Daily** at a time, **Weekly** on a day and time, or **Custom**. Custom holds the other timings: every N minutes or hours, a cron line, or one date and time. **Advanced settings** holds the permissions, **Ask for approval** or **Read only**. Ask for approval follows the app's configured sandbox; Read only narrows that mode. **Create schedule** authorizes the exact prompt and timing you submitted. If the `model_pin` option later names a different model than the schedule, its runs fail and each one says so in the run list; edit the schedule and choose the pinned model or **Add-on default**.
+To schedule a chat, open its menu (the **⋯** button in the title row or in the chat list) and choose **Schedule**. The schedule editor opens:
 
-Each run wakes the chat you scheduled: the run is its next message, Codex continues the same conversation with everything said before, and the chat moves to the top of the list with a dot until you open it. A repeating schedule uses that chat every time. A run waits while the chat or any other chat is still working, and starts when it ends. The run keeps the schedule's permissions and model, not the chat's: a chat set to Full access or Approve for me runs its scheduled message in Ask for approval, and a chat set to Read only keeps Read only. Your next message in the chat uses the chat's own settings again. If the chat was deleted or archived, or its conversation can no longer continue, the run starts a new chat named for the schedule, and later runs continue that new chat. A schedule made in **Settings** belongs to no chat, so each of its runs starts a new chat. **Schedule** in the menu of the chat you scheduled, or of any chat a run started, opens that schedule again. **Runs in** then offers the chat whose menu you used, so a schedule that starts a new chat for each run can be moved into one chat. There, **Advanced settings** also shows its state, its recent runs, **Pause** or **Resume**, and **Delete schedule**. A chat's menu opens one schedule: the newest one made from that chat.
+1. **What should it do?** holds the message that each run sends. It starts with the chat's first message.
+2. **When?** has four choices: **Every day**, **Weekdays**, **Every week** (with a **Day**) and **Once** (with a **Date**). Each has a **Time**. A new schedule starts at every day, 7:00 AM. A line under the time says when the next run is. For a schedule that is paused or waits for your approval it says **After you save**, because nothing runs before that.
+3. Two lines say where the answers come (this chat, another chat, or a new chat for each run) and that a run never waits for you.
+4. **Done** saves the schedule and turns it on, with the exact message and timing you entered. For a proposal from Codex the button reads **Save and approve**.
 
-**Settings → Scheduled runs** lists every schedule, also one whose chat was deleted and one saved by an earlier version, which belongs to no chat. Each schedule shows its chat's name as a link: the link closes Settings and opens that chat. A schedule of no chat says that each run starts a new chat, and a schedule whose chat is gone says that its next run starts a new one. **Edit** opens the same editor. Codex can propose a schedule; it belongs to the chat Codex proposed it in, as a schedule made from that chat's menu does. A repeating proposal (an interval or a cron line) stays off until an administrator reviews and approves it there, with **Approve this proposal** or by saving it in the editor. A one-time wakeup (a single time) that Codex proposes is saved on and approved: it runs one time, as the next message in the chat it came from, and a step of that run that needs a permission is refused, as in any scheduled run. It counts against the 100 approved schedules, not the 20 proposals, until it has run: a one-time schedule that ran is off with no next run and no longer counts. The list shows **Set by Codex** on it. Pause or delete it like any schedule. A wakeup's run is an ordinary exchange, so it can set a further wakeup with no approval; the daily run limits below bound such a chain, and Pause, Delete or stopping the run in its chat ends it. Codex cannot edit or delete a saved schedule, its own proposals included; only an administrator can. If a proposal changes while you review it, refresh before approving it. Proposals whose prompt contains masked credentials cannot be approved or prefilled for editing; create a replacement with a complete prompt.
+**More options**, under **Done**, holds the rest:
 
-Intervals accept whole minutes or hours, with a minimum of one minute. Hourly is an interval of one hour, counted from the time you save. Daily and Weekly are cron lines at the time you chose. One-off entry and displayed dates use Home Assistant’s configured IANA time zone, named under the trigger. Cron follows that local wall time across daylight-saving changes: missing minutes are skipped and repeated minutes run once, at the first occurrence. One-off nonexistent local times are refused; repeated times use their first occurrence. Entry and scheduled dispatch pause if the Home Assistant time zone is unavailable. Explicit API timestamps with an offset remain absolute instants. Cron uses five numeric local fields: minute, hour, day of month, month and weekday. Lists, ranges and steps are supported. Sunday is 0 or 7. When neither day field starts with a wildcard, either can match. A leading wildcard, including a step such as `*/2`, keeps the other day field restrictive. The next occurrence must be within 366 days. A cron schedule disables after its last occurrence if no next occurrence lies within that horizon; edit it to enable it again. One-off schedules disable after their occurrence is reserved. Pause, resume, edit or delete schedules from the editor or the list; deleting a schedule stops future runs, not a task already in progress. Cancel a running task in its chat.
+- **Name** starts with the chat's title.
+- **Model**: choose one, or leave **Add-on default**. Each run uses that model at the app's reasoning level, the one a new chat starts with, never the chat's own level.
+- **Runs in** names the chat the runs continue, **This chat** with its name, or **A new chat each run**. The line under it says what happens when that chat cannot go on.
+- **Permissions** is **Ask for approval** or **Read only**. Ask for approval follows the app's configured sandbox; Read only narrows that mode.
+- **Other timing** has **Every N minutes**, **Every N hours** and **Cron line**. It replaces the choice under **When?**, and a choice there replaces it.
+
+If the `model_pin` option later names a different model than the schedule, its runs fail and each one says so in the run list; edit the schedule and choose the pinned model or **Add-on default**.
+
+Each run wakes the chat you scheduled: the run is its next message, Codex continues the same conversation with everything said before, and the chat moves to the top of the list with a dot until you open it. A repeating schedule uses that chat every time. A run waits while the chat or any other chat is still working, and starts when it ends. The run keeps the schedule's permissions and model, not the chat's: a chat set to Full access or Approve for me runs its scheduled message in Ask for approval, and a chat set to Read only keeps Read only. Your next message in the chat uses the chat's own settings again. If the chat was deleted or archived, or its conversation can no longer continue, the run starts a new chat named for the schedule, and later runs continue that new chat. A schedule set to **A new chat each run** belongs to no chat, so each of its runs starts a new chat. **Schedule** in the menu of the chat you scheduled, or of any chat a run started, opens that schedule again. **Runs in** then offers the chat whose menu you used, so a schedule that starts a new chat for each run can be moved into one chat. There, **More options** also shows its state, its recent runs, **Pause** or **Resume**, and **Delete schedule**. A chat's menu opens one schedule: the newest one made from that chat.
+
+**Settings → Scheduled runs** lists every schedule, also one whose chat was deleted and one saved by an earlier version, which belongs to no chat. You cannot make a schedule there; use a chat's menu. Each schedule shows:
+
+- its name, a link that closes Settings and opens its chat, or the chat of its last run when each run starts a new one;
+- its timing, for example **Every day at 7:00 AM**;
+- **Last run**, with the time and how it ended, or **No runs yet**;
+- **Next run**, with the time, or **Paused**, **Needs your approval** or **No next run**;
+- a line that its chat was not found and that the next run opens a new chat, when the chat is gone;
+- the buttons **Edit**, **Pause** or **Resume** (**Approve this proposal** for a proposal) and **Delete**.
+
+**Edit** opens the same editor. **Run log**, under the list, has the recent runs of all schedules, each with a link to its chat.
+
+Codex can propose a schedule; it belongs to the chat Codex proposed it in, as a schedule made from that chat's menu does. A repeating proposal (an interval or a cron line) stays off until an administrator reviews and approves it there, with **Approve this proposal** or by saving it in the editor. A one-time wakeup (a single time) that Codex proposes is saved on and approved: it runs one time, as the next message in the chat it came from, and a step of that run that needs a permission is refused, as in any scheduled run. It counts against the 100 approved schedules, not the 20 proposals, until it has run: a one-time schedule that ran is off with no next run and no longer counts. The list shows **Set by Codex** on it. Pause or delete it like any schedule. A scheduled run, a wakeup's run included, cannot set a further wakeup: the worker refuses it and tells Codex to say in its answer what should run later. Codex cannot edit or delete a saved schedule, its own proposals included; only an administrator can. If a proposal changes while you review it, refresh before approving it. Proposals whose prompt contains masked credentials cannot be approved or prefilled for editing; create a replacement with a complete prompt.
+
+Intervals accept whole minutes or hours, with a minimum of one minute. An interval counts from the time you save. **Every day**, **Weekdays** and **Every week** are cron lines at the time you chose. One-off entry and displayed dates use Home Assistant’s configured IANA time zone, named in **Settings → Scheduled runs**. Cron follows that local wall time across daylight-saving changes: missing minutes are skipped and repeated minutes run once, at the first occurrence. One-off nonexistent local times are refused; repeated times use their first occurrence. Entry and scheduled dispatch pause if the Home Assistant time zone is unavailable. Explicit API timestamps with an offset remain absolute instants. Cron uses five numeric local fields: minute, hour, day of month, month and weekday. Lists, ranges and steps are supported. Sunday is 0 or 7. When neither day field starts with a wildcard, either can match. A leading wildcard, including a step such as `*/2`, keeps the other day field restrictive. The next occurrence must be within 366 days. A cron schedule disables after its last occurrence if no next occurrence lies within that horizon; edit it to enable it again. One-off schedules disable after their occurrence is reserved. Pause, resume, edit or delete schedules from the editor or the list; deleting a schedule stops future runs, not a task already in progress. Cancel a running task in its chat.
 
 The worker checks due schedules every five seconds. It uses the ordinary task launcher, backups, validation and permission checks, and starts at most one scheduled task per check. Due work waits while the assistant is busy. A missed interval coalesces into one run, without a burst of catch-up tasks. Limits are 100 approved schedules plus 20 unapproved proposals, 24 runs per schedule per UTC day, and 64 scheduled runs total per UTC day. A run that reaches a limit waits until a later UTC day. The list shows the latest five runs for each schedule, including failed runs. It gives active runs priority. The worker keeps extra rows for the current and previous UTC days so a clock correction cannot reset either daily limit. The limit of 500 finished records still applies across all schedules. Schedules, occurrence reservations and run history live in `/data/schedules.sqlite3` and survive app restarts and updates. Reservation and launch share the normal chat-slot lock; a busy launch restores the due occurrence without overwriting a concurrent owner edit. A crash after reservation but before saving the ordinary task records an interrupted run and does not retry it automatically. A run log written before version 0.4 is copied once into the new shape when the app starts, so that several runs can name one chat; an earlier version still reads it after a rollback.
 
 A schedule also keeps its five most recent chat openings. Only chats opened since the first start of 0.6 count: a chat that a schedule opened before that update stays. The worker deletes an older chat only when the schedule opened it and its only message came from that schedule. Chats that a person started or replied to stay. Chats that a schedule continues, pinned chats, and chats in use also stay. The usual age limit still applies.
 
-**Permission requests remain human decisions.** A scheduled run has the tools of a chat on the page, the `call` tool that changes the house included, and Codex asks before each `call` as it does in a chat. But nobody attends a scheduled run, so it never waits for an answer: the worker records each request and refuses it at once, and nothing can allow it later. Codex is told to try no other way to the same end, to finish what it can and to say what is left. The run then ends, and the run log shows **stopped early**. It does not hold back other chats, other schedules or its own next run. The run's chat shows the card **This run stopped early** with the first five refused steps: what each one wanted, where, and its effect. **Do it now** sends that step as your own next message in the chat. It allows nothing by itself: the message runs in the chat's own mode and asks for permission as any message does, so there you review the command, diff or Home Assistant action and choose **Allow once** or **Deny** as an administrator. **Leave it** hides the card on that device. Nothing that a chat on the page would ask about runs without a person's answer. A run that ends with a question and no refused step shows **waiting for input**. Scheduled tasks report completion, failure, cancellation and questions in the run log and chat without pushes. Only a run that stopped early sends a notification, one when it ends, with the schedule's name, through `notify_service` (or persistent Home Assistant notifications).
+**Permission requests remain human decisions.** A scheduled run has the tools of a chat on the page, the `call` tool that changes the house included, and Codex asks before each `call` as it does in a chat. But nobody attends a scheduled run, so it never waits for an answer: the worker records each request and refuses it at once, and nothing can allow it later. Codex is told to try no other way to the same end, to finish what it can and to say what is left. The run then ends, and the run log shows **Stopped early: it needed a yes**. It does not hold back other chats, other schedules or its own next run. The run's chat shows the card **This run stopped early** with the first five refused steps: what each one wanted, where, and its effect. **Do it now** sends that step as your own next message in the chat. It allows nothing by itself: the message runs in the chat's own permission mode, and that mode decides who answers. In **Ask for approval** and **Read only** a permission card shows the command, diff or Home Assistant action, and you choose **Allow once** or **Deny** as an administrator. In **Approve for me** Codex's reviewer decides and no card comes. In **Full access** nothing asks. A chat that a schedule opened keeps the schedule's permissions, **Ask for approval** or **Read only**, so there Codex asks you. **Leave it** hides the card on that device. In the scheduled run itself, nothing that needs a yes is done. A run that ends with a question and no refused step shows **Waiting for your answer**. Scheduled tasks report completion, failure, cancellation and questions in the run log and chat without pushes. Only a run that stopped early sends a notification, one when it ends, with the schedule's name, through `notify_service` (or persistent Home Assistant notifications).
 
-Codex on the worker receives the `codex_scheduling` tools `propose_schedule` and `list_schedules`. They use a running-turn capability that expires when the exchange ends. Proposal tools cannot approve schedules or grant native permissions. Schedule summaries are paginated in groups of 10 by default (`limit` can select 1–20; a larger number returns 20 with `next_offset` to read the rest, not an error). Schedules that are on, paused or waiting for approval come first, then one-time wakeups that already ran, newest first in each; the list stops after 120 rows (`offset` 0–120), which always holds every schedule that is not spent; prompt excerpts are limited to 512 characters. A refused call says why in plain words, for example that `offset` is out of range or that the exchange has ended. The answer to `propose_schedule` gives `next_run`, the next run written out in Home Assistant's time zone (for example `Tuesday, November 24, 2026 at 6:50 PM CST`), and `timezone`; Codex's rules tell it to give the owner times in that zone, never in UTC. Read the complete proposed prompt on the page before approving. They run without a permission card because these limits already bound them. If any other tool asks a question, the page cannot show it: the request is declined and the chat says so. Only the Home Assistant tool's own permission request gets a card (see [permission requests](#permission-requests)). These tools are for page tasks; native remote threads do not receive page-task capabilities.
+Codex on the worker receives the `codex_scheduling` tools `propose_schedule` and `list_schedules`. Each request names its chat by the thread id that Codex adds to the call, and the worker answers only while that chat's exchange runs. Proposal tools cannot approve schedules or grant native permissions. Schedule summaries are paginated in groups of 10 by default (`limit` can select 1–20; a larger number returns 20 with `next_offset` to read the rest, not an error). Schedules that are on, paused or waiting for approval come first, then one-time wakeups that already ran, newest first in each; the list stops after 120 rows (`offset` 0–120), which always holds every schedule that is not spent; prompt excerpts are limited to 512 characters. A refused call says why in plain words, for example that `offset` is out of range or that the exchange has ended. The answer to `propose_schedule` gives `next_run`, the next run written out in Home Assistant's time zone (for example `Tuesday, November 24, 2026 at 6:50 PM CST`), and `timezone`; Codex's rules tell it to give the owner times in that zone, never in UTC. Read the complete proposed prompt on the page before approving. They run without a permission card because these limits already bound them. Which tool requests get a card in a chat is in [permission requests](#permission-requests); in a scheduled run each of them is refused. These tools are for page tasks; native remote threads do not receive page-task capabilities.
 
 A build-time switch, `SCHEDULED_RUNS` in `scheduling.py`, can hide all of this again; saved schedules stay in the database while it is off.
 
