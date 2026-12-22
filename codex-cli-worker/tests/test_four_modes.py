@@ -68,7 +68,8 @@ class ModeTableTests(unittest.TestCase):
     def test_shipped_files_do_not_use_old_mode_descriptions(self):
         repo = ROOT.parent
         result = subprocess.run(
-            ["git", "grep", "-n", "-i", "-e", "four modes of the ChatGPT app",
+            # A copy of the files without git holds shipped files only.
+            ["git", "grep", *([] if (repo / ".git").exists() else ["--no-index"]), "-n", "-i", "-e", "four modes of the ChatGPT app",
              "-e", "Choose Default, Auto-review", "--", ":!**/CHANGELOG.md",
              ":!**/tests/**", ":!**/test_*.py"],
             cwd=repo, capture_output=True, text=True, check=False,
