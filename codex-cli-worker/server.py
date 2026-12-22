@@ -8657,6 +8657,16 @@ github_service = github_access.register(github_page, github_access.GitHubService
 ))
 
 
+def terminal_launch() -> tuple[dict[str, str], str, list[str]]:
+    """Return the environment, the folder and the command of the terminal's Codex; its mode and model are Codex's own."""
+    return codex_env(), codex_workdir(), [CODEX_BINARY, *relay_writable_roots_args(),
+                                          *hass_mcp.mcp_args(read_options(), sys.executable)]
+
+
+terminal = terminal_door.Terminal(TERMINAL_FOLDER, terminal_launch)
+app.register_blueprint(terminal_door.door(read_options, ingress_admin, lambda: terminal))
+
+
 PR_SET_DUMPABLE = 4
 
 
@@ -8763,6 +8773,7 @@ def main() -> None:
     threading.Thread(target=live_codex.ready_for_message, daemon=True, name="codex-host-start").start()
     # atexit runs on a normal exit only; on SIGTERM the container's stop ends the Codex process.
     atexit.register(live_codex.close)
+    atexit.register(terminal.close)
     # Messages that were waiting when the worker stopped carry on in order.
     start_next_queued()
     schedule_service.start()
