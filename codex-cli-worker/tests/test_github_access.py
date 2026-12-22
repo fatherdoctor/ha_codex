@@ -497,6 +497,19 @@ class OneWritableRepositoryIsEnoughTests(ServiceCase):
         self.assertEqual(self.service.store.read_token(), CLASSIC)
         self.assertEqual(self.service.connected_repositories(), [REPO])
 
+    def test_a_sign_in_with_another_writable_repository_is_not_replaced(self):
+        self.paste(CLASSIC, repo_item(REPO), repo_item(OTHER), scopes="repo")
+        for name in (REPO, OTHER):
+            self.service.pick(name)
+        self.service.remember_working(REPO)
+        self.http.gets = listing(repo_item(REPO, push=False), repo_item(OTHER), scopes="repo")
+        self.service.check()
+        self.assertEqual(self.service.connected_repositories(), [OTHER])
+        self.http.gets = listing(repo_item(REPO, push=False))
+        with self.assertRaisesRegex(gh.GitHubError, "keeps the one it has"):
+            self.service.paste_token(PAT, None)
+        self.assertEqual(self.service.store.read_token(), CLASSIC)
+
     def test_the_first_push_decides_for_a_fine_grained_token(self):
         """The user may push and the token may not: never shown as "Read and write"."""
         status = self.paste(PAT, repo_item(REPO))

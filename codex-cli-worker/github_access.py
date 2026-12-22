@@ -1198,7 +1198,8 @@ class GitHubService:
             "last_check": {"at": now, "state": result["state"], "reason": result["reason"]},
             "expected": {"repositories": names, "permissions": live.get("permissions")},
         }
-        if not writable and self.current_state() in ("ok", "near_expiry"):
+        # access_changed too: the stored sign-in may still write to another repository than the lost one.
+        if not writable and self.current_state() in USABLE_STATES and writable_names(stored_repositories(before)):
             raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps the "
                               "one it has. " + next_step(state, {"kind": kind, "token": token}))
         with self.store.lock:
