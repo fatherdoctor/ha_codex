@@ -308,7 +308,11 @@ class Service:
                         row.pop(key, None)  # The owner's chat and model are not Codex's to read.
                     row['prompt'] = self.worker.redact(row['prompt'])[:512]
                     row['name'] = self.worker.redact(row['name'])
-                return {'ok': True, 'items': page, 'next_offset': offset + limit if offset + limit < len(rows) else None,
+                    # The time in the Home Assistant zone, so Codex need not convert next_due itself.
+                    row['next_run'] = (scheduling.local_text(row['next_due'], store.timezone)
+                                       if row.get('next_due') is not None and store.timezone else None)
+                return {'ok': True, 'timezone': store.timezone, 'items': page,
+                        'next_offset': offset + limit if offset + limit < len(rows) else None,
                         'text_limit': 512}
             raise ValueError('Unsupported scheduling operation; approvals are owner-only.')
 
