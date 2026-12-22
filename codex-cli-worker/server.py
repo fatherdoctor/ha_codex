@@ -8820,6 +8820,8 @@ github_service = github_access.register(github_page, github_access.GitHubService
     fire_event=lambda event, data: fire_ha_event(event, data),
     notify=lambda title, message: notify(title, message, notification_id="codex_cli_github"),
     find_task=lambda thread_id: github_access.find_task_by_thread(ha_data, thread_id),
+    # The mode cannot change while a turn runs (save_chat_settings), so this is the running turn's.
+    may_write=lambda task_id: task_mode_settings(task_id)["sandbox"] != "read-only",
 ))
 
 
