@@ -137,6 +137,24 @@ reads **Allow for this message** and lasts for that message only. A change of mo
 it, pause the chat or start a new one. A tool request has no such button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
+## Terminal (advanced)
+
+The terminal is the Codex command line in a shell, on the app's page. It is off by default, and you do not need it for
+the chat. To use it, turn on **Terminal (advanced)** on the **Configuration** tab and restart the app. A **Terminal**
+row then shows above **Settings**.
+
+- **Who can open it:** only Home Assistant administrators, through the app's page. The app opens no port for it.
+- **What it can reach:** a command that you type is not sandboxed and shows no card. It can read and change every file
+  the app can reach: your Home Assistant configuration, `/share`, `/media`, and the app's own files with the ChatGPT and
+  GitHub sign-ins. Codex itself starts there in Ask for approval and asks its questions in the terminal.
+- **When you leave:** a closed page leaves the session alive, and you find it again on your next visit. A restart or an
+  update of the app ends it. To open the conversation again, leave Codex and type `codex resume` in the shell. Codex
+  started this way has no Home Assistant tools.
+- **Two windows** share one screen, and both type into the same session.
+
+Turn the option off when you do not use the terminal, and restart the app.
+More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#terminal).
+
 ## Your files
 
 - Inside the app your Home Assistant configuration is at `/homeassistant`, as in the Claude add-on (before 0.6 it was
@@ -167,7 +185,8 @@ deleted or archived, or cannot continue, the run starts a new chat. For a new ch
 
 - A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
-  it**. **Do it now** sends it as your own message, which asks permission as usual. **Leave it** hides the card.
+  it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
+  you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
   same chat. Pause or delete it in the same place.
@@ -211,7 +230,7 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 On the **Configuration** tab, **Model** sets the model for new chats, and **Reasoning effort** sets how much it thinks.
 **Account default** lets Codex choose either one for your account. A chat can also pick its own model and reasoning
 level with the model button. A new chat starts on the model and level you chose last, unless an option above sets
-them; the reset button in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
+them; **Use the default** in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
 bundled model supports it yet, so it runs as medium.
 
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it
@@ -231,6 +250,7 @@ More: [Upgrading from an earlier version](https://github.com/fatherdoctor/ha_cod
 
 In Ask for approval and Approve for me, the sandbox keeps only these limits. Read only keeps them too, and also makes every file
 read-only. **Allow once** on a card gets past each of them for that one action.
+The shell of the optional [terminal](#terminal-advanced) has no sandbox, so none of these limits hold for a command you type there.
 
 - **The app's own private files are hidden.** These are `/run/s6` and, in `/data`, the app's settings, its API token,
   the remote control and GitHub sign-ins and the schedule database. The rest of `/data` is read-only, except the
