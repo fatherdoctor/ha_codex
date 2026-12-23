@@ -4102,38 +4102,35 @@ def auth_reader_thread(handle, login_id: str | None = None) -> None:
 
 
 def run_codex_device_login(login_id: str) -> None:
-    """Run `codex login --device-auth` until it exits, then record and announce whether the sign-in worked."""
+    """Run `codex login --device-auth` until it exits, then record and announce whether the sign-in worked.
+
+    A sign-in that was canceled or replaced before this runs starts no process.
+    """
     global auth_process
     codex = CODEX_BINARY
-    update_auth_state(
-        status="starting",
-        login_id=login_id,
-        started_at=utc_now(),
-        verification_url="",
-        user_code="",
-        qr_url="",
-        output="",
-        error="",
-        expires_at="",
-        code_deadline=None,
-    )
-    try:
-        proc = subprocess.Popen(
-            [codex, "login", "--device-auth"],
-            cwd=codex_workdir(),
-            env=codex_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-    except Exception as exc:
-        update_auth_state(status="failed", error=str(exc), completed_at=utc_now())
-        notify("Codex sign-in failed", str(exc))
-        return
-
+    proc = None
+    # The lock is held from the look at the cancel mark until the process is stored. A Cancel in that time
+    # waits, then finds the process and stops it.
     with auth_lock:
-        auth_process = proc
+        if auth_state.get("login_id") != login_id or auth_state.get("canceled_login_id") == login_id:
+            return
+        update_auth_state(status="starting", started_at=utc_now(), **CLEARED_SIGN_IN_CODE)
+        try:
+            proc = auth_process = subprocess.Popen(
+                [codex, "login", "--device-auth"],
+                cwd=codex_workdir(),
+                env=codex_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception as exc:
+            start_error = str(exc)
+            update_auth_state(status="failed", error=start_error, completed_at=utc_now())
+    if proc is None:
+        notify("Codex sign-in failed", start_error)
+        return
 
     assert proc.stdout is not None
     reader = threading.Thread(target=auth_reader_thread, args=(proc.stdout, login_id), daemon=True)
@@ -4150,7 +4147,7 @@ def run_codex_device_login(login_id: str) -> None:
         if auth_state.get("login_id") != login_id:
             return
         if auth_state.get("canceled_login_id") == login_id:
-            # The user pressed Cancel; that is not a failure to report. A line the reader wrote just
+            # The user pressed Cancel or signed out; that is not a failure to report. A line the reader wrote just
             # before the cancel may have put the code back, so it is cleared again.
             if auth_state.get("status") in SIGN_IN_PENDING:
                 auth_state.update(status="canceled", updated_at=utc_now(), **CLEARED_SIGN_IN_CODE)
@@ -4213,6 +4210,8 @@ def logout_codex() -> dict[str, Any]:
         return {"ok": False, "error": "cannot log out while a Codex task is running", "status": auth_status_payload()}
     proc_to_stop: subprocess.Popen[str] | None = None
     with auth_lock:
+        # Marked before its process stops, as in cancel_codex_login, so its thread reports no failure.
+        auth_state["canceled_login_id"] = auth_state.get("login_id")
         if auth_process is not None and auth_process.poll() is None:
             proc_to_stop = auth_process
             auth_process = None
