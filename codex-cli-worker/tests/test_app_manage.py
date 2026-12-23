@@ -330,17 +330,11 @@ def call_settings(args):
 
 
 class LaunchTests(unittest.TestCase):
-    """How each launch registers the two tools, and how long each part waits for an install."""
+    """How long each part waits for an install.
 
-    def test_every_launch_asks_before_each_change_and_approves_the_read(self):
-        with patch.object(server, "read_options", return_value={}):
-            launches = {"chat": server.call_mcp_args(), "relay": server.call_mcp_args(relay=True)}
-        for name, args in launches.items():
-            with self.subTest(launch=name):
-                settings = call_settings(args)
-                modes = {key: value for key, value in settings.items() if "approval_mode" in key}
-                self.assertEqual(modes, {"tools.call.approval_mode": "prompt", "tools.app.approval_mode": "prompt",
-                                         "tools.app_read.approval_mode": "approve"})
+    The approval mode of each tool is checked for each launch in test_ha_call.py, test_ha_call_relay.py and
+    test_sched_parity.py.
+    """
 
     def test_each_wait_ends_before_the_one_around_it_and_all_before_the_stall_limit(self):
         self.assertEqual((ha_call.APP_LONG_TIMEOUT_SECONDS, ha_call.APP_SHORT_TIMEOUT_SECONDS,
