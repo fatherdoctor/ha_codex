@@ -26,13 +26,15 @@ const assert = require('node:assert/strict');
       assert.equal(await page.getByText('ChatGPT app pairing').isVisible(), false);
       assert.doesNotMatch(await page.locator('#accounts-section > h3').innerText(), /\bapp\b/i, 'header join');
       assert.doesNotMatch(await page.locator('#addon-configuration-description').innerText(), /remote/i);
-      // The window and its slash command: openConnection does nothing, and /connection is not offered.
+      // The window and its slash command: openConnection does nothing, and /connection is no command: it is not listed,
+      // and it goes to Codex as text.
       await page.evaluate(() => openConnection());
       assert.equal(await page.locator('#connection-dialog').isVisible(), false, 'remote connection window');
       // Not opened while hidden either: a hidden modal window would still block the page.
       assert.equal(await page.locator('#connection-dialog').evaluate(dialog => dialog.open), false, 'window not open');
       assert.equal(await page.locator('#settings').evaluate(dialog => dialog.open), true, 'Settings stays open');
-      assert.equal(await page.evaluate(() => SLASH_COMMANDS.find(c => c.name === 'connection').available()), false);
+      assert.deepEqual(await page.evaluate(() => ['/status', '/connection'].map(text =>
+        [slashMatches(text).length, slashCommand(text)?.command.name ?? null])), [[1, 'status'], [0, null]]);
       await page.waitForTimeout(16000);
       assert.equal(reads, 0, 'no remote-control request');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

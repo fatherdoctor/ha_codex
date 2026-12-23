@@ -526,6 +526,7 @@ function renderTask(force = false) {
     area.append(exchange);
   }
   if (queued) renderQueued(area, task.task_id, queued);
+  placeStatus();
   renderActivity();
   // Before the scroll: Stop can make its line higher.
   placeStop();
@@ -533,6 +534,74 @@ function renderTask(force = false) {
   area.scrollTop = force || nearBottom || newApproval ? area.scrollHeight : oldScroll;
   controls();
   ensureActivity();
+}
+// The table of /status under the open chat, or null. It is no message: only this page holds it. `known` has the ids of
+// the messages above it, so that the next message removes it.
+let statusCard = null;
+/** Remove the table of /status. */
+function closeStatus() {
+  statusCard?.node.remove();
+  statusCard = null;
+}
+/** Put the table of /status below the last message, or remove it when a message came after it. */
+function placeStatus() {
+  if (!statusCard) return;
+  const task = state.task;
+  const ids = [...(task?.turns || []).map(turn => turn.turn_id), task?.queued_message?.queue_id].filter(Boolean);
+  statusCard.known ??= new Set(ids);
+  if (ids.every(id => statusCard.known.has(id))) $("messages").append(statusCard.node);
+  else closeStatus();
+}
+/** Say what is left of the plan, in the words of the worker's status card; without figures, the reason. */
+function planText(usage) {
+  const parts = [["five_hour", "5h"], ["weekly", "7d"]].filter(([key]) => usage?.[`${key}_percent`]).map(([key, name]) => {
+    const reset = usage[`${key}_reset`];
+    return `${name} ${usage[`${key}_percent`]}% left${reset ? `, resets ${reset}` : ""}`;
+  });
+  return parts.join(" · ") || usage?.error || "Quota is currently unavailable.";
+}
+/**
+ * Escape a value for a cell of a Markdown table, so that it shows as it is. Brackets that open stay as they are,
+ * because a backslash before one starts a formula (markdown.js).
+ */
+function tableCell(value) {
+  return String(value).replace(/\s+/g, " ").replace(/[\\`*_\]<&~|$]/g, "\\$&");
+}
+/** Build the table of /status with its title and its Close button. */
+function statusNode(rows) {
+  const card = textNode("section", "", "status-card");
+  card.setAttribute("aria-label", "Status");
+  const close = textNode("button", "Close", "subtle");
+  close.type = "button";
+  close.onclick = () => {
+    closeStatus();
+    $("messages").focus({preventScroll: true});
+  };
+  const head = textNode("div", "", "status-head");
+  head.append(textNode("h3", "Status"), close);
+  const lines = rows.map(({label, value}) => `| ${tableCell(label)} | ${tableCell(value)} |`);
+  card.append(head, renderMarkdown(["| Item | Value |", "|---|---|", ...lines].join("\n"), "message"));
+  return card;
+}
+/** Show what the open chat runs on and how full it is, below its last message; a new chat has only the plan. */
+async function showStatus() {
+  const {id, generation} = state;
+  showError(null);
+  try {
+    // A chat whose first message still waits in the queue is new to the worker too.
+    const rows = id && state.task?.status !== "in_queue"
+      ? (await api(`tasks/${encodeURIComponent(id)}/status-card`)).rows
+      : [{label: "Your plan", value: planText((await api("status")).codex_usage)}];
+    if (generation !== state.generation) return;
+    closeStatus();
+    statusCard = {node: statusNode(rows), known: null};
+    // A chat that still loads gets the table when it is drawn (renderTask).
+    if (state.loading) return;
+    placeStatus();
+    $("messages").scrollTop = $("messages").scrollHeight;
+  } catch (error) {
+    if (generation === state.generation) showError(error);
+  }
 }
 /** Return the first line of what a permission request asked for, for its closed line. */
 function approvalHeadline(approval) {
@@ -968,9 +1037,10 @@ function fillActivity(block, first, ...rest) {
   if (first) block.prepend(first);
   block.append(...rest);
 }
-/** Forget the steps of the previous chat and stop polling for them. */
+/** Forget the steps and the /status table of the previous chat, and stop polling for the steps. */
 function resetActivity(id) {
   polls.activity.stop();
+  closeStatus();
   state.activity = id
     ? {
         id,

@@ -1,6 +1,9 @@
-// Check slash-prefixed messages in the message box against web_fixture.py.
+// Check the slash commands of the message box against web_fixture.py.
 const assert = require("node:assert/strict");
 
+const BASE = "http://127.0.0.1:9137/preview/";
+// A saved chat of the fixture that has token numbers. It is only read here, so the chat list stays as it was.
+const SAVED_CHAT = "preview-01";
 const SCREENS = [
   ["phone", { width: 390, height: 844 }, true],
   ["small-phone", { width: 320, height: 568 }, true],
@@ -8,7 +11,123 @@ const SCREENS = [
   ["desktop", { width: 1440, height: 950 }, false],
 ];
 
-/** A slash is ordinary message text in both new and existing chats. */
+// Sent in a saved, idle chat: what is typed, how it is sent, and the message and command of the request.
+const SENT = [
+  ["/compact", "Enter", "/compact", "compact"],
+  ["/review", "Enter", "/review", "review"],
+  ["/review the last commit", "Send", "/review the last commit", "review"],
+  ["/Review the last commit", "Send", "/review the last commit", "review"],
+  ["/compact now", "Send", "/compact now", undefined],
+  ["/foo", "Send", "/foo", undefined],
+  // Send takes the text as it is, also while the list is open.
+  ["/comp", "Send", "/comp", undefined],
+];
+
+/** Type a text into the empty message box, key by key. */
+async function type(page, text) {
+  await page.locator("#message").fill("");
+  await page.locator("#message").pressSequentially(text);
+}
+/** Return the names in the open list, in order. */
+async function listed(page) {
+  await page.locator("#slash-popover").waitFor();
+  return page.locator(".slash-option").evaluateAll((rows) => rows.map((row) => row.id.replace("slash-", "")));
+}
+/** Wait until the open chat is saved and idle, and the page sends nothing. */
+function idle(page) {
+  return page.waitForFunction(() => chatIdle() && !state.busy && !state.loading);
+}
+/** Send a first message in a new chat. */
+async function startChat(page, text) {
+  await page.evaluate(() => selectChat(null));
+  await page.locator("#message").fill(text);
+  await page.locator("#send:not([disabled])").click();
+}
+
+/** The list and /status in a new chat, and /status in a saved chat. */
+async function testStatus(page, touch, name) {
+  const sent = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/(tasks|continue)$/.test(new URL(request.url()).pathname)) sent.push(request.url());
+  });
+  await type(page, "/");
+  const names = await listed(page);
+  assert.ok(names.includes("status") && names.includes("new"), `${name}: ${names}`);
+  assert.ok(!names.includes("compact") && !names.includes("review"), `${name}: ${names}`);
+  if (touch) {
+    const heights = await page.locator(".slash-option").evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+    assert.ok(heights.every((height) => height === 44), `${name}: row heights ${heights}`);
+  }
+  await page.locator("#message").press("Escape");
+  assert.equal(await page.locator("#slash-popover").isHidden(), true, name);
+  assert.equal(await page.locator("#message").inputValue(), "/", name);
+
+  const card = page.locator("#messages > .status-card:last-child");
+  await type(page, "/sta");
+  await page.locator("#message").press("Enter");
+  await card.waitFor();
+  assert.equal(await card.locator("tbody tr").count(), 1, `${name}: the plan only`);
+  assert.match(await card.locator("tbody").innerText(), /64% left/);
+  await card.getByRole("button", { name: "Close" }).click();
+  assert.equal(await page.locator(".status-card").count(), 0, name);
+
+  await page.evaluate((id) => selectChat(id), SAVED_CHAT);
+  await idle(page);
+  await type(page, "/sta");
+  await page.locator("#message").press("Enter");
+  await card.waitFor();
+  assert.ok(await card.locator("tbody tr").count() > 1, name);
+  assert.ok((await card.locator("tbody").innerText()).includes("(104,000 of 272,000 tokens)"), name);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name);
+  await page.reload();
+  await idle(page);
+  assert.equal(await page.locator(".status-card").count(), 0, `${name}: after a reload`);
+  assert.deepEqual(sent, [], name);
+}
+
+/** What goes to the worker from a saved chat that is idle; the next message removes the table of /status. */
+async function testSent(page, name) {
+  await startChat(page, "A note for Kite");
+  await page.locator("#messages .answer .turn-meta").waitFor();
+  await idle(page);
+  await type(page, "/");
+  // Fast depends on the model.
+  assert.deepEqual((await listed(page)).filter((command) => command !== "fast"),
+    ["status", "compact", "review", "new", "model", "rename", "export", "archive", "delete"], name);
+  await type(page, "/usage");
+  await page.locator("#message").press("Enter");
+  await page.locator(".status-card").waitFor();
+  for (const [typed, how, message, command] of SENT) {
+    await type(page, typed);
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/continue")),
+      how === "Enter" ? page.locator("#message").press("Enter") : page.locator("#send").click(),
+    ]);
+    const body = request.postDataJSON();
+    assert.deepEqual([body.message, body.command], [message, command], `${name}: ${typed}`);
+    await idle(page);
+    assert.equal(await page.locator("#message").inputValue(), "", `${name}: ${typed}`);
+    assert.equal(await page.locator(".status-card").count(), 0, `${name}: ${typed}`);
+  }
+}
+
+/** A chat that works offers Stop, and no command that needs an idle chat. */
+async function testWorking(page, name) {
+  await startChat(page, "Take your time, Kite");
+  try {
+    await page.locator("#cancel").waitFor();
+    await page.waitForFunction(() => !state.busy);
+    await type(page, "/");
+    const names = await listed(page);
+    assert.ok(names.includes("stop"), `${name}: ${names}`);
+    assert.ok(!names.includes("compact") && !names.includes("review"), `${name}: ${names}`);
+  } finally {
+    await page.request.post(`${BASE}fixture/release`);
+  }
+  await idle(page);
+}
+
+/** Run the checks of the slash commands on each screen. */
 async function testSlash(browser, errors) {
   for (const [name, viewport, touch] of SCREENS) {
     const context = await browser.newContext({
@@ -19,31 +138,12 @@ async function testSlash(browser, errors) {
     try {
       const page = await context.newPage();
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.goto("http://127.0.0.1:9137/preview/");
+      await page.goto(BASE);
       await page.locator(".chat-row").first().waitFor({ state: "attached" });
-      await page.locator("#new-chat").evaluate((button) => button.click());
-      if (await page.locator("#scrim").isVisible()) await page.locator("#scrim").click();
-      const message = page.locator("#message");
-      await message.pressSequentially("/");
-      assert.equal(await page.locator("#slash-popover").isHidden(), true, name);
-      assert.equal(await message.getAttribute("aria-autocomplete"), null);
-      await message.pressSequentially("new");
-      await message.press("ArrowDown");
-      assert.equal(await message.getAttribute("aria-activedescendant"), null);
-      const [created] = await Promise.all([
-        page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/tasks")),
-        viewport.width <= 700 ? page.locator("#send").click() : message.press("Enter"),
-      ]);
-      assert.equal(created.request().postDataJSON().prompt, "/new");
-      await page.locator("#messages .answer .turn-meta").last().waitFor();
-
-      await message.fill("/usage");
-      assert.equal(await page.locator("#slash-popover").isHidden(), true, name);
-      const [continued] = await Promise.all([
-        page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/continue")),
-        page.locator("#send").click(),
-      ]);
-      assert.equal(continued.request().postDataJSON().message, "/usage");
+      await page.locator("#picker-button:not([disabled])").waitFor();
+      await testStatus(page, touch, name);
+      await testSent(page, name);
+      await testWorking(page, name);
     } finally {
       await context.close();
     }
@@ -66,7 +166,7 @@ async function testNoFastTier(browser) {
       catalog.default_fast = null;
       await route.fulfill({ response, json: catalog });
     });
-    await page.goto("http://127.0.0.1:9137/preview/");
+    await page.goto(BASE);
     await page.locator(".chat-row").first().waitFor({ state: "attached" });
     await page.locator("#new-chat").evaluate((el) => el.click());
     await page.locator("#picker-button:not([disabled])").waitFor();
