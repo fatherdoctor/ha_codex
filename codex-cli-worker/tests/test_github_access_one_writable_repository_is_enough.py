@@ -24,6 +24,9 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 import github_access as gh  # noqa: E402
 
 
+PASSWORD_FIELD = "api_password"
+
+
 class OneWritableRepositoryIsEnoughTests(ServiceCase):
     """Connected means: the sign-in can read and write at least one repository. Nothing more is asked."""
 
@@ -496,6 +499,193 @@ class GitRunnerTests(GitRunnerCase):
 
 
 @unittest.skipUnless(shutil.which("openssl") and os.path.exists(gh.CA_BUNDLE), "needs openssl and the system CA bundle")
+class PushTests(GitRunnerCase):
+    def commit(self, name, text):
+        (self.repo / name).write_text(text)
+        git(self.repo, "add", name)
+        git(self.repo, "commit", "-q", "-m", "change " + name)
+
+    def remote_heads(self):
+        return git(self.remote, "for-each-ref", "--format=%(refname) %(objectname)").stdout.strip()
+
+    def test_a_clean_push_runs_the_guard_and_pins_the_commit(self):
+        result = self.runner.push(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertIn("push_guard: clean", result["text"])
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.remote_heads(), f"refs/heads/main {head}")
+
+    def test_a_planted_secret_is_refused_and_the_advice_line_is_removed(self):
+        value = "Synthetic" + "9Value42"
+        self.commit("secrets_here.yaml", f"{PASSWORD_FIELD}: {value}\n")
+        result = self.runner.push(str(self.repo))
+        self.assertFalse(result["ok"])
+        self.assertIn("ABORT literal secret: secrets_here.yaml:1", result["text"])
+        self.assertNotIn("guard: allow", result["text"])
+        self.assertNotIn(value, result["text"])
+        self.assertEqual(self.remote_heads(), "")
+
+    def test_allow_mark_added_by_the_push_is_refused(self):
+        """F3: a mark the agent adds cannot clear the guard; nothing is pushed."""
+        value = "Synthetic" + "9Value42"
+        self.commit("secrets_here.yaml", f"{PASSWORD_FIELD}: {value}  # guard: allow test fixture value\n")
+        result = self.runner.push(str(self.repo))
+        self.assertFalse(result["ok"])
+        self.assertIn("An allow mark needs the owner", result["text"])
+        self.assertEqual(self.remote_heads(), "")
+
+    def test_force_delete_and_option_branches_never_reach_git(self):
+        for branch in ("+main", ":main", "--force", "-d", "main:refs/tags/x", "--tags", "--all"):
+            with self.subTest(branch=branch), self.assertRaises(gh.GitHubError):
+                self.runner.push(str(self.repo), branch)
+        self.assertEqual(self.remote_heads(), "")
+
+    def test_a_guard_refusal_stops_the_push(self):
+        fake = Path(self.temp.name) / "guard" / "push_guard.py"
+        fake.parent.mkdir()
+        fake.write_text((WORKER / "push_guard.py").read_text().replace(
+            'print("push_guard: clean")', 'print("ABORT test: forced"); return 1'))
+        runner = self.make_runner(gh.GitRunner)
+        runner.guard = str(fake)
+        result = runner.push(str(self.repo))
+        self.assertFalse(result["ok"])
+        self.assertIn("refused", result["text"])
+        self.assertEqual(self.remote_heads(), "")
+
+    def test_the_result_of_a_push_is_reported_only_when_it_shows_the_access(self):
+        seen = []
+        self.runner.pushed = lambda name, accepted: seen.append((name, accepted))
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        self.assertEqual(seen, [(REPO, True)])
+        self.runner.push(str(self.repo))  # everything up to date: nothing was written
+        self.assertEqual(seen, [(REPO, True)])
+        folder = Path(self.temp.name) / "refusing"
+        folder.mkdir()
+        refusals = (("fatal: unable to access: The requested URL returned error: 403", [(REPO, True), (REPO, False)]),
+                    ("fatal: unable to access: Could not resolve host", [(REPO, True)]))
+        for text, expected in refusals:
+            with self.subTest(text=text):
+                (folder / "push_guard.py").write_text((WORKER / "push_guard.py").read_text().replace(
+                    'print("push_guard: clean")', f'print("push_guard: clean"); print({text!r}, file=sys.stderr); return 2'))
+                self.runner.guard = str(folder / "push_guard.py")
+                del seen[1:]
+                self.assertFalse(self.runner.push(str(self.repo))["ok"])
+                self.assertEqual(seen, expected)
+
+    def test_pull_never_checks_out(self):
+        """C1: pull is a credentialed fetch only; a filter planted in the repository never runs in the worker."""
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        other = Path(self.temp.name) / "other"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True, capture_output=True)
+        (other / ".gitattributes").write_text("*.txt filter=planted\n")
+        (other / "new.txt").write_text("upstream\n")
+        git(other, "add", ".gitattributes", "new.txt")
+        git(other, "commit", "-q", "-m", "upstream change")
+        git(other, "push", "-q", "origin", "HEAD:main")
+        marker = self.markers / "smudge"
+        before = git(self.repo, "rev-parse", "HEAD").stdout
+        runner = self.runner
+        real_check = runner.check_config
+        planted = []
+
+        def plant_after_check(repo):
+            real_check(repo)
+            if not planted:  # the race: settings written after the check passed
+                planted.append(True)
+                git(self.repo, "config", "filter.planted.smudge", f"touch {marker}; cat")
+
+        with patch.object(runner, "check_config", side_effect=plant_after_check):
+            result = runner.pull(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertIn("git merge --ff-only origin/main", result["text"])
+        self.assertFalse(marker.exists(), "a planted filter ran in the worker")
+        self.assertFalse((self.repo / "new.txt").exists())
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").stdout, before)
+        self.assertEqual(git(self.repo, "rev-parse", "origin/main").stdout,
+                         git(other, "rev-parse", "HEAD").stdout)
+        self.assertIn("settings changed while git ran", result["text"])
+        with self.assertRaises(gh.GitHubError):  # and from now on the planted setting refuses the repository
+            self.runner.fetch(str(self.repo))
+
+    def plant_after_check(self, runner, plant):
+        real_check = runner.check_config
+        done = []
+
+        def check(repo):
+            real_check(repo)
+            if not done:
+                done.append(True)
+                plant()
+
+        return patch.object(runner, "check_config", side_effect=check)
+
+    def test_settings_planted_after_the_check_never_run_in_fetch_or_push(self):
+        """The overrides, not the check, keep a hook, fsmonitor or ssh command planted in the gap from running."""
+        hook_marker, fsmonitor, ssh = (self.markers / name for name in ("hook", "fsmonitor", "ssh"))
+
+        def plant():
+            hooks = self.repo / ".git" / "hooks"
+            hooks.mkdir(exist_ok=True)
+            for name in ("reference-transaction", "pre-push", "post-checkout"):
+                (hooks / name).write_text(f"#!/bin/sh\ntouch {hook_marker}\n")
+                (hooks / name).chmod(0o755)
+            git(self.repo, "config", "core.fsmonitor", f"touch {fsmonitor}; false")
+            git(self.repo, "config", "core.sshCommand", f"touch {ssh}; false")
+
+        for operation in ("fetch", "push"):
+            with self.subTest(operation=operation):
+                for name in ("core.fsmonitor", "core.sshCommand"):
+                    git(self.repo, "config", "--unset-all", name, check=False)
+                for name in ("reference-transaction", "pre-push", "post-checkout"):
+                    (self.repo / ".git" / "hooks" / name).unlink(missing_ok=True)
+                (self.repo / "change.md").write_text(operation + "\n")
+                git(self.repo, "add", "change.md")
+                git(self.repo, "commit", "-q", "-m", operation)
+                with self.plant_after_check(self.runner, plant):
+                    result = getattr(self.runner, operation)(str(self.repo))
+                self.assertTrue(result["ok"], result["text"])
+                self.assertIn("settings changed while git ran", result["text"])
+                self.assertFalse(hook_marker.exists(), "a hook ran")
+                self.assertFalse(fsmonitor.exists(), "fsmonitor ran")
+                self.assertFalse(ssh.exists(), "the ssh command ran")
+
+    def test_a_redirect_planted_after_the_check_gets_no_token(self):
+        """A URL rewrite planted in the gap cannot be undone by the environment; the askpass helper answers
+        only github.com, so the redirected request gets no token (see the askpass test), and the run fails."""
+        credential = Path(self.temp.name) / "credential.json"
+        credential.write_text(json.dumps({"kind": "app", "token": APP_TOKEN}))
+        log = self.markers / "asked"
+        helper = Path(self.temp.name) / "askpass"
+        helper.write_text(f"#!{sys.executable} -I\n" + (WORKER / "github_askpass.py").read_text()
+                          .replace('CREDENTIAL = "/data/github/credential.json"', f"CREDENTIAL = {str(credential)!r}")
+                          .replace("def main(argv):", f"def main(argv):\n    open({str(log)!r}, 'a').write(repr(argv[1:]) + '\\n')"))
+        helper.chmod(0o755)
+        runner = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO], config_root=self.config, share_root=self.share, askpass=str(helper))
+
+        def plant():
+            git(self.repo, "config", "url.http://127.0.0.1:9/.insteadOf", "https://github.com/")
+
+        real_origin = runner.origin_repository
+
+        def origin(repo):  # planted after the effective-URL check too, the last check before git runs
+            name = real_origin(repo)
+            plant()
+            return name
+
+        with patch.object(runner, "origin_repository", side_effect=origin):
+            result = runner.fetch(str(self.repo))
+        self.assertFalse(result["ok"])
+        self.assertNotIn(APP_TOKEN, result["text"])
+        if log.exists():
+            self.assertNotIn("github.com", log.read_text())  # never asked as GitHub, so never given the token
+
+    def test_the_overrides_clear_a_remote_proxy(self):
+        env = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO]).env()
+        pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+        self.assertEqual(pairs["remote.origin.proxy"], "")
+
+
 class PlantedTransportTests(GitRunnerCase):
     """SG1: transport settings planted after the check never make git trust another server with the token."""
 
