@@ -3,12 +3,16 @@
 The owner's AGENTS.md is the other layer. It takes priority: the built-in text says so in its first line, and
 it is placed last in the developer instructions, directly before the AGENTS.md that Codex loads after them.
 """
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+
+import relay_reads_mcp
+import verification_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILTIN = ROOT / "builtin_instructions.md"
@@ -56,6 +60,37 @@ class BuiltinText(unittest.TestCase):
 
     def test_it_is_plain_ascii(self):
         self.assertTrue(server.BUILTIN_INSTRUCTIONS.isascii())
+
+    def test_home_assistant_guidance_matches_each_paths_tools(self):
+        integration = server.BUILTIN_INSTRUCTIONS.split("## Home Assistant Integration\n", 1)[1]
+        integration = integration.split("\n## ", 1)[0]
+        _, page, remote, shared = re.split(r"(?m)^### .+\n", integration)
+        shared += " " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
+        common_tools = {"home_assistant_call.call", "home_assistant_call.app", "home_assistant_call.app_read"}
+        cases = (
+            (server.build_app_server_args, page, verification_mcp.TOOL,
+             {"home_assistant.verify", "home_assistant_data.exchange_info",
+              "home_assistant_data.history", "home_assistant_data.statistics"},
+             {"entity", "find", "logs", "config_check", "dashboard_readback"}),
+            (server.relay_tool_args, remote, relay_reads_mcp.TOOL,
+             {"home_assistant_relay.read"}, {"state", "states"}),
+        )
+        for launch, guidance, schema, tools, operations in cases:
+            references = set(re.findall(r"`(home_assistant\w*\.\w+)`", guidance + shared))
+            mentioned_operations = set(re.findall(r"`(\w+)`", guidance))
+            mentioned_operations.update(re.findall(r'"operation"\s*:\s*"(\w+)"', guidance))
+            supported_operations = schema["inputSchema"]["properties"]["operation"]["enum"]
+            for bundled in (True, False):
+                with self.subTest(path=launch.__name__, bundled=bundled):
+                    with patch.object(server, "read_options", return_value={"home_assistant_mcp": bundled}):
+                        args = launch()
+                    registered = set(re.findall(
+                        r"(?m)^mcp_servers\.(\w+)\.tools\.(\w+)\.approval_mode=", "\n".join(args)
+                    ))
+                    self.assertEqual(references, tools | common_tools)
+                    self.assertLessEqual(references, {".".join(tool) for tool in registered})
+                    self.assertEqual(mentioned_operations, operations)
+                    self.assertLessEqual(mentioned_operations, set(supported_operations))
 
     def test_the_image_ships_it_beside_the_worker(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
