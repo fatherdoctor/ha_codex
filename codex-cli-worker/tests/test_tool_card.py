@@ -311,6 +311,75 @@ class HassMcpWriteCardTests(unittest.TestCase):
         self.assertEqual(plain["what"], "Run the tool home_assistant_mcp.call_service_tool, with the arguments shown below.")
 
 
+class AppChangeCardTests(unittest.TestCase):
+    """The tool that changes an app (add-on), `app` of home_assistant_call, gets the same card as `call`."""
+
+    setUp = ToolCardTests.setUp
+    record = ToolCardTests.record
+
+    def ask(self, arguments, request_id=7, tool="app"):
+        """Send Codex's question before a call of one tool of the server; return what the session wrote back."""
+        params = {
+            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
+            "message": f'Allow the home_assistant_call MCP server to run tool "{tool}"?',
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments},
+        }
+        before = len(self.writer.messages())
+        with redirect_stdout(io.StringIO()):
+            self.session.receive({"id": request_id, "method": "mcpServer/elicitation/request", "params": params})
+        return self.writer.messages()[before:]
+
+    def test_each_action_waits_for_the_owner_and_says_what_it_does(self):
+        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart"}
+        effects = set()
+        for number, (action, verb) in enumerate(verbs.items(), start=20):
+            with self.subTest(action=action):
+                arguments = {"action": action, "slug": "example_app"}
+                self.assertEqual(self.ask(arguments, request_id=number), [])
+                record = self.record()
+                self.assertEqual((record["status"], record["tool"]), ("pending", "home_assistant_call.app"))
+                self.assertTrue(record["can_allow"])
+                self.assertEqual(json.loads(record["arguments"]), arguments)
+                plain = record["confirmation"]
+                self.assertEqual((plain["what"], plain["where"]),
+                                 (f"{verb} the app example_app.", "This Home Assistant."))
+                effects.add(plain["effect"])
+        self.assertEqual(len(effects), len(verbs))  # Each action has an effect sentence of its own.
+
+    def test_the_card_shows_the_backup_choice_of_an_update(self):
+        arguments = {"action": "update", "slug": "example_app", "backup": True}
+        self.ask(arguments)
+        self.assertEqual(json.loads(self.record()["arguments"]), arguments)
+
+    def test_allow_once_accepts_this_call_only_and_deny_declines(self):
+        self.ask({"action": "install", "slug": "example_app"})
+        with redirect_stdout(io.StringIO()):
+            self.session.decide(self.record()["approval_id"], "allow")
+        self.assertEqual(self.writer.messages()[-1],
+                         {"id": 7, "result": {"action": "accept", "content": None, "_meta": None}})
+        self.ask({"action": "stop", "slug": "example_app"}, request_id=8)
+        with redirect_stdout(io.StringIO()):
+            self.session.decide(self.record()["approval_id"], "deny")
+        self.assertEqual(self.writer.messages()[-1],
+                         {"id": 8, "result": {"action": "decline", "content": None, "_meta": None}})
+
+    def test_arguments_out_of_form_fall_back_to_the_tool_and_its_arguments(self):
+        cases = ({"action": "uninstall", "slug": "example_app"}, {"action": "install", "slug": "../example"},
+                 {"action": ["install"], "slug": "example_app"}, {"action": "install"}, {"slug": "example_app"})
+        for number, arguments in enumerate(cases, start=40):
+            with self.subTest(arguments=arguments):
+                self.ask(arguments, request_id=number)
+                self.assertEqual(self.record()["confirmation"]["what"],
+                                 "Run the tool home_assistant_call.app, with the arguments shown below.")
+
+    def test_a_question_about_the_read_tool_is_declined(self):
+        # app_read is approved ahead, so Codex never asks; a question about it is not a card.
+        reply = self.ask({"action": "list"}, tool="app_read")
+        self.assertEqual(reply, [{"id": 7, "result": {"action": "decline"}}])
+        self.assertEqual(self.saved, [])
+
+
 class AppToolCardTests(unittest.TestCase):
     """A tool of a ChatGPT app (GitHub through the ChatGPT sign-in, say) gets the same card in Default.
 

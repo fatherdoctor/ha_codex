@@ -66,6 +66,10 @@ class LaunchParityTests(unittest.TestCase):
         values = [value for value in ha_calls.configured(self.launch("schedule")["args"])
                   if value.startswith(CALL_PREFIX)]
         self.assertIn(CALL_PREFIX + 'tools.call.approval_mode="prompt"', values)
+        # The tool that changes an app asks each time too; only app_read, which reads, is approved ahead.
+        self.assertIn(CALL_PREFIX + 'tools.app.approval_mode="prompt"', values)
+        self.assertEqual([value for value in values if '"approve"' in value],
+                         [CALL_PREFIX + 'tools.app_read.approval_mode="approve"'])
         self.assertFalse([value for value in values if "default_tools_approval_mode" in value])
 
     def test_a_scheduled_run_is_begun_and_holds_no_key(self):
@@ -195,6 +199,10 @@ def tool_meta(arguments, **fields):
     return {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments, **fields}
 
 
+# Codex's question before a call of the tool that changes an app (add-on).
+APP_QUESTION = 'Allow the home_assistant_call MCP server to run tool "app"?'
+
+
 # Each refused step: Codex's messages, the texts its words hold, and the texts they do not hold.
 REFUSED_STEPS = {
     "a command": (asking("command", command="touch /other/one"), ["touch /other/one"], ["shown below"]),
@@ -210,6 +218,9 @@ REFUSED_STEPS = {
     "a tool with no service": (
         asking("tool", _meta=tool_meta({"note": "Porch", "level": 4})),
         ["home_assistant_call.call", '"note": "Porch"', '"level": 4'], ["shown below"]),
+    "a change of an app": (
+        asking("tool", message=APP_QUESTION, _meta=tool_meta({"action": "update", "slug": "example_app"})),
+        ["Update the app example_app."], ["shown below"]),
     "a dashboard tool": (
         asking("tool", serverName="home_assistant_mcp",
                message='Allow the home_assistant_mcp MCP server to run tool "add_card"?',
@@ -301,6 +312,23 @@ class NeedsYesTests(ModeTestCase):
                     with self.assertRaises(LookupError):
                         session.decide(record["approval_id"], "allow")
             self.assertEqual(len(self.answers()), 3)
+
+    def test_a_scheduled_run_is_refused_an_app_change_at_once(self):
+        """The app tool asks like the call tool, so a scheduled run cannot change an app: nobody answers."""
+        message = asking("tool", message=APP_QUESTION,
+                         _meta=tool_meta({"action": "install", "slug": "example_app"}))[-1]
+        for name, background_mode in SCHEDULE_MODES.items():
+            with self.subTest(mode=name):
+                saved = []
+                session = self.start(scheduled_task(background_mode), saved.append)
+                session.receive(message)
+                self.assertEqual(self.answers(), [{"id": message["id"], "result": decision_result("tool", "deny")}])
+                self.assertFalse(session.waiting_for_user())
+                record = saved[-1][-1]
+                self.assertEqual((record["tool"], record["status"]), ("home_assistant_call.app", "needs_yes"))
+                self.assertEqual(record["confirmation"]["what"], "Install the app example_app.")
+                with self.assertRaises(LookupError):
+                    session.decide(record["approval_id"], "allow")
 
     def test_a_persons_message_waits_for_a_card(self):
         turns = [{"turn_id": "run", "task_source": "schedule", "background_mode": "default"}, {"turn_id": "own"}]

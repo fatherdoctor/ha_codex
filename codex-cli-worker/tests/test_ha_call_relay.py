@@ -139,11 +139,12 @@ class RelayLaunchTests(unittest.TestCase):
         self.assertTrue(settings["required"])
 
     def test_the_relay_does_not_approve_the_call_tool_ahead(self):
-        # A mode of "prompt" (ask each time) is allowed; "approve" would skip Codex's question.
-        values = [value for value in configured(self.command()) if value.startswith(CALL_PREFIX)]
-        self.assertTrue(values)
-        for value in values:
-            self.assertNotIn('"approve"', value)
+        # A mode of "prompt" (ask each time) is allowed; "approve" would skip Codex's question. So the two tools
+        # that change something are on "prompt", and only app_read, which reads about apps, is approved ahead.
+        settings = server_settings(self.command(), "home_assistant_call")
+        modes = {key: value for key, value in settings.items() if "approval_mode" in key}
+        self.assertEqual(modes, {"tools.call.approval_mode": "prompt", "tools.app.approval_mode": "prompt",
+                                 "tools.app_read.approval_mode": "approve"})
         self.assertEqual([value for value in configured(self.command()) if "default_tools_approval_mode" in value], [])
 
     def test_the_read_tool_gets_no_key(self):
@@ -254,17 +255,41 @@ class RelayToolEndToEndTests(unittest.TestCase):
         self.bridge_env = {"PATH": os.environ.get("PATH", ""), "HA_CALL_SOCKET": str(self.socket)}
         self.bridge_command = [settings["command"], *settings["args"]]
 
-    def run_bridge(self, *requests):
+    def run_bridge(self, *requests, tool="call"):
         messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
         messages += [{"jsonrpc": "2.0", "id": 3 + index, "method": "tools/call",
-                      "params": {"name": "call", "arguments": arguments}} for index, arguments in enumerate(requests)]
+                      "params": {"name": tool, "arguments": arguments}} for index, arguments in enumerate(requests)]
         done = subprocess.run(self.bridge_command, input="".join(json.dumps(item) + "\n" for item in messages),
                               env=self.bridge_env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         answers = [json.loads(line) for line in done.stdout.splitlines()]
-        self.assertEqual([tool["name"] for tool in answers[1]["result"]["tools"]], ["call"])
+        self.assertEqual([item["name"] for item in answers[1]["result"]["tools"]], ["call", "app", "app_read"])
         return [json.loads(answer["result"]["content"][0]["text"]) for answer in answers[2:]]
+
+    def test_an_app_change_through_the_relays_bridge_reaches_the_supervisor_once(self):
+        reads = []
+
+        def info(url, **options):
+            reads.append(url)
+            return SimpleNamespace(status_code=200, json=lambda: {
+                "result": "ok", "data": {"slug": "example_app", "state": "started"}})
+
+        with patch.object(ha_call.requests, "get", info):
+            results = self.run_bridge({"action": "restart", "slug": "example_app"}, tool="app")
+        self.assertEqual(results[0]["status"], "ok")
+        self.assertEqual(results[0]["info"]["state"], "started")
+        self.assertEqual([item["url"] for item in self.fake.requests],
+                         ["http://supervisor/addons/example_app/restart"])
+        self.assertEqual(reads, ["http://supervisor/addons/example_app/info"])
+
+    def test_a_stopped_relay_sends_no_app_request(self):
+        with patch.object(server, "relay_process_state", return_value=(None, False)), \
+                patch.object(ha_call.requests, "get") as read:
+            results = self.run_bridge({"action": "install", "slug": "example_app"}, tool="app")
+        self.assertEqual(results[0]["status"], "unavailable")
+        self.assertEqual(self.fake.requests, [])
+        read.assert_not_called()
 
     def test_light_turn_off_sends_that_entity_and_nothing_else(self):
         results = self.run_bridge(LIGHT_OFF)
