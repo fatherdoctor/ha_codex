@@ -229,7 +229,10 @@ class NoAnswerTests(CallTestCase):
 
 
 class ScriptedHomeAssistant(FakeHomeAssistant):
-    """A fake Home Assistant that gives each request the next of a list of (status, answer) pairs."""
+    """A fake Home Assistant that gives each request the next of a list of (status, answer) pairs.
+
+    An answer that is an exception is raised, as requests does when no answer comes.
+    """
 
     def __init__(self, answers):
         super().__init__()
@@ -238,6 +241,8 @@ class ScriptedHomeAssistant(FakeHomeAssistant):
     def post(self, url, **options):
         self.requests.append({"method": "POST", "url": url, **options})
         status, answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
         text = answer if isinstance(answer, str) else json.dumps(answer)
         return SimpleNamespace(status_code=status, json=lambda: json.loads(text), text=text)
 
@@ -245,6 +250,8 @@ class ScriptedHomeAssistant(FakeHomeAssistant):
 # Home Assistant's answer to a call of an action that only answers with data, sent without ?return_response.
 NEEDS_RESPONSE = ("Service call requires responses but caller did not ask for responses. "
                   "Add ?return_response to query parameters.")
+# Its answer to a call with ?return_response of an action that gives no data.
+NO_RESPONSE = "Service does not support responses. Remove return_response from request."
 
 
 class ResponseTests(CallTestCase):
@@ -317,6 +324,31 @@ class ResponseTests(CallTestCase):
         result = self.call({"service": "calendar.get_events", "target": {"entity_id": "calendar.family"}})
         self.assertEqual(len(fake.requests), 2)
         self.assertEqual((result["status"], result["http_status"]), ("failed", 400))
+
+    def test_an_action_that_may_give_data_is_asked_for_it_and_never_runs_twice(self):
+        query = "?return_response"
+        data = {"value": 21}
+        given = (200, {"changed_states": [], "service_response": data})
+        states = [{"entity_id": "script.bedtime", "state": "on"}]
+        for service, answers, queries, expected in (
+            ("script.bedtime", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("shell_command.sample", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("python_script.sample", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("script.turn_on", [(400, {"message": NO_RESPONSE}), (200, states)], [query, ""],
+             {"status": "ok", "changed": ["script.bedtime"]}),
+            ("script.bedtime", [(400, {"message": f"Invented error in a step: {NO_RESPONSE}"})], [query],
+             {"status": "failed", "http_status": 400}),
+            ("script.bedtime", [(None, ha_call.requests.Timeout("invented"))], [query], {"status": "failed"}),
+            ("light.turn_on", [(200, [])], [""], {"status": "ok", "changed": []}),
+        ):
+            with self.subTest(service=service, answers=answers):
+                fake = self.scripted(*answers)
+                result = self.call({"service": service, "data": {"level": 1}})
+                url = ha_call.CORE_SERVICES_URL + service.replace(".", "/")
+                self.assertEqual([(item["url"], item["json"]) for item in fake.requests],
+                                 [(url + end, {"level": 1}) for end in queries])
+                self.assertEqual({key: value for key, value in result.items() if key not in {"service", "message"}},
+                                 expected)
 
 
 class BridgeTests(CallTestCase):

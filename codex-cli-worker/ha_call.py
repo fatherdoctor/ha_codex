@@ -24,6 +24,10 @@ with HTTP 400 unless the request asks for the answer. Home Assistant refuses it 
 worker then sends the same call once more with ?return_response and gives Codex the data, cut at
 MAX_RESPONSE_BYTES.
 
+A script, a shell command or a Python script (RESPONSE_DOMAINS) can answer with data and also run without giving it,
+so the worker asks for the data at once. Home Assistant refuses that with HTTP 400, also before the action runs, when
+the action gives no data (script.turn_on, script.reload); only then is the same call sent once more without the query.
+
 It refuses no service by name: the person's answer to Codex's request is the gate.
 """
 from __future__ import annotations
@@ -62,6 +66,11 @@ MAX_RESPONSE_BYTES = 20000
 # Home Assistant's text when a call needs ?return_response (homeassistant/components/api/__init__.py). It answers
 # this before the action runs, so the call may be sent again with the query.
 RESPONSE_REQUIRED = "requires responses but caller did not ask for responses"
+# Domains whose actions may give data without requiring that the caller asks: their calls ask for it first.
+RESPONSE_DOMAINS = frozenset({"script", "shell_command", "python_script"})
+# Home Assistant's whole message, from the same file, when ?return_response is sent to an action that gives no data.
+# It answers this before the action runs too, so the call may be sent again without the query.
+RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
 # The task name of the ChatGPT app's remote control. A page chat's id never has this form (it starts with a
 # date). The app's calls hold while the relay process runs, not for one turn.
 RELAY_TASK = "remote-control"
@@ -286,6 +295,17 @@ def needs_response(response):
     return response.status_code == 400 and RESPONSE_REQUIRED in (response.text or "")
 
 
+def refuses_response(response):
+    """Whether Home Assistant refused the call only because the request asked for data and the action gives none.
+
+    The message must be the whole answer: an error from inside a script that ran is also a 400 with a message.
+    """
+    try:
+        return response.status_code == 400 and response.json() == {"message": RESPONSE_UNSUPPORTED}
+    except ValueError:
+        return False
+
+
 def response_data(data):
     """Return the fields that give Codex an action's data: whole when small, else a cut text and a note."""
     serialized = json.dumps(data)
@@ -498,24 +518,28 @@ class HomeAssistantCall:
     def send(self, service, body):
         """Send one service call to Home Assistant and return the result for Codex.
 
-        The call is sent once. Only when Home Assistant refuses it because the action answers with data and the
-        request did not ask for it (it refuses before the action runs) is the same call sent once more, with
-        ?return_response.
+        The call is sent once, with ?return_response for a domain in RESPONSE_DOMAINS and without it for any other.
+        Only when Home Assistant refuses it because the action needs that query, or does not support it (it refuses
+        before the action runs), is the same call sent once more, the other way.
         """
         token = self.ha_token()
         if not token:
             return {"status": "failed", "message": "Home Assistant authentication is unavailable"}
         domain, name = service.split(".", 1)
         url = CORE_SERVICES_URL + f"{domain}/{name}"
-        with_response = False
+        with_response = domain in RESPONSE_DOMAINS
+
+        def post():
+            """Send the call, with the query when with_response is set."""
+            return requests.post(url + ("?return_response" if with_response else ""), json=body,
+                                 headers={"Authorization": f"Bearer {token}"},
+                                 timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
+
         try:
-            response = requests.post(url, json=body, headers={"Authorization": f"Bearer {token}"},
-                                     timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
-            if needs_response(response):
-                with_response = True
-                response = requests.post(url + "?return_response", json=body,
-                                         headers={"Authorization": f"Bearer {token}"},
-                                         timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
+            response = post()
+            if refuses_response(response) if with_response else needs_response(response):
+                with_response = not with_response
+                response = post()
         except requests.RequestException as exc:
             # The request may have reached Home Assistant; it is not sent again.
             return {"status": "failed", "message": f"No answer from Home Assistant ({type(exc).__name__})"}
