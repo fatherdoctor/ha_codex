@@ -38,6 +38,9 @@ configuration:
   task_stall_seconds:
     name: Stop a silent task after
     description: Stop a task that sends nothing for this many seconds. Use 0 to turn the check off.
+  simultaneous_chats:
+    name: Chats at the same time
+    description: How many chats can work at the same time. More chats use your plan faster and need more memory.
   full_snapshot:
     name: Full backup before every message
     description: Archive the whole configuration folder before each message. This is off by default because it is slow and uses disk space.

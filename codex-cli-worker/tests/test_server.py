@@ -31,6 +31,11 @@ SPEC.loader.exec_module(server)
 dismiss_wait_notice_async = server.dismiss_wait_notice_async
 server.dismiss_wait_notice_async = lambda task_id: None
 
+# The tests that import this module are about one chat at a time, so the option is 1 for them.
+# tests/test_parallel_chats.py has the cases with more chats and puts back the default of the app, kept here.
+SHIPPED_SIMULTANEOUS_CHATS = server.DEFAULT_OPTIONS["simultaneous_chats"]
+server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
+
 
 class SessionIdParsingTests(unittest.TestCase):
     """The session id the worker takes from Codex's JSON events, and how a resumed task ends."""
@@ -853,10 +858,7 @@ class TaskCancellationTests(unittest.TestCase):
                 patch.object(
                     server,
                     "read_options",
-                    return_value={
-                        "codex_sandbox": "workspace-write",
-                        "task_timeout_seconds": 30,
-                    },
+                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30},
                 ),
                 patch.object(
                     server,

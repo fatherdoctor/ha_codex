@@ -198,8 +198,11 @@ DEFAULT_OPTIONS = {
     "ha_url": "",
     "HA_TOKEN": "",
     "home_assistant_mcp": True,
+    "simultaneous_chats": 2,
 }
 BACKUP_RETENTION_DAYS_RANGE = (1, 365)
+# The live process holds three chats (codex_host.LIVE_CHATS_MAX), so no more than three can work.
+SIMULTANEOUS_CHATS_RANGE = (1, 3)
 # The levels the add-on's model_reasoning_effort option offered before it became free text. The pinned
 # CLI takes any level a model advertises (app-server-protocol ReasoningEffort is a string at rust-v0.166.0).
 REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
@@ -401,8 +404,8 @@ tasks = store.tasks
 running_processes: dict[str, subprocess.Popen] = {}
 approval_sessions: dict[str, AppServerSession] = {}
 active_task_runners = store.active_runners
-# Messages sent while another task was running, oldest first. Each one starts
-# on its own once the tasks ahead of it have finished.
+# Messages that could not start when they were sent, oldest first. Each one starts
+# on its own once its chat is free and fewer chats work than the option allows.
 message_queue: list[dict[str, Any]] = []
 auth_state: dict[str, Any] = {}
 auth_process: subprocess.Popen | None = None
@@ -692,6 +695,15 @@ def backup_retention_days(options: dict[str, Any] | None = None) -> int:
         days = DEFAULT_OPTIONS["backup_retention_days"]
     low, high = BACKUP_RETENTION_DAYS_RANGE
     return min(high, max(low, days))
+
+
+def simultaneous_chats() -> int:
+    """Return how many chats can work at the same time; a missing value or one out of range gives the default."""
+    value = read_options().get("simultaneous_chats")
+    low, high = SIMULTANEOUS_CHATS_RANGE
+    if type(value) is int and low <= value <= high:
+        return value
+    return DEFAULT_OPTIONS["simultaneous_chats"]
 
 
 def current_model(model: Any) -> Any:
@@ -3054,19 +3066,39 @@ def _active_task_ids_locked() -> set[str]:
     return active
 
 
-def _active_task_id_locked() -> str | None:
-    """Return the id of an active task, the first in the task list if any, or None when idle; call with the lock held."""
+def _ordered_active_ids_locked() -> list[str]:
+    """Return the ids of the active tasks, the oldest chat first; call with the lock held."""
     active = _active_task_ids_locked()
-    for task_id in tasks:
-        if task_id in active:
-            return task_id
-    return min(active) if active else None
+    known = [task_id for task_id in tasks if task_id in active]
+    return known + sorted(active.difference(known))
+
+
+def full_locked(task_id: str = "", *, reserved: bool = False) -> bool:
+    """Whether no turn can start in this chat now; call with the lock held.
+
+    True when as many chats work as the simultaneous_chats option allows, or when this chat works itself: one
+    chat never runs two turns. Without a chat it says whether a chat that does not work would have to wait.
+    With reserved, the caller has already taken the place of this chat, so only the other chats count.
+    """
+    active = _active_task_ids_locked()
+    if reserved:
+        active.discard(task_id)
+    return task_id in active or len(active) >= simultaneous_chats()
+
+
+def working_chats_locked() -> dict[str, Any]:
+    """Return the fields that tell a client which chats work and whether one more can; call with the lock held.
+
+    active_task_id is the oldest chat that works. The Home Assistant integration reads only that one.
+    """
+    working = _ordered_active_ids_locked()
+    return {"active_task_id": working[0] if working else None, "active_task_ids": working, "full": full_locked()}
 
 
 def active_task_id() -> str | None:
-    """Return the id of the active task, or None when the worker is idle."""
+    """Return the id of the oldest chat that works, or None when no chat works."""
     with lock:
-        return _active_task_id_locked()
+        return next(iter(_ordered_active_ids_locked()), None)
 
 
 def active_task_count() -> int:
@@ -6871,15 +6903,15 @@ def start_background_task(
     session_id: str | None = None,
     reply: str | None = None,
 ) -> threading.Thread:
-    """Reserve the worker for a task and start the thread that runs its exchange.
+    """Take a place for a task and start the thread that runs its exchange.
 
-    Raises RuntimeError when another task is active.
+    The caller has checked with full_locked that the chat itself does not work, and may hold its place already.
+    Raises RuntimeError when the other chats fill every place.
     """
     with lock:
-        other_active = _active_task_ids_locked() - {task_id}
-        if other_active:
-            active = min(other_active)
-            raise RuntimeError(f"another task is already running: {active}")
+        if full_locked(task_id, reserved=True):
+            others = ", ".join(sorted(_active_task_ids_locked() - {task_id}))
+            raise RuntimeError(f"another task is already running: {others}")
         active_task_runners.add(task_id)
     thread = threading.Thread(
         target=_run_background_task,
@@ -6987,9 +7019,20 @@ def held_by_question(entry: dict[str, Any]) -> bool:
     return bool(entry.get("sent_during_turn_id")) and task is not None and task.get("status") == "waiting_for_input"
 
 
+def next_ready_locked() -> int | None:
+    """Return the place in the queue of the oldest message whose chat is free, or None; call with the lock held.
+
+    A message for a chat that works, or one held by a question, does not hold up the messages behind it. Both
+    reasons hold for the chat, so the messages of one chat keep their order.
+    """
+    active = _active_task_ids_locked()
+    return next((index for index, entry in enumerate(message_queue)
+                 if entry["task_id"] not in active and not held_by_question(entry)), None)
+
+
 def message_ready_locked() -> bool:
-    """Whether a queued message waits only for the worker, so a new request belongs behind it."""
-    return any(not held_by_question(entry) for entry in message_queue)
+    """Whether a queued message waits only for a free place, so a new request belongs behind it."""
+    return next_ready_locked() is not None
 
 
 def take_back_messages(task_id: str) -> str:
@@ -7046,9 +7089,9 @@ def enqueue_message(
     uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
     permission_mode: str = "default", sent_during_turn_id: str = "", command: str | None = None,
 ) -> tuple[Response, int]:
-    """Hold a message until the running task and the messages queued before it finish.
+    """Hold a message until its chat is free and there is a place for it (start_next_queued).
 
-    The caller holds the lock, so the task that is running cannot finish
+    The caller holds the lock, so a task that is running cannot finish
     between its check and the message joining the queue. An answer keeps the
     turn whose question it answers, and is sent only while that question waits.
     A message sent while its own chat works keeps the turn that ran then, so it
@@ -7080,7 +7123,7 @@ def enqueue_message(
         return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
     response = {
         "ok": True, "task_id": task_id, "status": IN_QUEUE_STATUS, "queue_id": entry["queue_id"],
-        "position": len(message_queue), "active_task_id": _active_task_id_locked(),
+        "position": len(message_queue), **working_chats_locked(),
     }
     # Nothing may be running after all, for example right after the last task ended.
     start_next_queued()
@@ -7149,7 +7192,7 @@ def start_queued_message(entry: dict[str, Any]) -> Exception | None:
 
 
 def start_next_queued(release: str | None = None) -> None:
-    """Start the oldest queued message once no task is active, passing over those held by a question.
+    """Start the oldest queued messages whose chats are free, until as many chats work as the option allows.
 
     `release` names the runner that just ended. It is freed in the same step
     that picks the next message, so a direct request cannot start in between.
@@ -7161,9 +7204,7 @@ def start_next_queued(release: str | None = None) -> None:
             if release is not None:
                 active_task_runners.discard(release)
                 release = None
-            if _active_task_ids_locked():
-                return
-            index = next((index for index, item in enumerate(message_queue) if not held_by_question(item)), None)
+            index = None if full_locked() else next_ready_locked()
             if index is None:
                 return
             entry = message_queue.pop(index)
@@ -7242,10 +7283,11 @@ def status() -> Response:
         if latest is not None and not is_ingress_request() and isinstance(latest.get("verification"), list):
             latest["verification"] = [public_check(check) for check in latest["verification"]]
         queued = len(message_queue)
+        working = working_chats_locked()
     return jsonify(
         {
             "ok": True,
-            "active_task_id": active_task_id(),
+            **working,
             "active_task_count": active_task_count(),
             "queued_message_count": queued,
             "mailbox": copy.deepcopy(MAILBOX_GONE),
@@ -7351,6 +7393,8 @@ def save_agents() -> Response:
 def start_auth() -> Response:
     """Start the Codex sign-in flow and return its state; with "force" also when Codex is already logged in."""
     payload = request.get_json(silent=True) or {}
+    if active_task_id():
+        return jsonify({"ok": False, "error": "Wait for the working chats to finish before signing in."}), 409
     return jsonify({"ok": True, "auth": start_codex_login_flow(bool(payload.get("force")))})
 
 
@@ -7423,12 +7467,12 @@ def list_tasks() -> Response:
         summaries = request.args.get("summary") == "true"
         private = is_ingress_request()
         result = [task_payload(task, summary=summaries, private=private, deletion=deletion) for task in page]
-        active = _active_task_id_locked()
+        working = working_chats_locked()
         waiting = queue_payload_locked()
     next_offset = offset + len(page)
     return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                     "next_offset": next_offset if next_offset < len(ordered) else None,
-                    "active_task_id": active, "queue": waiting})
+                    **working, "queue": waiting})
 
 
 @app.get("/chat-options")
@@ -7637,7 +7681,10 @@ def delete_task(task_id: str) -> Response:
 @app.post("/tasks")
 @require_auth
 def create_task() -> Response:
-    """Start a new chat from a prompt, with its settings and attached images; refused while another task is active."""
+    """Start a new chat from a prompt, with its settings and attached images.
+
+    When every place is taken (full_locked), the message waits with `queue` and is refused without it.
+    """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
         return jsonify({"ok": False, "error": "prompt must be text"}), 400
@@ -7659,17 +7706,11 @@ def create_task() -> Response:
     turn["permission_mode"] = permission_mode
     turn["execution_settings"] = execution
     with lock:
-        active = _active_task_id_locked()
-        if payload.get("queue") is True and (active or message_ready_locked()):
+        full = full_locked(task_id)
+        if payload.get("queue") is True and (full or message_ready_locked()):
             return enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
-        if active:
-            return jsonify(
-                {
-                    "ok": False,
-                    "error": "another task is already running",
-                    "active_task_id": active,
-                }
-            ), 409
+        if full:
+            return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
         active_task_runners.add(task_id)
     try:
         turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
@@ -8645,10 +8686,10 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
         # A new chat has no session in its first seconds; start_queued_message checks it when the message starts.
         if not working and (not session_id or not session_available(session_id)):
             return jsonify({"ok": False, "error": SESSION_UNAVAILABLE}), 409
-        active = _active_task_id_locked()
-        wait = payload.get("queue") is True and bool(active or message_ready_locked())
-        if active and not wait:
-            return jsonify({"ok": False, "error": "another task is already running", "active_task_id": active}), 409
+        full = full_locked(task_id)
+        wait = payload.get("queue") is True and (full or message_ready_locked())
+        if full and not wait:
+            return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
         # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.
         # Only the answer to a question goes ahead of a message that the question holds.
         if any(entry["task_id"] == task_id and not held_by_question(entry) for entry in message_queue):
@@ -8695,9 +8736,9 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
 @app.get("/queue")
 @require_auth
 def list_queue() -> Response:
-    """Return the messages waiting for the running task, in the order they will start."""
+    """Return the waiting messages, the oldest first, and the chats that work."""
     with lock:
-        return jsonify({"ok": True, "queue": queue_payload_locked(), "active_task_id": _active_task_id_locked()})
+        return jsonify({"ok": True, "queue": queue_payload_locked(), **working_chats_locked()})
 
 
 @app.post("/queue/<queue_id>")
@@ -8807,7 +8848,7 @@ relay_call = RelayCall(store, ha_token, relay_running=relay_running)
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
     app=app, store=store, message_queue=message_queue, ha_data=ha_data, protected_policy=protected_policy,
     CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: DATA_ROOT,
-    _active_task_ids_locked=_active_task_ids_locked, delete_chat=delete_chat, ingress_admin=ingress_admin,
+    full_locked=full_locked, delete_chat=delete_chat, ingress_admin=ingress_admin,
     new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
     read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
     session_available=session_available, require_auth=require_auth, resolve_chat_settings=resolve_chat_settings,

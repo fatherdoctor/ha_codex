@@ -22,6 +22,8 @@ class ChoiceTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        # These tests are about one chat at a time; test_parallel_chats.py has the cases with two.
+        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         for name, value in (("running_processes", {}), ("message_queue", [])):
             self.stack.enter_context(patch.object(server, name, value))

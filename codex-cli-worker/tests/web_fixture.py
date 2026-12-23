@@ -102,6 +102,8 @@ def main():
         server.AGENTS_PATH = root / "AGENTS.md"
         # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
         server.OPTIONS_PATH = root / "options.json"
+        # The browser checks of the queue need one chat at a time; a check of two sets simultaneous_chats there.
+        server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}

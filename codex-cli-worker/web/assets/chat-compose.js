@@ -515,7 +515,7 @@ $("composer").addEventListener("submit", async (event) => {
         ...(attachments.length ? { attachments } : {}),
         chat_settings: selectedSettings(),
         permission_mode: selectedPermissionMode(),
-        // If this chat or another one is working, the worker holds this message in its queue.
+        // If this chat works or no more chats can, the worker holds this message in its queue.
         queue: true,
       },
     );
@@ -524,7 +524,7 @@ $("composer").addEventListener("submit", async (event) => {
     state.chatSettings.delete(id);
     clearUploads();
     $("message").value = "";
-    if (result.status !== "in_queue") state.active = result.task_id;
+    if (result.status !== "in_queue") noteStarted(result.task_id);
     state.busy = false;
     if (result.status === "in_queue" && id && chatWorking()) {
       // The answer runs on: add the message below it and keep its steps. A read already on its way is older.
@@ -939,7 +939,7 @@ function chatIdle() {
   return Boolean(
     chat &&
       !["queued", "running"].includes(chat.status) &&
-      state.active !== state.id &&
+      !chatWorks(state.id) &&
       !state.task?.queued_message,
   );
 }

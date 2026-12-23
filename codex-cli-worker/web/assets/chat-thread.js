@@ -385,13 +385,12 @@ function renderTask(force = false) {
     queued && [queued.queue_id, queued.message, queued.prompt_attachments],
     state.edit?.id,
     state.catalog?.backup_retention_days,
-    // Approval panels depend on whether any chat is working.
-    state.active,
+    chatWorks(task.task_id),
   ]);
   if (!force && signature === state.signature) {
-    // Its place in line can change without the conversation being redrawn.
+    // What it waits for can change without the conversation being redrawn.
     if (queued && $("queued-note"))
-      $("queued-note").textContent = queueNote(queued);
+      $("queued-note").textContent = queueNote();
     controls();
     ensureActivity();
     return;
@@ -668,12 +667,12 @@ async function sendFromButton(fields, sent = () => {}) {
       permission_mode: selectedPermissionMode(),
       ...fields,
       chat_settings: selectedSettings(),
-      // If another chat is working, the worker holds this message in its queue.
+      // If no chat can start now, the worker holds this message in its queue.
       queue: true,
     });
     sent();
     state.chatSettings.delete(id);
-    if (result.status !== "in_queue") state.active = result.task_id;
+    if (result.status !== "in_queue") noteStarted(result.task_id);
     state.busy = false;
     await selectChat(result.task_id);
     await loadList();
@@ -828,7 +827,7 @@ function renderQueued(area, taskId, entry) {
     input.setSelectionRange(input.value.length, input.value.length);
   } else {
     exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
-    const note = textNode("span", queueNote(entry), "queued-note");
+    const note = textNode("span", queueNote(), "queued-note");
     note.id = "queued-note";
     actions.append(note);
     button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
@@ -918,9 +917,21 @@ function taskActive() {
     state.task && ["queued", "running"].includes(state.task.status),
   );
 }
+// The chats that work now, and whether one more would have to wait, as the worker last said (loadList).
+state.activeIds = new Set();
+state.full = false;
+/** Whether the worker says that this chat works. */
+function chatWorks(id) {
+  return state.activeIds.has(id);
+}
+/** Count a chat that has just started as working until the next read of the list. */
+function noteStarted(id) {
+  state.activeIds.add(id);
+  state.active ||= id;
+}
 /** Whether the open chat works, also in the moment between its end and the worker being free again. */
 function chatWorking() {
-  return taskActive() || (Boolean(state.active) && state.active === state.id);
+  return taskActive() || chatWorks(state.id);
 }
 /**
  * Whether the chat's waiting message is held by a question Codex asked after it was sent. The worker keeps it until

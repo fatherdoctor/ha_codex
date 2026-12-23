@@ -56,8 +56,9 @@ class ScheduleWorker:
     DEFAULT_CHAT_SETTINGS: dict[str, Any]
     # The app's data folder, read at each use as the chat store reads its folders.
     data_root: Callable[[], Path]
-    # The chats that are queued or running, or still hold a runner or a process. Call under the store's lock.
-    _active_task_ids_locked: Callable[[], set[str]]
+    # (task_id) -> whether no turn can start in this chat now: it works, or as many chats work as the owner allows.
+    # With an empty task_id only the number counts. Call under the store's lock.
+    full_locked: Callable[[str], bool]
     # (task_id, still_due) -> (outcome, message).
     delete_chat: Callable[..., tuple[str, str]]
     # (action) -> (the Home Assistant administrator who asks, or None with the refusal).
@@ -88,17 +89,23 @@ class ScheduleWorker:
 class Worker:
     """The scheduling.TaskRunner that starts a scheduled run as an ordinary task of the worker."""
 
-    def __init__(self, worker: ScheduleWorker) -> None:
+    def __init__(self, worker: ScheduleWorker, due_chat: Callable[[], str] = lambda: '') -> None:
+        """due_chat gives the chat that the next due run continues, or '' (Service.due_chat)."""
         self.worker = worker
+        self.due_chat = due_chat
 
     def dispatch_slot(self) -> AbstractContextManager[Any]:
         """Return the worker lock, which the Engine holds while it picks and starts a due run."""
         return self.worker.store.lock
 
     def busy(self) -> bool:
-        """Say whether a task runs or a message waits."""
+        """Say whether a due run must wait: every place is taken, a message waits, or the run's own chat works.
+
+        Without the last check the Engine would reserve the run, meet Busy in submit and write a deferred run at
+        each pass, for as long as that chat works.
+        """
         with self.worker.store.lock:
-            return bool(self.worker._active_task_ids_locked()) or bool(self.worker.message_queue)
+            return self.worker.full_locked(self.due_chat()) or bool(self.worker.message_queue)
 
     def snapshot(self, task_id: str) -> dict[str, Any] | None:
         """Return a copy of the task's record, or None when there is no such task."""
@@ -158,7 +165,7 @@ class Worker:
         if problem:
             raise ValueError('The configured sandbox policy refuses this task.')
         with self.worker.store.lock:
-            if self.busy():
+            if self.worker.full_locked(chat_id) or self.worker.message_queue:
                 raise scheduling.Busy('The assistant is busy.')
             settings = dict(self.worker.DEFAULT_CHAT_SETTINGS)
             if model:
@@ -253,7 +260,7 @@ class Service:
 
     def __init__(self, worker: ScheduleWorker) -> None:
         self.worker = worker
-        self.runner = Worker(worker)
+        self.runner = Worker(worker, self.due_chat)
         self._engine: scheduling.Engine | None = None
         self._path: Path | None = None
         self._lock = threading.Lock()
@@ -274,6 +281,16 @@ class Service:
                 else:
                     self._engine.store.timezone = None
             return self._engine
+
+    def due_chat(self) -> str:
+        """Return the chat that the run due first continues, or '' when none is due or it opens a new chat."""
+        if self._engine is None:
+            return ''
+        now = time.time()
+        due = [row for row in self._engine.store.schedules()
+               if row['enabled'] and row['approved'] and row['next_due'] is not None and row['next_due'] <= now]
+        # Of two due at the same time the first listed, as in Engine.dispatch_due.
+        return str(min(due, key=lambda row: row['next_due'])['chat_id']) if due else ''
 
     def log_held_schedules(self) -> None:
         """Say once, at start, that scheduled runs are off and how many saved schedules wait."""
