@@ -48,9 +48,11 @@ class SafetyBlockSession(AppServerSession):
         """Keep the normal transport for other messages; never retry a block."""
         with self.lock:
             if self._closed:
+                super().receive(message)  # On a shared connection it still follows the turn to its end.
                 return
             if self.is_active() and is_safety_block(message, self.thread_id, self.turn_id):
                 self.safety_blocked = True
+                self._turn_ended = message["method"] == "turn/completed"  # An ended turn gets no interrupt.
                 self.fail(MESSAGE)
                 return
             super().receive(message)

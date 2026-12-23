@@ -759,6 +759,24 @@ class ExchangeTests(HostTest):
         self.assertFalse(self.host.cancel("chat-a", timeout=0.1))
         self.assertTrue(self.host.restart_due)
 
+    def test_the_late_reply_to_turn_start_reaches_a_canceled_session(self) -> None:
+        self.start()
+        for chat_id, ends, timeout in (("chat-a", True, WAIT), ("chat-b", False, 0.5)):
+            with self.subTest(ends=ends):
+                session = self.begin(chat_id)
+                session.turn_running = True  # turn/start was sent; its reply has not arrived.
+                reply = {"id": f"worker-{chat_id}-1", "result": {"turn": {"id": "turn-1"}}}
+                lines = [reply]
+                if ends:
+                    lines.append({"method": "turn/completed", "params": {
+                        "threadId": self.host.chat(chat_id).thread_id, "turn": {"id": "turn-1", "status": "interrupted"}}})
+                threading.Timer(0.1, lambda lines=lines: [self.codex.emit(line) for line in lines]).start()
+                self.assertEqual(self.host.cancel(chat_id, timeout=timeout), ends)
+                self.assertIn(reply, session.received)
+                self.assertEqual(self.host.restart_due, not ends)
+                self.assertIsNone(self.host.chat(chat_id).session)
+                self.assertFalse(self.host.chat(chat_id).working)
+
     def test_a_sub_agent_turn_does_not_end_its_chat_turn(self) -> None:
         self.start()
         self.begin("chat-a")
