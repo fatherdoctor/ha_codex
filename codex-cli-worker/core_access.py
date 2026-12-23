@@ -205,8 +205,8 @@ def read_ip_bans(address: str) -> bool | None:
 
 def _notification_entry(entry: Any) -> bool:
     return isinstance(entry, dict) and all(
-        isinstance(entry.get(field), str) for field in ("created_at", "message", "notification_id", "title")
-    )
+        isinstance(entry.get(field), str) for field in ("created_at", "message", "notification_id")
+    ) and "title" in entry and (entry["title"] is None or isinstance(entry["title"], str))
 
 
 def read_counted(credential: str, address: str) -> bool:

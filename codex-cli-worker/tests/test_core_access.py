@@ -105,6 +105,8 @@ class CoreAccessStateTests(unittest.TestCase):
         # label, credential, probe status, session answer or error, state, sessions opened, log lines
         cases = (
             ("our address", value, 200, [[entry(OTHER_IP, "other"), ours]], "counted", 1, 0),
+            ("untitled notification", value, 200,
+             [[{**entry(OTHER_IP, "other"), "title": None}, ours]], "counted", 1, 0),
             ("another address", value, 200, [[entry(OTHER_IP)]], "clear", 1, 0),
             ("longer address", value, 200, [[entry(APP_IP + "0")]], "clear", 1, 0),
             ("another id", value, 200, [[entry(APP_IP, "ip-ban")]], "clear", 1, 0),
