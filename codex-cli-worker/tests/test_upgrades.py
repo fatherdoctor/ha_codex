@@ -183,12 +183,11 @@ class UpdateFrom060(unittest.TestCase):
 
     # Options and settings
 
-    def test_the_options_are_kept_and_the_policy_accepts_them(self):
+    def test_the_options_are_kept(self):
         saved = json.loads((self.data / "options.json").read_text(encoding="utf-8"))
         self.start()
         options = server.read_options()
         self.assertEqual({name: options.get(name) for name in saved}, saved)
-        self.assertEqual(server.protected_policy.policy_problem(options), "")
 
     def test_the_chat_and_the_options_each_resolve_to_a_model(self):
         """Which model that is may change with the model list, so only that there is one is checked."""

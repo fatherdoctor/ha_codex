@@ -256,7 +256,6 @@ class ParallelChatTests(unittest.TestCase):
 
     def test_a_due_run_waits_for_a_place_and_for_its_own_chat(self):
         self.stack.enter_context(patch.object(server.scheduling, "SCHEDULED_RUNS", True))
-        self.stack.enter_context(patch.object(server.protected_policy, "policy_problem", return_value=""))
         cases = (("a free place", "A", "B", True), ("no free place", "AB", "C", False), ("its own chat", "A", "A", False))
         for number, (label, busy, scheduled, starts) in enumerate(cases):
             with self.subTest(label):

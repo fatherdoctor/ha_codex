@@ -1,41 +1,15 @@
-"""The protected permission policy: what the worker allows, read from a file Codex cannot edit.
+"""The permission modes: the Codex settings that each mode of a chat stands for.
 
-The policy ships inside the app image (read-only, outside /homeassistant and outside
-every sandbox's writable roots). The worker reads it at startup and before
-every exchange. Nothing in /homeassistant, the app options or a chat message can
-loosen it: a setting the policy does not allow stops the worker at startup and
-refuses each task with a "needs support" state.
+The app option codex_sandbox can only narrow a mode to read-only (mode_settings). Home Assistant holds the list
+of values that the option takes (config.yaml); the worker does not check it a second time.
 
 Owner instructions live in the app's own folder, /addon_config/AGENTS.md; no house
 rules ship with the app. The starter text a new install gets there (server.py: write_starter_agents_file)
 is an owner file from then on, and the built-in instructions (builtin_instructions.md) are text
-for Codex; neither is part of this policy.
+for Codex; neither is part of these settings.
 """
 
 from __future__ import annotations
-
-import json
-from pathlib import Path
-from typing import Any
-
-IMAGE_DIR = Path("/usr/share/ha_codex")
-SOURCE_DIR = Path(__file__).resolve().parent / "policy"
-
-
-def _shipped(name: str, source_name: str) -> Path:
-    """Return the image's copy of a policy file; a source checkout (tests, development) uses the one in policy/."""
-    image_copy = IMAGE_DIR / name
-    source = SOURCE_DIR / source_name
-    return image_copy if image_copy.exists() or not source.exists() else source
-
-
-POLICY_PATH = _shipped("policy.json", "policy.json")
-# Used only when the policy file is missing from the image, which is itself a
-# "needs support" fault: the defaults are the strict ones.
-STRICT_POLICY: dict[str, Any] = {
-    "allowed_sandbox_modes": ["workspace-write", "read-only"],
-    "approvals_require_admin": True,
-}
 
 NEEDS_SUPPORT = "needs_support"
 
@@ -55,28 +29,6 @@ DEFAULT_MODE = "default"
 FULL_ACCESS_MODE = "full-access"
 
 
-class PolicyError(ValueError):
-    """The protected policy file is missing, unreadable or malformed."""
-
-
-def load_policy(path: Path | None = None) -> dict[str, Any]:
-    """Return the protected policy; raise PolicyError when it cannot be read."""
-    path = path or POLICY_PATH
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise PolicyError(f"The protected policy file {path} is missing from the app image.") from None
-    except (OSError, ValueError) as exc:
-        raise PolicyError(f"The protected policy file {path} could not be read: {exc}") from None
-    if not isinstance(data, dict):
-        raise PolicyError(f"The protected policy file {path} is not a JSON object.")
-    policy = {**STRICT_POLICY, **data}
-    modes = policy["allowed_sandbox_modes"]
-    if not isinstance(modes, list) or not modes or not all(isinstance(mode, str) for mode in modes):
-        raise PolicyError("allowed_sandbox_modes must be a non-empty list of sandbox modes.")
-    return policy
-
-
 def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, str]:
     """Return the Codex settings of one permission mode; an unknown mode gets Default's.
 
@@ -90,19 +42,3 @@ def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, 
     if app_sandbox == "read-only" and settings["sandbox"] == "workspace-write":
         settings["sandbox"] = "read-only"
     return settings
-
-
-def policy_problem(options: dict[str, Any], path: Path | None = None) -> str:
-    """Return why the app's sandbox option may not run under the protected policy, or an empty string."""
-    try:
-        policy = load_policy(path)
-    except PolicyError as exc:
-        return str(exc)
-    sandbox = str(options.get("codex_sandbox") or "workspace-write")
-    if sandbox not in policy["allowed_sandbox_modes"]:
-        allowed = " or ".join(policy["allowed_sandbox_modes"])
-        return (f'The sandbox mode "{sandbox}" is not allowed in this app. '
-                f"Choose {allowed} in the app's settings and restart it.")
-    return ""
-
-

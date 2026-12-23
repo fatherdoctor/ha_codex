@@ -287,21 +287,6 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.assertIn("no-proc fallback", result["message"])
         self.assertEqual(probe.call_count, 2)
 
-    def test_danger_full_access_is_refused_without_a_probe(self) -> None:
-        """danger-full-access is never ready: the protected policy refuses it before Bubblewrap is even looked at."""
-        with (
-            patch.object(server, "read_options", return_value={"codex_sandbox": "danger-full-access"}),
-            patch.object(server.shutil, "which", return_value="/usr/bin/bwrap"),
-            patch.object(server, "_bubblewrap_probe") as probe,
-        ):
-            result = server.sandbox_readiness()
-
-        self.assertTrue(result["required"])
-        self.assertFalse(result["ready"])
-        self.assertFalse(result["bubblewrap_ready"])
-        self.assertEqual(result["state"], "needs_support")
-        probe.assert_not_called()
-
 
 class ModelSelectionTests(unittest.TestCase):
     """Which model reaches app-server for default, legacy, retired and named add-on options."""

@@ -600,7 +600,6 @@ class RunTaskLaunchTests(unittest.TestCase):
                     stack.enter_context(patch.object(server, name, return_value=value))
             for name in quiet:
                 stack.enter_context(patch.object(server, name))
-            stack.enter_context(patch.object(server.protected_policy, "policy_problem", return_value=""))
             stack.enter_context(patch.object(server.ha_data, "set_exchange_info"))
             stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=popen))
             with self.assertRaises(Launched):

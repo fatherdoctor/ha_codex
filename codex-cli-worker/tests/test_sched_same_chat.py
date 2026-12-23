@@ -152,7 +152,6 @@ class WorkerTests(unittest.TestCase):
         self.started = []
         for name, value in (('save_task_index', None), ('read_options', {})):
             self.enter(patch.object(server, name, return_value=value))
-        self.enter(patch.object(server.protected_policy, 'policy_problem', return_value=None))
         # The worker's own objects and functions, except the four that would read the options or start Codex.
         self.worker = schedule_api.Worker(replace(
             server.schedule_service.worker, read_options=server.read_options, session_available=lambda session_id: True,

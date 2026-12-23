@@ -1076,16 +1076,13 @@ def _bubblewrap_probe(
 
 def sandbox_readiness() -> dict[str, Any]:
     """Report whether the configured Codex sandbox can run on this host."""
-    options = read_options()
-    mode = str(options.get("codex_sandbox") or DEFAULT_OPTIONS["codex_sandbox"])
-    # The sandbox is always required: the protected policy allows no mode without it.
+    # The sandbox that a chat in Default gets with this option: read-only, or workspace-write for any other value.
+    mode = protected_policy.mode_settings(
+        protected_policy.DEFAULT_MODE, str(read_options().get("codex_sandbox") or ""))["sandbox"]
+    # The sandbox is always required: no value of the option turns it off.
     required = True
     binary = shutil.which("bwrap") or ""
-    problem = protected_policy.policy_problem(options)
-    if problem:
-        namespace_probe = {"ok": False, "skipped": True, "error": problem}
-        proc_probe = {"ok": False, "skipped": True, "error": "Namespace probe was not run."}
-    elif not binary:
+    if not binary:
         namespace_probe = {"ok": False, "error": "Bubblewrap is not installed."}
         proc_probe = {"ok": False, "skipped": True, "error": "Namespace probe was not run."}
     else:
@@ -1097,11 +1094,9 @@ def sandbox_readiness() -> dict[str, Any]:
 
     # A raw namespace success is not sufficient: the optional Codex probe above
     # must also pass. Keep the fresh /proc check as independent diagnostics.
-    bubblewrap_ready = bool(not problem and namespace_probe["ok"])
+    bubblewrap_ready = bool(namespace_probe["ok"])
     ready = bubblewrap_ready
-    if problem:
-        message = problem
-    elif ready and proc_probe["ok"]:
+    if ready and proc_probe["ok"]:
         message = "Codex sandbox execution probe passed."
     elif ready:
         message = (
@@ -5901,17 +5896,6 @@ def stall_summary(stall_seconds: int) -> str:
             "The network may have dropped. Send the request again, or continue the conversation.")
 
 
-def launch_policy_diagnostic_rule(problem):
-    """Name only causes known from the policy check; never infer full access."""
-    if 'sandbox mode "danger-full-access"' in problem:
-        return 'full_access'
-    if ('approval policy' in problem or 'approval_policy' in problem) and '"never"' in problem:
-        return 'approval_policy_never'
-    if 'could not be read' in problem or 'could not be parsed' in problem or 'is not a JSON object' in problem:
-        return 'policy_parse'
-    return 'other'
-
-
 # The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
@@ -6129,15 +6113,6 @@ class PreparedExchange(NamedTuple):
     rules: str
 
 
-def check_launch_policy(task_id: str) -> None:
-    """Refuse a mode the protected policy forbids, before the task is marked running or any snapshot is taken."""
-    policy_problem = (protected_policy.policy_problem(read_options())
-                      or protected_policy.policy_problem(task_options(task_id)))
-    if policy_problem:
-        record_diagnostic("event", task_id, {"kind": "gate", "rule": launch_policy_diagnostic_rule(policy_problem)})
-        raise LaunchRefused(RuntimeError(policy_problem), SANDBOX_MISSING_SUMMARY, "Codex sandbox preflight failed")
-
-
 def begin_exchange(task_id: str, session_id: str | None) -> None:
     """Mark the task running and open its tools, its thread and its activity record."""
     update_task(task_id, status="running", started_at=utc_now(), error="")
@@ -6235,12 +6210,11 @@ def check_model_pin(task_id: str, options: dict[str, Any]) -> None:
 
 
 def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: str | None) -> PreparedExchange:
-    """The preflight: check the policy, mark the task running, save the snapshot, write Codex's message.
+    """The preflight: mark the task running, save the snapshot, write Codex's message.
 
     The cancel checks keep their places between the steps: a cancel stops the exchange where it did before.
     """
     checkpoint(task_id)
-    check_launch_policy(task_id)
     task_dir = get_run_dir(task_id)
     task_dir.mkdir(parents=True, exist_ok=True)
     final_file = task_dir / ("final-resume.json" if reply else "final.json")
@@ -6271,8 +6245,7 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
 
 def start_launch(task_id: str) -> list[str]:
     """Open the launch step and check the sandbox; return the command that starts Codex's app server."""
-    # Every exchange runs on the app server, which carries live permission requests. The policy check at the
-    # start of the preflight has already refused the modes that this transport must never be given.
+    # Every exchange runs on the app server, which carries live permission requests.
     args = build_app_server_args()
     ha_call.begin(task_id)
     start_phase(task_id, "launch", "Starting Codex")
@@ -8846,7 +8819,7 @@ relay_call = RelayCall(store, ha_token, relay_running=relay_running)
 
 
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
-    app=app, store=store, message_queue=message_queue, ha_data=ha_data, protected_policy=protected_policy,
+    app=app, store=store, message_queue=message_queue, ha_data=ha_data,
     CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: DATA_ROOT,
     full_locked=full_locked, delete_chat=delete_chat, ingress_admin=ingress_admin,
     new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
@@ -8919,19 +8892,10 @@ def write_full_access_requirements_at_start() -> None:
 
 
 def main() -> None:
-    """Prepare the worker's files, start its background threads, and serve the API.
-
-    Stops at once, before serving anything, when the options break the
-    protected policy (for example a full-access mode carried over from an
-    older version, or approvals that would never ask).
-    """
+    """Prepare the worker's files, start its background threads, and serve the API."""
     options = read_options()
     log_legacy_model_choice(options)
     log_retired_models(options)
-    problem = protected_policy.policy_problem(options)
-    if problem:
-        print(f"Codex CLI Worker will not start: {problem}", flush=True)
-        sys.exit(1)
     if not make_worker_undumpable():
         print("Could not mark the worker process not dumpable; its environment stays readable to root.", flush=True)
     ensure_terminal_folder()

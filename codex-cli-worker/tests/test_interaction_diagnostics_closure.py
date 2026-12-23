@@ -89,26 +89,6 @@ class DiagnosticsClosureTests(unittest.TestCase):
             store.export()
             self.assertEqual(len(list(self.root.glob(self.path.name + '.corrupt-*'))), 1)
 
-
-    def test_policy_causes_survive_the_export_allowlist(self):
-        cases = (
-            ('The effective approval policy is "never", which this app refuses.', 'approval_policy_never'),
-            ('The protected policy may not set approval_policy to "never".', 'approval_policy_never'),
-            ('The protected policy file could not be read: invalid JSON', 'policy_parse'),
-            ('Permission policy could not be parsed', 'policy_parse'),
-            ('The protected policy file is not a JSON object.', 'policy_parse'),
-        )
-        store = RollingDiagnostics(self.path)
-        recorder = InteractionRecorder(store)
-        for index, (problem, expected) in enumerate(cases):
-            recorder.begin(str(index), 'addon_page')
-            rule = server.launch_policy_diagnostic_rule(problem)
-            self.assertEqual(rule, expected)
-            recorder.event(str(index), {'kind': 'gate', 'rule': rule})
-            recorder.finish(str(index), 'failed')
-        self.assertEqual([row['events'][0]['rule'] for row in store.export()['interactions']],
-                         [expected for _, expected in cases])
-
     def test_ingress_administrator_can_export(self):
         store = RollingDiagnostics(self.path)
         with (patch.object(server, 'interaction_logs', store),

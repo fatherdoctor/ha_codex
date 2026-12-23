@@ -868,10 +868,6 @@ class ApprovalApiTests(unittest.TestCase):
         self.assertNotIn("outputSchema", self.session.turn_params)
         self.assertEqual(self.session.turn_params["sandboxPolicy"], {
             "type": "workspaceWrite", "networkAccess": False, "writableRoots": ["/homeassistant", "/share", "/media", "/media/.agents", "/addon_config"]})
-        self.assertFalse(server.protected_policy.policy_problem({}))
-        self.assertFalse(server.protected_policy.policy_problem({"codex_sandbox": "read-only"}))
-        # A refused mode never reaches Codex: run_task stops it before launch.
-        self.assertTrue(server.protected_policy.policy_problem({"codex_sandbox": "danger-full-access"}))
 
     def test_a_task_can_write_under_share_but_never_the_github_folder(self):
         """Owner ruling 2026-11-16: /share is writable like /homeassistant; /data/github never is, and read-only stays read-only."""

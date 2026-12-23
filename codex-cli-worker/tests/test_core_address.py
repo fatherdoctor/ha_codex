@@ -182,7 +182,6 @@ class AddressTests(unittest.TestCase):
             pass
         with tempfile.TemporaryDirectory() as temp, \
              patch.object(server, 'task_cancellation_requested', return_value=False), \
-             patch.object(server.protected_policy, 'policy_problem', return_value=''), \
              patch.object(server, 'get_run_dir', return_value=Path(temp)), \
              patch.object(server, 'update_task'), patch.object(server, 'note_task_sign_in'), \
              patch.object(server.verification, 'begin', return_value='synthetic'), \

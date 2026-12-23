@@ -279,7 +279,6 @@ class StartOrder(unittest.TestCase):
         self.addCleanup(isolated_app_folders(server, Path(temp.name)).close)
         patchers += [
             patch.object(server, "read_options", return_value={}),
-            patch.object(server.protected_policy, "policy_problem", return_value=""),
             patch.object(server, "make_worker_undumpable", return_value=True),
             patch.object(server.interaction_logs, "close_abandoned"),
             patch.object(server, "load_task_index", side_effect=record("load_task_index", stop=True)),
