@@ -224,6 +224,12 @@ const WORKING_CASES = [
   },
 ];
 
+/** Let the next new chat start in Ask for approval, whatever mode was picked before. */
+async function askForApproval(page) {
+  const response = await page.request.post(`${base}chat-options/new-chat`, {data: {permission_mode: 'default'}});
+  assert.equal(response.ok(), true, 'the mode for new chats is set back');
+}
+
 /** Start a chat that works until it is released, press what the case says, and check the result. */
 async function checkWorkingChat(browser, phone, {name, press, after}) {
   const label = `${phone ? 'phone' : 'desktop'}, ${name}`;
@@ -233,6 +239,8 @@ async function checkWorkingChat(browser, phone, {name, press, after}) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  // An earlier case picked another mode, and a new chat starts on the mode picked last.
+  await askForApproval(page);
   await page.goto(base);
   await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
   await page.locator('#message').fill('Take your time and list the invented porch lights.');
@@ -274,6 +282,7 @@ async function checkModeOfChoice(browser) {
   await choice.click();
   assert.equal((await request).postDataJSON().permission_mode, 'read-only', 'the answer button sends the mode chosen before');
   await page.waitForFunction(() => state.task?.status === 'completed' && !state.active);
+  await askForApproval(page); // The checks that run after this one find the mode as it was.
   await context.close();
 }
 

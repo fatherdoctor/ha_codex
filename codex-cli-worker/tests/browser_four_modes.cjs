@@ -27,13 +27,28 @@ const base = 'http://127.0.0.1:9137/preview/';
    await page.waitForFunction(()=>!document.getElementById('send').disabled);
    await page.locator('#send').click();
    assert.equal((await sent).postDataJSON().permission_mode,'auto-review','the next message sends Auto-review');
-   await page.waitForFunction(()=>!document.getElementById('permission-button').disabled, null, {timeout:15000});
+   await page.waitForFunction(()=>state.task?.status==='completed' && state.task.turns.at(-1).message==='Next message' && !state.active, null, {timeout:20000});
+   // A new chat starts on the mode picked last, in this tab and after a reload, and its first message sends it.
+   await page.waitForFunction(()=>!document.getElementById('new-chat').disabled);
+   await page.evaluate(()=>document.getElementById('new-chat').click());
+   await page.waitForFunction(()=>state.id===null);
+   assert.equal(await page.locator('#permission-button').getAttribute('aria-label'),'Approve for me','a new chat shows the mode picked last');
+   await page.reload();
+   await page.waitForFunction(()=>state.id===null && !document.getElementById('picker-button').disabled);
+   assert.equal(await page.locator('#permission-button').getAttribute('aria-label'),'Approve for me','the worker keeps the mode');
+   const first = page.waitForRequest(request=>request.method()==='POST' && /\/tasks$/.test(new URL(request.url()).pathname));
+   await page.locator('#message').fill('First message');
+   await page.waitForFunction(()=>!document.getElementById('send').disabled);
+   await page.locator('#send').click();
+   assert.equal((await first).postDataJSON().permission_mode,'auto-review','the first message sends the mode picked last');
+   await page.waitForFunction(()=>state.id!==null && !document.getElementById('permission-button').disabled, null, {timeout:15000});
+   // The checks that run after this one find Ask for approval for new chats.
    await page.locator('#permission-button').click();
    await page.locator('[data-mode="default"]').click();
-   await page.waitForFunction(()=>document.getElementById('permission-button').getAttribute('aria-label')==='Ask for approval');
+   await page.waitForFunction(()=>document.getElementById('permission-button').getAttribute('aria-label')==='Ask for approval' && state.catalog.new_chat_permission_mode==='default');
    assert.deepEqual(errors,[]);
    await context.close();
   }
-  console.log('PASS: the Permissions button offers Ask for approval, Approve for me, Read only and Full access in that order; Approve for me is saved on the chat and sent with the next message; desktop and mobile');
+  console.log('PASS: the Permissions button offers Ask for approval, Approve for me, Read only and Full access in that order; Approve for me is saved on the chat and sent with the next message, and a new chat starts on it; desktop and mobile');
  } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exit(1);});

@@ -65,6 +65,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     for (const choice of document.querySelectorAll('[data-mode]')) choice.disabled = true;
     controls();
     const id = state.id;
+    const previous = state.permissionModes.get(id);
     try {
       let mode = button.dataset.mode;
       if (id) {
@@ -73,11 +74,22 @@ for (const button of document.querySelectorAll("[data-mode]")) {
         });
         mode = data.permission_mode;
         if (id === state.id && state.task) state.task.permission_mode = mode;
+        state.permissionModes.set(id, mode);
+        // The worker keeps the pick for new chats too.
+        await loadChatOptions(true);
+      } else {
+        // The button shows the pick while it is sent, and the earlier mode again if sending fails.
+        state.permissionModes.set(id, mode);
+        updateStudio();
+        await keepNewChatMode(mode);
       }
-      state.permissionModes.set(id, mode);
       $("permissions-dialog").close();
       updateStudio();
-    } catch (error) { $("permission-result").textContent = error.message; }
+    } catch (error) {
+      if (previous) state.permissionModes.set(id, previous);
+      else state.permissionModes.delete(id);
+      $("permission-result").textContent = error.message;
+    }
     finally {
       state.settingsBusy = false;
       // Full access stays unavailable while the owner's switch is off (full_access.js keeps the flag).

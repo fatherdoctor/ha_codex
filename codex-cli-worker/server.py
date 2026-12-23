@@ -896,13 +896,39 @@ def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = N
 
 
 # The last model, level and Fast choice the owner made in the chat page's picker. A new chat starts on it, as in the
-# ChatGPT desktop app, while no model_pin and no Model option set the model.
+# ChatGPT desktop app, while no model_pin and no Model option set the model. The same file keeps the permission mode
+# picked last, under permission_mode; an older version ignores that key.
 LAST_CHAT_SETTINGS_NAME = "last_chat_settings.json"
 
 
-def remember_chat_settings(settings: dict[str, Any]) -> None:
-    """Keep a picker choice (already checked by parse_chat_settings) for the next new chat; raises OSError."""
-    atomic_json_write(DATA_ROOT / LAST_CHAT_SETTINGS_NAME, {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS})
+def last_chat_choice() -> dict[str, Any]:
+    """Return what the file of the last choice holds, unchecked; empty when it is missing or damaged."""
+    try:
+        stored = json.loads((DATA_ROOT / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def remember_chat_settings(settings: dict[str, Any] | None = None, permission_mode: str | None = None) -> None:
+    """Keep a choice made in the page for the next new chat; what was not chosen stays as it was. Raises OSError.
+
+    The caller has checked the values (parse_chat_settings, parse_permission_mode). Full access is never kept.
+    """
+    chosen = {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS} if settings is not None else {}
+    if permission_mode not in (None, protected_policy.FULL_ACCESS_MODE):
+        chosen["permission_mode"] = permission_mode
+    if chosen:
+        with lock:
+            atomic_json_write(DATA_ROOT / LAST_CHAT_SETTINGS_NAME, {**last_chat_choice(), **chosen})
+
+
+def new_chat_permission_mode() -> str:
+    """Return the mode a new chat in the page starts with: the one picked last, else Ask for approval."""
+    mode = last_chat_choice().get("permission_mode")
+    if not isinstance(mode, str) or mode not in protected_policy.MODES or mode == protected_policy.FULL_ACCESS_MODE:
+        return protected_policy.DEFAULT_MODE
+    return mode
 
 
 def new_chat_settings(options: dict[str, Any]) -> dict[str, Any] | None:
@@ -913,12 +939,7 @@ def new_chat_settings(options: dict[str, Any]) -> dict[str, Any] | None:
     """
     if model_pin(options) or configured_model(options) not in {"default", "gpt-5.3-codex"}:
         return None
-    try:
-        stored = json.loads((DATA_ROOT / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return dict(DEFAULT_CHAT_SETTINGS)
-    if not isinstance(stored, dict):
-        return dict(DEFAULT_CHAT_SETTINGS)
+    stored = last_chat_choice()
     settings = current_chat_settings({key: stored.get(key) for key in DEFAULT_CHAT_SETTINGS})
     model, effort = settings["model"], settings["reasoning_effort"]
     if model is not None and model_efforts(model) is None:
@@ -7497,24 +7518,30 @@ def chat_options() -> Response:
         "backup_retention_days": backup_retention_days(options),
         # The last picker choice for a new chat; None while model_pin or the Model option sets the model.
         "new_chat_settings": new_chat_settings(options),
+        # A field of its own: no add-on option sets the mode, so it is there also while one sets the model.
+        "new_chat_permission_mode": new_chat_permission_mode(),
     })
 
 
 @app.post("/chat-options/new-chat")
 @require_auth
 def save_new_chat_settings() -> Response:
-    """Keep the picker choice of a chat not sent yet, so the next new chat starts on it."""
+    """Keep the model or mode picked for a message not sent yet, so the next new chat starts on it."""
     payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or "chat_settings" not in payload:
-        return jsonify({"ok": False, "error": "chat_settings is required"}), 400
+    if not isinstance(payload, dict) or not ({"chat_settings", "permission_mode"} & payload.keys()):
+        return jsonify({"ok": False, "error": "chat_settings or permission_mode is required"}), 400
+    chosen: dict[str, Any] = {}
     try:
-        settings = parse_chat_settings(payload)
-        remember_chat_settings(settings)
+        if "chat_settings" in payload:
+            chosen["chat_settings"] = parse_chat_settings(payload)
+        if "permission_mode" in payload:
+            chosen["permission_mode"] = parse_permission_mode(payload, choosing=True)
+        remember_chat_settings(chosen.get("chat_settings"), chosen.get("permission_mode"))
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except OSError:
         return jsonify({"ok": False, "error": "Could not save the choice for new chats. Try again."}), 500
-    return jsonify({"ok": True, "chat_settings": settings})
+    return jsonify({"ok": True, **chosen})
 
 
 @app.post("/tasks/<task_id>/settings")
@@ -7549,12 +7576,12 @@ def save_chat_settings(task_id: str) -> Response:
             return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
         tasks[task_id] = updated
         save_task_index()
-    if "chat_settings" in payload:
-        try:
-            remember_chat_settings(settings)
-        except OSError as exc:
-            # The chat keeps its choice; only the next new chat starts on the add-on default.
-            print(f"Could not keep the model choice for new chats: {exc.strerror or exc}", flush=True)
+    try:
+        remember_chat_settings(settings if "chat_settings" in payload else None,
+                               permission_mode if "permission_mode" in payload else None)
+    except OSError as exc:
+        # The chat keeps its choice; only the next new chat does not start on it.
+        print(f"Could not keep the choice for new chats: {exc.strerror or exc}", flush=True)
     return jsonify({"ok": True, "chat_settings": settings, "permission_mode": permission_mode})
 
 

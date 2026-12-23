@@ -211,6 +211,18 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Full access is off", response.get_json()["error"])
 
+    def test_a_pick_of_full_access_is_not_kept_for_new_chats(self):
+        """Full access picked in a saved chat or a new one leaves the mode picked before it for new chats."""
+        (self.root / "data").mkdir(exist_ok=True)
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        self.assertEqual(self.choose("read-only").status_code, 200)
+        self.assertEqual(self.choose("full-access").status_code, 200)
+        response = self.client.post("/chat-options/new-chat", json={"permission_mode": "full-access"},
+                                    headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        catalog = self.client.get("/chat-options", headers=self.headers).get_json()
+        self.assertEqual(catalog["new_chat_permission_mode"], "read-only")
+
     def test_a_saved_full_access_chat_runs_as_default_once_the_switch_is_off(self):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
         self.assertEqual(self.choose("full-access").status_code, 200)

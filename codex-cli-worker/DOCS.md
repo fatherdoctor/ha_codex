@@ -125,6 +125,7 @@ Each chat uses one of the three modes of the ChatGPT desktop app, and Read only.
 | Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
+A new chat starts in the mode you picked last. Full access is not carried over: pick it again in each chat.
 
 A request shows a card with the full command or change and two buttons, **Allow once** and **Deny**. Only a Home
 Assistant administrator can answer. Read each card before you allow it.
@@ -235,8 +236,9 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 On the **Configuration** tab, **Model** sets the model for new chats, and **Reasoning effort** sets how much it thinks.
 **Account default** lets Codex choose either one for your account. A chat can also pick its own model and reasoning
 level with the model button. A new chat starts on the model and level you chose last, unless an option above sets
-them; **Use the default** in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
-bundled model supports it yet, so it runs as medium.
+them; **Use the default** in that panel returns new chats to the defaults. A new chat also
+starts in the [permission mode](#permission-modes) you picked last, whatever these options say. Which models you see
+depends on your account. The **minimal** level is listed, but no bundled model supports it yet, so it runs as medium.
 
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it
 resets. Plans differ, so some accounts show only the weekly figure.

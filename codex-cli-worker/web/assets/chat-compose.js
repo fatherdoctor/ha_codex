@@ -216,6 +216,19 @@ new MutationObserver(unlockMode).observe($("permission-button"), {
   attributes: true,
   attributeFilter: ["disabled"],
 });
+let newChatModeSave = Promise.resolve();
+/**
+ * Keep a mode picked for a message not sent yet as the one new chats start on,
+ * and read back what the worker kept: it never keeps Full access. Picks are
+ * saved one after another, so the last one stays.
+ */
+function keepNewChatMode(mode) {
+  newChatModeSave = newChatModeSave
+    .catch(() => {}) // The pick that failed has shown its own error.
+    .then(() => api("chat-options/new-chat", { permission_mode: mode }))
+    .then(() => loadChatOptions(true));
+  return newChatModeSave;
+}
 // While the chat works, a mode is held for the next message. Seen before the button's own action, which saves it.
 $("permissions-dialog").addEventListener(
   "click",
@@ -223,7 +236,10 @@ $("permissions-dialog").addEventListener(
     const choice = event.target.closest("[data-mode]");
     if (!choice || choice.disabled || !chatWorking()) return;
     event.stopPropagation();
-    if (!choiceLocked()) state.permissionModes.set(state.id, choice.dataset.mode);
+    if (!choiceLocked()) {
+      state.permissionModes.set(state.id, choice.dataset.mode);
+      keepNewChatMode(choice.dataset.mode).catch(showError);
+    }
     $("permissions-dialog").close();
     controls();
   },
@@ -522,6 +538,8 @@ $("composer").addEventListener("submit", async (event) => {
     state.drafts.delete(id);
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
+    // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
+    if (!id) state.permissionModes.delete(id);
     clearUploads();
     $("message").value = "";
     renderSlash();

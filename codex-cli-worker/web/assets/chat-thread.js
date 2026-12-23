@@ -9,10 +9,12 @@ function messageAttachments(list) {
 /**
  * The chat's permission mode for the next message. A Full access choice reads as
  * Default once the owner's switch is off (full_access.js sets the flag), so the
- * page shows and sends what the worker will run.
+ * page shows and sends what the worker will run. A new chat with no pick of its
+ * own starts on the mode picked last, which the worker keeps.
  */
 function selectedPermissionMode() {
-  const mode = state.permissionModes.get(state.id) || state.task?.permission_mode || 'default';
+  const saved = state.id ? state.task?.permission_mode : state.catalog?.new_chat_permission_mode;
+  const mode = state.permissionModes.get(state.id) || saved || 'default';
   return mode === 'full-access' && document.body.dataset.fullAccess !== 'on' ? 'default' : mode;
 }
 /** Return the image attachments in a list that carry a well-formed id. */
