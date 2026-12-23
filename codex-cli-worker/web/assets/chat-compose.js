@@ -865,7 +865,7 @@ const SLASH_COMMANDS = [
     name: "rename",
     icon: "✎",
     description: "Rename this chat",
-    available: () => Boolean(state.id && chatById(state.id)),
+    available: () => Boolean(savedChat()),
     run: () => openRename(state.id),
   },
   {
@@ -873,7 +873,7 @@ const SLASH_COMMANDS = [
     icon: "↗",
     aliases: ["share"],
     description: "Download this chat",
-    available: () => Boolean(state.id && chatById(state.id)),
+    available: () => Boolean(savedChat()),
     run: () => openShare(state.id),
   },
   {
@@ -902,12 +902,17 @@ async function openSettingsAt(sectionId) {
   openSettingsSection($(sectionId));
   $(sectionId).scrollIntoView({ block: "start" });
 }
+/** The open chat, also when it is too old for the loaded list; null when it is new or waits for its first start. */
+function savedChat() {
+  const chat = chatOf(state.id);
+  return chat && chat.status !== "in_queue" ? chat : null;
+}
 /**
  * True when a saved chat is open and nothing is running or queued in it: the
  * same rule the chat menu uses to enable Archive and Delete.
  */
 function chatIdle() {
-  const chat = state.id && chatById(state.id);
+  const chat = savedChat();
   return Boolean(
     chat &&
       !["queued", "running"].includes(chat.status) &&
