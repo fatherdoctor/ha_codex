@@ -1498,7 +1498,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     assert.equal(await page.locator("#messages .answer").count(), 0);
     assert.match(
       await page.locator("#queued-note").textContent(),
-      /^Next in line\./,
+      /^Starts when a chat finishes\.$/,
     );
     assert.match(
       await page.locator("#notice").textContent(),
@@ -1595,7 +1595,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     );
     assert.match(
       await page.locator("#queued-note").textContent(),
-      /after the running chat and the message ahead of it/,
+      /^Starts when a chat finishes\.$/,
     );
     // A third message is removed again, which also drops its unsent chat.
     await page.getByRole("button", { name: "New chat", exact: false }).click();
