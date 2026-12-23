@@ -15,7 +15,7 @@ OPTIONS = {
     "reasoning_effort_choice": ("default reasoning effort drop-down", "server.py", "test_model_list.py"),
     "model_reasoning_effort": ("default reasoning effort", "server.py", "test_conversations.py"),
     "reasoning_summary": ("reasoning headlines in the activity list", "server.py", "test_activity.py"),
-    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals.py"),
+    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals_approval_api.py"),
     "notify_service": ("questions and failures sent to a notify service", "server.py", "test_choices.py"),
     "git_author_name": ("commit author and committer", "server.py", "test_git_author.py"),
     "git_author_email": ("commit author and committer", "server.py", "test_git_author.py"),

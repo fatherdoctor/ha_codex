@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 import test_approvals
+import test_approvals_approval_api as approval_api
 import test_backups
 from test_server import server
 
@@ -199,7 +200,7 @@ class ApprovalRecordTests(unittest.TestCase):
         self.assertEqual(records[0]["changes"][0]["diff"], "-a: 1\n+a: 2\n")
 
     def test_the_saved_chat_keeps_the_diff_only_while_the_card_waits(self):
-        api = test_approvals.ApprovalApiTests("test_prompts_are_counted_by_kind_for_the_conversation")
+        api = approval_api.ApprovalApiTests("test_prompts_are_counted_by_kind_for_the_conversation")
         api.setUp()
         self.addCleanup(api.doCleanups)
         secret = f"{server.CONFIG_ROOT.as_posix()}/secrets.yaml"
@@ -218,7 +219,7 @@ class ApprovalRecordTests(unittest.TestCase):
 
     def test_a_restart_drops_the_diff_of_a_card_that_waited_from_the_saved_chat(self):
         """A card for secrets.yaml that waited when the app stopped expires, and task.json loses its changed lines."""
-        api = test_approvals.ApprovalApiTests("test_prompts_are_counted_by_kind_for_the_conversation")
+        api = approval_api.ApprovalApiTests("test_prompts_are_counted_by_kind_for_the_conversation")
         api.setUp()
         self.addCleanup(api.doCleanups)
         config = server.CONFIG_ROOT.as_posix()

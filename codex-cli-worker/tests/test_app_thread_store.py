@@ -20,6 +20,7 @@ from test_server import server
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals
+import test_approvals_approval_api as approval_api
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
@@ -547,7 +548,7 @@ class StatusRunTests(unittest.TestCase):
     """A whole exchange through run_task with a stand-in app server (messages written by hand, see the top)."""
 
     # The same isolated worker as the approval run tests: temporary storage, no Home Assistant, no notifications.
-    setUp = approvals.ApprovalRunTests.setUp
+    setUp = approval_api.ApprovalRunTests.setUp
 
     def process(self, items, final_text):
         """A stand-in app server that answers the handshake, then sends the items and the final answer of the turn."""

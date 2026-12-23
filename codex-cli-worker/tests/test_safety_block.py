@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_approvals
+import test_approvals_approval_api as approval_api
 from test_server import server
 from safety_block import MESSAGE, NEXT_STEP, SUMMARY, SafetyBlockSession, is_safety_block
 
@@ -144,7 +145,7 @@ class SharedConnectionTests(unittest.TestCase):
 class WorkerTests(unittest.TestCase):
     def run_blocked_task(self, method):
         """Use the existing bidirectional fake process with a typed block instead of its generic failure."""
-        harness = test_approvals.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
+        harness = approval_api.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         process = harness.process(failure="failed")

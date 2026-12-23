@@ -246,11 +246,11 @@ class StatusUsageErrorTests(unittest.TestCase):
 
 class RunTaskSignInRecoveryTests(unittest.TestCase):
     def exercise_turn(self, final_status, protocol_failure='completed'):
-        from test_approvals import ApprovalRunTests
+        import test_approvals_approval_api as approval_api
         from test_server import server
         from unittest.mock import patch
         import json
-        fixture = ApprovalRunTests('test_failed_turn_still_reviews_edits_and_recovery')
+        fixture = approval_api.ApprovalRunTests('test_failed_turn_still_reviews_edits_and_recovery')
         fixture.setUp()
         try:
             server.CODEX_HOME.mkdir(parents=True)
