@@ -243,6 +243,9 @@ class CoreAccessStateTests(unittest.TestCase):
         cases = (
             ("http 403 stdout", "HTTP/1.1 403 Forbidden\n403: Forbidden", True),
             ("http 401 stdout", "HTTP/1.1 401 Unauthorized", True),
+            ("curl write-out", "HTTP: 403", True),
+            ("labeled status", "HTTP status code: 401", True),
+            ("successful write-out", "HTTP: 200", False),
             ("requests HTTP error", "403 Client Error: Forbidden for url: http://homeassistant:8123/api/", True),
             ("normal output", "HTTP/1.1 200 OK\nstate: on", False),
         )

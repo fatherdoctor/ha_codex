@@ -43,6 +43,7 @@ RESTART_STEPS = "The entry is gone from the block list. Restart Home Assistant t
 AUTH_RESPONSE_RE = re.compile(
     r"(?i)"
     r"(?:\bHTTP(?:/\d(?:\.\d)?)?\s+(?:Error\s+)?(?:401|403)\b"
+    r"|\bHTTP(?:[ _]status)?(?:[ _]code)?\s*[:=]\s*(?:401|403)\b"
     r"|\b401:?\s+Unauthorized\b"
     r"|\b403:?\s+Forbidden\b"
     r"|\b(?:401|403) Client Error: (?:Unauthorized|Forbidden) for url:"
