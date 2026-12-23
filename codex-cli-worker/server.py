@@ -2851,17 +2851,18 @@ def find_attachment(task: dict[str, Any], attachment_id: str) -> dict[str, Any] 
     return None
 
 
-def retention_context() -> tuple[float, int, dict[str, float]] | None:
-    """What the deletion warning needs (now, days, schedule facts), read once per request; None if unreadable."""
+def retention_context() -> tuple[float, int, dict[str, float], float] | None:
+    """What the deletion warning needs (now, days, schedule facts, the end of a wait after a stop), read once per
+    request; None if the schedules are unreadable."""
     scheduled = scheduled_chat_activity()
     if scheduled is None:
         return None
-    return time.time(), chat_retention_days(), scheduled
+    return time.time(), chat_retention_days(), scheduled, retention_times()[1]
 
 
 def task_payload(
     task: dict[str, Any], *, summary: bool = False, private: bool = True,
-    deletion: tuple[float, int, dict[str, float]] | None = None,
+    deletion: tuple[float, int, dict[str, float], float] | None = None,
 ) -> dict[str, Any]:
     """Return a task as the API sends it: a short summary for lists, or the full record with its turns.
 
@@ -6746,18 +6747,35 @@ def scheduled_chat_activity() -> dict[str, float] | None:
         return None
 
 
+# When the last deletion pass ran and, during a wait after a long stop, the time before which no chat is deleted.
+RETENTION_TIMES_NAME = "chat_retention.json"
+
+
+def retention_times() -> tuple[float, float]:
+    """Return the saved (last_pass, not_before); 0 for a time that is not there, both 0 when the file is damaged."""
+    try:
+        stored = json.loads((DATA_ROOT / RETENTION_TIMES_NAME).read_text(encoding="utf-8"))
+        return float(stored["last_pass"]), float(stored.get("not_before", 0))
+    except (OSError, ValueError, TypeError, KeyError):
+        return 0.0, 0.0
+
+
 def delete_expired_chats(now: float | None = None) -> list[str]:
-    """Delete every chat that has had no message for the retention time; return the ids deleted."""
+    """Delete every chat that has had no message for the retention time; return the ids deleted.
+
+    The first pass after a long stop starts a wait instead (retention.wait_after_stop); a pass after it ends it.
+    """
     scheduled = scheduled_chat_activity()
     if scheduled is None:
         return []
     now = time.time() if now is None else now
     days = chat_retention_days()
+    not_before = retention.wait_after_stop(*retention_times(), now)
 
     def due_ids() -> list[str]:
         # Called with the lock held. A message waiting in the queue counts as a message, so its chat stays.
         busy = _active_task_ids_locked() | {entry["task_id"] for entry in message_queue}
-        return retention.expired_ids(tasks.values(), now, days, scheduled, busy)
+        return retention.expired_ids(tasks.values(), now, days, scheduled, busy, not_before)
 
     with lock:
         due = due_ids()
@@ -6768,6 +6786,8 @@ def delete_expired_chats(now: float | None = None) -> list[str]:
         outcome, _error = delete_chat(task_id, lambda chat_id: chat_id in due_ids())
         if outcome == "deleted":
             deleted.append(task_id)
+    waiting = {"not_before": not_before} if not_before > now else {}
+    atomic_json_write(DATA_ROOT / RETENTION_TIMES_NAME, {"last_pass": now, **waiting})
     if deleted:
         print(f"Deleted {len(deleted)} chat(s) with no message for {days} days.", flush=True)
     return deleted

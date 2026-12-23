@@ -1,6 +1,7 @@
 """Chat retention: when a chat with no message for a while is deleted, and when the page warns about it."""
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -135,6 +136,63 @@ class ServerTests(unittest.TestCase):
             (self.root / task_id).mkdir(parents=True)
             (self.root / task_id / "prompt.txt").write_text("hi", encoding="utf-8")
         self.ids = list(server.tasks)
+        self.times = server.DATA_ROOT / "chat_retention.json"
+        self.off_for(1 / 24)
+
+    def off_for(self, days):
+        """Save that the last deletion pass ran this many days before NOW."""
+        self.times.write_text(json.dumps({"last_pass": NOW.timestamp() - days * DAY}), encoding="utf-8")
+
+    def pass_on_day(self, day):
+        """Run a deletion pass this many days after NOW; all it knows of earlier passes is in the file."""
+        return self.server.delete_expired_chats(NOW.timestamp() + day * DAY)
+
+    def warning_on_day(self, day, task_id):
+        """Return the warning that the page gets for the chat this many days after NOW."""
+        with patch.object(self.server.time, "time", return_value=NOW.timestamp() + day * DAY):
+            context = self.server.retention_context()
+        return self.server.task_payload(self.server.tasks[task_id], summary=True, deletion=context)["deletion_warning"]
+
+    def test_after_a_long_stop_a_due_chat_waits_three_days_with_one_fixed_date(self):
+        date = (NOW + timedelta(days=3)).isoformat(timespec="seconds")
+        # The days of the passes after a stop of three weeks, and the days that the last warning counts.
+        cases = (("first pass", (0,), 3), ("restart on day two", (0, 0.7, 1.4, 2), 1),
+                 ("second stop inside the wait", (0, 1.5), 2))
+        for name, days, left in cases:
+            with self.subTest(name):
+                self.off_for(21)
+                for day in days:
+                    self.assertEqual(self.pass_on_day(day), [])
+                self.assertEqual(self.warning_on_day(days[-1], self.ids[0]), {"deletes_at": date, "days_left": left})
+
+    def test_the_first_pass_after_the_wait_deletes_and_ends_it(self):
+        self.off_for(21)
+        self.scheduled = {self.ids[3]: float("inf")}
+        self.pass_on_day(0)
+        self.assertIn("not_before", json.loads(self.times.read_text(encoding="utf-8")))
+        for kept in (self.ids[1], self.ids[3]):  # pinned, scheduled
+            self.assertIsNone(self.warning_on_day(0, kept))
+        # The app was off again when the wait ended; that begins no second wait.
+        self.assertEqual(self.pass_on_day(5), [self.ids[0]])
+        self.assertEqual(sorted(self.server.tasks), sorted(self.ids[1:]))
+        self.assertNotIn("not_before", json.loads(self.times.read_text(encoding="utf-8")))
+
+    def test_a_stop_of_some_hours_waits_for_nothing(self):
+        self.off_for(0.5)
+        self.assertEqual(self.pass_on_day(0), [self.ids[0]])
+        self.assertNotIn("not_before", json.loads(self.times.read_text(encoding="utf-8")))
+
+    def test_a_missing_or_damaged_file_gives_one_wait(self):
+        for content in (None, "", "{", "[]", '{"last_pass": "x"}', '{"last_pass": 1, "not_before": []}'):
+            with self.subTest(content=content):
+                if content is None:
+                    self.times.unlink()
+                else:
+                    self.times.write_text(content, encoding="utf-8")
+                self.assertIsNone(self.warning_on_day(0, self.ids[0]))  # The page also works before the first pass.
+                self.assertEqual(self.pass_on_day(0), [])
+                self.assertEqual(self.warning_on_day(0, self.ids[0])["days_left"], 3)
+        self.assertEqual(self.pass_on_day(3), [self.ids[0], self.ids[3]])
 
     def test_only_the_expired_unpinned_chat_goes_with_its_files(self):
         deleted = self.server.delete_expired_chats(NOW.timestamp())
