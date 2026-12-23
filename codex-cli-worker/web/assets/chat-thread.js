@@ -45,6 +45,7 @@ function fileCard(name, size, href) {
   const card = textNode("a", `${name} · ${sizeLabel(size)} ↓`, "document-attachment");
   card.href = href;
   card.download = name || "document";
+  offerAppSave(card, card.download);
   return card;
 }
 /**
@@ -128,6 +129,7 @@ function renderAttachments(
     const download = textNode("a", "Download");
     download.href = attachmentUrl(taskId, attachment, true);
     download.setAttribute("download", attachment.name || "image");
+    offerAppSave(download, attachment.name || "image");
     caption.append(download);
     figure.append(link, caption);
     list.append(figure);
