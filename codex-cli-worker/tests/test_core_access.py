@@ -1,7 +1,9 @@
 """Core IP-ban detection, state persistence, notifications and /status output (core_access.py)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import threading
@@ -31,6 +33,9 @@ class CoreAccessStateTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.state_file = self.root / core_access.STATE_FILE
+        session = patch.object(core_access.ha_client, "ws", return_value=[[]])
+        self.session = session.start()
+        self.addCleanup(session.stop)
 
     def make_tracker(self, probe, supervisor, bans, *, create=None, dismiss=None):
         return core_access.CoreAccess(
@@ -83,6 +88,68 @@ class CoreAccessStateTests(unittest.TestCase):
                     bans.assert_not_called()
                 if not credential:
                     supervisor.assert_not_called()
+
+    def test_counted_sign_ins_table(self):
+        value = "synthetic-supervisor"
+
+        def entry(address, notification_id="http-login"):
+            return {
+                "created_at": STAMP,
+                "message": "Login attempt or request with invalid authentication from "
+                           f"synthetic-host ({address}). See the log for details.",
+                "notification_id": notification_id,
+                "title": "Login attempt failed",
+            }
+
+        ours = entry(APP_IP)
+        # label, credential, probe status, session answer or error, state, sessions opened, log lines
+        cases = (
+            ("our address", value, 200, [[entry(OTHER_IP, "other"), ours]], "counted", 1, 0),
+            ("untitled notification", value, 200,
+             [[{**entry(OTHER_IP, "other"), "title": None}, ours]], "counted", 1, 0),
+            ("another address", value, 200, [[entry(OTHER_IP)]], "clear", 1, 0),
+            ("longer address", value, 200, [[entry(APP_IP + "0")]], "clear", 1, 0),
+            ("another id", value, 200, [[entry(APP_IP, "ip-ban")]], "clear", 1, 0),
+            ("empty answer", value, 200, [[]], "clear", 1, 0),
+            ("unknown shape", value, 200, [{"synthetic-text": ours}], "clear", 1, 1),
+            ("missing fields", value, 200, [[{
+                "message": ours["message"], "notification_id": "http-login",
+            }]], "clear", 1, 1),
+            ("unknown message shape", value, 200, [[{**ours, "message": ["synthetic-text"]}]], "clear", 1, 1),
+            ("session raises", value, 200, OSError("synthetic-text"), "clear", 1, 1),
+            ("blocked", value, 403, [[ours]], "banned", 0, 0),
+            ("no supervisor credential", "", 200, [[ours]], "clear", 0, 0),
+        )
+        for label, credential, status, answer, expected, sessions, log_lines in cases:
+            with self.subTest(label):
+                self.state_file.unlink(missing_ok=True)
+                self.session.reset_mock()
+                self.session.side_effect = [answer]
+                create = Mock()
+                tracker = self.make_tracker(
+                    Mock(return_value=(status, APP_IP)), Mock(return_value=APP_IP), Mock(return_value=True),
+                    create=create,
+                )
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    snap = tracker.check(CORE_URL, credential)
+                self.assertEqual(snap["state"], expected)
+                self.assertEqual(self.session.call_count, sessions)
+                self.assertEqual(len(log.getvalue().splitlines()), log_lines)
+                self.assertNotIn("synthetic-text", log.getvalue())
+                if expected == "counted":
+                    self.session.assert_called_once_with(
+                        credential, [{"type": "persistent_notification/get"}],
+                        core_access.ha_client.WsLimits(
+                            timeout=5, deadline=5, max_frame_bytes=256 * 1024, max_frames=3,
+                        ),
+                    )
+                    self.assertTrue(snap["message"])
+                    self.assertEqual((snap["steps"], snap["address"]), ("", APP_IP))
+                    create.assert_called_once()
+                    self.assertIn(snap["message"], create.call_args.args[1])
+                    self.session.side_effect = [answer, [[]]]
+                    self.assertEqual(tracker.check(CORE_URL, credential)["state"], "counted")
+                    self.assertEqual(tracker.check(CORE_URL, credential)["state"], "clear")
 
     def test_no_answer_and_raising_readers_never_raise(self):
         value = "synthetic-supervisor"
@@ -286,7 +353,8 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
 
     def test_notification_transitions_table(self):
         value = "synthetic-supervisor"
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(core_access.ha_client, "ws", return_value=[[]]):
             state_file = Path(folder) / core_access.STATE_FILE
             create = Mock()
             dismiss = Mock()
@@ -319,6 +387,24 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
             self.assertEqual(create.call_args_list[0].args[2], core_access.NOTIFICATION_ID)
             self.assertIn(APP_IP, create.call_args_list[0].args[1])
             dismiss.assert_called_once_with(core_access.NOTIFICATION_ID)
+
+    def test_codex_is_told_while_the_state_is_not_clear(self):
+        revisions = {}
+        with tempfile.TemporaryDirectory() as folder:
+            tracker = core_access.CoreAccess(Path(folder) / core_access.STATE_FILE)
+            with patch.object(server, "core_access", tracker), \
+                 patch.object(server, "read_options", return_value={}), \
+                 patch.dict(server.exchange_info_cache, clear=True):
+                for state in ("clear", "counted", "counted", "banned", "restart_needed", "unknown", "clear"):
+                    with self.subTest(state):
+                        tracker.state = state
+                        details = server.cached_exchange_info("synthetic-chat", None)
+                        if state == "clear":
+                            self.assertNotIn("home_assistant_block", details.info)
+                        else:
+                            self.assertIn(core_access.describe(state, None)[0], details.info["home_assistant_block"])
+                        self.assertEqual(revisions.setdefault(state, details.revision), details.revision)
+        self.assertEqual(len(set(revisions.values())), 5)
 
     def test_status_endpoint_includes_core_access(self):
         worker_val = secrets.token_hex(12)

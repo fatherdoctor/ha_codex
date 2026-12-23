@@ -4555,7 +4555,7 @@ core_access = core_access_module.CoreAccess(
 
 
 def check_core_access(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Check whether Home Assistant Core has blocked this app's direct address."""
+    """Check whether Home Assistant Core counts failed sign-ins from this app's direct address or has blocked it."""
     opts = read_options() if options is None else options
     return core_access.check(codex_ha_url(opts), ha_token())
 
@@ -4880,8 +4880,17 @@ def permissions_note(settings: dict[str, str]) -> str:
     return f"sandbox {sandbox}, approval policy {approval}: {what}"
 
 
+def home_assistant_block_note(state: str) -> str:
+    """Tell Codex to stop its own calls while Home Assistant counts or blocks them; empty when it does neither."""
+    message, _ = core_access_module.describe(state, None)
+    if not message:
+        return ""
+    return (f"{message} Stop calling Home Assistant directly, and do not try again. Use the Home Assistant tools. "
+            "Tell the person that the app page shows how to lift the block.")
+
+
 def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = False,
-                  permissions: str = "") -> dict[str, str]:
+                  permissions: str = "", *, core_access_state: str | None = None) -> dict[str, str]:
     """Return what Codex needs to know about this message only, for the exchange_info tool.
 
     The fixed rules are included for a thread that did not get them when it started.
@@ -4896,6 +4905,7 @@ def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = F
         "attachments": attached_image_note(task_id).strip(),
         "files": chat_files_note(task_id),
         "home_assistant_api": home_assistant_api_instructions(read_options()).strip(),
+        "home_assistant_block": home_assistant_block_note(core_access_state or core_access.snapshot()["state"]),
         "documentation": ha_docs_note().strip(),
         "github": github_service.prompt_note().strip(),
     }
@@ -4908,7 +4918,8 @@ EXCHANGE_INFO_CHANGED = (
     "[Home Assistant page] Session details changed, or this chat has not read them yet. "
     "Call the home_assistant_data exchange_info tool once before acting."
 )
-SESSION_EXCHANGE_KEYS = ("owner_instructions", "files", "home_assistant_api", "documentation", "github")
+SESSION_EXCHANGE_KEYS = ("owner_instructions", "files", "home_assistant_api", "home_assistant_block", "documentation",
+                         "github")
 EXCHANGE_INFO_CACHE_MAX = 256
 # Cached session-level exchange_info entries keyed by task_id. Only a speed-up: what a thread was told is the
 # task's told_exchange_info, which survives a restart.
@@ -4922,9 +4933,10 @@ class SessionDetails(NamedTuple):
     revision: str
 
 
-def session_details_revision(base: dict[str, Any]) -> str:
+def session_details_revision(base: dict[str, Any], core_access_state: str) -> str:
     """A content hash of the session-level exchange_info entries, kept as a task's told_exchange_info."""
     session_part = {key: base.get(key) for key in SESSION_EXCHANGE_KEYS}
+    session_part["core_access_state"] = core_access_state
     return hashlib.sha256(json.dumps(session_part, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -4937,7 +4949,9 @@ def _stat_sig(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
-def _exchange_info_env_signature(task_id: str, options: dict[str, Any], permissions: str) -> tuple[Any, ...]:
+def _exchange_info_env_signature(
+    task_id: str, options: dict[str, Any], permissions: str, core_access_state: str,
+) -> tuple[Any, ...]:
     """Cheap fingerprint of the inputs behind session-scoped exchange_info entries."""
     with lock:
         created_at = str(tasks.get(task_id, {}).get("created_at") or "")
@@ -4958,6 +4972,7 @@ def _exchange_info_env_signature(task_id: str, options: dict[str, Any], permissi
         bool(private_writable_root(chat_files_dir(task_id))),
         docs_sig,
         github_service.current_state(),
+        core_access_state,
     )
 
 
@@ -4970,7 +4985,10 @@ def cached_exchange_info(
     options: dict[str, Any] | None = None,
 ) -> SessionDetails:
     """Return this message's exchange_info, building its session-level part again only when its inputs changed."""
-    sig = _exchange_info_env_signature(task_id, read_options() if options is None else options, permissions)
+    core_access_state = core_access.snapshot()["state"]
+    sig = _exchange_info_env_signature(
+        task_id, read_options() if options is None else options, permissions, core_access_state,
+    )
     with lock:
         entry = exchange_info_cache.get(task_id)
     if entry is not None and entry["sig"] == sig and not include_rules:
@@ -4983,9 +5001,10 @@ def cached_exchange_info(
         if attachments:
             info["attachments"] = attachments
         return SessionDetails(info, entry["revision"])
-    fresh = exchange_info(task_id, backup_dir, include_rules=include_rules, permissions=permissions)
+    fresh = exchange_info(task_id, backup_dir, include_rules=include_rules, permissions=permissions,
+                          core_access_state=core_access_state)
     base = {key: value for key, value in fresh.items() if key not in {"rules", "backups", "attachments"}}
-    revision = session_details_revision(base)
+    revision = session_details_revision(base, core_access_state)
     with lock:
         exchange_info_cache[task_id] = {"sig": sig, "base": base, "revision": revision}
         while len(exchange_info_cache) > EXCHANGE_INFO_CACHE_MAX:
@@ -4993,15 +5012,14 @@ def cached_exchange_info(
     return SessionDetails(fresh, revision)
 
 
-def record_exchange_info_read(task_id: str) -> None:
+def record_exchange_info_read(task_id: str, revision: str) -> None:
     """Keep the revision of the session details that Codex read in this turn as the task's told_exchange_info.
 
     Only a read counts. A turn that failed, timed out or was cancelled before Codex called exchange_info keeps the
     older record, so the next message tells Codex again that the details changed.
     """
-    read = ha_data.exchange_info_read(task_id)
-    if read is not None:
-        update_task(task_id, told_exchange_info=session_details_revision(read))
+    if ha_data.exchange_info_read(task_id) is not None:
+        update_task(task_id, told_exchange_info=revision)
 
 
 def clear_exchange_info_cache(task_id: str | None = None) -> None:
@@ -6174,6 +6192,7 @@ class PreparedExchange(NamedTuple):
     options: dict[str, Any]
     permissions: str
     rules: str
+    exchange_info_revision: str = ""
 
 
 def begin_exchange(task_id: str, session_id: str | None) -> None:
@@ -6228,7 +6247,7 @@ def reset_final_file(final_file: Path) -> None:
 
 
 def write_exchange_message(task_id: str, prepared: PreparedExchange, prompt: str, reply: str | None,
-                           session_id: str | None, backup_dir: Path | None) -> None:
+                           session_id: str | None, backup_dir: Path | None) -> str:
     """Write the message Codex reads, and set the exchange_info that its tools return."""
     # A new thread gets the page rules as its developer instructions and learns its sandbox when it starts. A resumed
     # thread is told in the message when its rules or its permissions differ from the ones it was last told (run_task
@@ -6262,6 +6281,7 @@ def write_exchange_message(task_id: str, prepared: PreparedExchange, prompt: str
     except OSError as exc:
         raise LaunchRefused(exc, "Could not prepare the Codex task input.",
                             "Could not write the Codex task prompt") from exc
+    return details.revision
 
 
 def check_model_pin(task_id: str, options: dict[str, Any]) -> None:
@@ -6299,11 +6319,11 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
             permissions += UNATTENDED_NOTE
     rules = rules_stamp(build_page_instructions())
     prepared = PreparedExchange(task_dir, final_file, prompt_file, options, permissions, rules)
-    write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
+    revision = write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
     checkpoint(task_id)
     check_model_pin(task_id, options)
     check_command(task_id, options)
-    return prepared
+    return prepared._replace(exchange_info_revision=revision)
 
 
 def start_launch(task_id: str) -> list[str]:
@@ -6458,7 +6478,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     # changes nothing after a cancel.) A command sends Codex no message, so it tells nothing either.
     if approval_session.turn_id and not turn_command(task_id):
         update_task(task_id, told_permissions=permissions, told_rules=prepared.rules)
-    record_exchange_info_read(task_id)
+    record_exchange_info_read(task_id, prepared.exchange_info_revision)
     if task_cancellation_requested(task_id):
         return
     if lifecycle_error is not None and not approval_session.turn_id:
