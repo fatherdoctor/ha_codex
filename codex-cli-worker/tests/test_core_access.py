@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import requests
+
 from test_server import server
 import core_access
 
@@ -115,6 +117,7 @@ class CoreAccessStateTests(unittest.TestCase):
             ("entry present", f"{APP_IP}:\n  banned_at: '2026-12-23T00:00:00Z'\n", True),
             ("other entry only", f"{OTHER_IP}:\n  banned_at: '2026-12-23T00:00:00Z'\n", False),
             ("empty file", "", False),
+            ("null document", "null\n", None),
             ("malformed yaml", ":\n  - [\n", None),
             ("list not mapping", f"- {APP_IP}\n", None),
             ("oversized", "a" * (core_access.IP_BANS_MAX_BYTES + 1), None),
@@ -141,6 +144,49 @@ class CoreAccessStateTests(unittest.TestCase):
             with patch.object(core_access, "CONFIG_ROOT", cfg), \
                  patch.object(core_access.os, "open", side_effect=PermissionError("synthetic")):
                 self.assertIsNone(core_access.read_ip_bans(APP_IP))
+
+        with self.subTest("hard link"), tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder)
+            target = cfg / "other.yaml"
+            target.write_text("{}\n", encoding="utf-8")
+            os.link(target, cfg / core_access.IP_BANS_FILE)
+            with patch.object(core_access, "CONFIG_ROOT", cfg):
+                self.assertIsNone(core_access.read_ip_bans(APP_IP))
+
+    def test_confirmed_block_survives_slow_enrichment(self):
+        release = threading.Event()
+        notified = threading.Event()
+        self.addCleanup(release.set)
+
+        def read_supervisor(_):
+            release.wait(2)
+            return None
+
+        tracker = self.make_tracker(
+            Mock(return_value=(403, APP_IP)), read_supervisor, Mock(),
+            create=lambda *_: notified.set(),
+        )
+        with patch.object(core_access, "CHECK_TIMEOUT", 0.05):
+            tracker.check(CORE_URL, "value")
+            release.set()
+            self.assertTrue(notified.wait(1))
+            self.assertEqual(tracker.snapshot()["state"], "unknown")
+
+    def test_probe_ignores_redirect_without_reading_body(self):
+        response = requests.Response()
+        response.status_code = 302
+        response.headers["Location"] = "/elsewhere"
+        response.raw = Mock()
+        response.raw._original_response = None
+        response.raw.stream.return_value = iter([b"x" * (64 * 1024 + 1)])
+        with patch.object(requests.adapters.HTTPAdapter, "send", return_value=response) as send:
+            self.assertEqual(core_access.probe_manifest(CORE_URL), (None, None))
+        send.assert_called_once()
+        response.raw.stream.assert_not_called()
+
+    def test_malformed_saved_state_does_not_prevent_startup(self):
+        self.state_file.write_text('{"state": []}', encoding="utf-8")
+        self.assertEqual(self.make_tracker(Mock(), Mock(), Mock()).snapshot()["state"], "clear")
 
     def test_deadline_and_overlapping_checks(self):
         entered = threading.Event()
@@ -197,6 +243,7 @@ class CoreAccessStateTests(unittest.TestCase):
         cases = (
             ("http 403 stdout", "HTTP/1.1 403 Forbidden\n403: Forbidden", True),
             ("http 401 stdout", "HTTP/1.1 401 Unauthorized", True),
+            ("requests HTTP error", "403 Client Error: Forbidden for url: http://homeassistant:8123/api/", True),
             ("normal output", "HTTP/1.1 200 OK\nstate: on", False),
         )
         for label, output, should_check in cases:

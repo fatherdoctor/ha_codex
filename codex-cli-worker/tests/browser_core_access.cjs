@@ -8,13 +8,13 @@ const BLOCKED_MESSAGE =
   'Home Assistant has blocked this app after too many failed sign-ins. ' +
   'The Home Assistant tools still work. Commands that call Home Assistant directly do not.';
 
-async function open(context, coreAccess) {
+async function open(context, getCoreAccess) {
  const page = await context.newPage();
  const errors = []; page.on('pageerror', e => errors.push(e.message));
  await page.route('**/preview/status', async route => {
   const response = await route.fetch();
   const body = await response.json();
-  body.core_access = coreAccess;
+  body.core_access = getCoreAccess();
   await route.fulfill({response, json: body});
  });
  const statusDone = page.waitForResponse(r => new URL(r.url()).pathname === '/preview/status');
@@ -47,7 +47,7 @@ async function open(context, coreAccess) {
   for (const width of [1280, 390]) {
    const context = await browser.newContext({viewport: {width, height: 900}});
 
-   let {page, errors} = await open(context, banned);
+   let {page, errors} = await open(context, () => banned);
    await page.locator('#core-access-banner').waitFor();
    assert.equal(await page.locator('#core-access-banner').getAttribute('role'), 'alert');
    assert.equal(await page.locator('#core-access-message').textContent(), banned.message);
@@ -58,17 +58,17 @@ async function open(context, coreAccess) {
    assert.deepEqual(errors, []);
    await page.close();
 
-   ({page, errors} = await open(context, restartNeeded));
+   let current = restartNeeded;
+   ({page, errors} = await open(context, () => current));
    await page.locator('#core-access-banner').waitFor();
    assert.equal(await page.locator('#core-access-message').textContent(), restartNeeded.message);
    assert.equal(await page.locator('#core-access-steps').textContent(), restartNeeded.steps);
    const restartBox = await page.locator('#core-access-banner').boundingBox();
    assert.ok(restartBox.x >= 0 && restartBox.x + restartBox.width <= width, `${width}: restart banner inside window`);
    assert.deepEqual(errors, []);
-   await page.close();
-
-   ({page, errors} = await open(context, clear));
-   assert.equal(await page.locator('#core-access-banner').isHidden(), true, `${width}: clear hides banner`);
+   current = clear;
+   await page.evaluate(() => loadUsage());
+   await page.locator('#core-access-banner').waitFor({state: 'hidden'});
    assert.deepEqual(errors, []);
    await page.close();
 

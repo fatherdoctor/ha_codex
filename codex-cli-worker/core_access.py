@@ -45,6 +45,7 @@ AUTH_RESPONSE_RE = re.compile(
     r"(?:\bHTTP(?:/\d(?:\.\d)?)?\s+(?:Error\s+)?(?:401|403)\b"
     r"|\b401:?\s+Unauthorized\b"
     r"|\b403:?\s+Forbidden\b"
+    r"|\b(?:401|403) Client Error: (?:Unauthorized|Forbidden) for url:"
     r"|\breturned error:\s*(?:401|403)\b"
     r"|\bstatus(?:_code)?[\"']?\s*[:=]\s*(?:401|403)\b)"
 )
@@ -107,12 +108,18 @@ def describe(state: str, address: str | None) -> tuple[str, str]:
     return BLOCKED_MESSAGE, steps
 
 
+class ManifestSession(requests.Session):
+    def get_redirect_target(self, response: requests.Response) -> None:
+        # Requests otherwise drains a redirect body even when allow_redirects is False.
+        return None
+
+
 def probe_manifest(url: str) -> tuple[int | None, str | None]:
     """GET /manifest.json without credentials or redirects; return (status, local_ip) or (None, None)."""
     target = url.rstrip("/") + "/manifest.json"
     deadline = time.monotonic() + PROBE_TIMEOUT[0] + PROBE_TIMEOUT[1]
     try:
-        with requests.Session() as client:
+        with ManifestSession() as client:
             client.trust_env = False
             with client.get(
                 target,
@@ -161,7 +168,7 @@ def read_ip_bans(address: str) -> bool | None:
         return None
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > IP_BANS_MAX_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > IP_BANS_MAX_BYTES:
             return None
         with os.fdopen(descriptor, "rb") as handle:
             descriptor = -1
@@ -174,11 +181,12 @@ def read_ip_bans(address: str) -> bool | None:
     if len(raw) > IP_BANS_MAX_BYTES:
         return None
     try:
-        parsed = yaml.safe_load(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+        parsed = yaml.safe_load(text)
     except (UnicodeDecodeError, yaml.YAMLError):
         return None
     if parsed is None:
-        return False
+        return None if any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()) else False
     if not isinstance(parsed, dict):
         return None
     return any(_normalize_ip(key) == target for key in parsed)
@@ -243,7 +251,7 @@ class CoreAccess:
         if not isinstance(data, dict):
             return
         state = data.get("state")
-        if state not in STATES:
+        if not isinstance(state, str) or state not in STATES:
             return
         address = _normalize_ip(data.get("address"))
         since = data.get("since") if isinstance(data.get("since"), str) and data.get("since") else None
@@ -336,8 +344,6 @@ class CoreAccess:
                     supervisor_ip = None
                 if supervisor_ip is not None and supervisor_ip == local_ip:
                     own_address = local_ip
-            if time.monotonic() >= deadline:
-                return
             if own_address is None:
                 new_state = "unknown"
                 new_address = None
@@ -354,9 +360,8 @@ class CoreAccess:
                     new_state = "unknown"
                 new_address = own_address
 
+        # The caller has its own wait limit. Keep a recognized response even if enrichment runs longer.
         with self.lock:
-            if time.monotonic() >= deadline:
-                return
             previous_state = self.state
             if new_state == "clear":
                 new_since = None
