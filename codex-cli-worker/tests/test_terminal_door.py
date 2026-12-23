@@ -223,7 +223,6 @@ class StartTests(unittest.TestCase):
                             write_full_access_requirements_at_start=lambda: None, refresh_core_address=lambda: None,
                             codex_version_status=lambda: {"version": "invented", "error": ""},
                             sandbox_readiness=first_sandbox), \
-                patch.object(server.protected_policy, "policy_problem", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(FirstSandbox):
             server.main()
         return seen, log.getvalue()

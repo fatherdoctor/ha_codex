@@ -26,12 +26,6 @@ from task_store import TaskStore
 CHATS_PER_SCHEDULE = 5
 
 
-class PolicyCheck(Protocol):
-    """The part of policy.py that a scheduled run uses."""
-
-    def policy_problem(self, options: dict[str, Any]) -> str: ...
-
-
 class ExchangeLookup(Protocol):
     """The part of ha_data.HomeAssistantData that the scheduling socket uses."""
 
@@ -51,7 +45,6 @@ class ScheduleWorker:
     store: TaskStore
     message_queue: list[dict[str, Any]]
     ha_data: ExchangeLookup
-    protected_policy: PolicyCheck
     CONTINUABLE_STATUSES: frozenset[str]
     DEFAULT_CHAT_SETTINGS: dict[str, Any]
     # The app's data folder, read at each use as the chat store reads its folders.
@@ -161,9 +154,6 @@ class Worker:
         scheduling.Placed.
         """
         options = self.worker.read_options()
-        problem = self.worker.protected_policy.policy_problem(options)
-        if problem:
-            raise ValueError('The configured sandbox policy refuses this task.')
         with self.worker.store.lock:
             if self.worker.full_locked(chat_id) or self.worker.message_queue:
                 raise scheduling.Busy('The assistant is busy.')

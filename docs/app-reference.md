@@ -409,9 +409,9 @@ write anywhere in `/media/.agents`, such as another assistant's folder beside `c
 A chat from the ChatGPT app over remote control starts in the same folder and, in `workspace-write`, may write the
 same places without a request as a chat on the page, except the exchange's backup folder and the chat's files folder.
 
-The app's `codex_sandbox` option takes only these two values. An older setting that names `danger-full-access` stops the app at startup with a log line saying so. A chat can still run without the sandbox in the Full access permission mode, which the owner turns on in Settings (see "Permission modes" below).
+The app's `codex_sandbox` option takes only these two values: Home Assistant does not save another value and does not start the app with one. A chat can still run without the sandbox in the Full access permission mode, which the owner turns on in Settings (see "Permission modes" below).
 
-**Protected policy.** The sandbox modes the `codex_sandbox` option may name come from `/usr/share/ha_codex/policy.json` inside the app image, outside `/homeassistant` and sandbox writable roots. A value it does not list stops startup and each task. The app adds no command check of its own: Codex's approval mode and the sandbox, with its private-file masks, are the protection (0.3.6). No house rules are bundled or copied into Codex's home. Codex uses its defaults and the owner's `AGENTS.md` (in the app's own folder, see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), whose existing editor and reading path remain available. Owners who want house practices can use the Whole Home Agent starter kit (published separately) and choose their own instructions. Native approval remains specific to the displayed request; read each action before allowing it.
+**Protected policy.** The sandbox modes the `codex_sandbox` option may name are in the app's option schema, which Home Assistant enforces. The app does not check the value a second time; no value of the option turns the sandbox off. The app adds no command check of its own: Codex's approval mode and the sandbox, with its private-file masks, are the protection (0.3.6). No house rules are bundled or copied into Codex's home. Codex uses its defaults and the owner's `AGENTS.md` (in the app's own folder, see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), whose existing editor and reading path remain available. Owners who want house practices can use the Whole Home Agent starter kit (published separately) and choose their own instructions. Native approval remains specific to the displayed request; read each action before allowing it.
 
 **Who can answer.** Only a signed-in Home Assistant administrator can answer **Allow once** or **Deny**, on the Codex page. This holds in Ask for approval and Read only. In Approve for me, Codex's reviewer answers, and in Full access nobody is asked, whoever sent the message (see "Permission modes"). The worker checks the user Home Assistant names for the page against its user list and records who answered on the request. The integration's API token cannot answer permission requests, and the integration's actions refuse callers who are not administrators. An automation or script that runs on its own may call the actions; one that a user who is not an administrator starts carries that user, and its call is refused too.
 
@@ -1370,7 +1370,7 @@ observed restart time, not a claim about when the interrupted action ended; its 
 Only this process's still-running records receive priority over completed tasks. A corrupt,
 too-deep or wrong-shaped store is set aside privately with a content-free note,
 and a fresh store is started. Only the newest set-aside corrupt store is kept. Non-object rows are
-dropped with a count. Refused approval-policy and policy-parse problems have distinct fixed labels. Failures
+dropped with a count. Failures
 of diagnostic collection never decide whether an action runs or a queue advances.
 
 **Remote ChatGPT thread events are not recorded in this first delivery.** Every
@@ -1379,7 +1379,7 @@ subscription, resume, attachment or remote history read is added. Add-on page
 and scheduled tasks are recorded by their worker lifecycle. Relay
 read RPCs are grouped separately within one capability lifetime, with counts per
 operation/domain; they do not describe the remote conversation or its approvals.
-Only worker-visible launch-policy refusals and approval events are included. The export
+Only worker-visible approval events are included. The export
 requires an administrator for Ingress requests; the integration's worker token
 remains able to fetch it. Retention changes only on the Configuration tab.
 An unavailable worker returns an unavailable data section without its exception

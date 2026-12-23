@@ -164,7 +164,6 @@ class AgentsHomeDefaults(unittest.TestCase):
         with (
             isolated_app_folders(server, Path(folder.name)),
             patch.object(server, "read_options", return_value={}),
-            patch.object(server.protected_policy, "policy_problem", return_value=""),
             patch.object(server, "make_worker_undumpable", return_value=True),
             patch.object(server, "migrate_agents_file", side_effect=record("migrate")),
             patch.object(server, "write_starter_agents_file", side_effect=record("starter")),

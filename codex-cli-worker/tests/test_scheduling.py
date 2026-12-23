@@ -316,24 +316,6 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(self.service.engine().store.schedules(), [])
         server.start_background_task.assert_not_called()
 
-    def test_saved_readonly_task_still_refuses_an_invalid_global_policy(self):
-        task_id = 'synthetic-task'
-        server.tasks[task_id] = {'status': 'queued', 'task_source': 'schedule', 'background_mode': 'read-only'}
-        with patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'danger-full-access'}), \
-             patch.object(server, 'fail_task_launch') as refused, \
-             patch.object(server, 'record_before_state') as snapshot:
-            server.run_task(task_id, 'Inspect the sample configuration.')
-        refused.assert_called_once(); snapshot.assert_not_called()
-
-    def test_policy_refusal_is_not_bypassed_by_a_due_schedule(self):
-        store = self.service.engine().store
-        store.save(proposal(), owner=True, now=NOW)
-        with patch.object(server.protected_policy, 'policy_problem', return_value='Synthetic policy refusal.'):
-            with self.assertRaises(ValueError):
-                self.service.engine().tick(NOW + 3601)
-        server.start_background_task.assert_not_called()
-        self.assertEqual(store.runs()[0]['status'], 'failed')
-
     def test_oversized_or_malformed_json_do_not_launch(self):
         self.assertEqual(self.client.post('/schedules', data='not json', content_type='application/json', headers=self.owner, environ_overrides=self.owner_env).status_code, 400)
         self.assertEqual(self.request_owner('POST', '/schedules', proposal(prompt='x' * 70000)).status_code, 400)

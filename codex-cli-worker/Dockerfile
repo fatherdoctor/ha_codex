@@ -127,9 +127,6 @@ COPY starter_skills /usr/share/ha_codex/starter_skills
 # The build copies custom_components/codex_cli into integration/ first (see integration/README.md).
 COPY integration /usr/share/ha_codex/integration
 COPY integration_sync.py /
-# The protected permission policy: read-only, outside /homeassistant and every sandbox's writable roots.
-COPY policy/policy.json /usr/share/ha_codex/policy.json
-RUN chmod 0444 /usr/share/ha_codex/policy.json
 
 RUN chmod a+x /run.sh /server.py
 
