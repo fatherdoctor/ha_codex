@@ -1501,7 +1501,7 @@ own to any of them.
 
 - The app's `codex_sandbox` option stays the limit: when it is `read-only`, Ask for approval and Approve for me chats run in
   the read-only sandbox too. Full access does not follow that option: an administrator confirmed its warning, so
-  it runs without the sandbox. With the option at `read-only`, a Full access chat also saves no per-file backups.
+  it runs without the sandbox. A Full access chat saves per-file backups with every value of the option.
 - Read only limits files and commands. A Home Assistant tool call is not a file or a command, so a device change
   in a Read only chat still happens only after you answer yes on Codex's request.
 - In Approve for me the chat shows each review: "Auto-review is checking a command", then whether it allowed it, the
