@@ -65,7 +65,9 @@ class ForkPinTests(unittest.TestCase):
         self.assertIn('"check_for_update_on_startup = false",', server)
 
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
-        self.assertIn('ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"', DOCKERFILE)
+        # A copy, not a link: Codex refuses to start its Remote Control host from a package with a link that leaves it.
+        self.assertIn('cp --remove-destination /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"',
+                      DOCKERFILE)
 
     def test_terminal_programs_come_from_alpine_only(self) -> None:
         # Named without a version: Alpine deletes an old package when a new one comes, so a fixed version would
