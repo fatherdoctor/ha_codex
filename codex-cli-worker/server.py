@@ -70,6 +70,7 @@ import scheduling
 import github_access
 from account_access import AccountAccess, rejected_sign_in_error
 import safety_block
+import media_files
 import memory_home
 import old_path_scan
 from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
@@ -103,8 +104,11 @@ DATA_ROOT = Path("/data")
 TERMINAL_FOLDER = terminal_door.FOLDER
 # Files a person attaches to a message live in their own folder in the app's data folder, and the
 # backup leaves them out (config.yaml, backup_exclude: "*/chat_uploads"). The Supervisor matches each
-# pattern from the right of the full path, so the folder name must be one no other folder has:
-# generated images live in /data/codex_tasks/<chat>/turns/<turn>/attachments and stay in the backup.
+# pattern from the right of the full path, so the folder name must be one no other folder has.
+# A picture that Codex makes is in up to three places. Two are left out of the backup: the stored picture in
+# CODEX_WORKDIR/files (/media is not in it) and Codex's own file in CODEX_HOME/generated_images ("*/generated_images").
+# Codex's session file is not left out, because a chat cannot go on without it, and it can hold the picture's data.
+# A picture stored the old way, in /data/codex_tasks/<chat>/turns/<turn>/attachments, is in the backup too.
 ATTACHMENTS_ROOT = DATA_ROOT / "chat_uploads"
 ATTACHMENT_KEEP_DAYS = 7
 ATTACHMENT_CLEANUP_INTERVAL_SECONDS = 86400
@@ -1983,6 +1987,8 @@ def attachment_base(task_id: str, attachment: dict[str, Any]) -> Path:
     """Return the folder an attachment record's relative path starts from."""
     if attachment.get("store") == "data":
         return ATTACHMENTS_ROOT / task_id
+    if attachment.get("store") == "media":
+        return media_files.files_root(CODEX_WORKDIR)
     return get_task_dir(task_id)
 
 
@@ -2620,8 +2626,9 @@ def _image_generation_source(item: dict[str, Any], session_id: str) -> Path | by
 
 def _write_attachment_file(
     task_id: str, source: Path | bytes, turn_id: str | None = None, *, uploaded: bool = False,
+    folder: Path | None = None,
 ) -> tuple[str, Path, str] | None:
-    """Verify image content and copy it into an exchange's attachment directory.
+    """Verify image content and copy it into folder, or into an exchange's attachment directory without one.
 
     Returns the attachment id, the stored path and the MIME type, or None when
     the content is empty, too large, or not a supported image.
@@ -2639,7 +2646,9 @@ def _write_attachment_file(
         return None
     mime_type, suffix = sniffed
     attachment_id = uuid.uuid4().hex
-    if uploaded and turn_id:
+    if folder is not None:
+        target_dir = folder
+    elif uploaded and turn_id:
         target_dir = upload_dir(task_id, turn_id)
     else:
         run_dir = get_task_dir(task_id) / "turns" / turn_id if turn_id else get_run_dir(task_id)
@@ -2668,7 +2677,12 @@ def attachment_record(
     task_id: str, attachment_id: str, target: Path, mime_type: str, *, name: str, origin: str, **extra: Any,
 ) -> dict[str, Any]:
     """Describe a stored image so the UI, API and result event can reference it."""
-    stored_in_data = target.is_relative_to(ATTACHMENTS_ROOT)
+    store_name = None
+    if target.is_relative_to(ATTACHMENTS_ROOT):
+        store_name = "data"
+    elif target.is_relative_to(media_files.files_root(CODEX_WORKDIR)):
+        store_name = "media"
+    place = {"store": store_name} if store_name else {}
     return {
         "attachment_id": attachment_id,
         "kind": "image",
@@ -2679,8 +2693,8 @@ def attachment_record(
         "sha256": file_hash(target),
         "created_at": utc_now(),
         **extra,
-        **({"store": "data"} if stored_in_data else {}),
-        "path": target.relative_to(ATTACHMENTS_ROOT / task_id if stored_in_data else get_task_dir(task_id)).as_posix(),
+        **place,
+        "path": target.relative_to(attachment_base(task_id, place)).as_posix(),
         "url": f"/tasks/{task_id}/attachments/{attachment_id}",
     }
 
@@ -2688,13 +2702,26 @@ def attachment_record(
 def store_attachment(
     task_id: str, source: Path | bytes | None, item: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Copy a generated image into this exchange's attachment directory."""
+    """Copy a generated image into the chat's folder in /media, or into this exchange's directory when that fails."""
     if source is None:
         return None
-    stored = _write_attachment_file(task_id, source)
+    stored = None
+    fallback = ""
+    if codex_workdir() == str(CODEX_WORKDIR):
+        try:
+            folder = media_files.make_chat_folder(CODEX_WORKDIR, task_id)
+            stored = _write_attachment_file(task_id, source, folder=folder)
+        except OSError as exc:
+            fallback = str(exc) or type(exc).__name__
+    else:
+        fallback = f"Codex does not work from {CODEX_WORKDIR}"
+    if fallback:
+        stored = _write_attachment_file(task_id, source)
     if stored is None:
         return None
     attachment_id, target, mime_type = stored
+    if fallback:
+        write_task_log(task_id, "worker", f"Stored picture {attachment_id} in the chat's folder, not in /media: {fallback}")
     return attachment_record(
         task_id, attachment_id, target, mime_type,
         name=f"codex-image-{attachment_id[:8]}{target.suffix}", origin="codex",

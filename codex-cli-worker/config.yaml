@@ -36,6 +36,7 @@ backup_exclude:
   - "*/github"
   - "*/github.sock"
   - "*/chat_uploads"
+  - "*/generated_images"
 discovery:
   - codex_cli
 options:
