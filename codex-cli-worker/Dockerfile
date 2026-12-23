@@ -52,8 +52,9 @@ ENV PATH="/opt/codex-sandbox:${PATH}"
 # The package unpacks to /opt/codex/<version>, root-owned and read-only, so the CLI can never
 # replace itself (self-update is also off in config.toml); a CLI move is a new release of ours.
 # `current` is a relative symlink, so the package resolves inside the image (the lab's installer
-# wrote an absolute one). The package's own bwrap is pointed at the HAOS wrapper above, so every
-# sandbox start goes through the one path the readiness probe checks.
+# wrote an absolute one). The package's own bwrap is a copy of the HAOS wrapper above, so every
+# sandbox start goes through the one path the readiness probe checks. It is a file and not a link:
+# `codex remote-control start` copies the package and refuses a link that leaves it.
 RUN case "${BUILD_ARCH}" in \
         amd64) triple=x86_64-unknown-linux-musl; sum="${CODEX_SHA256_AMD64}" ;; \
         aarch64) triple=aarch64-unknown-linux-musl; sum="${CODEX_SHA256_AARCH64}" ;; \
@@ -66,7 +67,7 @@ RUN case "${BUILD_ARCH}" in \
     && tar -xzf /tmp/codex-package.tar.gz -C "/opt/codex/${CODEX_VERSION}" --no-same-owner \
     && rm -f /tmp/codex-package.tar.gz \
     && test -x "/opt/codex/${CODEX_VERSION}/bin/codex" \
-    && ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap" \
+    && cp --remove-destination /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap" \
     && ln -s "${CODEX_VERSION}" /opt/codex/current \
     && ln -sf /opt/codex/current/bin/codex /usr/local/bin/codex \
     && chmod -R a-w "/opt/codex/${CODEX_VERSION}" \
