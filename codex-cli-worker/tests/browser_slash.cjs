@@ -73,6 +73,14 @@ async function testStatus(page, touch, name) {
 
   await page.evaluate((id) => selectChat(id), SAVED_CHAT);
   await idle(page);
+  // An old chat is not in the loaded list. It has the same commands.
+  assert.deepEqual(await page.evaluate((id) => {
+    const chats = state.chats;
+    state.chats = chats.filter((chat) => chat.task_id !== id);
+    const names = ["/compact", "/review", "/rename", "/export", "/archive", "/delete"].map((text) => slashCommand(text)?.command.name);
+    state.chats = chats;
+    return names;
+  }, SAVED_CHAT), ["compact", "review", "rename", "export", "archive", "delete"], `${name}: a chat that is not in the list`);
   await type(page, "/sta");
   await page.locator("#message").press("Enter");
   await card.waitFor();
