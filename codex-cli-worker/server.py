@@ -8708,6 +8708,27 @@ def restart_remote_control() -> None:
         remote_control_supervisor.start()
 
 
+@app.get("/core-access")
+@require_auth
+def get_core_access() -> Response:
+    """Return whether Home Assistant blocks the app, whether this person can lift that, and the last repair."""
+    return jsonify({"ok": True, **core_access.page_view(ingress_admin("restore access")[0] is not None)})
+
+
+@app.post("/core-access/restore")
+@require_auth
+@require_ingress
+def restore_core_access() -> Response | tuple[Response, int]:
+    """Lift Home Assistant's block of this app and restart Home Assistant: only an administrator on the app page."""
+    admin, refusal = ingress_admin("restore access")
+    if admin is None:
+        return jsonify({"ok": False, "error": refusal}), 403
+    payload = request.get_json(silent=True)
+    address = payload.get("address") if isinstance(payload, dict) else None
+    code, reply = core_access.start_restore(address, admin["user_id"], codex_ha_url(read_options()), ha_token())
+    return jsonify({"ok": code == 200, **reply}), code
+
+
 @app.post("/tasks/<task_id>/reply")
 @require_auth
 def reply_task(task_id: str) -> Response:

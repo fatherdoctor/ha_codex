@@ -1,14 +1,18 @@
-"""Detect when Home Assistant Core counts failed sign-ins from this app's direct IP address, or has blocked it."""
+"""Detect when Home Assistant Core counts failed sign-ins from this app's direct IP address, or has blocked it.
+
+An administrator can have a block lifted: start_restore takes out the app's own entry and restarts Home Assistant.
+"""
 from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,6 +20,7 @@ import requests
 import yaml
 
 from app_paths import CONFIG_ROOT
+import ban_file
 import core_address
 import ha_client
 import task_store
@@ -36,6 +41,20 @@ CHECK_TIMEOUT = 3.0
 SUPERVISOR_TIMEOUT = (1, 1)
 BAN_BODY = b"403: Forbidden"
 STATES = frozenset(("clear", "counted", "banned", "restart_needed", "unknown"))
+
+BACKUPS_FOLDER = "ip-bans-backups"  # beside the kept file, in the app's private data folder
+RESTORABLE = frozenset(("banned", "restart_needed"))
+RESTART_TIMEOUT = 180  # Home Assistant checks its whole configuration before it answers.
+UNDER_WAY = frozenset((502, 503, 504))  # Supervisor lost Home Assistant: the restart may have begun.
+RESTORE_PROBE_SECONDS = 5
+RESTORE_WAIT_SECONDS = 300
+RESTORED_BEFORE = timedelta(hours=24)
+# The results of a repair.
+DONE, MANUAL, RESTART_REFUSED = "done", "manual", "restart_refused"
+RESTART_REFUSED_MESSAGE = (
+    "Home Assistant refused to restart: check its configuration, or wait until a database upgrade has ended, "
+    "then try again."
+)
 
 BLOCKED_MESSAGE = (
     "Home Assistant has blocked this app after too many failed sign-ins. "
@@ -242,6 +261,11 @@ def exchange_had_auth_response(activity: dict[str, Any] | None) -> bool:
     return False
 
 
+def restart_core(credential: str) -> int:
+    """Ask Home Assistant once to restart and return the HTTP status; connection errors are raised."""
+    return ha_client.rest(credential, "POST", "services/homeassistant/restart", timeout=RESTART_TIMEOUT).status_code
+
+
 class CoreAccess:
     """Track whether Home Assistant Core counts failed sign-ins from this app's direct IP address or has blocked it."""
 
@@ -255,6 +279,10 @@ class CoreAccess:
         create_notification: Callable[[str, str, str], Any] = ha_client.create_persistent_notification,
         dismiss_notification: Callable[[str], Any] = ha_client.dismiss_persistent_notification,
         now: Callable[[], str] = _utc_now,
+        edit: Callable[[Path, str, Path], ban_file.Result] = ban_file.remove_from_file,
+        restart: Callable[[str], int] = restart_core,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._state_path = state_path
         self._probe = probe
@@ -263,8 +291,14 @@ class CoreAccess:
         self._create_notification = create_notification
         self._dismiss_notification = dismiss_notification
         self._now = now
+        self._edit = edit
+        self._restart = restart
+        self._clock = clock
+        self._sleep = sleep
         self.lock = threading.RLock()
         self._inflight = False
+        self._restoring = False
+        self.last_restore: dict[str, str] | None = None  # the time and the result of the last repair
         self.state = "clear"
         self.address: str | None = None
         self.since: str | None = None
@@ -292,15 +326,21 @@ class CoreAccess:
             self.state = state
             self.address = None if state == "clear" else address
             self.since = None if state == "clear" else since
+            last = data.get("last_restore")
+            if isinstance(last, dict) and isinstance(last.get("time"), str) and isinstance(last.get("result"), str):
+                self.last_restore = {"time": last["time"], "result": last["result"]}
 
-    def _save(self, snap: dict[str, Any]) -> None:
-        record = {"state": snap["state"], "address": snap["address"], "since": snap["since"]}
-        try:
-            path = self._path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            task_store.atomic_json_write(path, record)
-        except OSError:
-            pass
+    def _save(self) -> None:
+        with self.lock:
+            record: dict[str, Any] = {"state": self.state, "address": self.address, "since": self.since}
+            if self.last_restore:
+                record["last_restore"] = self.last_restore
+            try:
+                path = self._path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                task_store.atomic_json_write(path, record)
+            except OSError:
+                pass
 
     def _snapshot_locked(self) -> dict[str, Any]:
         message, steps = describe(self.state, self.address)
@@ -335,7 +375,7 @@ class CoreAccess:
         finished = threading.Event()
         deadline = time.monotonic() + CHECK_TIMEOUT
         with self.lock:
-            if self._inflight:
+            if self._inflight or self._restoring:  # A repair makes its own checks.
                 return self._snapshot_locked()
             self._inflight = True
 
@@ -357,13 +397,14 @@ class CoreAccess:
                 self._inflight = False
         return self.snapshot()
 
-    def _check(self, url: str, credential: str, deadline: float) -> None:
+    def _check(self, url: str, credential: str, deadline: float) -> dict[str, Any] | None:
+        """Look once and keep what is found; return the new snapshot, or None when there was no answer in time."""
         try:
             status, local_raw = self._probe(url)
         except Exception:
-            return self.snapshot()
+            return None
         if status not in (200, 403) or time.monotonic() >= deadline:
-            return
+            return None
 
         local_ip = _normalize_ip(local_raw)
         own_address: str | None = None
@@ -396,6 +437,10 @@ class CoreAccess:
                 new_state = "unknown"
 
         # The caller has its own wait limit. Keep a recognized response even if enrichment runs longer.
+        return self._store(new_state, new_address, credential)
+
+    def _store(self, new_state: str, new_address: str | None, credential: str) -> dict[str, Any]:
+        """Take over and save a state, tell Home Assistant when it changed, and return the snapshot."""
         with self.lock:
             previous_state = self.state
             if new_state == "clear":
@@ -409,7 +454,96 @@ class CoreAccess:
             self.since = new_since
             snap = self._snapshot_locked()
             changed = new_state != previous_state
-        self._save(snap)
+        self._save()
         if changed and credential:
             self._notify(snap)
         return snap
+
+    def page_view(self, admin: bool) -> dict[str, Any]:
+        """Return the snapshot with the three keys about a repair; admin says whether the reader may start one."""
+        with self.lock:
+            last = self.last_restore
+            restore: Any = "running" if self._restoring else last and dict(last)
+            if isinstance(restore, dict) and restore["result"] == RESTART_REFUSED:
+                restore["message"] = RESTART_REFUSED_MESSAGE
+            try:
+                recent = last is not None and (
+                    datetime.fromisoformat(self._now()) - datetime.fromisoformat(last["time"]) < RESTORED_BEFORE)
+            except (TypeError, ValueError):  # a time in the kept file that is none
+                recent = False
+            return {
+                **self._snapshot_locked(),
+                "can_restore": admin and self.state in RESTORABLE and self.address is not None,
+                "restore": restore,
+                "restored_before": last["time"] if recent else None,
+            }
+
+    def start_restore(self, address: Any, user_id: str, url: str | None, credential: str) -> tuple[int, dict[str, Any]]:
+        """Start one repair in a thread for the administrator user_id; return the HTTP status and the reply.
+
+        address is the confirmation: it must be the address that the page showed.
+        """
+        with self.lock:
+            if self._restoring:
+                return 409, {"error": "The app's access is already being restored."}
+            if self.state not in RESTORABLE:
+                return 409, {"error": "Home Assistant does not block this app now."}
+            if self.address is None or address != self.address:
+                return 400, {"error": "address must be the blocked address of this app"}
+            self._restoring = True
+            try:
+                view = self.page_view(True)
+                threading.Thread(target=self._restore, args=(address, user_id, url, credential), daemon=True).start()
+            except BaseException:
+                self._restoring = False
+                raise
+        return 200, view
+
+    def _restore(self, address: str, user_id: str, url: str | None, credential: str) -> None:
+        """Run the repair, keep and log its result, and free the slot whatever happens."""
+        result = MANUAL
+        try:
+            result = self._repair(address, url, credential)
+        except Exception:
+            pass  # A step that failed in an unknown way leaves the rest to the person.
+        finally:
+            with self.lock:
+                self._restoring = False
+                self.last_restore = {"time": self._now(), "result": result}
+                self._save()
+                print(f"Restore of the app's access, started by administrator {user_id}: {result}.", flush=True)
+
+    def _repair(self, address: str, url: str | None, credential: str) -> str:
+        """Take the entry out, restart Home Assistant once and wait until it answers this app; return the result."""
+        if not credential or not url:
+            return MANUAL
+        while self._inflight:  # A check from before the repair must not write its older answer over a newer one.
+            self._sleep(1)
+        # The check keeps an address only when the connection and Supervisor both name it.
+        found = self._check(url, credential, math.inf)
+        if found is None or found["state"] not in RESTORABLE or found["address"] != address:
+            return MANUAL
+        if found["state"] == "banned":
+            edited = self._edit(CONFIG_ROOT / IP_BANS_FILE, address, self._path().parent / BACKUPS_FOLDER)
+            if edited.answer == ban_file.REFUSED:
+                return MANUAL
+            self._store("restart_needed", address, credential)
+        try:
+            status = self._restart(credential)
+        except Exception:
+            status = None  # The connection can end because the restart began.
+        if status is not None and status >= 400 and status not in UNDER_WAY:
+            return RESTART_REFUSED
+        deadline = self._clock() + RESTORE_WAIT_SECONDS
+        while self._clock() < deadline:
+            self._sleep(RESTORE_PROBE_SECONDS)
+            try:
+                status, _ = self._probe(url)
+            except Exception:
+                continue
+            if status != 200:  # The old Core still answers 403 for a moment.
+                continue
+            found = self._check(url, credential, math.inf)
+            if found is not None and found["state"] in ("clear", "counted"):
+                return DONE  # The block is gone; "counted" keeps its own warning.
+        return MANUAL
