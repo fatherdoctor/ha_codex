@@ -43,7 +43,8 @@ async function openSettings(browser, viewport, auth, github) {
   await page.route('**/auth/qr.svg*', route => route.fulfill({contentType: 'image/svg+xml', body: QR}));
   await page.route('**/github', route => route.fulfill({json: {ok: true, github}}));
   await page.route('**/status', async route => {
-    if (new URL(route.request().url()).pathname.endsWith('/auth/status')) return route.fallback();
+    // Only the worker's own status: sign-in and the terminal have a status address too.
+    if (/\/(auth|terminal)\/status$/.test(new URL(route.request().url()).pathname)) return route.fallback();
     const response = await route.fetch();
     return route.fulfill({response, json: {...await response.json(), ...STATUS_EXTRA}});
   });
