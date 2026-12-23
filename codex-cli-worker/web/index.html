@@ -35,6 +35,7 @@
     <script src="assets/markdown.js" defer></script>
     <script src="assets/chat-core.js" defer></script>
     <script src="assets/chat-thread.js" defer></script>
+    <script src="assets/chat-activity.js" defer></script>
     <script src="assets/chat-settings.js" defer></script>
     <script src="assets/chat-compose.js" defer></script>
     <script src="assets/chat-shell.js" defer></script>
@@ -194,7 +195,7 @@
           <div class="welcome"><h2 id="greeting">Good evening</h2></div>
         </div>
         <div class="compose-area">
-          <!-- Stop waits here while nothing runs; placeStop in chat-thread.js moves it into the running answer's line. -->
+          <!-- Stop waits here while nothing runs; placeStop in chat-activity.js moves it into the running answer's line. -->
           <div id="stop-home"><button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden
             ><span class="mdi-icon mdi-stop" aria-hidden="true"></span>Stop</button></div>
           <!-- The hint sits above the composer, not above the chat: the integration notice stays next to the list. -->

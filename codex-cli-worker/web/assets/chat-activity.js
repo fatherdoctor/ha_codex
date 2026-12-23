@@ -1,0 +1,498 @@
+"use strict";
+// Follow the open chat's live activity: its steps, work log and Stop button. Loads after chat-thread.js.
+
+// Steps Codex reports while it works on the latest message: reasoning
+// headlines, progress notes, commands, file edits, searches, and tool calls.
+const stepIcons = {
+  reasoning: "✦",
+  message: "❝",
+  command: "›",
+  file_change: "✎",
+  web_search: "⌕",
+  tool_call: "⚙",
+  plan: "☰",
+  error: "!",
+  outcome: "■",
+  notice: "…",
+  // What the worker itself is doing, before and after Codex runs.
+  phase: "◦",
+  other: "•",
+};
+/** Return whether the open chat's task is queued or running. */
+function taskActive() {
+  return Boolean(
+    state.task && ["queued", "running"].includes(state.task.status),
+  );
+}
+// The chats that work now, and whether one more would have to wait, as the worker last said (loadList).
+state.activeIds = new Set();
+state.full = false;
+/** Whether the worker says that this chat works. */
+function chatWorks(id) {
+  return state.activeIds.has(id);
+}
+/** Count a chat that has just started as working until the next read of the list. */
+function noteStarted(id) {
+  state.activeIds.add(id);
+  state.active ||= id;
+}
+/** Whether the open chat works, also in the moment between its end and the worker being free again. */
+function chatWorking() {
+  return taskActive() || chatWorks(state.id);
+}
+/**
+ * Whether the chat's waiting message is held by a question Codex asked after it was sent. The worker keeps it until
+ * the question is answered, so the answer goes ahead of it; once an answer waits too, nothing more can be sent.
+ */
+function heldByQuestion(task) {
+  const queued = task?.queued_message;
+  return Boolean(queued?.sent_during_turn_id) && task.status === "waiting_for_input" &&
+    !state.queue.some(entry => entry.task_id === task.task_id && entry.queue_id !== queued.queue_id);
+}
+// The one Stop button. It moves into the line of the running answer, so it is held here and not looked up by its id.
+const stopButton = $("cancel");
+/**
+ * Put Stop at the end of the running answer's line: the step list's heading, or the waiting line before the first
+ * step. It moves only when that line changes, so a redraw of the steps does not take a press or the focus away.
+ */
+function placeStop() {
+  const active = taskActive();
+  const line = active ? [$("activity"), $("pending")].find(node => node && !node.hidden) : null;
+  const target = line || $("stop-home");
+  if (stopButton.parentElement !== target) {
+    const focused = document.activeElement === stopButton;
+    // In the step list it comes right after the heading, before the steps.
+    if (target.id === "activity" && target.firstElementChild) target.firstElementChild.after(stopButton);
+    else target.append(stopButton);
+    if (focused && active) stopButton.focus({preventScroll: true});
+  }
+  stopButton.hidden = !active;
+  stopButton.disabled = state.busy;
+}
+/** Replace what the step list block shows, and leave Stop where it is. */
+function fillActivity(block, first, ...rest) {
+  for (const child of [...block.children]) if (child !== stopButton) child.remove();
+  if (first) block.prepend(first);
+  block.append(...rest);
+}
+/** Forget the steps and the /status table of the previous chat, and stop polling for the steps. */
+function resetActivity(id) {
+  polls.activity.stop();
+  closeStatus();
+  state.activity = id
+    ? {
+        id,
+        turnId: null,
+        seq: 0,
+        steps: new Map(),
+        running: false,
+        startedAt: null,
+        loaded: false,
+        loading: false,
+        expanded: null,
+        open: new Set(),
+      }
+    : null;
+}
+/** Build the empty, hidden container that renderActivity fills with steps. */
+function activityBlock() {
+  const block = textNode("div", "", "activity");
+  block.id = "activity";
+  block.hidden = true;
+  return block;
+}
+/** Build the container for the text messages of the running exchange, shown outside the closed step list. */
+function activityText() {
+  const box = textNode("div", "", "activity-text");
+  box.id = "activity-text";
+  return box;
+}
+/** Load steps once for an idle chat, and keep loading them while Codex works. */
+function ensureActivity() {
+  const activity = state.activity;
+  if (!activity || activity.id !== state.id || polls.activity.waiting || activity.loading)
+    return;
+  // A chat that is still waiting in the queue has no steps to load yet.
+  if (state.task?.status === "in_queue") return;
+  if (!activity.loaded || activity.running || taskActive()) polls.activity.run();
+}
+/** Whether the open chat has a step list that no request is loading now. */
+function activityIdle() {
+  const activity = state.activity;
+  return Boolean(activity && state.id && activity.id === state.id && !activity.loading);
+}
+/**
+ * Fetch the steps added since the last poll. Returns the step list it read
+ * and whether to read again from the start; null when there was nothing to
+ * read.
+ */
+async function pollActivity() {
+  if (!activityIdle()) return null;
+  const activity = state.activity;
+  const generation = state.generation;
+  let restart = false;
+  activity.loading = true;
+  try {
+    const data = await api(
+      `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`,
+    );
+    if (generation === state.generation && state.activity === activity)
+      restart = mergeActivity(activity, data);
+  } catch (error) {
+    // The regular refresh reports worker problems; the steps just pause.
+  } finally {
+    activity.loading = false;
+  }
+  return { activity, restart };
+}
+/**
+ * Merge one reply into the step list by position and draw it. Returns true
+ * when the reply belongs to a new exchange: the list is then emptied and
+ * must be read again from the start.
+ */
+function mergeActivity(activity, data) {
+  if (activity.turnId !== null && data.turn_id !== activity.turnId) {
+    // A new exchange started, so its steps count from the beginning again.
+    activity.steps.clear();
+    activity.open.clear();
+    activity.expanded = null;
+    activity.seq = 0;
+    activity.turnId = data.turn_id;
+    activity.startedAt = null;
+    return true;
+  }
+  const wasRunning = activity.running;
+  activity.turnId = data.turn_id;
+  for (const step of data.steps) activity.steps.set(step.index, step);
+  activity.seq = data.seq;
+  activity.running = data.running;
+  activity.loaded = true;
+  if (data.running && typeof data.elapsed_ms === "number") {
+    const startedAt = Date.now() - data.elapsed_ms;
+    // Keep the first reading unless it is clearly off, so the seconds tick evenly.
+    if (
+      activity.startedAt === null ||
+      Math.abs(startedAt - activity.startedAt) > 1500
+    )
+      activity.startedAt = startedAt;
+  } else activity.startedAt = null;
+  if (data.steps.length || wasRunning !== data.running) renderActivity();
+  tickElapsed();
+  if (!data.running && taskActive()) fetchSelected().catch(showError);
+  return false;
+}
+/**
+ * When to read the steps next: a second after a read while Codex works, at
+ * once after a new exchange started, and a second later while the page is
+ * hidden (polled is then undefined). null when the chat changed or is idle.
+ */
+function activityDelay(polled) {
+  if (polled === undefined) return activityIdle() ? 1000 : null;
+  if (!polled || state.activity !== polled.activity) return null;
+  if (polled.restart) return 0;
+  return polled.activity.running || taskActive() ? 1000 : null;
+}
+poll("activity", pollActivity, activityDelay);
+/**
+ * Draw the latest exchange's step list. While Codex works, the heading counts
+ * the steps and shows the running time, and the list starts closed. A tap on
+ * the heading opens it and holds until the turn ends. When the exchange is
+ * over, the heading becomes the closed "Worked for" line above the answer, and
+ * the list holds the steps with Codex's text messages between them, and then
+ * the answer's checks.
+ */
+function renderActivity() {
+  const block = $("activity");
+  const activity = state.activity;
+  if (!block || !activity || activity.id !== state.id) return;
+  const all = [...activity.steps.values()].sort((a, b) => a.index - b.index);
+  const running = activity.running || taskActive();
+  const turn = state.task?.turns?.at(-1);
+  // While Codex works, its text messages show outside the closed list, so the owner can follow along. Once the
+  // exchange is over they move into the list, and the answer starts right under the "Worked for" line.
+  const entries = running
+    ? all.filter(step => step.kind !== "message")
+    : workLogEntries(all, activity.turnId === turn?.turn_id ? turn : null);
+  const texts = running ? all.filter(step => step.kind === "message" && step.text) : [];
+  const steps = entries.filter(step => step.kind !== "message");
+  const textBox = $("activity-text");
+  if (textBox)
+    textBox.replaceChildren(...texts.map(step => renderMarkdown(step.text, "message interim")));
+  const checks = state.latestChecks;
+  const worked = running ? "" : workedLabel(turn);
+  block.hidden = !entries.length && !checks && !worked;
+  block.classList.toggle("running", running);
+  block.classList.toggle("worked", !running);
+  // The step list takes the place of the waiting line once Codex reports steps.
+  const pending = $("pending");
+  if (pending) pending.hidden = !block.hidden;
+  if (block.hidden) {
+    fillActivity(block);
+    placeStop();
+    return;
+  }
+  if (!entries.length && !checks) {
+    // Nothing to open: the total time alone.
+    fillActivity(block, textNode("p", worked, "worked-line"));
+    placeStop();
+    return;
+  }
+  // While Codex works the steps start closed under the waiting line; a tap holds only until the turn ends.
+  if (!running && activity.tappedWhileRunning) {
+    activity.expanded = null;
+    activity.tappedWhileRunning = false;
+  }
+  const expanded = activity.expanded ?? Boolean(checks?.open);
+  const area = $("messages");
+  const nearBottom =
+    area.scrollHeight - area.scrollTop - area.clientHeight < 100;
+  const count = steps.length === 1 ? "1 step" : `${steps.length} steps`;
+  const toggle = textNode("button", "", "activity-toggle");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-controls", "activity-steps");
+  const label = textNode(
+    "span",
+    running
+      ? `${state.task?.permission_required ? "Waiting for your permission…" : "Working on your request…"} · ${count}`
+      : worked || idleLabel(steps.length, entries.length, count),
+  );
+  if (running) label.append(textNode("span", "", "elapsed"));
+  toggle.append(textNode("span", "", "activity-chevron"), label);
+  toggle.onclick = () => {
+    activity.expanded = !expanded;
+    activity.tappedWhileRunning = running;
+    renderActivity();
+  };
+  const list = textNode("div", "", "activity-steps");
+  list.id = "activity-steps";
+  list.hidden = !expanded;
+  const nodes = entries.map(entry => workLogNode(entry, activity.open, renderActivity));
+  list.append(...groupWorkLog(checks ? [...nodes, checks] : nodes, activity.open, renderActivity, running));
+  const latestReasoning = running
+    ? [...steps].reverse().find(step => step.kind === "reasoning" &&
+        typeof step.text === "string" && step.text.trim())
+    : null;
+  const thinking = latestReasoning
+    ? textNode("div", `Thinking: ${latestReasoning.text.replace(/\s+/g, " ").trim()}`, "activity-thinking")
+    : null;
+  // Under the list, so with the list open the newest thought is next to the newest step.
+  fillActivity(block, ...[toggle, list, thinking].filter(Boolean));
+  placeStop();
+  tickElapsed();
+  if (nearBottom) area.scrollTop = area.scrollHeight;
+}
+/** Name a finished list that has no "Worked for" time (a chat saved by an older version). */
+function idleLabel(stepCount, entryCount, count) {
+  if (stepCount) return `Activity (${count})`;
+  return entryCount ? "Activity" : "Checks and readback";
+}
+/**
+ * Return the work log of a finished exchange in order: its steps and the text
+ * messages Codex wrote along the way. Saved steps can still hold a copy of the
+ * final answer (`turn.summary`); it is left out, since the answer shows below
+ * the log. Pass no turn when the steps belong to another exchange.
+ */
+function workLogEntries(steps, turn) {
+  const entries = [...steps]
+    .filter(step => step.kind !== "message" || step.text)
+    .sort((a, b) => a.index - b.index);
+  const lastText = entries.findLast(step => step.kind === "message");
+  // Explicit commentary (a message with a phase) is never the answer, even when the words match.
+  if (turn && lastText && !lastText.phase && lastText.text.trim() === turn.summary?.trim())
+    entries.splice(entries.indexOf(lastText), 1);
+  return entries;
+}
+/** Build one entry of a work log: a text message as a paragraph block, anything else as a step row. */
+function workLogNode(entry, open, redraw) {
+  if (entry.kind === "message") return renderMarkdown(entry.text, "message interim");
+  return renderStep(entry, open, redraw);
+}
+/**
+ * Put each run of step rows in an indented group, and leave the text messages
+ * between the groups, so a message starts where the answer starts, as in the
+ * desktop app. A group of two or more rows gets a heading that sums it up
+ * ("Ran 3 commands, edited a file"); see stepGroup. Anything that is neither a
+ * message nor a step row (the checks block) stands outside the groups, so a
+ * check that asks for the owner is never folded away.
+ */
+function groupWorkLog(nodes, open, redraw, running = false) {
+  const out = [];
+  let rows = [];
+  const flush = () => {
+    if (rows.length) out.push(stepGroup(rows, open, redraw, running));
+    rows = [];
+  };
+  for (const node of nodes) {
+    if (node.classList.contains("step")) {
+      rows.push(node);
+      continue;
+    }
+    flush();
+    out.push(node);
+  }
+  flush();
+  return out;
+}
+// What a group heading says for each kind of step, for one and for several (CX-WORKLOG-GROUPS).
+const STEP_GROUP_WORDS = {
+  command: ["ran a command", n => `ran ${n} commands`],
+  file_change: ["edited a file", n => `made ${n} file edits`],
+  web_search: ["searched the web", n => `searched the web ${n} times`],
+  tool_call: ["used a tool", n => `used ${n} tools`],
+  reasoning: ["thought", () => "thought"],
+  plan: ["updated the plan", () => "updated the plan"],
+  error: ["hit an error", n => `hit ${n} errors`],
+  phase: ["got ready", () => "got ready"],
+};
+/** Sum up a group's rows in one line, kinds in the order they first ran, and say how many failed. */
+function stepGroupLabel(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    const kind = STEP_GROUP_WORDS[row.dataset.kind] ? row.dataset.kind : "other";
+    counts.set(kind, (counts.get(kind) || 0) + 1);
+  }
+  const parts = [...counts].map(([kind, n]) => {
+    if (kind === "other") return n === 1 ? "1 other step" : `${n} other steps`;
+    const [one, many] = STEP_GROUP_WORDS[kind];
+    return n === 1 ? one : many(n);
+  });
+  const text = parts.join(", ");
+  const failed = rows.filter(row => row.classList.contains("is-failed")).length;
+  return text[0].toUpperCase() + text.slice(1) + (failed ? ` · ${failed} failed` : "");
+}
+/**
+ * Build one group of step rows. One row needs no heading. Several rows get a
+ * heading button: the group starts closed once the exchange is over and open
+ * while Codex works, so the owner can follow along; a tap is remembered in
+ * `open` under the group's first step index ("g+3" open, "g-3" closed), which
+ * keeps it through the redraws while Codex works.
+ */
+function stepGroup(rows, open, redraw, running) {
+  const group = textNode("div", "", "step-group");
+  if (rows.length < 2) {
+    group.append(...rows);
+    return group;
+  }
+  const key = rows[0].dataset.index;
+  const shown = open.has(`g+${key}`) || (running && !open.has(`g-${key}`));
+  const head = textNode("button", "", "step-group-head");
+  head.type = "button";
+  head.setAttribute("aria-expanded", String(shown));
+  head.append(textNode("span", "", "step-group-chevron"), textNode("span", stepGroupLabel(rows)));
+  head.onclick = () => {
+    open.delete(`g+${key}`);
+    open.delete(`g-${key}`);
+    open.add(`g${shown ? "-" : "+"}${key}`);
+    redraw();
+  };
+  for (const row of rows) row.hidden = !shown;
+  group.classList.add("has-head");
+  group.append(head, ...rows);
+  return group;
+}
+/**
+ * Build one row of the step list: icon, text, and a line with a failed
+ * command's exit code, the duration, and the running state. A step with
+ * output gets a button that shows or hides it; `open` holds the indexes of
+ * the steps whose output shows, and `redraw` draws the list again after a tap.
+ */
+function renderStep(step, open, redraw) {
+  const row = textNode("div", "", `step step-${step.kind} is-${step.status}`);
+  row.dataset.kind = step.kind;
+  row.dataset.index = String(step.index);
+  row.append(textNode("span", stepIcons[step.kind] || "•", "step-icon"));
+  const body = textNode("div", "", "step-body");
+  const text = textNode("div", step.text, "step-text");
+  // A command shows on one line (CSS); the whole of it shows on hover and once its output is open.
+  if (step.kind === "command") text.title = step.text;
+  body.append(text);
+  const meta = [];
+  if (step.kind === "command" && step.exit_code)
+    meta.push(`exit ${step.exit_code}`);
+  if (step.duration_ms >= 1000)
+    meta.push(
+      `${(step.duration_ms / 1000).toFixed(step.duration_ms >= 10000 ? 0 : 1)} s`,
+    );
+  if (step.status === "running") meta.push("running");
+  const footer = textNode("div", "", "step-meta");
+  if (meta.length) footer.append(textNode("span", meta.join(" · ")));
+  if (step.output) {
+    const shown = open.has(step.index);
+    const button = textNode(
+      "button",
+      shown
+        ? "Hide output"
+        : step.output_truncated
+          ? "Show output (first part)"
+          : "Show output",
+      "step-output-toggle",
+    );
+    button.type = "button";
+    button.onclick = () => {
+      if (shown) open.delete(step.index);
+      else open.add(step.index);
+      redraw();
+    };
+    footer.append(button);
+    if (shown) {
+      row.classList.add("output-open");
+      body.append(textNode("pre", step.output, "step-output"));
+    }
+  }
+  if (footer.childElementCount) body.insertBefore(footer, body.children[1] || null);
+  row.append(body);
+  return row;
+}
+/**
+ * Fetch the open chat from the worker into state.task and draw it; force
+ * redraws it even when nothing changed. A response that arrives after another
+ * chat was opened is dropped.
+ */
+async function fetchSelected(force = false) {
+  const id = state.id;
+  const generation = state.generation;
+  if (!id) return;
+  let data;
+  try {
+    data = await api(`tasks/${encodeURIComponent(id)}`);
+  } catch (error) {
+    // A chat that only existed as a queued message is gone once that message
+    // is removed, here or in another tab.
+    if (
+      error.status === 404 &&
+      state.task?.status === "in_queue" &&
+      generation === state.generation &&
+      id === state.id
+    )
+      return selectChat(null);
+    throw error;
+  }
+  if (generation !== state.generation || id !== state.id) return;
+  const before = state.task?.status;
+  state.task = data.task;
+  // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
+  // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
+  if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)
+    document.dispatchEvent(new Event("chat-exchange-end"));
+  // An answer that waits too goes ahead of the message its question holds, so the answer is the one to show.
+  const older = data.task.status === "waiting_for_input" && data.task.queued_message?.sent_during_turn_id
+    ? data.task.queued_message
+    : null;
+  const answer = older && state.queue.find(entry => entry.task_id === id && entry.queue_id !== older.queue_id);
+  if (answer) data.task.queued_message = { ...answer, position: answer.position - 1 };
+  const queued = data.task.queued_message;
+  if (queued) {
+    // The locked controls show what is sent next: the waiting message's own choice, or the chat's for the answer to
+    // a question that holds the message. The choice stays when the message is stopped or removed.
+    const next = heldByQuestion(data.task) ? data.task : queued;
+    state.chatSettings.set(id, next.chat_settings || NO_SELECTION);
+    if (next.permission_mode) state.permissionModes.set(id, next.permission_mode);
+  } else if (!state.chatSettings.has(id))
+    state.chatSettings.set(
+      id,
+      data.task.chat_settings || NO_SELECTION,
+    );
+  state.loading = false;
+  renderTask(force);
+}
