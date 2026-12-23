@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zlib
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
@@ -17,8 +18,9 @@ from test_server import server
 from chat_stores import own_runners
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
-# The real name of the upload folder, read before any test patches ATTACHMENTS_ROOT to a temporary folder.
+# The real names of these folders, read before any test patches them to a temporary folder.
 UPLOAD_FOLDER_NAME = server.ATTACHMENTS_ROOT.name
+CODEX_HOME_NAME = server.CODEX_HOME.name
 
 
 def png_bytes(width=4, height=3, shade=200):
@@ -177,6 +179,97 @@ class AttachmentTests(unittest.TestCase):
         self.assertIn("not the recorded image", altered.json["error"])
         stored.write_bytes(png)
         self.assertEqual(self.client.get(attachment["url"], headers=self.headers).status_code, 200)
+
+    def use_workdir(self, name="codex"):
+        """Let Codex work from a new, real temporary folder and return it."""
+        workdir = self.root.resolve() / "media" / name
+        workdir.mkdir(parents=True)
+        self.stack.enter_context(patch.object(server, "CODEX_WORKDIR", workdir))
+        return workdir
+
+    def test_a_picture_is_stored_in_media_or_with_the_chat_when_that_fails(self):
+        """A generated picture lands in the files folder; when it cannot, the chat keeps a complete copy and logs it."""
+        copyfile = server.shutil.copyfile
+        partial = []
+
+        def prepare_nothing(_workdir):
+            """Leave the working folder as it is."""
+
+        def remove_workdir(workdir):
+            """Take the working folder away, so Codex works from the configuration folder."""
+            workdir.rmdir()
+
+        def block_files_folder(workdir):
+            """Put a file where the files folder must be made."""
+            (workdir / "files").write_text("not a folder", encoding="utf-8")
+
+        def fail_in_media(source, target, **options):
+            """Write partial bytes and fail below the media folder; copy anywhere else."""
+            path = Path(target)
+            if path.is_relative_to(self.root.resolve() / "media"):
+                path.write_bytes(b"partial")
+                partial.append(path)
+                raise OSError("No space left on device")
+            return copyfile(source, target, **options)
+
+        cases = (
+            ("media", prepare_nothing, copyfile, True),
+            ("missing", remove_workdir, copyfile, False),
+            ("blocked", block_files_folder, copyfile, False),
+            ("partial", prepare_nothing, fail_in_media, False),
+        )
+        for index, (name, prepare, copy, in_media) in enumerate(cases):
+            with self.subTest(case=name):
+                workdir = self.use_workdir(name)
+                prepare(workdir)
+                self.rollout.write_text("", encoding="utf-8")
+                task_id = self.create()
+                with patch.object(server.shutil, "copyfile", side_effect=copy), \
+                     patch.object(server.media_files, "datetime") as clock:
+                    clock.now.return_value = datetime(2026, 12, 23, 23, 30)
+                    png = self.generate_first_image(task_id, name=f"exec-{name}.png", data=png_bytes(shade=index + 1))
+                attachment, = server.tasks[task_id]["attachments"]
+                file_name = f"{attachment['attachment_id']}.png"
+                task_dir = server.get_task_dir(task_id)
+                in_chat = list(task_dir.rglob("*.png"))
+                if in_media:
+                    self.assertEqual((attachment["store"], attachment["path"]), ("media", f"2026-12-23/{task_id}/{file_name}"))
+                    self.assertEqual((workdir / "files" / "2026-12-23" / task_id / file_name).read_bytes(), png)
+                    self.assertEqual(in_chat, [])
+                else:
+                    self.assertNotIn("store", attachment)
+                    self.assertEqual(in_chat, [task_dir / attachment["path"]])
+                    self.assertEqual(list(workdir.rglob("*.png")), [])
+                log = (task_dir / "codex.log").read_text(encoding="utf-8")
+                noted = [line for line in log.splitlines() if attachment["attachment_id"] in line]
+                self.assertEqual(len(noted), 0 if in_media else 1)
+                for reload_index in (False, True):
+                    if reload_index:
+                        server.tasks.clear()
+                        server.load_task_index()
+                    served = self.client.get(attachment["url"], headers=self.headers)
+                    self.assertEqual((served.status_code, served.data), (200, png))
+        self.assertEqual([target.exists() for target in partial], [False])
+
+    def test_a_picture_in_media_outlives_its_chat_and_can_be_removed_by_hand(self):
+        """Deleting the chat keeps the file in media; removing the file by hand gives 404, not the 410 of an upload."""
+        workdir = self.use_workdir()
+        for removed in ("chat", "file"):
+            with self.subTest(removed=removed):
+                self.rollout.write_text("", encoding="utf-8")
+                task_id = self.create()
+                png = self.generate_first_image(task_id, name=f"exec-{removed}.png")
+                attachment, = server.tasks[task_id]["attachments"]
+                stored = workdir / "files" / attachment["path"]
+                self.assertEqual(stored.read_bytes(), png)
+                if removed == "chat":
+                    self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 200)
+                    self.assertEqual(stored.read_bytes(), png)
+                    self.assertFalse(server.generated_images_dir(SESSION_ID).exists())
+                    self.assertFalse(server.get_task_dir(task_id).exists())
+                else:
+                    stored.unlink()
+                self.assertEqual(self.client.get(attachment["url"], headers=self.headers).status_code, 404)
 
     def test_oversized_stored_file_is_not_served(self):
         """A stored file above the size limit is refused even when its hash matches."""
@@ -403,8 +496,8 @@ class AttachmentTests(unittest.TestCase):
         self.assertTrue((server.ATTACHMENTS_ROOT / task_id / record["path"]).is_file())
         self.assertEqual(server.migrate_attachments(), 0)
 
-    def test_the_backup_leaves_out_uploads_only(self):
-        """Each backup_exclude pattern, applied as the Supervisor applies it, leaves out the uploads and nothing else.
+    def test_the_backup_leaves_out_uploads_and_codex_own_pictures_but_not_the_chat(self):
+        """The backup_exclude patterns leave out the uploads and Codex's own pictures; the chat and its session stay in.
 
         The Supervisor tests every path it archives with PurePath.match, which matches a relative pattern from the
         right of the full path, and it does not enter a folder it leaves out. So a path is left out when it or any
@@ -423,6 +516,12 @@ class AttachmentTests(unittest.TestCase):
         chat = data / "codex_tasks" / ("a" * 32)
         self.assertTrue(left_out(uploads))
         self.assertTrue(left_out(uploads / ("a" * 32) / "turn1" / ("b" * 32 + ".png")))
+        # This test's CODEX_HOME is a temporary folder, so only the part of each path below it is taken.
+        codex_home = data / CODEX_HOME_NAME
+        pictures = codex_home / server.generated_images_dir(SESSION_ID).relative_to(server.CODEX_HOME)
+        self.assertTrue(left_out(pictures.parent))
+        self.assertTrue(left_out(pictures / "exec-1.png"))
+        self.assertFalse(left_out(codex_home / self.rollout.relative_to(server.CODEX_HOME)))
         self.assertFalse(left_out(chat / "turns" / "turn1" / "attachments" / ("c" * 32 + ".png")))
         self.assertFalse(left_out(chat / "turns" / "turn1" / "attachments"))
         self.assertFalse(left_out(chat / "codex.log"))
