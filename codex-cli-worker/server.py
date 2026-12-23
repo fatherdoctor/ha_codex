@@ -5186,7 +5186,7 @@ def verification_mcp_args() -> list[str]:
 
 
 def data_mcp_args() -> list[str]:
-    """Register the separate read-only recorder tools, approved without granting shell networking."""
+    """Register the separate read-only data tools, approved without granting shell networking."""
     settings = {
         "command": sys.executable,
         "args": [str(Path(__file__).with_name("ha_data_mcp.py"))],
@@ -5196,6 +5196,7 @@ def data_mcp_args() -> list[str]:
         "tool_timeout_sec": 90,
         "tools.history.approval_mode": "approve",
         "tools.statistics.approval_mode": "approve",
+        "tools.house_reference.approval_mode": "approve",
         "tools.exchange_info.approval_mode": "approve",
         "tools.ask_owner.approval_mode": "approve",
         "tools.report_failure.approval_mode": "approve",
