@@ -183,7 +183,9 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("not_before", json.loads(self.times.read_text(encoding="utf-8")))
 
     def test_a_missing_or_damaged_file_gives_one_wait(self):
-        for content in (None, "", "{", "[]", '{"last_pass": "x"}', '{"last_pass": 1, "not_before": []}'):
+        for content in (None, "", "{", "[]", '{"last_pass": "x"}', '{"last_pass": 1, "not_before": []}',
+                        '{"last_pass": 1e999}', '{"last_pass": 1, "not_before": NaN}',
+                        '{"last_pass": ' + '9' * 400 + '}'):
             with self.subTest(content=content):
                 if content is None:
                     self.times.unlink()

@@ -11,6 +11,7 @@ import errno
 import hashlib
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -6755,8 +6756,9 @@ def retention_times() -> tuple[float, float]:
     """Return the saved (last_pass, not_before); 0 for a time that is not there, both 0 when the file is damaged."""
     try:
         stored = json.loads((DATA_ROOT / RETENTION_TIMES_NAME).read_text(encoding="utf-8"))
-        return float(stored["last_pass"]), float(stored.get("not_before", 0))
-    except (OSError, ValueError, TypeError, KeyError):
+        times = float(stored["last_pass"]), float(stored.get("not_before", 0))
+        return times if all(math.isfinite(value) for value in times) else (0.0, 0.0)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return 0.0, 0.0
 
 
