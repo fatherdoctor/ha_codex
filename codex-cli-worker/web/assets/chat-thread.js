@@ -538,8 +538,10 @@ function renderTask(force = false) {
 // The table of /status under the open chat, or null. It is no message: only this page holds it. `known` has the ids of
 // the messages above it, so that the next message removes it.
 let statusCard = null;
+let statusEpoch = 0;
 /** Remove the table of /status. */
 function closeStatus() {
+  statusEpoch++;
   statusCard?.node.remove();
   statusCard = null;
 }
@@ -586,13 +588,14 @@ function statusNode(rows) {
 /** Show what the open chat runs on and how full it is, below its last message; a new chat has only the plan. */
 async function showStatus() {
   const {id, generation} = state;
+  const epoch = statusEpoch;
   showError(null);
   try {
     // A chat whose first message still waits in the queue is new to the worker too.
     const rows = id && state.task?.status !== "in_queue"
       ? (await api(`tasks/${encodeURIComponent(id)}/status-card`)).rows
       : [{label: "Your plan", value: planText((await api("status")).codex_usage)}];
-    if (generation !== state.generation) return;
+    if (generation !== state.generation || epoch !== statusEpoch) return;
     closeStatus();
     statusCard = {node: statusNode(rows), known: null};
     // A chat that still loads gets the table when it is drawn (renderTask).

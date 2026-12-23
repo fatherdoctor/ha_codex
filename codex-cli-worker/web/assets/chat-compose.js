@@ -493,6 +493,7 @@ $("composer").addEventListener("submit", async (event) => {
   const typed = state.files.length ? null : slashCommand($("message").value);
   if (typed && !typed.command.codex) return runSlash(typed.command);
   if ($("send").disabled) return;
+  closeStatus();
   const message = typed ? typed.message : $("message").value.trim();
   const id = state.id;
   state.busy = true;

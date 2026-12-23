@@ -90,6 +90,26 @@ async function testSent(page, name) {
   await startChat(page, "A note for Kite");
   await page.locator("#messages .answer .turn-meta").waitFor();
   await idle(page);
+  let releaseStatus;
+  let statusRequested;
+  const requested = new Promise((resolve) => { statusRequested = resolve; });
+  const held = new Promise((resolve) => { releaseStatus = resolve; });
+  await page.route("**/status-card", async (route) => {
+    statusRequested();
+    await held;
+    await route.continue();
+  });
+  await type(page, "/status");
+  await page.locator("#message").press("Enter");
+  await requested;
+  await type(page, "Another note");
+  await page.locator("#send").click();
+  const response = page.waitForResponse((r) => r.url().endsWith("/status-card"));
+  releaseStatus();
+  await response;
+  await idle(page);
+  await page.unroute("**/status-card");
+  assert.equal(await page.locator(".status-card").count(), 0, `${name}: delayed status`);
   await type(page, "/");
   // Fast depends on the model.
   assert.deepEqual((await listed(page)).filter((command) => command !== "fast"),
