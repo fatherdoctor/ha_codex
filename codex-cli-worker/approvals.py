@@ -293,8 +293,11 @@ def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]
     service = parsed.get("service") if isinstance(parsed, dict) else None
     call = _SERVICE_NAME.fullmatch(service) if isinstance(service, str) else None
     if call:
-        # Only the target names what the action reaches; an entity id inside data (a message, say) is not one.
+        # Only the target or the name says what the action reaches; an entity id inside data (a message, say) does not.
         domain = call.group(1)
+        label = _one_line(parsed["name"]) if isinstance(parsed.get("name"), str) else ""
+        if label and "target" not in parsed and call.groups() not in _RELOADS:  # ha_call.py sends it to one entity or none.
+            return {**_service_confirmation(*call.groups(), [f"that {domain}"]), "where": f'The one {domain} named "{label}".'}
         return _service_confirmation(domain, call.group(2), _target_names(domain, parsed.get("target")))
     what = f"Run the tool {tool} with {_one_line(arguments)}." if alone else f"Run the tool {tool}, with the arguments shown below."
     return {"what": what, "where": "This Home Assistant.", "effect": "Only what the tool does with these arguments."}
