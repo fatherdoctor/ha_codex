@@ -97,6 +97,8 @@ def remove_own_ban(text, address):
         if own not in before:
             return Result(ABSENT)
         new = cut(text, own)
+        if not new.strip(" \r\n"):
+            new = ""
         after = yaml.safe_load(new)
         del before[own]
         if ({} if after is None else after) != before:
@@ -142,6 +144,7 @@ def replace_file(path, data, state, new, backup_dir, before_replace):
     written = [copy]
     try:
         with open(descriptor, "wb") as target:
+            os.fchmod(target.fileno(), 0o600)
             save(target, data)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
         written.append(temporary)

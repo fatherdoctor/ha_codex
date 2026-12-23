@@ -36,7 +36,7 @@ TEXT_CASES = (
     ("C3 single quotes", f"'{ADDRESS}':\n{TIME}{OTHER}", ADDRESS, REMOVED, OTHER),
     ("C3 double quotes", f'"{ADDRESS}":\n{TIME}{OTHER}', ADDRESS, REMOVED, OTHER),
     ("C4 the only entry", f"{ADDRESS}:\n{TIME}", ADDRESS, REMOVED, ""),
-    ("C4 the only entry after a blank line", OWN, ADDRESS, REMOVED, "\n"),
+    ("C4 the only entry after a blank line", OWN, ADDRESS, REMOVED, ""),
     ("C5 twice", OWN + OTHER + OWN, ADDRESS, REMOVED, "\n" + OTHER + "\n"),
     ("C5 twice, once in another form", f"{OWN}? {ADDRESS}\n:\n{TIME}", ADDRESS, REFUSED, None),
     ("C6 comments and blank lines", f"# one\n{OTHER}\n# two\n{OWN}\n  # three\n\n# four\n{THIRD}# five\n", ADDRESS,
@@ -146,7 +146,12 @@ class FileTests(unittest.TestCase):
         self.path.write_text(OWN + OTHER)
         self.path.chmod(0o640)
         before = self.path.stat()
-        self.assertEqual(self.remove().answer, REMOVED)
+        self.backups.mkdir()
+        previous_mask = os.umask(0o200)
+        try:
+            self.assertEqual(self.remove().answer, REMOVED)
+        finally:
+            os.umask(previous_mask)
         after = self.path.stat()
         self.assertEqual(self.path.read_text(), "\n" + OTHER)
         self.assertEqual((after.st_mode, after.st_uid, after.st_gid), (before.st_mode, before.st_uid, before.st_gid))
