@@ -110,6 +110,9 @@ class CoreAccessStateTests(unittest.TestCase):
             ("another id", value, 200, [[entry(APP_IP, "ip-ban")]], "clear", 1, 0),
             ("empty answer", value, 200, [[]], "clear", 1, 0),
             ("unknown shape", value, 200, [{"synthetic-text": ours}], "clear", 1, 1),
+            ("missing fields", value, 200, [[{
+                "message": ours["message"], "notification_id": "http-login",
+            }]], "clear", 1, 1),
             ("unknown message shape", value, 200, [[{**ours, "message": ["synthetic-text"]}]], "clear", 1, 1),
             ("session raises", value, 200, OSError("synthetic-text"), "clear", 1, 1),
             ("blocked", value, 403, [[ours]], "banned", 0, 0),
@@ -132,10 +135,19 @@ class CoreAccessStateTests(unittest.TestCase):
                 self.assertEqual(len(log.getvalue().splitlines()), log_lines)
                 self.assertNotIn("synthetic-text", log.getvalue())
                 if expected == "counted":
+                    self.session.assert_called_once_with(
+                        credential, [{"type": "persistent_notification/get"}],
+                        core_access.ha_client.WsLimits(
+                            timeout=5, deadline=5, max_frame_bytes=256 * 1024, max_frames=3,
+                        ),
+                    )
                     self.assertTrue(snap["message"])
                     self.assertEqual((snap["steps"], snap["address"]), ("", APP_IP))
                     create.assert_called_once()
                     self.assertIn(snap["message"], create.call_args.args[1])
+                    self.session.side_effect = [answer, [[]]]
+                    self.assertEqual(tracker.check(CORE_URL, credential)["state"], "counted")
+                    self.assertEqual(tracker.check(CORE_URL, credential)["state"], "clear")
 
     def test_no_answer_and_raising_readers_never_raise(self):
         value = "synthetic-supervisor"
@@ -341,7 +353,7 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
         value = "synthetic-supervisor"
         with tempfile.TemporaryDirectory() as folder, \
              patch.object(core_access.ha_client, "ws", return_value=[[]]):
-            state_file =Path(folder) / core_access.STATE_FILE
+            state_file = Path(folder) / core_access.STATE_FILE
             create = Mock()
             dismiss = Mock()
             probe = Mock()
@@ -381,7 +393,7 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
             with patch.object(server, "core_access", tracker), \
                  patch.object(server, "read_options", return_value={}), \
                  patch.dict(server.exchange_info_cache, clear=True):
-                for state in ("clear", "counted", "counted", "banned", "clear"):
+                for state in ("clear", "counted", "counted", "banned", "restart_needed", "unknown", "clear"):
                     with self.subTest(state):
                         tracker.state = state
                         details = server.cached_exchange_info("synthetic-chat", None)
@@ -390,7 +402,7 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
                         else:
                             self.assertIn(core_access.describe(state, None)[0], details.info["home_assistant_block"])
                         self.assertEqual(revisions.setdefault(state, details.revision), details.revision)
-        self.assertEqual(len(set(revisions.values())), 3)
+        self.assertEqual(len(set(revisions.values())), 5)
 
     def test_status_endpoint_includes_core_access(self):
         worker_val = secrets.token_hex(12)

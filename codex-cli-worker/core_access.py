@@ -28,7 +28,8 @@ NOTIFICATION_ID = "codex_cli_core_access"
 NOTIFICATION_TITLE = "Home Assistant blocked this app"
 COUNTED_TITLE = "Home Assistant counts failed sign-ins from this app"
 LOGIN_NOTIFICATION_ID = "http-login"  # Home Assistant's own notification "Login attempt failed"
-LOGIN_READ_LIMITS = ha_client.WsLimits(timeout=5, deadline=5, max_frame_bytes=256 * 1024, max_frames=5)
+# The client counts reply frames separately from the two authentication frames.
+LOGIN_READ_LIMITS = ha_client.WsLimits(timeout=5, deadline=5, max_frame_bytes=256 * 1024, max_frames=3)
 PROBE_MAX_BYTES = 65536
 PROBE_TIMEOUT = (1, 2)
 CHECK_TIMEOUT = 3.0
@@ -202,6 +203,12 @@ def read_ip_bans(address: str) -> bool | None:
     return any(_normalize_ip(key) == target for key in parsed)
 
 
+def _notification_entry(entry: Any) -> bool:
+    return isinstance(entry, dict) and all(
+        isinstance(entry.get(field), str) for field in ("created_at", "message", "notification_id", "title")
+    )
+
+
 def read_counted(credential: str, address: str) -> bool:
     """Return whether Home Assistant's "Login attempt failed" notification names address; False when it cannot tell."""
     try:
@@ -209,12 +216,11 @@ def read_counted(credential: str, address: str) -> bool:
     except Exception as exc:
         print(f"Could not read Home Assistant's notifications: {type(exc).__name__}", flush=True)
         return False
-    if isinstance(entries, list) and all(isinstance(entry, dict) for entry in entries):
+    if isinstance(entries, list) and all(_notification_entry(entry) for entry in entries):
         message = next((entry.get("message") for entry in entries
                         if entry.get("notification_id") == LOGIN_NOTIFICATION_ID), "")
-        if isinstance(message, str):
-            # The message reads "... from HOST (ADDRESS). See the log for details."
-            return any(_normalize_ip(word.strip(".,")) == address for word in re.split(r"[\s()]+", message))
+        # The message reads "... from HOST (ADDRESS). See the log for details."
+        return any(_normalize_ip(word.strip(".,")) == address for word in re.split(r"[\s()]+", message))
     print("Home Assistant's notifications have an unknown shape.", flush=True)
     return False
 
