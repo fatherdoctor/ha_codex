@@ -28,6 +28,7 @@ NOTIFICATION_ID = "codex_cli_core_access"
 NOTIFICATION_TITLE = "Home Assistant blocked this app"
 PROBE_MAX_BYTES = 65536
 PROBE_TIMEOUT = (1, 2)
+CHECK_TIMEOUT = 3.0
 SUPERVISOR_TIMEOUT = (1, 1)
 BAN_BODY = b"403: Forbidden"
 STATES = frozenset(("clear", "banned", "restart_needed", "unknown"))
@@ -153,7 +154,7 @@ def read_ip_bans(address: str) -> bool | None:
         return None
     path = CONFIG_ROOT / IP_BANS_FILE
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return False
     except OSError:
@@ -222,6 +223,7 @@ class CoreAccess:
         self._dismiss_notification = dismiss_notification
         self._now = now
         self.lock = threading.RLock()
+        self._inflight = False
         self.state = "clear"
         self.address: str | None = None
         self.since: str | None = None
@@ -285,15 +287,41 @@ class CoreAccess:
             pass
 
     def check(self, url: str | None, credential: str = "") -> dict[str, Any]:
-        """Probe url and update the stored state and Home Assistant notification; never raise."""
+        """Run at most one check at a time, waiting no longer than the overall deadline."""
         if not url:
             return self.snapshot()
+        finished = threading.Event()
+        deadline = time.monotonic() + CHECK_TIMEOUT
+        with self.lock:
+            if self._inflight:
+                return self._snapshot_locked()
+            self._inflight = True
+
+        def run() -> None:
+            try:
+                self._check(url, credential, deadline)
+            except Exception:
+                pass
+            finally:
+                with self.lock:
+                    self._inflight = False
+                finished.set()
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+            finished.wait(max(0, deadline - time.monotonic()))
+        except Exception:
+            with self.lock:
+                self._inflight = False
+        return self.snapshot()
+
+    def _check(self, url: str, credential: str, deadline: float) -> None:
         try:
             status, local_raw = self._probe(url)
         except Exception:
             return self.snapshot()
-        if status not in (200, 403):
-            return self.snapshot()
+        if status not in (200, 403) or time.monotonic() >= deadline:
+            return
 
         if status == 200:
             new_state = "clear"
@@ -308,6 +336,8 @@ class CoreAccess:
                     supervisor_ip = None
                 if supervisor_ip is not None and supervisor_ip == local_ip:
                     own_address = local_ip
+            if time.monotonic() >= deadline:
+                return
             if own_address is None:
                 new_state = "unknown"
                 new_address = None
@@ -325,8 +355,9 @@ class CoreAccess:
                 new_address = own_address
 
         with self.lock:
+            if time.monotonic() >= deadline:
+                return
             previous_state = self.state
-            previous_address = self.address
             if new_state == "clear":
                 new_since = None
             elif previous_state != "clear" and self.since:
@@ -338,9 +369,7 @@ class CoreAccess:
             self.since = new_since
             snap = self._snapshot_locked()
             changed = new_state != previous_state
-            persist = changed or new_address != previous_address or not self._path().exists()
-        if persist:
-            self._save(snap)
+        self._save(snap)
         if changed and credential:
             self._notify(snap)
         return snap

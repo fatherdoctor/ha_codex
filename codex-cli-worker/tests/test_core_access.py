@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import threading
+import time
 import secrets
 import tempfile
 import unittest
@@ -137,6 +140,42 @@ class CoreAccessStateTests(unittest.TestCase):
             (cfg / core_access.IP_BANS_FILE).write_text(f"{APP_IP}: {{}}\n", encoding="utf-8")
             with patch.object(core_access, "CONFIG_ROOT", cfg), \
                  patch.object(core_access.os, "open", side_effect=PermissionError("synthetic")):
+                self.assertIsNone(core_access.read_ip_bans(APP_IP))
+
+    def test_deadline_and_overlapping_checks(self):
+        entered = threading.Event()
+        release = threading.Event()
+        calls = Mock()
+
+        def slow_probe(url):
+            calls(url)
+            entered.set()
+            release.wait(2)
+            return 403, APP_IP
+
+        tracker = self.make_tracker(slow_probe, Mock(return_value=APP_IP), Mock(return_value=True))
+        self.addCleanup(release.set)
+        with patch.object(core_access, "CHECK_TIMEOUT", 0.05):
+            started = time.monotonic()
+            self.assertEqual(tracker.check(CORE_URL, "value")["state"], "clear")
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertTrue(entered.is_set())
+            self.assertEqual(tracker.check(CORE_URL, "value")["state"], "clear")
+            calls.assert_called_once()
+            release.set()
+            for _ in range(100):
+                with tracker.lock:
+                    if not tracker._inflight:
+                        break
+                time.sleep(0.005)
+            self.assertEqual(tracker.snapshot()["state"], "clear")
+            self.assertFalse(self.state_file.exists())
+
+    def test_fifo_ban_file_does_not_block(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder)
+            os.mkfifo(cfg / core_access.IP_BANS_FILE)
+            with patch.object(core_access, "CONFIG_ROOT", cfg):
                 self.assertIsNone(core_access.read_ip_bans(APP_IP))
 
     def test_kept_file_persists_state_without_credentials(self):
