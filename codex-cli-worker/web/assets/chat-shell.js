@@ -898,6 +898,22 @@ async function refresh() {
     showError(error);
   }
 }
+/** Show or hide the blocked-address banner from the worker's /status core_access payload. */
+function renderCoreAccess(access) {
+  const banner = $("core-access-banner");
+  const blocked = Boolean(access && access.state && access.state !== "clear" && access.message);
+  const message = blocked ? String(access.message) : "";
+  const steps = blocked && access.steps ? String(access.steps) : "";
+  // Read every minute: leave unchanged text alone so a screen reader does not repeat the alert.
+  const signature = blocked ? `${access.state}\n${message}\n${steps}` : "";
+  if (banner.dataset.shown !== signature) {
+    banner.dataset.shown = signature;
+    $("core-access-message").textContent = message;
+    $("core-access-steps").textContent = steps;
+  }
+  banner.hidden = !blocked;
+}
+document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
 poll("refresh", refresh, () => (state.activeIds.size ? 3000 : 12000));
 sidebar(false);
 controls();
