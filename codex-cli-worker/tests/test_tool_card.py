@@ -117,6 +117,26 @@ class ToolCardTests(unittest.TestCase):
                 self.assertEqual(plain["where"], "Every light the action reaches.")
                 self.assertEqual(plain["effect"], "This turns off every light the action reaches.")
 
+    def test_plain_words_name_the_one_device_a_call_by_name_reaches(self):
+        target = {"entity_id": "light.desk"}
+        every = ("Every light the action reaches.", "This turns off every light the action reaches.")
+        cases = {  # arguments: (where, effect)
+            "a name": ({"service": "light.turn_off", "name": "kitchen ceiling"},
+                       ('The one light named "kitchen ceiling".', "This turns off that light.")),
+            "a name and a target": ({"service": "light.turn_off", "name": "kitchen ceiling", "target": target},
+                                    ("light.desk.", "This turns off light.desk.")),
+            "an empty name": ({"service": "light.turn_off", "name": ""}, every),
+            "neither": ({"service": "light.turn_off"}, every),
+            "a reload, which reaches more than the name": (
+                {"service": "automation.reload", "name": "morning"},
+                ("This Home Assistant.", "Automations read their configuration again; none is run by this step.")),
+        }
+        for number, (name, (arguments, words)) in enumerate(cases.items(), start=40):
+            with self.subTest(name):
+                self.ask(request_id=number, arguments=arguments)
+                plain = self.record()["confirmation"]
+                self.assertEqual((plain["where"], plain["effect"]), words)
+
     def test_allow_once_accepts_this_call_only(self):
         self.ask()
         self.session.decide(self.record()["approval_id"], "allow")
