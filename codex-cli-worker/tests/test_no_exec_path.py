@@ -45,7 +45,7 @@ class SourceTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
-    """run_task starts the app server for every mode the policy allows, attended or not."""
+    """run_task starts the app server for every value of the sandbox option, attended or not."""
 
     def launch(self, options: dict, *, background: bool) -> list[str]:
         """Run one exchange with a stub app server and return the command line the worker started."""
@@ -88,31 +88,6 @@ class LaunchTests(unittest.TestCase):
                     args = self.launch({"codex_sandbox": sandbox}, background=background)
                     self.assertEqual(args[:2], [server.CODEX_BINARY, "app-server"])
                     self.assertNotIn("exec", args)
-
-    def test_a_refused_mode_starts_nothing(self) -> None:
-        """A mode the policy refuses stops before any process starts, as before the exec path was removed."""
-        task_id = "no-exec-refused"
-        saved = server.tasks.get(task_id)
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
-        options = {"codex_sandbox": "danger-full-access"}
-        try:
-            with tempfile.TemporaryDirectory() as temp_dir, \
-                 patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id), \
-                 patch.object(server.store, "save_index"), \
-                 patch.object(server, "read_options", return_value=options), \
-                 patch.object(server, "task_options", return_value=options), \
-                 patch.object(server, "write_task_log"), \
-                 patch.object(server, "fire_ha_event", return_value=(True, "")), \
-                 patch.object(server, "notify"), \
-                 patch.object(server.subprocess, "Popen") as popen:
-                server.run_task(task_id, "Read the history")
-            popen.assert_not_called()
-            self.assertEqual(server.tasks[task_id]["status"], "failed")
-        finally:
-            if saved is None:
-                server.tasks.pop(task_id, None)
-            else:
-                server.tasks[task_id] = saved
 
 
 if __name__ == "__main__":

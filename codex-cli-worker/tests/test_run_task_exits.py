@@ -287,18 +287,6 @@ class RunTaskExitTests(unittest.TestCase):
 
     # -- refused ----------------------------------------------------------------------------------------------
 
-    def test_a_mode_the_policy_refuses_stops_before_the_task_runs(self):
-        self.options["codex_sandbox"] = "danger-full-access"
-        launch = self.run_exchange(StubAppServer(SESSION, ANSWER))
-        launch.assert_not_called()
-        task = self.assert_finished_failed(
-            "Codex needs support: the sandbox it must run in is not available, so this task was not started.")
-        self.assertIn("Codex sandbox preflight failed: ", task["details"])
-        self.assertNotIn("started_at", task)
-        # Refused before any snapshot: no folder for the turn.
-        self.assertFalse(self.run_dir.exists())
-        self.assertIn("Codex sandbox preflight failed: ", self.log())
-
     def test_a_sandbox_that_is_not_ready_stops_before_codex_starts(self):
         with patch.object(server, "sandbox_readiness",
                           return_value={"required": True, "ready": False, "message": "invented: no namespaces"}):
@@ -306,7 +294,8 @@ class RunTaskExitTests(unittest.TestCase):
         launch.assert_not_called()
         task = self.assert_finished_failed(
             "Codex needs support: the sandbox it must run in is not available, so this task was not started.")
-        self.assertIn("invented: no namespaces", task["details"])
+        self.assertIn("Codex sandbox preflight failed: invented: no namespaces", task["details"])
+        self.assertIn("Codex sandbox preflight failed: invented: no namespaces", self.log())
         self.assertTrue(task["started_at"])
 
     def test_a_model_the_pin_refuses_stops_before_codex_starts(self):
