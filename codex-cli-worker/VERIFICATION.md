@@ -65,8 +65,9 @@ then use a fresh readback. Do not equate an accepted command with a verified out
 ## Authentication
 
 The worker reads entities, the configuration check and dashboards with its automatic Supervisor token and its
-existing `homeassistant_api` permission. No additional Supervisor role is granted to the worker, and the app
-creates no Home Assistant user.
+existing `homeassistant_api` permission. These checks need no Supervisor role beyond the default one. The app does
+have the Supervisor role `manager` from 0.6, for the two tools that manage apps (add-ons), not for verification;
+see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
 
 Log reads use one narrow integration endpoint, `/api/codex_cli/diagnostic_logs`. It needs a Home Assistant
 administrator token (the Supervisor proxy's) and the paired worker token in the JSON body, because a custom header

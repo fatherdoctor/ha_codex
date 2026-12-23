@@ -28,6 +28,16 @@ A new skill counts from the next chat on.
 Use the `home_assistant` MCP verify tool to find entities and read states, `home_assistant_call` to call services,
 and `home_assistant_data` for history and statistics.
 
+## Apps (Add-ons)
+
+Manage the apps (add-ons) of this Home Assistant with two `home_assistant_call` tools: `app_read` reads (`list`,
+`info`, `logs`), and `app` changes one app (`install`, `update`, `start`, `stop`, `restart`).
+- Before you ask for an `app` call, say in plain words which app it is and which repository it comes from.
+- Report success only after the readback shows the version and the state. After a timeout, read `info` first.
+- Start a newly installed app only when the user asked for it.
+- This app cannot update itself this way: the Supervisor refuses it. Say so, and send the user to this app's page
+  in Home Assistant (Settings, then Apps).
+
 ## Reading Home Assistant Logs
 
 **Log levels (from most to least verbose):**

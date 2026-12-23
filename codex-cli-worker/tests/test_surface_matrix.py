@@ -60,6 +60,11 @@ WAYS_IN = {
     "Change a dashboard": {PAGE: MCP_DASHBOARD, APP: MCP_DASHBOARD, SERVICE: MCP_DASHBOARD},
     "Send a notification": {
         PAGE: ("home_assistant_call.call",), APP: ("home_assistant_call.call",), SERVICE: ("home_assistant_call.call",)},
+    "Install, update, start, stop or restart an app (add-on)": {
+        PAGE: ("home_assistant_call.app",), APP: ("home_assistant_call.app",), SERVICE: ("home_assistant_call.app",)},
+    "Read the list of apps, one app's info or its logs": {
+        PAGE: ("home_assistant_call.app_read",), APP: ("home_assistant_call.app_read",),
+        SERVICE: ("home_assistant_call.app_read",)},
     "Ask the owner a question or report the turn's state": {
         PAGE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info"),
         APP: NONE,
@@ -75,8 +80,10 @@ WAYS_IN["Propose a schedule"] = {
 
 # The app's own tool that changes the house: Codex asks for it each time, so only a launch that can ask gets it.
 CALL_TOOL = "home_assistant_call.call"
+# The tool of the same server that changes an app; app_read beside it only reads and is approved ahead.
+APP_TOOL = "home_assistant_call.app"
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
-ASKING_TOOLS = {CALL_TOOL, *MCP_CONTROL, *MCP_DASHBOARD}
+ASKING_TOOLS = {CALL_TOOL, APP_TOOL, *MCP_CONTROL, *MCP_DASHBOARD}
 
 CONFIG = re.compile(r"mcp_servers\.([a-z_]+)\.(.+?)=(.*)", re.S)
 

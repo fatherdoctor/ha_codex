@@ -404,7 +404,8 @@ class BridgeTests(CallTestCase):
 
     def test_the_tool_is_marked_as_one_that_changes_things(self):
         tools = ha_call_mcp.respond({"method": "tools/list"})["tools"]
-        self.assertEqual([tool["name"] for tool in tools], ["call"])
+        # The two app tools follow it (tests/test_app_manage.py); call stays the first.
+        self.assertEqual([tool["name"] for tool in tools], ["call", "app", "app_read"])
         self.assertFalse(tools[0]["annotations"]["readOnlyHint"])
         self.assertTrue(tools[0]["annotations"]["destructiveHint"])
 
@@ -573,8 +574,12 @@ class LaunchTests(unittest.TestCase):
                 for value in configured(args):
                     if value.startswith("mcp_servers.home_assistant_call."):
                         self.assertNotIn("default_tools_approval_mode", value)
-                        if "approval_mode" in value:
-                            self.assertEqual(value, 'mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"')
+                modes = {value for value in configured(args)
+                         if value.startswith("mcp_servers.home_assistant_call.") and "approval_mode" in value}
+                # The two tools that change something ask each time; only app_read, which reads, is approved ahead.
+                self.assertEqual(modes, {'mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"',
+                                         'mcp_servers.home_assistant_call.tools.app.approval_mode="prompt"',
+                                         'mcp_servers.home_assistant_call.tools.app_read.approval_mode="approve"'})
 
     def test_no_read_tool_holds_the_call_key(self):
         for value in configured(self.launches()["page"]):
@@ -676,6 +681,15 @@ class InstructionTests(unittest.TestCase):
 
     def test_the_page_rules_send_a_change_through_the_tool(self):
         self.assertIn("home_assistant_call call tool", server.PAGE_INSTRUCTIONS)
+
+    def test_every_chat_is_told_how_to_manage_apps(self):
+        """The page and the relay name the two app tools; the rules for them come with the built-in text."""
+        for text in (server.build_page_instructions(), server.remote_control_instructions({})):
+            self.assertIn("home_assistant_call tools app_read (list, info, logs) and app", text)
+            rules = " ".join(text.split("## Apps (Add-ons)", 1)[1].split("\n## ", 1)[0].split())
+            for words in ("which repository", "readback shows the version and the state",
+                          "only when the user asked", "cannot update itself"):
+                self.assertIn(words, rules)
 
     def test_the_token_text_points_changes_to_the_tool(self):
         text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})

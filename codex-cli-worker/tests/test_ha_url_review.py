@@ -28,9 +28,12 @@ def response(data):
 
 
 class ReviewTests(unittest.TestCase):
-    def test_f1_manifest_grants_only_default_supervisor_role(self):
+    def test_f1_manifest_grants_the_manager_supervisor_role_and_no_wider_access(self):
+        # From 0.6 the app tools install, update and restart apps, which needs the role manager (never admin).
         config=yaml.safe_load((ROOT/'config.yaml').read_text())
-        self.assertIs(config.get('hassio_api'),True);self.assertNotIn('hassio_role',config)
+        self.assertIs(config.get('hassio_api'),True);self.assertEqual(config.get('hassio_role'),'manager')
+        for key in ('host_network','docker_api','full_access','host_pid','privileged','auth_api'):
+            with self.subTest(key=key):self.assertNotIn(key,config)
 
     def test_f1_failed_supervisor_tries_fixed_core_ports_without_token(self):
         address=core_address.CoreAddress();probe=Mock(side_effect=[False,True])

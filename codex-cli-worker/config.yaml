@@ -28,6 +28,7 @@ map:
     read_only: false
 homeassistant_api: true
 hassio_api: true
+hassio_role: manager
 backup_exclude:
   - "*/ha-docs*"
   - "*/ha-data*"

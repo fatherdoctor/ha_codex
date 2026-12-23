@@ -168,7 +168,7 @@ The web UI is intended to be opened only through Home Assistant Ingress. The app
 
 Programmatic API calls still require the internal worker API token unless they are proxied through authenticated Home Assistant Ingress. The Home Assistant Codex integration discovers the internal app hostname automatically through Supervisor metadata and provisions the worker token through Supervisor-managed app stdin.
 
-The app does not request host networking, Docker API access, full access, host PID/UTS access, privileged kernel capabilities, or elevated Supervisor roles. It keeps AppArmor enabled and ships a custom `apparmor.txt` profile. The `/homeassistant` mount is intentionally read-write because editing Home Assistant configuration is the core purpose of the app.
+The app does not request host networking, Docker API access, full access, host PID/UTS access or privileged kernel capabilities. From **0.6** it asks for one elevated Supervisor role, `manager`, so that Codex can install, update, start, stop and restart apps ([Managing apps (add-ons)](#managing-apps-add-ons)); it does not ask for the role `admin`. It keeps AppArmor enabled and ships a custom `apparmor.txt` profile. The `/homeassistant` mount is intentionally read-write because editing Home Assistant configuration is the core purpose of the app.
 
 For sandboxed modes, Codex uses Bubblewrap user, mount, PID, and network namespaces. Only the dedicated Bubblewrap setup binary enters a nested AppArmor profile that permits namespace setup. A wrapper forces Bubblewrap to drop all Linux capabilities before the generated command starts. On hosts that deny mounting a fresh `/proc`, the bundled wrapper normalizes a narrowly recognized probe error so Codex can select its own no-proc fallback. The worker then checks that a real sandboxed command succeeds before allowing tasks to start. The fallback retains the other sandbox restrictions but can expose process metadata from the app container; it does not grant host PID access. See [the workaround and host verification steps](../codex-cli-worker/SANDBOX_TESTING.md).
 
@@ -425,7 +425,7 @@ The worker exposes the Codex version and a structured sandbox preflight in its a
 
 ### Permission requests
 
-In `workspace-write` and `read-only`, the worker uses Codex's live approval protocol with the approval policy `on-request`. When Codex requests access for a command or file change, the chat shows **Permission needed**, the reason, the command and working folder or the file paths, rename destinations, and diff, and **Allow once** and **Deny** buttons. Review the action, then choose a button. When Codex asks before it runs the Home Assistant tool (`call` of the `home_assistant_call` server), the card shows the tool name and every argument it will send, such as the action, its target and the full text of a message, in plain words and as JSON. The plain words name each entity, area, device, floor and label of the target. A request that the card cannot show in full, because it is too long or a known credential in it is hidden, has **Allow once** turned off: deny it. **Allow once** on a tool request allows that one call; Codex asks again before the next one. Typing a reply or answering a follow-up question does not grant sandbox access. Open the app chat to answer permission requests, including tasks started by the integration or a notification.
+In `workspace-write` and `read-only`, the worker uses Codex's live approval protocol with the approval policy `on-request`. When Codex requests access for a command or file change, the chat shows **Permission needed**, the reason, the command and working folder or the file paths, rename destinations, and diff, and **Allow once** and **Deny** buttons. Review the action, then choose a button. When Codex asks before it runs the Home Assistant tool (`call` of the `home_assistant_call` server), the card shows the tool name and every argument it will send, such as the action, its target and the full text of a message, in plain words and as JSON. The plain words name each entity, area, device, floor and label of the target. The tool that changes an app (`app` of the same server) gets the same card ([Managing apps (add-ons)](#managing-apps-add-ons)). A request that the card cannot show in full, because it is too long or a known credential in it is hidden, has **Allow once** turned off: deny it. **Allow once** on a tool request allows that one call; Codex asks again before the next one. Typing a reply or answering a follow-up question does not grant sandbox access. Open the app chat to answer permission requests, including tasks started by the integration or a notification.
 
 ChatGPT apps are services, such as GitHub or a calendar, that you connect to your ChatGPT account. Codex can use their tools through that account. These tools act in the app's own service, outside this Home Assistant and outside the sandbox. In Ask for approval, Codex asks before each such call that can change something, and the chat shows the same card: the app, the tool, the question Codex asks and every argument. A tool that the app marks read-only runs without a question. An app or tool name that holds a hidden value shows as "a ChatGPT app" or "tool". In Read only, the page declines each app tool request and says so in the chat. In Approve for me, Codex's reviewer answers instead of you; in Full access, Codex does not ask. The app log records each tool request that you allow or deny, and each question that the page declines, by name only, without its arguments.
 
@@ -533,6 +533,59 @@ change it, because the managed file outranks a thread's own settings.
 
 These checks do not cover a command that uses the `HA_TOKEN` option (see "AGENTS.md and HA_TOKEN").
 
+### Managing apps (add-ons)
+
+From **0.6**, Codex can install an app from the store, update an app, and start, stop or restart one. Home
+Assistant has no action that installs an app, so the app's manifest now asks for the Supervisor role `manager`
+(`hassio_role: manager`), the same role as the Claude add-on. Home Assistant's security rating of the app is one
+point lower because of it.
+
+**What the role covers.** With `manager`, the app's Supervisor credential reaches most of the Supervisor: the apps
+and their store, backups, Home Assistant's own start, stop and update, the host's restart and shutdown, the network
+settings and system updates. It does not reach another app's protection mode; that needs the role `admin`, which
+the app does not ask for.
+
+**What Codex reaches of it.** Only two tools of the `home_assistant_call` server. The credential stays in the
+worker: no tool gives it to Codex, and it is not in the environment of Codex or of a command that Codex runs. The
+worker sends each request to the Supervisor once, with no redirect and no second try.
+
+- `app` changes one app. Its fields are `action` (`install`, `update`, `start`, `stop` or `restart`), `slug`, and
+  for `update` an optional `backup` (true or false: whether the Supervisor backs the app up first). The answer
+  reads the app back: name, slug, version, newest version and state.
+- `app_read` reads. `list` gives every app of the store, installed or not, with its repository, installed version
+  and newest version; a long list is cut and says so, and `search` keeps the apps with that word in the name or the
+  slug. `info` gives one app: name, slug, description, repository, version, newest version, `update_available`,
+  state, boot and `auto_update`. `logs` gives the last 20,000 bytes of one app's log.
+
+A slug becomes part of the request's path, so the worker sends nothing for a slug that holds anything but
+lower-case letters, digits, `_` and `-`. The same two sockets and the same check as for `call` apply: a chat's
+request needs a running message of that chat, and the ChatGPT app's request needs remote control to run.
+
+**Who answers.** `app_read` is approved ahead, like the other read tools. `app` has the approval mode `prompt`, like
+`call`: one question for each call, with no remembered answer. The card says in plain words what the call does, for
+example "Install the app example_app.", and shows the arguments.
+
+| Mode | Who answers the question before an `app` call |
+|---|---|
+| Ask for approval | The owner, on the card |
+| Read only | The owner, on the card |
+| Approve for me | Codex's reviewer; it does not ask the owner |
+| Full access | Nobody: the call runs without a question |
+
+A scheduled run cannot change an app: nobody is there to answer, so the worker refuses the question at once and the
+run's chat shows the step that was not done. It can still read with `app_read`.
+
+**Time.** An install or an update can take many minutes. The worker waits up to 540 seconds for either, 120 seconds
+for a start, stop or restart, and 60 seconds for a read. When no answer comes in time, the answer says that the work
+may still go on, and Codex reads the app's `info` before it tries again. The wait is below the default stall limit
+(`task_stall_seconds`, 600): with a lower limit, a quiet install can end the message, while the Supervisor finishes
+the install.
+
+**Limits.** An app cannot update itself this way: the Supervisor refuses it. Update this app on its own page in
+Home Assistant. There is no tool to uninstall an app, to add a repository or to make or restore a backup.
+Before a release, a real install is tried in a test lab; the tests in the repository use a stand-in for the
+Supervisor.
+
 ### Owner instructions and planted commands
 
 Codex follows its defaults and the owner's `AGENTS.md`. The integration does not bundle a house-practice file prescribing device categories, API-deletion practices or a writing style. Owners can choose such practices through their own workspace instructions or the starter kit. The starter `AGENTS.md` of a new install ([AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)) is an ordinary owner file, in plain view, that the owner can change or delete. Permission cards and the sandbox operate independently of prose instructions.
@@ -555,13 +608,16 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Control a device or call a service | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` |
 | Change a dashboard | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` |
 | Send a notification | `home_assistant_call.call` | `home_assistant_call.call` | `home_assistant_call.call` |
+| Install, update, start, stop or restart an app (add-on) | `home_assistant_call.app` | `home_assistant_call.app` | `home_assistant_call.app` |
+| Read the list of apps, one app's info or its logs | `home_assistant_call.app_read` | `home_assistant_call.app_read` | `home_assistant_call.app_read` |
 | Ask the owner a question or report the turn's state | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` | not available | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` |
 | Work with a GitHub repository | `codex_github.github_git` | not available | `codex_github.github_git` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
 - `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
-- Each `call` and each `home_assistant_mcp` tool that changes something needs an answer, on the chat page or in
-  the ChatGPT app ([Changes to the house: the `call` tool](#changes-to-the-house-the-call-tool)). In Ask for approval and
+- Each `call`, each `app` and each `home_assistant_mcp` tool that changes something needs an answer, on the chat
+  page or in the ChatGPT app ([Changes to the house: the `call` tool](#changes-to-the-house-the-call-tool),
+  [Managing apps (add-ons)](#managing-apps-add-ons)). In Ask for approval and
   Read only, Codex asks you; in Approve for me, Codex's reviewer can allow it without asking you; in Full access, it
   runs without a question ([Permission modes](#permission-modes)). The
   `home_assistant_mcp` tools are there only while [Enable Home Assistant MCP](#home-assistant-mcp) is on.
@@ -934,7 +990,7 @@ From **0.1.68**, a task that has `HA_TOKEN` also gets `HA_URL`, the address thos
 
 From **0.1.81.2**, the worker discovers Core's port and SSL flag from Supervisor `/core/info` at startup and each task or relay launch. `ha_url` is now an empty-by-default **Core API URL override**. Leave it empty for discovery; an explicit HTTP(S) override wins. Saved values equal to the former direct default or former Supervisor proxy defaults are treated as unset. Overrides cannot contain credentials, a query or a fragment. Discovery requests use the worker's Supervisor credential only at the fixed internal endpoint, without proxy inheritance or redirects, with bounded timeouts and response size.
 
-The manifest grants `hassio_api: true` with the default Supervisor role and no `hassio_role` override. The default role admits read-only `/info` endpoints such as `/core/info`; the grant exists only to discover Core's port and SSL setting. The Supervisor credential stays in the worker. Each relay and task launch retries a failed metadata read once, then probes the two fixed internal Core API ports in order without any credential. Only a verified API response supplies a fallback address; the log records which source and fallback port were used. Failed probes leave discovery unavailable.
+The manifest grants `hassio_api: true`, and from **0.6** the Supervisor role `hassio_role: manager`. Discovery needs only what every role admits, the read-only `/info` endpoints such as `/core/info`, to find Core's port and SSL setting; the role `manager` is there for the two app tools ([Managing apps (add-ons)](#managing-apps-add-ons)). The Supervisor credential stays in the worker. Each relay and task launch retries a failed metadata read once, then probes the two fixed internal Core API ports in order without any credential. Only a verified API response supplies a fallback address; the log records which source and fallback port were used. Failed probes leave discovery unavailable.
 
 With SSL, set the Home Assistant API URL override to the configured certificate hostname and port. Never disable TLS verification or use insecure client flags to bypass a hostname or certificate error. Discovery does not turn verification off.
 

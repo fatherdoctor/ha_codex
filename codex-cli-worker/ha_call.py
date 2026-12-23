@@ -29,6 +29,17 @@ so the worker asks for the data at once. Home Assistant refuses that with HTTP 4
 the action gives no data (script.turn_on, script.reload); only then is the same call sent once more without the query.
 
 It refuses no service by name: the person's answer to Codex's request is the gate.
+
+The same server has two tools for the apps (add-ons) of this Home Assistant, on the same two sockets and behind the
+same check of who asks. The bridge names the tool in its request; a request with no tool name is "call".
+
+- "app" changes one app: install, update, start, stop or restart. Codex asks before each call, as for "call".
+- "app_read" reads: the store's list, one app's info, one app's logs. It is approved ahead, like the other reads.
+
+The worker sends each of these to the Supervisor once, with its own access (the manifest's role "manager"), with no
+redirect and no second try. The slug becomes part of the path, so it must be lower-case letters, digits, "_" and
+"-". After a change the worker reads the app's info back, so the answer shows the version and the state. An install
+or an update can take minutes: when no answer comes in time, the answer says that the work may still go on.
 """
 from __future__ import annotations
 
@@ -74,6 +85,41 @@ RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_respon
 # The task name of the ChatGPT app's remote control. A page chat's id never has this form (it starts with a
 # date). The app's calls hold while the relay process runs, not for one turn.
 RELAY_TASK = "remote-control"
+
+# The apps (add-ons) of this Home Assistant: the Supervisor's own API, which the role "manager" opens.
+SUPERVISOR_URL = "http://supervisor"
+# A slug becomes part of a path, so it holds only these characters.
+SLUG_RE = re.compile(r"[a-z0-9_-]+")
+# The path of each change, all sent with POST.
+APP_CHANGE_PATHS = {
+    "install": "/store/addons/{slug}/install",
+    "update": "/store/addons/{slug}/update",
+    "start": "/addons/{slug}/start",
+    "stop": "/addons/{slug}/stop",
+    "restart": "/addons/{slug}/restart",
+}
+APP_READS = frozenset({"list", "info", "logs"})
+# An install or an update pulls an image and can take many minutes. The wait stays below the default of the option
+# task_stall_seconds (600), which ends a turn that says nothing; the bridge waits a little longer than the worker
+# (ha_call_mcp.WAIT_SECONDS), and the server's tool_timeout_sec is longer than the bridge (server.call_mcp_args).
+APP_LONG_TIMEOUT_SECONDS = 540
+APP_SHORT_TIMEOUT_SECONDS = 120
+APP_READ_TIMEOUT_SECONDS = 60
+# The read of the app's info after a change that worked.
+APP_READBACK_TIMEOUT_SECONDS = 15
+# The longest time one request on the socket can take in the worker.
+LONGEST_WAIT_SECONDS = max(CALL_TIMEOUT_SECONDS, APP_LONG_TIMEOUT_SECONDS + APP_READBACK_TIMEOUT_SECONDS)
+# What the answer of a change shows of the info read back, and what the answer of "info" shows.
+APP_READBACK_FIELDS = ("name", "slug", "version", "version_latest", "state")
+APP_INFO_FIELDS = ("name", "slug", "description", "repository", "version", "version_latest", "update_available",
+                   "state", "boot", "auto_update")
+APP_LIST_FIELDS = ("slug", "name", "repository", "version", "version_latest")
+# The longest text of one field of an app in an answer.
+MAX_APP_FIELD_CHARS = 500
+# The logs give their last bytes, up to this many.
+MAX_LOG_BYTES = 20000
+# The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
+MAX_APP_ANSWER_BYTES = 48000
 
 # Domains whose turn_on and turn_off end in "on" and "off". A scene, script or climate turn_on, and a media
 # player's turn_off (it may settle in "standby" or "idle"), have no one outcome, so their readback is read once.
@@ -328,6 +374,76 @@ def changed_entities(answer):
     return [entity for entity in ids if isinstance(entity, str)][:MAX_CHANGED_REPORTED]
 
 
+class AppAnswered(Exception):
+    """A request to the Supervisor that gave no usable answer; it holds the answer for Codex."""
+
+    def __init__(self, answer):
+        """Keep the answer for Codex; its message is the exception's text."""
+        super().__init__(answer["message"])
+        self.answer = answer
+
+
+def parse_app_request(tool, arguments):
+    """Check the arguments of the tool "app" or "app_read"; return (action, slug, options) or raise CallRefused.
+
+    The slug is None for "list". The options are the body of an update ("backup") or the word of a list ("search").
+    """
+    if not isinstance(arguments, dict):
+        raise CallRefused("expected an object with action and slug")
+    actions = APP_CHANGE_PATHS if tool == "app" else APP_READS
+    action = arguments.get("action")
+    if not isinstance(action, str) or action not in actions:
+        raise CallRefused("action must be one of " + ", ".join(sorted(actions)))
+    allowed = {"action", "search"} if action == "list" else {"action", "slug"}
+    if action == "update":
+        allowed.add("backup")
+    unknown = set(arguments) - allowed
+    if unknown:
+        raise CallRefused(f"unsupported field for {action}: " + ", ".join(sorted(unknown)))
+    if action == "list":
+        search = arguments.get("search")
+        if search is not None and not isinstance(search, str):
+            raise CallRefused("search must be a word of the name or the slug")
+        return action, None, {"search": search or ""}
+    slug = arguments.get("slug")
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise CallRefused("slug must hold only lower-case letters, digits, _ and -, for example example_app")
+    options = {}
+    if "backup" in arguments:
+        if not isinstance(arguments["backup"], bool):
+            raise CallRefused("backup must be true or false")
+        options["backup"] = arguments["backup"]
+    return action, slug, options
+
+
+def supervisor_data(response):
+    """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, dict):
+        raise AppAnswered({"status": "failed", "message": "The Supervisor returned an invalid answer"})
+    return data
+
+
+def app_fields(app, names):
+    """Return the named fields of one app: a text cut at MAX_APP_FIELD_CHARS, a number, true, false or null."""
+    return {name: value if value is None or isinstance(value, (bool, int, float))
+            else str(value)[:MAX_APP_FIELD_CHARS] for name in names for value in (app.get(name),)}
+
+
+def log_tail(raw):
+    """Return (text, cut): the last MAX_LOG_BYTES of the log, shortened from its start until its JSON form fits."""
+    cut = len(raw) > MAX_LOG_BYTES
+    text = raw[-MAX_LOG_BYTES:].decode("utf-8", "replace")
+    # Quotes, line ends and color codes grow in a JSON string; the answer must still fit the bridge's line.
+    while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
+        text, cut = text[len(text) // 8 + 1:], True
+    return text, cut
+
+
 class HomeAssistantCall:
     """Answer the chat socket: send a call of a chat's running exchange to Home Assistant."""
 
@@ -405,6 +521,11 @@ class HomeAssistantCall:
         if task_id is None:
             return {"status": "unavailable", "message": "No running exchange: nothing was sent"}
         arguments = payload.get("arguments")
+        tool = payload.get("tool", "call")  # A request with no tool name is "call".
+        if tool in ("app", "app_read"):
+            return self.app_request(tool, arguments)
+        if tool != "call":
+            return {"status": "refused", "message": "Unknown tool: nothing was sent"}
         try:
             if isinstance(arguments, dict) and "name" in arguments:
                 arguments = self.target_by_name(arguments)
@@ -559,6 +680,106 @@ class HomeAssistantCall:
             changed, data = changed_entities(answer), answer
         return {"status": "ok", "service": service, "changed": changed, **response_data(data)}
 
+    def app_request(self, tool, arguments):
+        """Answer one "app" or "app_read" request: refuse it, or send it to the Supervisor and report the answer."""
+        try:
+            action, slug, options = parse_app_request(tool, arguments)
+        except CallRefused as refusal:
+            return {"status": "refused", "message": str(refusal)}
+        try:
+            if tool == "app":
+                return self.change_app(action, slug, options)
+            if action == "list":
+                return self.list_apps(options["search"])
+            if action == "logs":
+                return self.app_logs(slug)
+            return {"status": "ok", "action": "info",
+                    "info": self.app_info(slug, APP_READ_TIMEOUT_SECONDS, APP_INFO_FIELDS)}
+        except AppAnswered as ended:
+            return ended.answer
+
+    def ask_supervisor(self, method, path, seconds, body=None, change=""):
+        """Send one request to the Supervisor with the worker's own access and return its HTTP 200 response.
+
+        It is sent once, with no redirect. Any other outcome raises AppAnswered with the answer for Codex: the
+        Supervisor's own text for a refusal, in the form of a failed call. change names the action of a change; its
+        timeout says that the work may still go on.
+        """
+        token = self.ha_token()
+        if not token:
+            raise AppAnswered({"status": "failed", "message": "Home Assistant authentication is unavailable"})
+        options = {"headers": {"Authorization": f"Bearer {token}"}, "timeout": seconds, "allow_redirects": False}
+        try:
+            if method == "POST":
+                response = requests.post(SUPERVISOR_URL + path, json=body, **options)
+            else:
+                response = requests.get(SUPERVISOR_URL + path, **options)
+        except requests.Timeout:
+            # The request may have reached the Supervisor; it is not sent again.
+            if change:
+                raise AppAnswered({"status": "timeout", "message": (
+                    f"No answer from the Supervisor within {seconds} s. The {change} may still go on: read the "
+                    "app's info with app_read before you try again.")}) from None
+            raise AppAnswered({"status": "failed",
+                               "message": f"No answer from the Supervisor within {seconds} s"}) from None
+        except requests.RequestException as exc:
+            raise AppAnswered({"status": "failed",
+                               "message": f"No answer from the Supervisor ({type(exc).__name__})"}) from None
+        if response.status_code != 200:
+            raise AppAnswered({"status": "failed", "http_status": response.status_code,
+                               "message": response.text[:500]
+                               or f"The Supervisor returned HTTP {response.status_code}"})
+        return response
+
+    def app_info(self, slug, seconds, names):
+        """Read one app's info from the Supervisor and return the named fields of it."""
+        return app_fields(supervisor_data(self.ask_supervisor("GET", f"/addons/{slug}/info", seconds)), names)
+
+    def change_app(self, action, slug, options):
+        """Send one change of one app, then read the app's info back into the answer."""
+        seconds = APP_LONG_TIMEOUT_SECONDS if action in ("install", "update") else APP_SHORT_TIMEOUT_SECONDS
+        self.ask_supervisor("POST", APP_CHANGE_PATHS[action].format(slug=slug), seconds, options or None, action)
+        result = {"status": "ok", "action": action, "slug": slug}
+        try:
+            result["info"] = self.app_info(slug, APP_READBACK_TIMEOUT_SECONDS, APP_READBACK_FIELDS)
+        except AppAnswered as ended:
+            result["message"] = (f"The Supervisor accepted the {action}, but the app's info could not be read back "
+                                 f"({ended.answer['message']}). Read info with app_read before you report the result.")
+        return result
+
+    def list_apps(self, search):
+        """Return the apps of the store, installed or not, cut at MAX_APP_ANSWER_BYTES; search keeps the apps
+        with that word in the name or the slug."""
+        data = supervisor_data(self.ask_supervisor("GET", "/store/addons", APP_READ_TIMEOUT_SECONDS))
+        listed = data.get("addons")
+        apps = [app for app in listed if isinstance(app, dict)] if isinstance(listed, list) else []
+        word = search.strip().lower()
+        if word:
+            apps = [app for app in apps
+                    if any(word in str(app.get(key) or "").lower() for key in ("slug", "name"))]
+        rows, size = [], 0
+        for app in apps:
+            row = app_fields(app, APP_LIST_FIELDS)
+            size += len(json.dumps(row)) + 2
+            if size > MAX_APP_ANSWER_BYTES:
+                break
+            rows.append(row)
+        result = {"status": "ok", "action": "list", "total": len(apps), "apps": rows}
+        if len(rows) < len(apps):
+            result.update(list_cut=True, message=(
+                f"The list has {len(apps)} apps and shows the first {len(rows)}. Give search, a word of the name "
+                "or the slug, to see fewer."))
+        return result
+
+    def app_logs(self, slug):
+        """Return the end of one app's logs, which the Supervisor gives as plain text."""
+        response = self.ask_supervisor("GET", f"/addons/{slug}/logs", APP_READ_TIMEOUT_SECONDS)
+        text, cut = log_tail(response.content or b"")
+        result = {"status": "ok", "action": "logs", "slug": slug, "logs": text}
+        if cut:
+            result.update(logs_cut=True, message=f"Only the end of the log is shown, at most {MAX_LOG_BYTES} bytes.")
+        return result
+
     def serve(self, path):
         """Start a Unix socket server at path, readable by the worker's user only, that answers call requests.
 
@@ -572,7 +793,7 @@ class HomeAssistantCall:
 
             def handle(self):
                 """Read one bounded request, dispatch it and write the result as one JSON line."""
-                self.request.settimeout(CALL_TIMEOUT_SECONDS + 10)
+                self.request.settimeout(LONGEST_WAIT_SECONDS + 10)
                 try:
                     raw = self.rfile.readline(MAX_REQUEST_BYTES + 1)
                     if len(raw) > MAX_REQUEST_BYTES:

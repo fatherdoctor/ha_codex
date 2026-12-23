@@ -517,12 +517,15 @@ class StandInCodex:
     Running the tool is a real request through the worker's call service, so the fake Home Assistant records it.
     """
 
+    # The tool of the home_assistant_call server that is asked about and run: "call", or "app" for a change of an app.
+    tool = "call"
+
     def __init__(self, session, transport, calls, key, thread):
         self.session, self.transport, self.calls, self.key, self.thread = session, transport, calls, key, thread
         self.asked = None
 
     def run(self, arguments):
-        return self.calls.dispatch({"thread_id": ha_calls.THREAD, "arguments": arguments})
+        return self.calls.dispatch({"tool": self.tool, "thread_id": ha_calls.THREAD, "arguments": arguments})
 
     def call(self, arguments, review_status=None):
         """Ask to run the tool. Return the tool's result when it ran now, else None."""
@@ -530,7 +533,7 @@ class StandInCodex:
             return self.run(arguments)
         if self.thread["approvalsReviewer"] == "auto_review":
             review = {"threadId": "thread", "turnId": "turn", "reviewId": "review-1", "targetItemId": "call-1",
-                      "action": {"type": "mcpToolCall", "server": "home_assistant_call", "toolName": "call"}}
+                      "action": {"type": "mcpToolCall", "server": "home_assistant_call", "toolName": self.tool}}
             self.session.receive({"method": "item/autoApprovalReview/started",
                                   "params": {**review, "review": {"status": "inProgress"}}})
             self.session.receive({"method": "item/autoApprovalReview/completed",
@@ -539,7 +542,7 @@ class StandInCodex:
         self.asked = arguments
         self.session.receive({"id": "call-1", "method": "mcpServer/elicitation/request", "params": {
             "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
-            "message": 'Allow the home_assistant_call MCP server to run tool "call"?', "requestedSchema": {},
+            "message": f'Allow the home_assistant_call MCP server to run tool "{self.tool}"?', "requestedSchema": {},
             "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments}}})
         return None
 
@@ -649,6 +652,86 @@ class DeviceCallContractTests(unittest.TestCase):
         reviews = [event for event in self.events if event["type"] == "auto_review"]
         self.assertEqual([event["status"] for event in reviews], ["inProgress", "denied"])
         self.assertEqual(server.auto_review_step(reviews[-1])["status"], "failed")
+
+
+class AppChangeContractTests(unittest.TestCase):
+    """The same contract for one change of an app: what reaches a stand-in Supervisor in each mode, and when.
+
+    The tool is "app" of the same server, with the launch's own approval mode; the request is the worker's own.
+    """
+
+    setUp_base = attachments.AttachmentTests.setUp
+    setUp_launch = LaunchTests.setUp
+    create = attachments.AttachmentTests.create
+    switch = LaunchTests.switch
+    choose = LaunchTests.choose
+    ingress = admin.AdministratorPairingTests.ingress
+    start_codex = DeviceCallContractTests.codex
+    card = DeviceCallContractTests.card
+    REQUEST: ClassVar[dict] = {"action": "restart", "slug": "example_app"}
+    SENT: ClassVar[list] = [("POST", "/addons/example_app/restart"), ("GET", "/addons/example_app/info")]
+
+    def setUp(self):
+        self.setUp_launch()
+        self.sent = []
+
+        def supervisor(method):
+            def answer(url, **options):
+                self.sent.append((method, url.removeprefix("http://supervisor")))
+                data = {"result": "ok", "data": {"slug": "example_app", "state": "started"}}
+                return Mock(status_code=200, text="", json=Mock(return_value=data))
+            return answer
+
+        for method, name in (("POST", "post"), ("GET", "get")):
+            self.stack.enter_context(patch.object(ha_call.requests, name, supervisor(method)))
+        self.calls = ha_calls.chat_calls()
+        tool_threads.CHATS.bind("t1", ha_calls.THREAD)
+        self.addCleanup(tool_threads.CHATS.release, "t1")
+        self.key = self.calls.begin("t1")
+        self.assertIn('mcp_servers.home_assistant_call.tools.app.approval_mode="prompt"', server.call_mcp_args())
+
+    def codex(self, mode):
+        """The stand-in Codex of the device-call tests, asking about and running the app tool."""
+        codex = self.start_codex(mode)
+        codex.tool = "app"
+        return codex
+
+    def test_the_owner_is_asked_and_nothing_is_sent_before_a_yes(self):
+        for mode in ("default", "read-only"):
+            with self.subTest(mode=mode):
+                self.sent.clear()
+                codex = self.codex(mode)
+                self.assertIsNone(codex.call(self.REQUEST))
+                self.assertEqual((self.card()["status"], self.card()["tool"]), ("pending", "home_assistant_call.app"))
+                self.assertEqual(self.sent, [])
+                self.session.decide(self.card()["approval_id"], "allow")
+                self.assertEqual(codex.answered()["status"], "ok")
+                self.assertEqual(self.sent, self.SENT)
+
+    def test_nothing_is_sent_after_a_denial_or_when_the_exchange_ends_unanswered(self):
+        for ending in ("deny", "close"):
+            with self.subTest(ending=ending):
+                codex = self.codex("default")
+                codex.call(self.REQUEST)
+                if ending == "deny":
+                    self.session.decide(self.card()["approval_id"], "deny")
+                else:
+                    self.session.close()
+                self.assertIsNone(codex.answered())
+                self.assertEqual(self.sent, [])
+
+    def test_full_access_sends_the_request_with_no_question(self):
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        codex = self.codex("full-access")
+        self.assertEqual(codex.call(self.REQUEST)["status"], "ok")
+        self.assertEqual(self.records, [])
+        self.assertEqual(self.sent, self.SENT)
+
+    def test_auto_review_sends_nothing_after_a_denied_review_and_makes_no_card(self):
+        codex = self.codex("auto-review")
+        self.assertIsNone(codex.call(self.REQUEST, review_status="denied"))
+        self.assertEqual(self.records, [])
+        self.assertEqual(self.sent, [])
 
 
 class ReviewEventTypeTests(unittest.TestCase):

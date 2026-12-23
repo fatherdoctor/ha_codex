@@ -137,6 +137,11 @@ reads **Allow for this message** and lasts for that message only. A change of mo
 it, pause the chat or start a new one. A tool request has no such button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
+Codex can also install, update, start, stop and restart apps (add-ons) for you. It asks before each of these, like
+before a change to a device, and it tells you the app's version and state afterwards. For this the app has the
+Supervisor role `manager`. More:
+[Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
+
 ## Terminal (advanced)
 
 The terminal is the Codex command line in a shell, on the app's page. It is off by default, and you do not need it for

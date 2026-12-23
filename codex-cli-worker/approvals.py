@@ -18,7 +18,6 @@ from typing import Any, Callable, TextIO
 
 import hass_mcp
 
-
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 DISPLAY_LIMIT = 32000
 REQUEST_LIMIT = 50
@@ -41,18 +40,17 @@ DECISIONS = frozenset({"allow", "allow_chat", "deny"})
 # that unloads and resumes starts empty.
 SESSION_DECISION = "acceptForSession"
 
-# The (server, tool) pairs whose action requests get a page card: the plain Home Assistant tool that server.py
-# registers as home_assistant_call, and the write tools of the bundled Home Assistant MCP server (hass_mcp.py), which
-# Codex asks about before each call. The tools of the ChatGPT apps get a card too (app_tool_request). A question from
-# any other server or tool is still declined (_elicitation_refusal).
-TOOL_CARDS = frozenset({("home_assistant_call", "call"),
+# The (server, tool) pairs whose action requests get a page card: the two tools of home_assistant_call that change
+# something (call, and app for the apps of this Home Assistant), and the write tools of the bundled Home Assistant MCP
+# server (hass_mcp.py), which Codex asks about before each call. The tools of the ChatGPT apps get a card too
+# (app_tool_request). A question from any other server or tool is still declined (_elicitation_refusal).
+TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
                         *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS)})
 
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
 # arguments in tool_params. The tool name is only in its message, which for a tool outside the ChatGPT apps is always
 # this sentence (codex-rs/core/src/mcp_tool_call.rs, build_mcp_tool_approval_fallback_message).
 _TOOL_QUESTION = re.compile(r'Allow the ([A-Za-z0-9_-]{1,64}) MCP server to run tool "([A-Za-z0-9_-]{1,64})"\?')
-
 
 _SERVER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -69,13 +67,11 @@ _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
 # cannot add a second sentence to the line.
 _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
-
 def _elicitation_refusal(params: dict[str, Any]) -> str:
     """Name the tool server, when it has a plain name, in the refusal shown in the chat."""
     name = params.get("serverName")
     source = f"The {name} tool" if isinstance(name, str) and _SERVER_NAME.fullmatch(name) else "A tool"
     return f"{source} asked a question this page cannot show, so it was declined and nothing was changed."
-
 
 def decision_result(kind: str, decision: str) -> dict[str, Any]:
     """The reply Codex reads for a request of this kind: a tool's form, or a command's or file change's decision."""
@@ -86,18 +82,15 @@ def decision_result(kind: str, decision: str) -> dict[str, Any]:
         return {"action": "accept" if decision == "allow" else "decline", "content": None, "_meta": None}
     return {"decision": {"allow": "accept", "allow_chat": SESSION_DECISION}.get(decision, "decline")}
 
-
 def _is_tool_question(params: dict[str, Any]) -> bool:
     """True when this is Codex's own form before a tool call, not a question that a tool server asks."""
     meta = params.get("_meta")
     return params.get("mode") == "form" and isinstance(meta, dict) and meta.get("codex_approval_kind") == "mcp_tool_call"
 
-
 def plain_title(value: Any) -> str:
     """The value when it is a short plain name, else an empty string."""
     text = value.strip() if isinstance(value, str) else ""
     return text if _PLAIN_TITLE.fullmatch(text) else ""
-
 
 def tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
     """Return (server, tool) when this is Codex's own request to run a tool that has a page card, else None."""
@@ -109,7 +102,6 @@ def tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
         return None
     return server, question.group(2)
 
-
 def app_tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
     """Return (codex_apps, tool) when this is Codex's request to run a tool of a ChatGPT app, else None."""
     if params.get("serverName") != CODEX_APPS_SERVER or not _is_tool_question(params):
@@ -118,7 +110,6 @@ def app_tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
     if question:
         return CODEX_APPS_SERVER, question.group(1)
     return CODEX_APPS_SERVER, plain_title(params["_meta"].get("tool_title")) or "tool"
-
 
 _SERVICE_PATH = re.compile(r"/api/services/([a-z0-9_]+)/([a-z0-9_]+)")
 _SERVICE_WORDS = {"turn_on": "turns on", "turn_off": "turns off", "toggle": "toggles"}
@@ -276,13 +267,30 @@ def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
         return {"what": _DASHBOARD_WORDS[tool], "where": where, "effect": effect}
     return None
 
+# What each action of the app tool does (ha_call.py), in the card's words: the verb, and the effect in one sentence.
+_APP_WORDS = {
+    "install": ("Install", "The Supervisor downloads the app and installs it; the app is not started."),
+    "update": ("Update", "The app is replaced by its newest version, and starts again if it was running."),
+    "start": ("Start", "The app starts running."),
+    "stop": ("Stop", "The app stops running until it is started again."),
+    "restart": ("Restart", "The app stops and starts again; it is unavailable for a moment."),
+}
+def _app_confirmation(parsed: Any) -> dict[str, str] | None:
+    """Plain words for one change of an app (the app tool, ha_call.py), or None when the arguments do not fit its form."""
+    action, slug = (parsed.get("action"), parsed.get("slug")) if isinstance(parsed, dict) else (None, None)
+    words = _APP_WORDS.get(action) if isinstance(action, str) else None
+    if not words or not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9_-]+", slug):
+        return None
+    return {"what": f"{words[0]} the app {slug}.", "where": "This Home Assistant.", "effect": words[1]}
 
 def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]:
-    """Plain words for a tool request: the Home Assistant action it names, else the tool and its arguments."""
+    """Plain words for a tool request: the Home Assistant action or app change it names, else the tool and its arguments."""
     try:
         parsed = json.loads(arguments)
     except ValueError:
         parsed = None
+    if tool == "home_assistant_call.app" and (words := _app_confirmation(parsed)):
+        return words
     server, _, name = tool.partition(".")
     if server == hass_mcp.SERVER_NAME:
         words = _hass_mcp_confirmation(name, parsed)
@@ -302,7 +310,6 @@ def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]
     what = f"Run the tool {tool} with {_one_line(arguments)}." if alone else f"Run the tool {tool}, with the arguments shown below."
     return {"what": what, "where": "This Home Assistant.", "effect": "Only what the tool does with these arguments."}
 
-
 def _app_tool_confirmation(record: dict[str, Any], alone: bool) -> dict[str, str]:
     """Plain words for a ChatGPT app's tool call: which app and tool, and that it acts outside Home Assistant."""
     app = record.get("app") or "a ChatGPT app"
@@ -313,7 +320,6 @@ def _app_tool_confirmation(record: dict[str, Any], alone: bool) -> dict[str, str
     what = (f"Run the tool {tool} with {_one_line(record['arguments'])}." if alone
             else f"Let {app} run its tool {tool}, with the arguments shown below.")
     return {"what": what, "where": f"Your {app} account, connected through your ChatGPT sign-in.", "effect": effect}
-
 
 def _file_effect(paths: list[str]) -> str:
     """The plain effect of changing these files: the most specific one that applies to each, without repeats."""
@@ -336,7 +342,6 @@ def _changes_confirmation(changes: list[dict[str, Any]], alone: bool) -> dict[st
         what = f"{what[:-1]}: {', '.join(map(_one_line, paths[:3]))}{more}."
     return {"what": what, "where": (", ".join(paths) + ".") if paths else "Not given.", "effect": _file_effect(paths)}
 
-
 def confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe the redacted action without making or suppressing its approval decision."""
     alone = record.get("status") == "needs_yes"  # The page shows a refused step's words with no command below them.
@@ -352,14 +357,12 @@ def confirmation(record: dict[str, Any]) -> dict[str, str]:
         text["effect"] = "This request cannot be allowed here. " + record["note"]
     return text
 
-
 # Codex's reviewer reports each review it makes in an Auto-review chat (app-server-protocol common.rs at
 # rust-v0.166.0). It sends no request: it allows or denies in place of the person.
 AUTO_REVIEW_EVENTS = {"item/autoApprovalReview/started", "item/autoApprovalReview/completed"}
 AUTO_REVIEW_STATUSES = {"inProgress", "approved", "denied", "timedOut", "aborted"}
 AUTO_REVIEW_RISKS = {"low", "medium", "high", "critical"}
 AUTO_REVIEW_RATIONALE_LIMIT = 500
-
 
 def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
     """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
@@ -380,7 +383,6 @@ def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str
     return {"type": "auto_review", "review_id": str(params.get("reviewId") or "")[:128], "status": status,
             "risk_level": risk if risk in AUTO_REVIEW_RISKS else "", "action": str(action.get("type") or "")[:40],
             "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT]}
-
 
 class AppServerSession:
     """Run one app-server turn and correlate each user decision with its request.
@@ -496,8 +498,7 @@ class AppServerSession:
                 self.on_event({"type": "thread.started", "thread_id": self.thread_id})
                 self._start_turn({**self.turn_params, "threadId": self.thread_id})
                 return
-            self._request("initialize", {"clientInfo": {
-                "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}})
+            self._request("initialize", {"clientInfo": {"name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}})
 
     def _start_turn(self, params: dict[str, Any]) -> None:
         """Send turn/start, or the command's request in its place, and remember that a turn can now run."""
@@ -594,8 +595,7 @@ class AppServerSession:
             prompt_kind = {"command": "command", "writeStdin": "command_input"}.get(request_kind, "other")
         record: dict[str, Any] = {
             "approval_id": uuid.uuid4().hex, "status": "needs_yes" if self.unattended else "pending",
-            "reason": reason, "kind": kind,
-            "prompt_kind": prompt_kind, "can_allow": True, "command": "", "cwd": "", "changes": [],
+            "reason": reason, "kind": kind, "prompt_kind": prompt_kind, "can_allow": True, "command": "", "cwd": "", "changes": [],
         }
         if kind == "tool":
             # Shown in full or not allowed: the arguments Codex will send, as JSON, after credentials are hidden.
