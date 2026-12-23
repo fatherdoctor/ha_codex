@@ -364,6 +364,63 @@ class ConversationTests(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
                 self.assertEqual(self.new_chat_settings(), expected)
 
+    def new_chat_mode(self):
+        """Return the permission mode the catalog offers a new chat in the page."""
+        return self.client.get("/chat-options", headers=self.headers).json["new_chat_permission_mode"]
+
+    def test_new_chats_start_on_the_last_picked_mode(self):
+        """A mode picked for a new chat or a saved one is kept beside the model; a message that carries one is no pick."""
+        (self.root / "data").mkdir()
+        self.assertEqual(self.new_chat_mode(), "default")
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        self.assertEqual(self.post("/chat-options/new-chat", {"chat_settings": luna}).status_code, 200)
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "read-only"}).status_code, 200)
+        self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("read-only", luna))
+        # The first message carries a mode, and so does each later one.
+        response = self.post("/tasks", {"prompt": "Review", "permission_mode": "auto-review"})
+        task_id = response.json["task_id"]
+        self.finish(task_id)
+        response = self.post(f"/tasks/{task_id}/continue", {"message": "Next", "permission_mode": "auto-review"})
+        self.assertEqual(response.status_code, 200)
+        self.finish(task_id)
+        self.assertEqual(self.new_chat_mode(), "read-only")
+        # A pick in a saved chat counts, and a model choice after it leaves the mode.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"permission_mode": "auto-review"}).status_code, 200)
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna}).status_code, 200)
+        self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("auto-review", luna))
+        # An option that sets the model does not hide the mode.
+        with patch.object(server, "read_options", return_value={"model_pin": "gpt-6.1-sol"}):
+            self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("auto-review", None))
+
+    def test_the_kept_mode_is_only_for_new_chats_in_the_page(self):
+        """A caller that sends no mode and a schedule both keep the default mode."""
+        (self.root / "data").mkdir()
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "auto-review"}).status_code, 200)
+        default = server.protected_policy.mode_settings(server.protected_policy.DEFAULT_MODE)
+        task_id = self.create()
+        self.assertEqual(server.task_mode_settings(task_id), default)
+        self.finish(task_id)
+        worker = server.schedule_service.worker
+        with (patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+              patch.object(worker, "start_background_task")):
+            server.schedule_service.runner.submit("scheduled-mode", "Check", "default", "Morning check", "c" * 32)
+        self.assertEqual(server.tasks["scheduled-mode"]["permission_mode"], server.protected_policy.DEFAULT_MODE)
+        self.assertEqual(server.task_mode_settings("scheduled-mode"), default)
+
+    def test_a_damaged_kept_mode_gives_ask_for_approval(self):
+        """An unknown mode, Full access, a wrong type or an unreadable file never reaches a new chat."""
+        (self.root / "data").mkdir()
+        path = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        for text in ('{"permission_mode": "invented-mode"}', '{"permission_mode": "full-access"}',
+                     '{"permission_mode": ["read-only"]}', '{"permission_mode": null}', '{"model": null}',
+                     '["read-only"]', "{not json"):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(self.new_chat_mode(), "default")
+        # The next pick repairs the file.
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "read-only"}).status_code, 200)
+        self.assertEqual(self.new_chat_mode(), "read-only")
+
     def test_a_choice_that_cannot_be_kept(self):
         """A bad choice is refused; when the file cannot be written, a saved chat still keeps its choice."""
         self.assertEqual(self.post("/chat-options/new-chat", {}).status_code, 400)
