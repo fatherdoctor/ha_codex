@@ -537,7 +537,11 @@ class CoreAccess:
         deadline = self._clock() + RESTORE_WAIT_SECONDS
         while self._clock() < deadline:
             self._sleep(RESTORE_PROBE_SECONDS)
-            if self._probe(url)[0] != 200:  # The old Core still answers 403 for a moment.
+            try:
+                status, _ = self._probe(url)
+            except Exception:
+                continue
+            if status != 200:  # The old Core still answers 403 for a moment.
                 continue
             found = self._check(url, credential, math.inf)
             if found is not None and found["state"] in ("clear", "counted"):

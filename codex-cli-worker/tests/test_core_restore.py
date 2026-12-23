@@ -44,7 +44,10 @@ class World:
     def probe(self, _url):
         if not self.restarts:
             return 403, APP_IP
-        return self.after.pop(0) if len(self.after) > 1 else self.after[0]
+        answer = self.after.pop(0) if len(self.after) > 1 else self.after[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def edit(self, _path, _address, _backups):
         self.edits += 1
@@ -151,6 +154,7 @@ class CoreRestoreTests(unittest.TestCase):
             ("changed address", World(supervisor=OTHER_IP), "banned", {}, 200, "manual", 0, 0, "unknown"),
             ("unreadable file", World(listed=None), "banned", {}, 200, "manual", 0, 0, "unknown"),
             ("403 then 200", World(after=(blocked, gone, answers)), "banned", {}, 200, "done", 1, 1, "clear"),
+            ("probe raises then 200", World(after=(OSError("synthetic"), answers)), "banned", {}, 200, "done", 1, 1, "clear"),
             ("sign-ins still counted", World(), "banned", {"session": COUNTED}, 200, "done", 1, 1, "counted"),
             ("restart raises", World(reply=OSError("synthetic")), "banned", {}, 200, "done", 1, 1, "clear"),
             ("restart 502", World(reply=502), "banned", {}, 200, "done", 1, 1, "clear"),
