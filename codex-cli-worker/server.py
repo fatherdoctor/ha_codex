@@ -2273,10 +2273,10 @@ def append_activity_step(task_id: str, step: dict[str, Any], *, force: bool = Fa
         existing["seq"] = record["seq"]
         if step["status"] != "running" and existing["duration_ms"] is None and step["id"] in clock:
             existing["duration_ms"] = int((now - clock.pop(step["id"])) * 1000)
-        if (step["status"] != "running" and existing.get("kind") == "tool_call"
-                and existing.get("text") == "home_assistant_call · call"
-                and record.get("approval_resolved") is not None):
-            record["call_after_approval_ms"] = max(0, int((now - record["approval_resolved"]) * 1000))
+            if (existing.get("kind") == "tool_call"
+                    and existing.get("text") == "home_assistant_call · call"
+                    and record.get("approval_resolved") is not None):
+                record["call_after_approval_ms"] = max(0, int((now - record["approval_resolved"]) * 1000))
 
 
 def append_activity_error(task_id: str, message: Any) -> None:

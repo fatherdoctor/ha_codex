@@ -552,6 +552,29 @@ class TurnLatencyTests(unittest.TestCase):
                 self.assertEqual(timings["phases_ms"], phases)
                 self.assertEqual(sum(phases.values()), timings["total_ms"])
 
+    def test_repeated_completion_keeps_the_first_post_approval_duration(self):
+        task_id = self._create_chat("Check the call duration")
+        turn_id = server.tasks[task_id]["current_turn_id"]
+        item = {"id": "call", "type": "mcp_tool_call", "server": "home_assistant_call", "tool": "call"}
+        with patch.object(server.time, "monotonic", return_value=0) as clock:
+            server.start_activity(task_id, turn_id)
+            server.start_phase(task_id, "launch", "")
+            server.record_activity_event(task_id, {"type": "turn.started"})
+            server.record_activity_event(task_id, {
+                "type": "item.started", "item": {**item, "status": "in_progress"},
+            })
+            clock.return_value = 0.25
+            server.note_activity_approvals(task_id, turn_id, [{"status": "allowed"}], True)
+            for instant in (0.5, 1):
+                clock.return_value = instant
+                server.record_activity_event(task_id, {
+                    "type": "item.completed", "item": {**item, "status": "completed"},
+                })
+            server.finish_activity(task_id)
+        timings = server.load_stored_activity(task_id, turn_id)["timings"]
+        self.assertEqual(timings["steps"]["call"], {"count": 1, "duration_ms": 500, "after_approval_ms": 250})
+        self.assertEqual(timings["phases_ms"]["execution"], 500)
+
     def test_capped_activity_flags_partial_phase_coverage(self):
         task_id = self._create_chat("Check the activity limit")
         turn_id = server.tasks[task_id]["current_turn_id"]
