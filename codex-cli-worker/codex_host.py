@@ -671,6 +671,9 @@ class CodexHost:
 
         The session's close sends turn/interrupt for this chat's thread. When turn/completed does not arrive in
         time, the exchange counts as stopped and a restart is due (False).
+
+        The session stays with the chat until the wait is over: when close came before the reply to turn/start, that
+        reply must still reach the session, which then sends the interrupt.
         """
         with self.lock:
             chat = self.chats.get(chat_id)
@@ -680,15 +683,17 @@ class CodexHost:
         if session is not None:
             session.close()
         with self.lock:
-            chat.session = None
             running = chat.turn_running or bool(getattr(session, "turn_running", False))
-        if running and not chat.turn_done.wait(timeout):
-            with self.lock:
+        ended = not running or chat.turn_done.wait(timeout)
+        with self.lock:
+            if chat.session is session:
+                chat.session = None
+            if not ended:
                 chat.turn_running = False
                 self.restart_due = True
+        if not ended:
             self.log("Codex host: a canceled turn did not end; restart due.")
-            return False
-        return True
+        return ended
 
     def stderr_mark(self) -> int:
         """Return a mark of the error output read so far, for stderr_since."""

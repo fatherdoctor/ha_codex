@@ -352,6 +352,34 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(self.host.live_chats(), ["task"])
         self.assertEqual(self.started_alone, [])
 
+    def test_cancel_before_codex_answers_turn_start_interrupts_the_turn(self):
+        held: list[partial] = []  # The turn/start that Codex has not answered yet.
+
+        def next_live():
+            live = LiveCodex(hold=True)
+            start_turn = live.start_turn
+            live.start_turn = lambda *call: held.append(partial(start_turn, *call))
+            return live
+
+        self.next_live = next_live
+        # Shorter than the join below, so a turn that gets no interrupt fails this test and leaves no thread behind.
+        self.stack.enter_context(patch.object(self.host, "cancel", partial(self.host.cancel, timeout=3)))
+        runner = threading.Thread(target=self.message)
+        runner.start()
+        self.wait_for(lambda: held)
+        response = server.app.test_client().post(
+            "/tasks/task/cancel", headers={"Authorization": f"Bearer {server.api_token()}"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        live = self.spawned[0]
+        self.assertEqual(live.methods("turn/interrupt"), [], "the turn has no id yet")
+        held[0]()
+        runner.join(10)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual([call["params"]["turnId"] for call in live.methods("turn/interrupt")], ["live-turn-1"])
+        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertFalse(self.host.restart_due)
+        self.assertEqual(len(self.spawned), 1, "the process stays up for the other chats")
+
     def test_stall_interrupts_only_the_turn(self):
         self.options["task_stall_seconds"] = 1
         self.next_live = lambda: LiveCodex(hold=True)
