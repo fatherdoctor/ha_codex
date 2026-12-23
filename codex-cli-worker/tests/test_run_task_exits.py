@@ -52,6 +52,18 @@ class RunTaskExitTests(unittest.TestCase):
         path = self.config / "codex_tasks" / self.task_id / "codex.log"
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
+    def assert_saved_timing(self, phase, *, status):
+        """Finalizing a started activity writes one timing summary and preserves the outcome."""
+        server.finish_activity(self.task_id)
+        self.assertEqual(self.task()["status"], status)
+        activity = server.load_stored_activity(self.task_id, self.turn_id)
+        timings = activity["timings"]
+        self.assertIn(phase, timings["phases_ms"])
+        self.assertEqual(sum(timings["phases_ms"].values()), timings["total_ms"])
+        timing_lines = [line for line in self.log().splitlines() if "Turn timings: " in line]
+        self.assertEqual(len(timing_lines), 1)
+        self.assertIn(f"{phase}={timings['phases_ms'][phase]}ms", timing_lines[0])
+
     def result_events(self):
         """The codex_cli_task_result events fired for the task (setUp records every event's data)."""
         return [event for event in self.events if event.get("task_id") == self.task_id and "response" in event]
@@ -100,6 +112,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         self.assertTrue(self.reviewed())
         self.assertIn("worker: Starting Codex: ", self.log())
+        self.assert_saved_timing("answer_processing", status="completed")
         events = self.result_events()
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]["status"], events[0]["codex_status"]), ("completed", "completed"))
@@ -154,6 +167,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIn("invented: no such file", task["details"])
         self.assertIn("invented: no such file", self.log())
         self.assertFalse(self.reviewed())
+        self.assert_saved_timing("launch", status="failed")
 
     def test_a_final_answer_file_that_cannot_be_reset_is_failed_before_codex_starts(self):
         # A folder where the answer file goes: removing the old answer fails.
@@ -226,6 +240,7 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual(self.result_events(), [])
         server.notify.assert_not_called()
         self.assert_left_no_process()
+        self.assert_saved_timing("review", status="cancelled")
 
     def test_a_cancel_after_the_last_check_is_kept_by_the_refused_final_update(self):
         # The image collection runs after the last cancel check: only the refused final update stops the run.
