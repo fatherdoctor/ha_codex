@@ -61,6 +61,7 @@ import terminal_door
 import tool_threads
 import update_status
 from core_address import CoreAddress, probe_core
+import core_access as core_access_module
 from relay_reads import RelayReads, ReadError as RelayReadError
 import retention
 import schedule_api
@@ -2260,6 +2261,13 @@ def record_activity_event(task_id: str, event: Any) -> None:
         finish_phase(task_id, "launch", "think")
         item = event.get("item")
         if isinstance(item, dict):
+            if item.get("type") == "command_execution" and core_access_module.text_has_auth_response(
+                item.get("aggregated_output")
+            ):
+                with lock:
+                    record = task_activity.get(task_id)
+                    if record is not None:
+                        record["auth_response"] = True
             step = activity_step_from_item(item)
             if step is not None:
                 append_activity_step(task_id, step)
@@ -4538,12 +4546,24 @@ Pages contain Liquid tags; snippets they include are under _includes. Search for
 
 
 core_address = CoreAddress()
+core_access = core_access_module.CoreAccess(
+    state_path=lambda: DATA_ROOT / core_access_module.STATE_FILE,
+    create_notification=create_persistent_notification,
+    dismiss_notification=dismiss_persistent_notification,
+)
+
+
+def check_core_access(options: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Check whether Home Assistant Core has blocked this app's direct address."""
+    opts = read_options() if options is None else options
+    return core_access.check(codex_ha_url(opts), ha_token())
 
 
 def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read Supervisor metadata at startup and each actual task or relay launch."""
+    opts = read_options() if options is None else options
     token = ha_token()
-    value = core_address.refresh(read_options() if options is None else options, token,
+    value = core_address.refresh(opts, token,
                                  probe=probe_core if token else None,
                                  retry_wait=(lambda: time.sleep(1)) if token else None)
     source = value['source']
@@ -4551,6 +4571,7 @@ def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any
         print(f"Core address source: verified fallback API probe on port {urlparse(value['url']).port}.", flush=True)
     else:
         print(f"Core address source: {source}.", flush=True)
+    check_core_access(opts)
     return value
 
 
@@ -6900,11 +6921,14 @@ def _run_background_task(
             tool_threads.CHATS.release(task_id)
         with lock:
             result = tasks.get(task_id, {}).get("status")
+            check_access = core_access_module.exchange_had_auth_response(task_activity.get(task_id))
         record_diagnostic("finish", task_id, {"completed": "done", "waiting_for_input": "done", "cancelled": "stopped",
                                      "failed": "failed"}.get(result, "unknown"))
         finish_activity(task_id)
         remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
         start_next_queued(release=task_id)
+        if check_access:
+            check_core_access()
         try:
             cleanup_backups()
         except Exception as exc:
@@ -7317,6 +7341,7 @@ def status() -> Response:
             "remote_control": remote_control_summary(),
             "github": github_service.status(),
             "full_access": full_access_payload(),
+            "core_access": core_access.snapshot(),
         }
     )
 

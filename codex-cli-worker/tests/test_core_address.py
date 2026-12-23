@@ -162,6 +162,7 @@ class AddressTests(unittest.TestCase):
              patch.object(server, 'read_options', return_value=options), \
              patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
              patch.object(core_address, 'get_json', return_value=info(80)), \
+             patch.object(server, 'check_core_access'), \
              patch.dict(os.environ, {'SUPERVISOR_TOKEN': 'synthetic-supervisor', 'HA_TOKEN': 'inherited',
                                      'HA_URL': 'http://stale.example.test', 'HA_RELAY_CAPABILITY': 'stale'}):
             server.refresh_core_address(); env = server.codex_env()
@@ -197,6 +198,7 @@ class AddressTests(unittest.TestCase):
              patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'HA_TOKEN': ''}), \
              patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
              patch.object(core_address, 'get_json', return_value=info(80)) as metadata, \
+             patch.object(server, 'check_core_access'), \
              patch.object(remote_control.threading, 'Thread'):
             proc = types.SimpleNamespace(stdout=io.StringIO(''), wait=lambda: 0, poll=lambda: None)
             popen = Mock(return_value=proc)
