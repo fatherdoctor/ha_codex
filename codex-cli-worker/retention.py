@@ -8,6 +8,7 @@ The rules, all in this one file so a reader can check them without the server:
   approved and on, and the time of its latest run counts as the chat's latest message.
 * The chat page shows a deletion warning for the last `WARNING_DAYS` days before the deletion.
 * A chat that is running or waiting is never deleted, and a chat whose last activity cannot be read is kept.
+* After a stop of more than a day nothing is deleted for `WARNING_DAYS` days, so each due chat shows its warning first.
 
 Nothing here touches the disk or the clock; the server passes in the chats, the time and the schedule facts.
 """
@@ -75,14 +76,26 @@ def last_activity(task: Mapping[str, Any], scheduled: Mapping[str, float]) -> fl
     return max(known) if known else None
 
 
-def deletion_time(task: Mapping[str, Any], days: int, scheduled: Mapping[str, float]) -> float | None:
+def wait_after_stop(last_pass: float, not_before: float, now: float) -> float:
+    """Return the time before which no chat is deleted, or 0 for no wait; a wait that stands never moves.
+
+    `last_pass` is when the last deletion pass ran, 0 when that is not known.
+    """
+    if not not_before and now - last_pass > SECONDS_PER_DAY:
+        return now + WARNING_DAYS * SECONDS_PER_DAY
+    return not_before
+
+
+def deletion_time(
+    task: Mapping[str, Any], days: int, scheduled: Mapping[str, float], not_before: float = 0,
+) -> float | None:
     """Return when the chat is deleted if nothing happens (epoch seconds), or None if it is not on the way out."""
     if task.get("pinned"):
         return None
     active = last_activity(task, scheduled)
     if active is None or active == ALWAYS_ACTIVE:
         return None
-    return active + days * SECONDS_PER_DAY
+    return max(active + days * SECONDS_PER_DAY, not_before)
 
 
 def is_busy(task: Mapping[str, Any], active_ids: Iterable[str] = ()) -> bool:
@@ -92,26 +105,26 @@ def is_busy(task: Mapping[str, Any], active_ids: Iterable[str] = ()) -> bool:
 
 def expired_ids(
     tasks: Iterable[Mapping[str, Any]], now: float, days: int, scheduled: Mapping[str, float],
-    active_ids: Iterable[str] = (),
+    active_ids: Iterable[str] = (), not_before: float = 0,
 ) -> list[str]:
     """Return the ids of the chats whose deletion time has come, oldest first."""
     busy_ids = set(active_ids)
     due: list[tuple[float, str]] = []
     for task in tasks:
-        when = deletion_time(task, days, scheduled)
+        when = deletion_time(task, days, scheduled, not_before)
         if when is not None and when <= now and not is_busy(task, busy_ids):
             due.append((when, str(task["task_id"])))
     return [task_id for _when, task_id in sorted(due)]
 
 
 def deletion_warning(
-    task: Mapping[str, Any], now: float, days: int, scheduled: Mapping[str, float],
+    task: Mapping[str, Any], now: float, days: int, scheduled: Mapping[str, float], not_before: float = 0,
 ) -> dict[str, Any] | None:
     """Return what the page shows for a chat in its last WARNING_DAYS days, or None.
 
     `deletes_at` is an ISO time in UTC and `days_left` counts whole days, rounded up, so the last day reads 1.
     """
-    when = deletion_time(task, days, scheduled)
+    when = deletion_time(task, days, scheduled, not_before)
     if when is None or when <= now or when - now > WARNING_DAYS * SECONDS_PER_DAY:
         return None
     return {

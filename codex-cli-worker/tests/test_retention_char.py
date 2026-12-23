@@ -1,4 +1,5 @@
 """Characterize retention decisions and the worker's handling of absent chat folders."""
+import json
 import sys
 import tempfile
 import unittest
@@ -95,6 +96,9 @@ class MissingFolders(unittest.TestCase):
             server.tasks.update({empty: chat(empty, 20), missing: chat(missing, 19)})
             (task_root / empty).mkdir(parents=True)
             self.assertFalse((task_root / missing).exists())
+            # The app was on until now, so no wait after a long stop begins.
+            (server.DATA_ROOT / "chat_retention.json").write_text(
+                json.dumps({"last_pass": NOW.timestamp() - 3600}), encoding="utf-8")
             self.assertEqual(server.delete_expired_chats(NOW.timestamp()), [empty, missing])
             self.assertFalse((task_root / empty).exists())
             self.assertEqual(server.tasks, {})
