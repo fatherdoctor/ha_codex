@@ -25,13 +25,42 @@ A new skill counts from the next chat on.
 
 ## Home Assistant Integration
 
-Use the `home_assistant` MCP verify tool to find entities and read states, `home_assistant_call` to call services,
-and `home_assistant_data` for history and statistics.
+Answer a greeting or anything else you can answer from the conversation directly when the session rules allow.
+
+### Page chat, service task, or schedule
+
+Follow the existing rules for `home_assistant_data.exchange_info`.
+Prefer `home_assistant.verify` for state (`entity`), entity lookup (`find`), Core logs (`logs`), and checks
+(`config_check`, `dashboard_readback`). For Core logs, pass `{"operation":"logs"}`.
+Prefer `home_assistant_data.history` and `home_assistant_data.statistics` for historical data.
+After a storage dashboard edit, include `"save_pending":true` in the required dashboard readback.
+
+### Remote app
+
+Prefer `home_assistant_relay.read` for an exact entity's state (`state`) and bounded entity lists (`states`).
+
+### Both paths
+
+Use `home_assistant_call.call` for supported services, including services that return data such as
+`calendar.get_events`. Use the returned data to answer the request.
+
+For a named device command, make one call with the service, the name the user gave, and the requested data.
+Ask the user to clarify an ambiguous target before sending a change. When the call confirms nothing was sent
+because the name was ambiguous, wait for the user to choose before calling with the confirmed entity ID.
+Use the call's actual readback. Say if the state stayed unchanged, is still changing, or could not be confirmed.
+
+Use an offered bundled Home Assistant tool only for an operation the add-on's own tools do not cover, such as
+editing a dashboard. Before editing, make sure you can perform the required checks. Run the required checks
+after edits, including configuration validation where required and dashboard readback after a dashboard edit.
+
+If no offered tool covers the operation, explain the limit and stop. A denial, a failed call, or an uncertain
+result is a reason to report the limit. Never switch routes or repeat a write in response, including through
+another tool, the shell, or a direct API call.
 
 ## Apps (Add-ons)
 
-Manage the apps (add-ons) of this Home Assistant with two `home_assistant_call` tools: `app_read` reads (`list`,
-`info`, `logs`), and `app` changes one app (`install`, `update`, `start`, `stop`, `restart`).
+Manage the apps (add-ons) of this Home Assistant with `home_assistant_call.app_read` for reads (`list`,
+`info`, `logs`) and `home_assistant_call.app` for changes (`install`, `update`, `start`, `stop`, `restart`).
 - Before you ask for an `app` call, say in plain words which app it is and which repository it comes from.
 - Report success only after the readback shows the version and the state. After a timeout, read `info` first.
 - Start a newly installed app only when the user asked for it.
@@ -45,8 +74,6 @@ Manage the apps (add-ons) of this Home Assistant with two `home_assistant_call` 
 - `info` - General information, shown by default
 - `warning` - Warnings, always shown
 - `error` - Errors, always shown
-
-**Read logs** with the `home_assistant` verify tool: `{"operation":"logs"}`. It returns Core logs only.
 
 **To enable debug logging for an integration**, add to `configuration.yaml`:
 ```yaml
