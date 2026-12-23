@@ -2064,6 +2064,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_text_size.cjs")(browser, output, errors);
     await require("./browser_slash.cjs")(browser, errors);
     await require("./browser_file_link.cjs")(browser, output, errors);
+    await require("./browser_app_save.cjs")(browser, output, errors);
     await require("./browser_answer_bleed.cjs")(browser, output, errors);
     await require("./browser_thinking.cjs")(browser, output, errors);
     await require("./browser_reply_layout.cjs")(browser, output, errors);

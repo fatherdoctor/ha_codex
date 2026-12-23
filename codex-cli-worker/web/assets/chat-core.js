@@ -265,6 +265,57 @@ function showError(error) {
   $("error").textContent = error ? String(error.message || error) : "";
   $("error").hidden = !error;
 }
+// The Home Assistant app shows this page in a web view (WKWebView on iPhone and iPad, a WebView on Android) that
+// ignores the download attribute and Content-Disposition: attachment, so a download link does nothing there. Where
+// that web view has the system share sheet, a tap shares the file instead; its Save Image and Save to Files keep it.
+const IN_HA_APP = /Home Assistant\/|; wv\)/.test(navigator.userAgent);
+// The share sheet refuses or mislabels a file of an unknown type, and the files route always answers
+// application/octet-stream, so the type comes from the name for the kinds Codex usually makes.
+const SHARE_TYPES = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
+};
+/** Return the file at url, fetched for the share sheet, typed by its name where the server gives no useful type. */
+async function fileForShare(url, name) {
+  const response = await pageFetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error("The file could not be loaded. Try again.");
+  const blob = await response.blob();
+  const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  return new File([blob], name, { type: SHARE_TYPES[extension] || blob.type || "application/octet-stream" });
+}
+// One for the page, not for each link: there is one share sheet, and a redraw of the chat makes new links.
+let shareBusy = false;
+/**
+ * In the Home Assistant app, make a tap on a download link open the share sheet with the file. Elsewhere, and
+ * where the web view has no share sheet, the link downloads as before. A tap fetches the file; if the web view then
+ * refuses the share because the tap is too old, the link asks for a second tap, which shares the kept file at once.
+ * In every other case the file is dropped, so the next save gets it as it is then.
+ */
+function offerAppSave(link, name) {
+  if (!IN_HA_APP || typeof navigator.share !== "function" || typeof navigator.canShare !== "function") return;
+  const label = link.textContent;
+  let kept = null;
+  link.addEventListener("click", async (event) => {
+    event.preventDefault();
+    if (shareBusy) return;
+    shareBusy = true;
+    showError(null);
+    let file = kept;
+    kept = null;
+    try {
+      file ||= await fileForShare(link.href, name);
+      if (!navigator.canShare({ files: [file] }))
+        throw new Error("This app cannot save this file. Open Home Assistant in a web browser to download it.");
+      await navigator.share({ files: [file] });
+    } catch (error) {
+      if (error?.name === "NotAllowedError" && file) kept = file;
+      else if (error?.name !== "AbortError") showError(error); // AbortError: the user closed the share sheet.
+    } finally {
+      link.textContent = kept ? "Tap again to save" : label;
+      shareBusy = false;
+    }
+  });
+}
 /**
  * Format a timestamp in the browser's locale as a day and month, or as a full
  * date and time when full is set. Returns "" for a value that is not a date.
