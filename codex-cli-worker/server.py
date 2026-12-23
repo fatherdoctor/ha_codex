@@ -4555,7 +4555,7 @@ core_access = core_access_module.CoreAccess(
 
 
 def check_core_access(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Check whether Home Assistant Core has blocked this app's direct address."""
+    """Check whether Home Assistant Core counts failed sign-ins from this app's direct address or has blocked it."""
     opts = read_options() if options is None else options
     return core_access.check(codex_ha_url(opts), ha_token())
 
@@ -4880,6 +4880,15 @@ def permissions_note(settings: dict[str, str]) -> str:
     return f"sandbox {sandbox}, approval policy {approval}: {what}"
 
 
+def home_assistant_block_note() -> str:
+    """Tell Codex to stop its own calls while Home Assistant counts or blocks them; empty when it does neither."""
+    message = core_access.snapshot()["message"]
+    if not message:
+        return ""
+    return (f"{message} Stop calling Home Assistant directly, and do not try again. Use the Home Assistant tools. "
+            "Tell the person that the app page shows how to lift the block.")
+
+
 def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = False,
                   permissions: str = "") -> dict[str, str]:
     """Return what Codex needs to know about this message only, for the exchange_info tool.
@@ -4896,6 +4905,7 @@ def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = F
         "attachments": attached_image_note(task_id).strip(),
         "files": chat_files_note(task_id),
         "home_assistant_api": home_assistant_api_instructions(read_options()).strip(),
+        "home_assistant_block": home_assistant_block_note(),
         "documentation": ha_docs_note().strip(),
         "github": github_service.prompt_note().strip(),
     }
@@ -4908,7 +4918,8 @@ EXCHANGE_INFO_CHANGED = (
     "[Home Assistant page] Session details changed, or this chat has not read them yet. "
     "Call the home_assistant_data exchange_info tool once before acting."
 )
-SESSION_EXCHANGE_KEYS = ("owner_instructions", "files", "home_assistant_api", "documentation", "github")
+SESSION_EXCHANGE_KEYS = ("owner_instructions", "files", "home_assistant_api", "home_assistant_block", "documentation",
+                         "github")
 EXCHANGE_INFO_CACHE_MAX = 256
 # Cached session-level exchange_info entries keyed by task_id. Only a speed-up: what a thread was told is the
 # task's told_exchange_info, which survives a restart.
@@ -4958,6 +4969,7 @@ def _exchange_info_env_signature(task_id: str, options: dict[str, Any], permissi
         bool(private_writable_root(chat_files_dir(task_id))),
         docs_sig,
         github_service.current_state(),
+        core_access.snapshot()["state"],
     )
 
 

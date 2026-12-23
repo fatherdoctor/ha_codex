@@ -1,4 +1,4 @@
-"""Detect when Home Assistant Core has blocked this app's direct IP address."""
+"""Detect when Home Assistant Core counts failed sign-ins from this app's direct IP address, or has blocked it."""
 from __future__ import annotations
 
 import ipaddress
@@ -26,16 +26,23 @@ IP_BANS_MAX_BYTES = 1024 * 1024
 SELF_INFO_URL = "http://supervisor/addons/self/info"
 NOTIFICATION_ID = "codex_cli_core_access"
 NOTIFICATION_TITLE = "Home Assistant blocked this app"
+COUNTED_TITLE = "Home Assistant counts failed sign-ins from this app"
+LOGIN_NOTIFICATION_ID = "http-login"  # Home Assistant's own notification "Login attempt failed"
+LOGIN_READ_LIMITS = ha_client.WsLimits(timeout=5, deadline=5, max_frame_bytes=256 * 1024, max_frames=5)
 PROBE_MAX_BYTES = 65536
 PROBE_TIMEOUT = (1, 2)
 CHECK_TIMEOUT = 3.0
 SUPERVISOR_TIMEOUT = (1, 1)
 BAN_BODY = b"403: Forbidden"
-STATES = frozenset(("clear", "banned", "restart_needed", "unknown"))
+STATES = frozenset(("clear", "counted", "banned", "restart_needed", "unknown"))
 
 BLOCKED_MESSAGE = (
     "Home Assistant has blocked this app after too many failed sign-ins. "
     "The Home Assistant tools still work. Commands that call Home Assistant directly do not."
+)
+COUNTED_MESSAGE = (
+    "Home Assistant refused requests from this app as failed sign-ins. "
+    "If this continues, Home Assistant will block the app."
 )
 RESTART_STEPS = "The entry is gone from the block list. Restart Home Assistant to lift the block."
 
@@ -94,6 +101,8 @@ def describe(state: str, address: str | None) -> tuple[str, str]:
     """Return (message, steps) for a state and optional IP address; empty strings when clear."""
     if state == "clear":
         return "", ""
+    if state == "counted":
+        return COUNTED_MESSAGE, ""
     if state == "restart_needed":
         return BLOCKED_MESSAGE, RESTART_STEPS
     if address:
@@ -193,6 +202,23 @@ def read_ip_bans(address: str) -> bool | None:
     return any(_normalize_ip(key) == target for key in parsed)
 
 
+def read_counted(credential: str, address: str) -> bool:
+    """Return whether Home Assistant's "Login attempt failed" notification names address; False when it cannot tell."""
+    try:
+        entries = ha_client.ws(credential, [{"type": "persistent_notification/get"}], LOGIN_READ_LIMITS)[0]
+    except Exception as exc:
+        print(f"Could not read Home Assistant's notifications: {type(exc).__name__}", flush=True)
+        return False
+    if isinstance(entries, list) and all(isinstance(entry, dict) for entry in entries):
+        message = next((entry.get("message") for entry in entries
+                        if entry.get("notification_id") == LOGIN_NOTIFICATION_ID), "")
+        if isinstance(message, str):
+            # The message reads "... from HOST (ADDRESS). See the log for details."
+            return any(_normalize_ip(word.strip(".,")) == address for word in re.split(r"[\s()]+", message))
+    print("Home Assistant's notifications have an unknown shape.", flush=True)
+    return False
+
+
 def text_has_auth_response(text: Any) -> bool:
     """Return whether command output contains an HTTP 401 or 403 response."""
     return isinstance(text, str) and bool(AUTH_RESPONSE_RE.search(text))
@@ -211,7 +237,7 @@ def exchange_had_auth_response(activity: dict[str, Any] | None) -> bool:
 
 
 class CoreAccess:
-    """Track whether Home Assistant Core has blocked this app's direct IP address."""
+    """Track whether Home Assistant Core counts failed sign-ins from this app's direct IP address or has blocked it."""
 
     def __init__(
         self,
@@ -291,7 +317,8 @@ class CoreAccess:
                 self._dismiss_notification(NOTIFICATION_ID)
             else:
                 body = f"{snap['message']}\n\n{snap['steps']}".strip()
-                self._create_notification(NOTIFICATION_TITLE, body, NOTIFICATION_ID)
+                title = COUNTED_TITLE if snap["state"] == "counted" else NOTIFICATION_TITLE
+                self._create_notification(title, body, NOTIFICATION_ID)
         except Exception:
             pass
 
@@ -332,34 +359,35 @@ class CoreAccess:
         if status not in (200, 403) or time.monotonic() >= deadline:
             return
 
+        local_ip = _normalize_ip(local_raw)
+        own_address: str | None = None
+        if credential and local_ip is not None:
+            try:
+                supervisor_ip = _normalize_ip(self._read_supervisor(credential))
+            except Exception:
+                supervisor_ip = None
+            if supervisor_ip is not None and supervisor_ip == local_ip:
+                own_address = local_ip
+        new_address = own_address
         if status == 200:
-            new_state = "clear"
-            new_address: str | None = None
-        else:
-            local_ip = _normalize_ip(local_raw)
-            own_address: str | None = None
-            if credential and local_ip is not None:
-                try:
-                    supervisor_ip = _normalize_ip(self._read_supervisor(credential))
-                except Exception:
-                    supervisor_ip = None
-                if supervisor_ip is not None and supervisor_ip == local_ip:
-                    own_address = local_ip
-            if own_address is None:
-                new_state = "unknown"
-                new_address = None
+            if own_address is not None and read_counted(credential, own_address):
+                new_state = "counted"
             else:
-                try:
-                    listed = self._read_bans(own_address)
-                except Exception:
-                    listed = None
-                if listed is True:
-                    new_state = "banned"
-                elif listed is False:
-                    new_state = "restart_needed"
-                else:
-                    new_state = "unknown"
-                new_address = own_address
+                new_state = "clear"
+                new_address = None
+        elif own_address is None:
+            new_state = "unknown"
+        else:
+            try:
+                listed = self._read_bans(own_address)
+            except Exception:
+                listed = None
+            if listed is True:
+                new_state = "banned"
+            elif listed is False:
+                new_state = "restart_needed"
+            else:
+                new_state = "unknown"
 
         # The caller has its own wait limit. Keep a recognized response even if enrichment runs longer.
         with self.lock:
