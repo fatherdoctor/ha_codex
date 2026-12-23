@@ -99,18 +99,38 @@ class CredentialCopyTests(unittest.TestCase):
 class BackupFolderTests(unittest.TestCase):
     """Where Codex is told to put its copies, and when it is not told at all."""
 
+    def test_backup_folder_follows_the_chat_mode_and_app_option(self):
+        cases = (
+            ("full-access", "workspace-write", True),
+            ("full-access", "read-only", True),
+            ("read-only", "workspace-write", False),
+            ("read-only", "read-only", False),
+            ("default", "workspace-write", True),
+            ("default", "read-only", False),
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(server, "task_root", return_value=Path(temp)),
+            patch.object(server.full_access, "is_on", return_value=True),
+            patch.dict(server.tasks, clear=True),
+        ):
+            for mode, option, expected in cases:
+                with self.subTest(mode=mode, option=option):
+                    server.tasks["chat"] = {"permission_mode": mode}
+                    run_dir = Path(temp) / mode / option
+                    with patch.object(server, "read_options", return_value={"codex_sandbox": option}):
+                        options = server.task_options("chat")
+                    server.make_backup_dir("chat", run_dir, options)
+                    self.assertEqual((run_dir / "backups").is_dir(), expected)
+
     def test_folder_depends_on_the_sandbox_and_the_task_folder(self):
         """Codex gets a backup folder only where its sandbox lets it write."""
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
-            inside = data / "codex_tasks" / "t" / "turns" / "a"
             outside = Path(temp) / "config" / "codex_tasks" / "t"
             with patch.object(server, "DATA_ROOT", data):
-                self.assertEqual(server.codex_backup_dir(inside, {"codex_sandbox": "workspace-write"}), inside / "backups")
-                self.assertEqual(server.codex_backup_dir(inside, {}), inside / "backups")
-                self.assertIsNone(server.codex_backup_dir(inside, {"codex_sandbox": "read-only"}))
-                self.assertIsNone(server.codex_backup_dir(outside, {"codex_sandbox": "workspace-write"}))
-                self.assertEqual(server.codex_backup_dir(outside, {"codex_sandbox": "danger-full-access"}), outside / "backups")
+                self.assertIsNone(server.codex_backup_dir(outside, "workspace-write"))
+                self.assertEqual(server.codex_backup_dir(outside, "danger-full-access"), outside / "backups")
 
     def test_exchange_info_carries_the_backup_folder_only_when_there_is_one(self):
         """exchange_info gives the backup instruction when a folder is given, and says to make no copies without one."""

@@ -3315,15 +3315,14 @@ def config_check_unavailable(problem: str) -> dict[str, str]:
     return {"result": "unavailable", "errors": redact(problem), "warnings": ""}
 
 
-def codex_backup_dir(run_dir: Path, options: dict[str, Any]) -> Path | None:
+def codex_backup_dir(run_dir: Path, sandbox: str) -> Path | None:
     """The folder Codex copies files into before changing them, or None when it cannot write there."""
-    mode = str(options.get("codex_sandbox") or DEFAULT_OPTIONS["codex_sandbox"])
-    if mode == "read-only":
+    if sandbox == "read-only":
         return None
     folder = run_dir / BACKUP_DIR
     # In workspace-write, the exchange's own backup folder is added to the writable roots
     # (private_writable_root); a folder outside the task folder is never one.
-    if mode != "danger-full-access" and not folder.resolve().is_relative_to(task_root().resolve()):
+    if sandbox != "danger-full-access" and not folder.resolve().is_relative_to(task_root().resolve()):
         return None
     return folder
 
@@ -6206,7 +6205,7 @@ def record_before_state(task_id: str, options: dict[str, Any]) -> None:
 
 def make_backup_dir(task_id: str, task_dir: Path, options: dict[str, Any]) -> Path | None:
     """Create the folder Codex copies files into before it edits them; None when there is none."""
-    backup_dir = codex_backup_dir(task_dir, options)
+    backup_dir = codex_backup_dir(task_dir, task_mode_settings(task_id, options)["sandbox"])
     if backup_dir is None:
         return None
     try:

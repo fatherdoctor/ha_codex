@@ -363,7 +363,7 @@ class BackupFolder(Sandbox):
 
     def test_the_backup_folder_is_offered_in_workspace_write(self):
         run_dir = self.data / "codex_tasks" / "chat" / "turns" / "t1"
-        folder = server.codex_backup_dir(run_dir, {"codex_sandbox": "workspace-write"})
+        folder = server.codex_backup_dir(run_dir, "workspace-write")
         self.assertEqual(folder, run_dir / "backups")
         self.assertEqual(server.private_writable_root(folder), [])  # Not made yet.
         folder.mkdir(parents=True)
