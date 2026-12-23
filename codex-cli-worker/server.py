@@ -2008,25 +2008,104 @@ DECLINED_FILE_CHANGE_VERBS = {"add": "Did not add", "update": "Did not edit", "d
 task_activity: dict[str, dict[str, Any]] = {}
 
 
+# A worker step changes the base phase. Permission and open calls can mask it.
+ACTIVITY_PHASE_TRANSITIONS = {
+    "worker:snapshot": ("preparation", "snapshot", "preparation"),
+    "worker:launch": ("preparation", "launch", "session_setup"),
+    "worker:think": ("session_setup", "thinking", "other_turn"),
+    "worker:command": ("session_setup", "execution", "other_turn"),
+    "worker:review": ("answer_processing", "review", "answer_processing"),
+}
+
+
+class ActivityPhaseClock:
+    """Partition one turn's elapsed time. All updates hold the worker lock."""
+
+    def __init__(self, started: float) -> None:
+        self.started = started
+        self.base = self.phase = "preparation"
+        self.boundary_ms = 0
+        self.totals = {"preparation": 0}
+        self.executing: set[str] = set()
+        self.waiting = False
+
+    def elapsed_ms(self, now: float) -> int:
+        return max(0, int((now - self.started) * 1000))
+
+    def update(self, now: float) -> None:
+        phase = self.base
+        if self.waiting:
+            phase = "approval_wait"
+        elif self.executing and phase in {"thinking", "other_turn"}:
+            phase = "execution"
+        if phase != self.phase:
+            boundary = self.elapsed_ms(now)
+            self.totals[self.phase] += boundary - self.boundary_ms
+            self.totals.setdefault(phase, 0)
+            self.phase, self.boundary_ms = phase, boundary
+
+    def step(self, step: dict[str, Any], previous: str | None, now: float) -> None:
+        item_id, status = step["id"], step["status"]
+        transition = ACTIVITY_PHASE_TRANSITIONS.get(item_id)
+        if transition is not None:
+            before, during, after = transition
+            if previous is None and status == "running" and self.base == before:
+                self.base = during
+            elif previous == "running" and status != "running" and self.base == during:
+                self.base = after
+        elif item_id and step["kind"] in {"tool_call", "command"}:
+            # Only steps accepted by the activity log can add ids, so its cap bounds this set.
+            if previous is None and status == "running":
+                self.executing.add(item_id)
+            elif status != "running":
+                self.executing.discard(item_id)
+        self.update(now)
+
+    def summary(self, total_ms: int) -> dict[str, int]:
+        parts = self.totals.copy()
+        parts[self.phase] += total_ms - self.boundary_ms
+        return parts
+
+
+def set_activity_base(task_id: str, phase: str, *, after: str | None = None) -> None:
+    with lock:
+        record = task_activity.get(task_id)
+        if record is None or not record["running"] or record["timings"] is not None:
+            return
+        clock = record["phase_clock"]
+        if after is None or clock.base == after:
+            clock.base = phase
+            clock.update(time.monotonic())
+
+
 def start_activity(task_id: str, turn_id: str) -> None:
     """Begin collecting steps for the exchange that is about to run."""
     with lock:
+        started = time.monotonic()
         task_activity[task_id] = {
             "turn_id": turn_id, "seq": 0, "running": True, "capped": False,
             "steps": [], "by_id": {}, "clock": {},
-            "started": time.monotonic(),
+            "started": started,
+            "phase_clock": ActivityPhaseClock(started),
             "approval_resolved": None,
             "call_after_approval_ms": None,
             "timings": None,
         }
 
 
-def note_approval_resolved(task_id: str) -> None:
-    """Record the monotonic time when an approval decision completed on the running exchange."""
+def note_activity_approvals(task_id: str, turn_id: str, records: list[dict[str, Any]], approved: bool) -> None:
+    """Use the session's full request list to time the union of pending requests."""
     with lock:
         record = task_activity.get(task_id)
-        if record is not None and record["running"]:
-            record["approval_resolved"] = time.monotonic()
+        if (record is None or not record["running"] or record["turn_id"] != turn_id
+                or record["timings"] is not None):
+            return
+        now = time.monotonic()
+        clock = record["phase_clock"]
+        clock.waiting = any(item["status"] == "pending" for item in records)
+        clock.update(now)
+        if approved:
+            record["approval_resolved"] = now
 
 
 def start_phase(task_id: str, phase: str, text: str) -> None:
@@ -2181,17 +2260,23 @@ def append_activity_step(task_id: str, step: dict[str, Any], *, force: bool = Fa
             steps.append(existing)
             if step["id"]:
                 record["by_id"][step["id"]] = existing
-                clock[step["id"]] = time.monotonic()
+                now = time.monotonic()
+                clock[step["id"]] = now
+                if record["timings"] is None:
+                    record["phase_clock"].step(step, None, now)
             return
+        now = time.monotonic()
+        if record["timings"] is None:
+            record["phase_clock"].step(step, existing["status"], now)
         record["seq"] += 1
         existing.update({key: value for key, value in step.items() if key != "id"})
         existing["seq"] = record["seq"]
         if step["status"] != "running" and existing["duration_ms"] is None and step["id"] in clock:
-            existing["duration_ms"] = int((time.monotonic() - clock.pop(step["id"])) * 1000)
+            existing["duration_ms"] = int((now - clock.pop(step["id"])) * 1000)
         if (step["status"] != "running" and existing.get("kind") == "tool_call"
                 and existing.get("text") == "home_assistant_call · call"
                 and record.get("approval_resolved") is not None):
-            record["call_after_approval_ms"] = max(0, int((time.monotonic() - record["approval_resolved"]) * 1000))
+            record["call_after_approval_ms"] = max(0, int((now - record["approval_resolved"]) * 1000))
 
 
 def append_activity_error(task_id: str, message: Any) -> None:
@@ -2268,6 +2353,7 @@ def record_activity_event(task_id: str, event: Any) -> None:
         finish_phase(task_id, "launch", "think")
         item = event.get("item")
         if isinstance(item, dict):
+            set_activity_base(task_id, "other_turn", after="session_setup")
             if item.get("type") == "command_execution" and core_access_module.text_has_auth_response(
                 item.get("aggregated_output")
             ):
@@ -2332,8 +2418,12 @@ def summarize_turn_timings(record: dict[str, Any], *, now: float | None = None) 
     approval_to_answer_ms = (
         max(0, int((end - approval_resolved) * 1000)) if approval_resolved is not None else None
     )
+    clock = record["phase_clock"]
+    total_ms = clock.elapsed_ms(end)
     return {
-        "total_ms": max(0, int((end - record["started"]) * 1000)),
+        "total_ms": total_ms,
+        "phases_ms": clock.summary(total_ms),
+        "phases_complete": not record["capped"],
         "approval_to_answer_ms": approval_to_answer_ms,
         "steps": steps,
     }
@@ -2349,6 +2439,8 @@ def format_turn_timings(timings: dict[str, Any]) -> str:
         entry = steps.get(name) or {"count": 0, "duration_ms": 0}
         extra = f"/after_approval={entry['after_approval_ms']}ms" if "after_approval_ms" in entry else ""
         parts.append(f"{name}={entry['count']}x/{entry['duration_ms']}ms{extra}")
+    parts.extend(f"{name}={duration}ms" for name, duration in timings["phases_ms"].items())
+    parts.append(f"phases_complete={str(timings['phases_complete']).lower()}")
     return "Turn timings: " + ", ".join(parts)
 
 
@@ -2356,7 +2448,7 @@ def record_turn_timings(task_id: str) -> dict[str, Any] | None:
     """Snapshot and log the running exchange's per-step timings right when the answer is saved."""
     with lock:
         record = task_activity.get(task_id)
-        if record is None:
+        if record is None or not record["running"] or record["timings"] is not None:
             return None
         timings = summarize_turn_timings(record)
         record["timings"] = timings
@@ -2389,38 +2481,41 @@ def finish_activity(task_id: str) -> None:
     """Close the running exchange's steps, note how it ended, and save them once."""
     with lock:
         record = task_activity.get(task_id)
-        if record is None:
+        if record is None or not record["running"]:
             return
         task = tasks.get(task_id, {})
         status = str(task.get("status") or "")
         summary = str(task.get("summary") or "").strip()
-    if status == "cancelled":
-        outcome: dict[str, Any] | None = {"id": "", "kind": "outcome", "status": "failed", "text": "Stopped"}
-    elif status == "failed":
-        outcome = {"id": "", "kind": "outcome", "status": "failed", "text": f"Failed: {summary}" if summary else "Failed"}
-    else:
-        outcome = None
-    if outcome is not None:
-        with lock:
+        end = time.monotonic()
+        if status in {"cancelled", "failed"}:
+            if status == "cancelled":
+                outcome = "Stopped"
+            else:
+                outcome = f"Failed: {summary}" if summary else "Failed"
             for step in record["steps"]:
                 if step.get("status") == "running":
                     step["status"] = "failed"
-        append_activity_step(task_id, outcome, force=True)
-    else:
-        with lock:
+            append_activity_step(task_id, {"id": "", "kind": "outcome", "status": "failed", "text": outcome},
+                                 force=True)
+        else:
             # A worker step still open when the exchange ends well has simply finished.
             for step in record["steps"]:
                 if step.get("kind") == "phase" and step.get("status") == "running":
                     record["seq"] += 1
                     if step.get("duration_ms") is None and step.get("id") in record["clock"]:
-                        step["duration_ms"] = int((time.monotonic() - record["clock"].pop(step["id"])) * 1000)
+                        step["duration_ms"] = int((end - record["clock"].pop(step["id"])) * 1000)
                     step.update(status="done", seq=record["seq"])
-    with lock:
-        if record.get("timings") is None:
-            record["timings"] = summarize_turn_timings(record)
+        timings = None
+        if record["timings"] is None:
+            timings = record["timings"] = summarize_turn_timings(record, now=end)
         record["running"] = False
         payload = activity_payload_locked(record)
         turn_id = record["turn_id"]
+    if timings is not None:
+        try:
+            write_task_log(task_id, "worker", format_turn_timings(timings))
+        except OSError as exc:
+            print(f"Could not log turn timings for {task_id}: {redact(str(exc))}", flush=True)
     try:
         path = activity_file(task_id, turn_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -5405,8 +5500,7 @@ def create_approval_session(
                 item["resolved_at"] = older.get("resolved_at") or utc_now()
                 if item["status"] in {"allowed", "approved"} and older.get("status") in {None, "pending"}:
                     approved_now = True
-        if approved_now:
-            note_approval_resolved(task_id)
+        note_activity_approvals(task_id, turn_id, records, approved_now)
         needs_yes = needs_yes_steps(records)
         if needs_yes:
             # On the exchange only, so a later message keeps it; update_task saves it with the records.
@@ -6496,6 +6590,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
                          detail_prefix=refused.detail_prefix)
         return
+    set_activity_base(task_id, "answer_processing")
     approval_session, returncode, timed_out, stalled, lifecycle_error = ended
     task_dir, final_file = prepared.task_dir, prepared.final_file
     permissions = prepared.permissions

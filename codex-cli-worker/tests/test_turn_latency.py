@@ -6,7 +6,9 @@ cached once per session and that post-approval execution stays well under five s
 """
 from __future__ import annotations
 
+import itertools
 import json
+import re
 import os
 import tempfile
 import threading
@@ -14,7 +16,7 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
@@ -311,6 +313,11 @@ class TurnLatencyTests(unittest.TestCase):
         turn1_id = server.tasks[task_id]["current_turn_id"]
         exchange_info_results: list[dict] = []
         call_results: list[dict] = []
+        ticks = itertools.count()
+        wait_offset = 0.0
+        self.stack.enter_context(patch.object(server, "time", Mock(
+            wraps=time, monotonic=lambda: next(ticks) / 1024 + wait_offset,
+        )))
 
         def do_exchange_info():
             exchange_info_results.append(
@@ -415,8 +422,9 @@ class TurnLatencyTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertTrue(approval_id, "expected pending home_assistant_call approval")
-                    # Simulate a short user think delay before clicking Allow so approval_to_answer < total.
-                    time.sleep(0.05)
+                    # The tool is already open. Advance only the worker clock while permission is pending.
+                    wait_offset += 0.25
+                    approved_at = time.monotonic()
                     response = self.client.post(
                         f"/tasks/{task_id}/approvals/{approval_id}",
                         json={"turn_id": turn2_id, "decision": "allow"},
@@ -427,6 +435,7 @@ class TurnLatencyTests(unittest.TestCase):
                     turn2_stub.approval_reply.set()
                     runner.join(timeout=5)
                 self.assertFalse(runner.is_alive())
+                self.assertLess(time.monotonic() - approved_at, 5)
             self._finish_exchange(task_id)
 
         # exchange_info was built once and invoked once for the entire session.
@@ -457,6 +466,113 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertIn("exchange_info=0x/", timing_lines[1])
         self.assertIn("call=1x/", timing_lines[1])
         self.assertIn("checking_changes=1x/", timing_lines[1])
+
+        for turn_id, timing_line, expected in zip(
+            (turn1_id, turn2_id), timing_lines, (turn1_timings, turn2_timings), strict=True,
+        ):
+            with self.subTest(turn=turn_id):
+                timings = server.load_stored_activity(task_id, turn_id)["timings"]
+                self.assertEqual(timings, expected)
+                phases = timings["phases_ms"]
+                self.assertTrue(timings["phases_complete"])
+                self.assertEqual(sum(phases.values()), timings["total_ms"])
+                logged = {name: int(ms) for name, ms in re.findall(r"\b(\w+)=(\d+)ms", timing_line)}
+                self.assertEqual({name: logged.get(name) for name in phases}, phases)
+                self.assertEqual(logged["total"], timings["total_ms"])
+
+        self.assertNotIn("approval_wait", turn1_timings["phases_ms"])
+        self.assertGreaterEqual(turn2_timings["phases_ms"]["approval_wait"], 250)
+        self.assertGreater(turn2_timings["phases_ms"]["execution"], 0)
+        self.assertLess(turn2_timings["phases_ms"]["execution"], 250)
+        self.assertGreaterEqual(turn2_timings["steps"]["call"]["duration_ms"], 250)
+
+    def test_phase_boundaries(self):
+        task_id = self._create_chat("Check the worker clock")
+        turn_id = server.tasks[task_id]["current_turn_id"]
+
+        def item(item_id, status, kind="tool_call"):
+            server.append_activity_step(task_id, {"id": item_id, "kind": kind, "status": status, "text": ""})
+
+        def approvals(*statuses):
+            server.note_activity_approvals(task_id, turn_id, [{"status": status} for status in statuses], False)
+
+        actions = {
+            "snapshot": lambda: server.start_phase(task_id, "snapshot", ""),
+            "snapshot done": lambda: server.finish_phase(task_id, "snapshot"),
+            "launch": lambda: server.start_phase(task_id, "launch", ""),
+            "thread": lambda: server.record_activity_event(task_id, {"type": "thread.started"}),
+            "turn": lambda: server.record_activity_event(task_id, {"type": "turn.started"}),
+            "think done": lambda: server.finish_phase(task_id, "think"),
+            "worker command": lambda: server.start_phase(task_id, "command", ""),
+            "first item": lambda: server.record_activity_event(task_id, {
+                "type": "item.completed", "item": {"type": "agent_message", "phase": "final_answer", "text": "Done"},
+            }),
+            "command": lambda: item("shell", "running", "command"),
+            "command done": lambda: item("shell", "done", "command"),
+            "tool": lambda: item("tool", "running"),
+            "tool done": lambda: item("tool", "done"),
+            "pending": lambda: approvals("pending"),
+            "two pending": lambda: approvals("pending", "pending"),
+            "denied": lambda: approvals("denied", "pending"),
+            "expired": lambda: approvals("denied", "expired"),
+            "answer": lambda: server.set_activity_base(task_id, "answer_processing"),
+        }
+        cases = [
+            ("snapshot returns to preparation", [(0.125, "snapshot"), (0.375, "snapshot done")], 0.5,
+             {"preparation": 250, "snapshot": 250}),
+            ("overlap and duplicate events", [(0, "launch"), (0.125, "thread"), (0.25, "turn"),
+             (0.375, "think done"), (0.5, "command"), (0.625, "tool"), (0.75, "tool"),
+             (0.875, "command done"), (1, "command"), (1.125, "tool done"), (1.25, "answer")], 1.5,
+             {"preparation": 0, "launch": 125, "session_setup": 125, "thinking": 125,
+              "other_turn": 250, "execution": 625, "answer_processing": 250}),
+            ("denial then expiration", [(0, "launch"), (0, "thread"), (0, "turn"), (0, "think done"),
+             (0.125, "tool"), (0.25, "pending"), (0.375, "two pending"), (0.5, "denied"),
+             (0.625, "tool done"), (0.75, "expired")], 1,
+             {"preparation": 0, "launch": 0, "session_setup": 0, "thinking": 0,
+              "other_turn": 375, "execution": 125, "approval_wait": 500}),
+            ("first item ends setup", [(0, "launch"), (0.125, "thread"), (0.25, "first item")], 0.5,
+             {"preparation": 0, "launch": 125, "session_setup": 125, "other_turn": 250}),
+            ("open launch at failure", [(0.125, "launch")], 0.5, {"preparation": 125, "launch": 375}),
+            ("open command at cancellation", [(0, "launch"), (0.125, "thread"), (0.25, "worker command")],
+             0.5, {"preparation": 0, "launch": 125, "session_setup": 125, "execution": 250}),
+            ("fractional boundaries", [(0.0006, "snapshot"), (0.0012, "snapshot done")], 0.0018,
+             {"preparation": 0, "snapshot": 1}),
+        ]
+        for name, events, end, phases in cases:
+            with self.subTest(case=name), patch.object(server.time, "monotonic", return_value=0) as clock:
+                server.start_activity(task_id, turn_id)
+                for instant, action in events:
+                    clock.return_value = instant
+                    actions[action]()
+                clock.return_value = end
+                status = {"open launch at failure": "failed", "open command at cancellation": "cancelled"}
+                server.tasks[task_id]["status"] = status.get(name, "completed")
+                server.finish_activity(task_id)
+                timings = server.load_stored_activity(task_id, turn_id)["timings"]
+                self.assertEqual(timings["phases_ms"], phases)
+                self.assertEqual(sum(phases.values()), timings["total_ms"])
+
+    def test_capped_activity_flags_partial_phase_coverage(self):
+        task_id = self._create_chat("Check the activity limit")
+        turn_id = server.tasks[task_id]["current_turn_id"]
+        server.start_activity(task_id, turn_id)
+        with patch.object(server, "ACTIVITY_MAX_STEPS", 1):
+            server.start_phase(task_id, "launch", "")
+            server.record_activity_event(task_id, {"type": "turn.started"})
+        server.finish_activity(task_id)
+        timings = server.load_stored_activity(task_id, turn_id)["timings"]
+        self.assertFalse(timings["phases_complete"])
+        self.assertEqual(sum(timings["phases_ms"].values()), timings["total_ms"])
+
+    def test_activity_saved_before_phase_timing_still_opens(self):
+        task_id = self._create_chat("Open an earlier turn")
+        turn_id = server.tasks[task_id]["current_turn_id"]
+        path = server.activity_file(task_id, turn_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old_timings = {"total_ms": 250, "approval_to_answer_ms": None, "steps": {}}
+        path.write_text(json.dumps({"turn_id": turn_id, "seq": 0, "running": False, "total": 0,
+                                    "steps": [], "timings": old_timings}), encoding="utf-8")
+        self.assertEqual(server.load_stored_activity(task_id, turn_id)["timings"], old_timings)
 
     def test_config_entries_leaves_out_excluded_and_symlink_directories(self):
         """The walk for a full snapshot skips excluded folders, symlinks, task_root, db files, and oversized files."""
