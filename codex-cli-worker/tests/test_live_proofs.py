@@ -857,7 +857,8 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     """Run the proofs of test_live_proofs_more.py too when unittest loads this file by name.
 
     The Verification checks container job names this file only. Test discovery gives a pattern and finds the other
-    file itself, so nothing is added then. pytest does not call this. So no test runs twice.
+    file itself, so nothing is added then. pytest does not call this. So no test runs twice. Name this file alone
+    with unittest, never both files: the proofs of the other one would run twice.
     """
     if pattern is not None:
         return tests
