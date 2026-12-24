@@ -1,6 +1,7 @@
-// Remote Control is hidden in this version: the fixture's real worker marks the page (nothing is mocked). No Remote
-// row, no ChatGPT app pairing part, no remote connection window or slash command, and no remote-control request
-// while the page stays open, Settings included. Phone and desktop width.
+// Remote Control is back after its pause (the file keeps its name, since a workflow starts it by that name): the fixture's
+// real worker no longer marks the page. The Remote row, the ChatGPT app pairing part of Settings and the remote
+// connection window are there, with names that a screen reader can say. Phone and desktop width. Nothing of Remote
+// Control is mocked: the fixture's worker has it off.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 (async () => {
@@ -10,37 +11,51 @@ const assert = require('node:assert/strict');
       const page = await browser.newPage({viewport: {width, height: 844}});
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
-      let reads = 0;
-      page.on('request', request => { if (new URL(request.url()).pathname.includes('/remote-control')) reads += 1; });
+      // The fixture has no Supervisor; without this address the configuration row shows another line.
+      await page.route('**/addon-configuration', route =>
+        route.fulfill({json: {ok: true, url: '/config/app/fixture/config'}}));
+      const fits = async part => assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${part} at ${width}px`);
       await page.goto('http://127.0.0.1:9137/preview/');
-      await page.waitForFunction(() => document.documentElement.hasAttribute('data-remote-paused'));
+      assert.equal(await page.evaluate(() => document.documentElement.hasAttribute('data-remote-paused')), false);
+
+      // The Remote row at the foot of the side bar.
       const conversations = page.getByRole('button', {name: 'Open conversations', exact: true});
       if (await conversations.isVisible()) await conversations.click();
-      assert.equal(await page.locator('#remote-status-row').isVisible(), false, 'Remote row');
-      assert.equal(await page.locator('#github-status-row').isVisible(), true, 'the other rows stay');
+      const row = page.getByRole('button', {name: 'Remote · Off', exact: true});
+      await row.waitFor({state: 'visible'});
+      assert.equal(await row.getAttribute('id'), 'remote-status-row');
+      await fits('Remote row');
+
+      // Its part in Settings, and the configuration row that names it.
       await page.getByRole('button', {name: 'Open settings', exact: true}).click();
       const accounts = page.locator('#accounts-section > h3 .settings-toggle');
       if (await accounts.getAttribute('aria-expanded') !== 'true') await accounts.click();
-      assert.equal(await page.locator('#github-section').isVisible(), true);
-      assert.equal(await page.locator('#app-pairing-section').isVisible(), false, 'pairing part');
-      assert.equal(await page.getByText('ChatGPT app pairing').isVisible(), false);
-      assert.doesNotMatch(await page.locator('#accounts-section > h3').innerText(), /\bapp\b/i, 'header join');
-      assert.doesNotMatch(await page.locator('#addon-configuration-description').innerText(), /remote/i);
-      // The window and its slash command: openConnection does nothing, and /connection is no command: it is not listed,
-      // and it goes to Codex as text.
-      await page.evaluate(() => openConnection());
-      assert.equal(await page.locator('#connection-dialog').isVisible(), false, 'remote connection window');
-      // Not opened while hidden either: a hidden modal window would still block the page.
-      assert.equal(await page.locator('#connection-dialog').evaluate(dialog => dialog.open), false, 'window not open');
-      assert.equal(await page.locator('#settings').evaluate(dialog => dialog.open), true, 'Settings stays open');
-      assert.deepEqual(await page.evaluate(() => ['/status', '/connection'].map(text =>
-        [slashMatches(text).length, slashCommand(text)?.command.name ?? null])), [[1, 'status'], [0, null]]);
-      await page.waitForTimeout(16000);
-      assert.equal(reads, 0, 'no remote-control request');
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const pairing = page.getByRole('region', {name: /ChatGPT app pairing/});
+      await pairing.waitFor({state: 'visible'});
+      await page.waitForFunction(() =>
+        document.querySelector('#app-pairing-section .settings-status').textContent === 'Off');
+      await page.waitForFunction(() => /the remote control name/.test(
+        document.querySelector('#addon-configuration-description').textContent));
+      const toggle = pairing.locator('.settings-toggle');
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+      assert.match(await page.locator('#app-pairing-status').innerText(), /^Off\. /);
+      await fits('pairing part');
+
+      // The window, from the pairing part.
+      await pairing.getByRole('button', {name: 'Manage remote connection', exact: true}).click();
+      const dialog = page.getByRole('dialog', {name: 'Remote connection · Off', exact: true});
+      await dialog.waitFor({state: 'visible'});
+      assert.equal(await dialog.getByRole('button', {name: 'Turn on', exact: true}).isVisible(), true);
+      assert.equal(await dialog.getByRole('button', {name: 'Turn off', exact: true}).isVisible(), false);
+      assert.equal(await dialog.getByRole('textbox', {name: 'Name in the ChatGPT app', exact: true}).isVisible(), true);
+      assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), true, 'window');
+      await fits('window');
+      await dialog.getByRole('button', {name: 'Close remote connection', exact: true}).click();
+      await dialog.waitFor({state: 'hidden'});
       assert.deepEqual(errors, []);
       await page.close();
     }
-    console.log('PASS: Remote Control hidden: no Remote row, no pairing part, no remote window or slash command, no remote-control request in 16 s, phone and desktop.');
+    console.log('PASS: Remote Control shown: the Remote row, the pairing part and the remote connection window, phone and desktop.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

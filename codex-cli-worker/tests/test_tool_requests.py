@@ -312,7 +312,7 @@ class TheChatHoldsNoKey(unittest.TestCase):
         # The exchange's stages (preflight, launch, run_task) sit between these two lines of server.py.
         body = source[source.index("class Cancelled("):source.index("def _run_background_task(")]
         self.assertNotIn("_CAPABILITY", body)
-        self.assertIn("env=codex_env(),", body)
+        self.assertIn("env=without_remote_control(codex_env()),", body)
 
 
 # The collab tools in which the model writes the receiver (CollabAgentTool, app-server-protocol at rust-v0.166.0).

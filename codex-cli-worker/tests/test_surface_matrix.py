@@ -1,9 +1,12 @@
-"""Which Home Assistant tools each way in to Codex gets: the chat page, the ChatGPT app and the codex_cli.start_task action.
+"""Which Home Assistant tools each way in to Codex gets: the chat page and the codex_cli.start_task action.
 
 WAYS_IN is the table in docs/app-reference.md, "Ways in". The tests build each way in's real launch arguments, start every tool
 server those arguments register, ask it for its tool list, and compare the result with the table. A change that adds,
 removes or moves a tool fails here until the table and the app reference say so, so a fix on one way in cannot pass as a fix on
 all of them.
+
+A chat from the ChatGPT app gets no tools of this worker: Codex's own host reads config.toml, which holds only the Home
+Assistant MCP server (test_remote_paused.py). The app reference still has a column for the app, which docs_rows leaves out.
 """
 from __future__ import annotations
 
@@ -26,8 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs" / "app-reference.md"
 API_PATH = ROOT / "custom_components" / "codex_cli" / "api.py"
 
-PAGE, APP, SERVICE = "Chat page", "ChatGPT app", "codex_cli.start_task"
-NONE = ()
+PAGE, SERVICE = "Chat page", "codex_cli.start_task"
 
 # The read tools of the bundled Home Assistant MCP server (option home_assistant_mcp, on by default), by kind.
 MCP = "home_assistant_mcp."
@@ -45,38 +47,31 @@ MCP_DASHBOARD = tuple(MCP + tool for tool in (
     "set_dashboard_config", "add_card", "update_card", "remove_card", "move_card", "add_view", "remove_view",
     "update_view", "restore_dashboard"))
 
-# Each request kind and the tools that serve it on each way in. An empty tuple means not available.
+# Each request kind and the tools that serve it on each way in.
 WAYS_IN = {
     "Read an entity's state or find an entity": {
         PAGE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND),
-        APP: ("home_assistant_relay.read", *MCP_FIND),
         SERVICE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND)},
     "Read history or long-term statistics": {
-        PAGE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY), APP: MCP_HISTORY,
+        PAGE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY),
         SERVICE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY)},
-    "Read automations, dashboards or the error log": {PAGE: MCP_SETUP, APP: MCP_SETUP, SERVICE: MCP_SETUP},
+    "Read automations, dashboards or the error log": {PAGE: MCP_SETUP, SERVICE: MCP_SETUP},
     "Control a device or call a service": {
-        PAGE: ("home_assistant_call.call", *MCP_CONTROL), APP: ("home_assistant_call.call", *MCP_CONTROL),
-        SERVICE: ("home_assistant_call.call", *MCP_CONTROL)},
-    "Change a dashboard": {PAGE: MCP_DASHBOARD, APP: MCP_DASHBOARD, SERVICE: MCP_DASHBOARD},
-    "Send a notification": {
-        PAGE: ("home_assistant_call.call",), APP: ("home_assistant_call.call",), SERVICE: ("home_assistant_call.call",)},
+        PAGE: ("home_assistant_call.call", *MCP_CONTROL), SERVICE: ("home_assistant_call.call", *MCP_CONTROL)},
+    "Change a dashboard": {PAGE: MCP_DASHBOARD, SERVICE: MCP_DASHBOARD},
+    "Send a notification": {PAGE: ("home_assistant_call.call",), SERVICE: ("home_assistant_call.call",)},
     "Install, update, start, stop or restart an app (add-on)": {
-        PAGE: ("home_assistant_call.app",), APP: ("home_assistant_call.app",), SERVICE: ("home_assistant_call.app",)},
+        PAGE: ("home_assistant_call.app",), SERVICE: ("home_assistant_call.app",)},
     "Read the list of apps, one app's info or its logs": {
-        PAGE: ("home_assistant_call.app_read",), APP: ("home_assistant_call.app_read",),
-        SERVICE: ("home_assistant_call.app_read",)},
+        PAGE: ("home_assistant_call.app_read",), SERVICE: ("home_assistant_call.app_read",)},
     "Ask the owner a question or report the turn's state": {
         PAGE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info"),
-        APP: NONE,
         SERVICE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info")},
-    "Work with a GitHub repository": {
-        PAGE: ("codex_github.github_git",), APP: NONE, SERVICE: ("codex_github.github_git",)},
+    "Work with a GitHub repository": {PAGE: ("codex_github.github_git",), SERVICE: ("codex_github.github_git",)},
 }
 
 WAYS_IN["Propose a schedule"] = {
     PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
-    APP: NONE,
     SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
 
 # The app's own tool that changes the house: Codex asks for it each time, so only a launch that can ask gets it.
@@ -145,18 +140,6 @@ def page_args() -> list[str]:
     return server.build_app_server_args()
 
 
-def app_args() -> list[str]:
-    """The relay's full command line when the ChatGPT app starts a session, built by Supervisor._command.
-
-    The namespace probe is patched to succeed and the supervisor's state is restored afterward. Reading the whole
-    command line, not only tool_args_factory, means a tool server added in remote_control.py also shows here.
-    """
-    supervisor = server.remote_control_supervisor
-    probe = MagicMock(return_value=subprocess.CompletedProcess([], 0))
-    with patch.multiple(supervisor, run=probe, status={}, _name_supported=None, _checked_name=None):
-        return supervisor._command("app-server", "--listen", "unix:///tmp/socket", "--remote-control")
-
-
 def task_started_by_service(prompt: str) -> dict:
     """Post the request that codex_cli.start_task sends to the worker's /tasks, and return the task it opens.
 
@@ -184,11 +167,21 @@ def task_started_by_service(prompt: str) -> dict:
     return task
 
 
-def docs_row(request: str) -> str:
+def table_row(request: str) -> list[str]:
+    """Return one row of WAYS_IN as the app reference writes its cells: the request, the page and the action."""
     def cell(tools):
-        return ", ".join(f"`{tool}`" for tool in tools) if tools else "not available"
+        return ", ".join(f"`{tool}`" for tool in tools)
     row = WAYS_IN[request]
-    return f"| {request} | {cell(row[PAGE])} | {cell(row[APP])} | {cell(row[SERVICE])} |"
+    return [request, cell(row[PAGE]), cell(row[SERVICE])]
+
+
+def docs_rows(section: str) -> list[list[str]]:
+    """Return the cells of the table in the app reference, without the ChatGPT app's column."""
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+            for line in section.splitlines() if line.startswith("| ")]
+    header, *rows = rows
+    column = header.index("ChatGPT app") if "ChatGPT app" in header else len(header)
+    return [row[:column] + row[column + 1:] for row in rows]
 
 
 class WaysInTests(unittest.TestCase):
@@ -197,21 +190,9 @@ class WaysInTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.page = tools_of(page_args())
-        cls.app = tools_of(app_args())
 
     def test_the_chat_page_gets_exactly_the_tools_in_the_table(self):
         self.assertEqual(self.page, table_tools(PAGE))
-
-    def test_the_chatgpt_app_gets_exactly_the_tools_in_the_table(self):
-        self.assertEqual(self.app, table_tools(APP))
-
-    def test_the_app_asks_for_each_change_and_approves_only_the_read_tools(self):
-        """In the app as on the page, every tool that changes something asks each time ("prompt"); reads are approved ahead."""
-        for name, settings in registered_servers(app_args()).items():
-            for tool in offered_tools(settings):
-                with self.subTest(tool=f"{name}.{tool}"):
-                    expected = "prompt" if f"{name}.{tool}" in ASKING_TOOLS else "approve"
-                    self.assertEqual(settings.get(f"tools.{tool}.approval_mode"), expected)
 
     def test_every_page_tool_is_preapproved_except_the_tools_that_change_something(self):
         """A read tool is approved ahead; a tool that changes something asks each time ("prompt"), so the person is the gate."""
@@ -252,9 +233,7 @@ class WaysInTests(unittest.TestCase):
     def test_docs_hold_the_same_table(self):
         text = DOCS.read_text(encoding="utf-8")
         section = text.split("\n## Ways in\n", 1)[1].split("\n#", 1)[0]
-        rows = [line for line in section.splitlines() if line.startswith("| ") and not line.startswith("| Request")
-                and not line.startswith("|---")]
-        self.assertEqual(rows, [docs_row(request) for request in WAYS_IN])
+        self.assertEqual(docs_rows(section), [table_row(request) for request in WAYS_IN])
 
 
 if __name__ == "__main__":
