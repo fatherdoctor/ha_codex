@@ -67,6 +67,7 @@ schema:
   model_reasoning_effort: str
   reasoning_summary: list(concise|detailed|none)
   codex_sandbox: list(workspace-write|read-only)
+  working_folder: str?
   notify_service: str?
   github_client_id: str?
   git_author_name: str?

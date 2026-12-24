@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP worker that runs Codex CLI for Home Assistant: working folder /media/.agents/codex, configuration in CONFIG_ROOT."""
+"""HTTP worker that runs Codex CLI for Home Assistant: working folder codex_workdir(), configuration in CONFIG_ROOT."""
 
 from __future__ import annotations
 
@@ -80,8 +80,10 @@ from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT, from_old_config_path
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
 # make every backup larger. It is created at start and is never moved or emptied. CONFIG_ROOT stays a writable
 # root (TASK_WRITABLE_ROOTS), so configuration edits work as before; only the folder Codex starts in changes.
-# One constant, so a later option for the folder replaces one read.
+# This is the default: the working_folder option can name another folder, and working_folder() gives the one in use.
+# Generated pictures and the link to the memory folder stay here, whatever the option says.
 MEDIA_ROOT = Path("/media")
+SHARE_ROOT = Path("/share")
 CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
 # Where a workspace-write task may write without an approval. /share is the owner's ruling of 2026-11-16:
 # the add-on gets the same /share access as the Claude add-on (clones live there). /media is the ruling of
@@ -98,8 +100,11 @@ CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
 # The app's own folder (config.yaml maps addon_config here); AGENTS_PATH below is in it.
 ADDON_CONFIG_ROOT = Path("/addon_config")
 TASK_WRITABLE_ROOTS = (
-    str(CONFIG_ROOT), "/share", str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
+    str(CONFIG_ROOT), str(SHARE_ROOT), str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
 )
+# The folder of the working_folder option, read once at the start (ensure_codex_workdir). None: the option is empty,
+# or its folder cannot be used.
+working_folder_choice: dict[str, Path | None] = {"folder": None}
 DATA_ROOT = Path("/data")
 TERMINAL_FOLDER = terminal_door.FOLDER
 # Files a person attaches to a message live in their own folder in the app's data folder, and the
@@ -152,6 +157,7 @@ LEGACY_STARTER_MARKER = b"The app wrote this starter text once"
 STARTER_AGENTS_PATH = Path(__file__).resolve().parent / "starter_agents.md"
 # The built-in layer of the instructions: the app's own rules (paths, tools, logs, secrets, git), sent with every
 # chat's developer instructions, so an update of the app updates them. The owner's AGENTS.md is the other layer.
+# This is the text as shipped, with the mark @@WORKDIR@@; builtin_instructions() fills it.
 BUILTIN_INSTRUCTIONS = (Path(__file__).resolve().parent / "builtin_instructions.md").read_text(encoding="utf-8").strip()
 TASK_STATE_FILE = DATA_ROOT / "task_index.json"
 MESSAGE_QUEUE_FILE = DATA_ROOT / "message_queue.json"
@@ -1340,20 +1346,63 @@ FINAL_RESPONSE_SCHEMA = {
 
 
 def ensure_codex_workdir() -> None:
-    """Create Codex's working folder if it is missing; log one line when Codex must work from CONFIG_ROOT.
+    """Read the working_folder option and make its folder, and always make the default folder too.
+
+    The default folder holds the generated pictures, and Codex works there when the chosen folder cannot be used. The
+    owner then gets one log line and one notice with the reason.
+    """
+    working_folder_choice["folder"] = None
+    problem = ""
+    text = str(read_options().get("working_folder") or "").strip()
+    if text:
+        try:
+            working_folder_choice["folder"] = make_chosen_folder(text)
+        except (OSError, ValueError) as err:
+            problem = str(err)
+    _ensure_default_workdir()
+    if problem:
+        message = f"The working folder {text} is not used: {problem}. Codex works from {codex_workdir()}."
+        print(message, flush=True)
+        create_persistent_notification("Codex: the working folder is not used", message, "codex_cli_working_folder")
+
+
+def make_chosen_folder(text: str) -> Path:
+    """Return the folder that the working_folder option names, made when it is missing.
+
+    Raises ValueError or OSError with the reason when it cannot be used. The folders are made one at a time from the
+    mapped folder on, and a link stops the walk, so nothing is made behind a link.
+    """
+    folder = Path(text)
+    if not folder.is_absolute() or ".." in folder.parts:
+        raise ValueError("it must be a full path without '..'")
+    roots = (CONFIG_ROOT, SHARE_ROOT, MEDIA_ROOT, ADDON_CONFIG_ROOT)
+    root = next((root for root in roots if folder.is_relative_to(root)), None)
+    if root is None:
+        raise ValueError(f"it must be one of {', '.join(map(str, roots))}, or a folder inside one")
+    if not is_plain_folder(root):
+        raise ValueError(f"{root} is missing or is not a plain folder")
+    for part in _folders_below(root, folder):
+        if part.is_symlink():
+            raise ValueError(f"{part} is a link")
+        part.mkdir(exist_ok=True)
+    return folder
+
+
+def _ensure_default_workdir() -> None:
+    """Create CODEX_WORKDIR if it is missing; log one line when it cannot be used.
 
     A folder that is there already is left as it is. /media itself is never created, so a missing /media
-    leaves Codex in CONFIG_ROOT. The app does not check that /media is the mapped folder: config.yaml maps it
-    (tests/test_codex_workdir.py checks the map). Below /media the folders are made one at a time and a link
-    stops the walk, so the start never creates a folder through a link below /media.
+    leaves Codex in CONFIG_ROOT, unless the option names a good folder. The app does not check that /media is the
+    mapped folder: config.yaml maps it (tests/test_codex_workdir.py checks the map). Below /media the folders are
+    made one at a time and a link stops the walk, so the start never creates a folder through a link below /media.
     """
     if MEDIA_ROOT.is_dir():
         try:
             _make_workdir_below_media()
         except OSError as err:
-            print(f"Cannot create {CODEX_WORKDIR}; Codex works from {CONFIG_ROOT}: {err}", flush=True)
+            print(f"Cannot create {CODEX_WORKDIR}; Codex works from {codex_workdir()}: {err}", flush=True)
             return
-    if codex_workdir() != str(CODEX_WORKDIR):
+    if not is_plain_folder(CODEX_WORKDIR):
         print(workdir_fallback_line(), flush=True)
 
 
@@ -1362,7 +1411,7 @@ def ensure_codex_memory() -> None:
     try:
         if not memory_home.prepare(CONFIG_ROOT):
             return
-        workdir = CODEX_WORKDIR if codex_workdir() == str(CODEX_WORKDIR) else None
+        workdir = CODEX_WORKDIR if is_plain_folder(CODEX_WORKDIR) else None
         moves = memory_home.move_old(CONFIG_ROOT, workdir)
         if moves:
             create_persistent_notification("Codex: the memory has moved", memory_home.notice(moves, CONFIG_ROOT),
@@ -1380,11 +1429,11 @@ def ensure_terminal_folder() -> None:
 
 
 def workdir_fallback_line() -> str:
-    """The start's log line when Codex works from CONFIG_ROOT: the link in the path, or that the folder is missing."""
+    """The start's log line when CODEX_WORKDIR cannot be used: the link in the path, or that the folder is missing."""
     link = _first_link_below_media()
     if link is None:
-        return f"{CODEX_WORKDIR} is missing or is not a plain folder; Codex works from {CONFIG_ROOT}."
-    line = f"{CODEX_WORKDIR} has a link in its path, at {link}; Codex works from {CONFIG_ROOT}."
+        return f"{CODEX_WORKDIR} is missing or is not a plain folder; Codex works from {codex_workdir()}."
+    line = f"{CODEX_WORKDIR} has a link in its path, at {link}; Codex works from {codex_workdir()}."
     if link == CODEX_WORKDIR.parent:
         # Codex keeps a folder named .agents read-only inside a writable root. When that name is a link (to
         # anything, or to nothing) it refuses to build the workspace-write sandbox ("crosses writable symlink"), so
@@ -1397,36 +1446,53 @@ def workdir_fallback_line() -> str:
 
 def _first_link_below_media() -> Path | None:
     """The first part of the path from /media down to CODEX_WORKDIR that is a link, or None."""
-    return next((folder for folder in _folders_below_media() if folder.is_symlink()), None)
+    return next((folder for folder in _folders_below(MEDIA_ROOT, CODEX_WORKDIR) if folder.is_symlink()), None)
 
 
 def _make_workdir_below_media() -> None:
     """Make each missing folder from /media down to CODEX_WORKDIR; stop at the first link."""
-    for folder in _folders_below_media():
+    for folder in _folders_below(MEDIA_ROOT, CODEX_WORKDIR):
         if folder.is_symlink():
             return
         folder.mkdir(exist_ok=True)
 
 
-def _folders_below_media() -> list[Path]:
-    """Each folder from /media down to CODEX_WORKDIR, /media itself left out: /media/.agents, then its codex."""
+def _folders_below(root: Path, target: Path) -> list[Path]:
+    """Each folder from root down to target, root itself left out: for the default, /media/.agents, then its codex."""
     folders = []
-    folder = MEDIA_ROOT
-    for part in CODEX_WORKDIR.relative_to(MEDIA_ROOT).parts:
+    folder = root
+    for part in target.relative_to(root).parts:
         folder = folder / part
         folders.append(folder)
     return folders
 
 
-def codex_workdir() -> str:
-    """The folder each Codex process starts in: CODEX_WORKDIR, or CONFIG_ROOT when it is not a real folder.
+def is_plain_folder(folder: Path) -> bool:
+    """Whether folder exists with no link in any part of its path, so a link cannot point Codex somewhere else."""
+    return folder.is_dir() and folder.resolve() == folder
 
-    A link in any part of the path is refused, so a file in /media cannot point the working folder
-    somewhere else.
+
+def working_folder() -> Path:
+    """The folder that Codex's texts name: the chosen one while it is a real folder, else the default CODEX_WORKDIR."""
+    chosen = working_folder_choice["folder"]
+    return chosen if chosen is not None and is_plain_folder(chosen) else CODEX_WORKDIR
+
+
+def codex_workdir() -> str:
+    """The folder each Codex process starts in: working_folder(), or CONFIG_ROOT when the default is not a real folder."""
+    folder = working_folder()
+    return str(folder if is_plain_folder(folder) else CONFIG_ROOT)
+
+
+def task_writable_roots() -> list[str]:
+    """TASK_WRITABLE_ROOTS, and the chosen working folder at the end while it is a real folder.
+
+    A project below a folder named .agents is read-only without a root of its own. A root that does not exist makes
+    every command fail, so each turn calls this again.
     """
-    if CODEX_WORKDIR.is_dir() and CODEX_WORKDIR.resolve() == CODEX_WORKDIR:
-        return str(CODEX_WORKDIR)
-    return str(CONFIG_ROOT)
+    folder = str(working_folder())
+    known = folder in TASK_WRITABLE_ROOTS or folder == str(CODEX_WORKDIR)
+    return [*TASK_WRITABLE_ROOTS, *([] if known else [folder])]
 
 
 def write_git_identity_defaults(options: dict[str, Any]) -> None:
@@ -2805,14 +2871,14 @@ def store_attachment(
         return None
     stored = None
     fallback = ""
-    if codex_workdir() == str(CODEX_WORKDIR):
+    if is_plain_folder(CODEX_WORKDIR):
         try:
             folder = media_files.make_chat_folder(CODEX_WORKDIR, task_id)
             stored = _write_attachment_file(task_id, source, folder=folder)
         except OSError as exc:
             fallback = str(exc) or type(exc).__name__
     else:
-        fallback = f"Codex does not work from {CODEX_WORKDIR}"
+        fallback = f"{CODEX_WORKDIR} is missing or is not a plain folder"
     if fallback:
         stored = _write_attachment_file(task_id, source)
     if stored is None:
@@ -4832,7 +4898,7 @@ def remote_control_instructions(options: dict[str, Any]) -> str:
     """Offer token-free observational reads, keep native command decisions intact, and end with the built-in layer."""
     return with_builtin_instructions(
         f"You are running in the Home Assistant add-on. {old_config_note()} "
-        f"Put notes, scratch files and drafts in {CODEX_WORKDIR}, not in {CONFIG_ROOT}. "
+        f"Put notes, scratch files and drafts in {working_folder()}, not in {CONFIG_ROOT}. "
         + (f"Owner workspace instructions: {AGENTS_PATH}. " if AGENTS_PATH.is_file() else "")
         + "When this thread continues on the Home Assistant page, "
         "call the home_assistant_data exchange_info tool first there. "
@@ -4925,21 +4991,26 @@ def old_config_note() -> str:
     )
 
 
+def builtin_instructions() -> str:
+    """The built-in layer as Codex and the Settings page get it, with the name of the working folder filled in."""
+    return BUILTIN_INSTRUCTIONS.replace("@@WORKDIR@@", str(working_folder()))
+
+
 def with_builtin_instructions(text: str) -> str:
-    """Put BUILTIN_INSTRUCTIONS at the end of a chat's developer instructions.
+    """Put builtin_instructions() at the end of a chat's developer instructions.
 
     Codex sends the owner's AGENTS.md as user instructions after the developer instructions. The built-in text
     gives the owner's file priority in its first line, and coming last it sits directly before that file, so
     "anything here" means the built-in text only, not the page's tool rules above it.
     """
-    return text.rstrip("\n") + "\n\n" + BUILTIN_INSTRUCTIONS + "\n"
+    return text.rstrip("\n") + "\n\n" + builtin_instructions() + "\n"
 
 
 def build_page_instructions():
     """The page rules and the built-in layer; the scheduling paragraph is in them only while scheduled runs are on."""
     paragraph = SCHEDULING_PARAGRAPH + "\n\n" if scheduling.SCHEDULED_RUNS else ""
     text = (_PAGE_INSTRUCTIONS_TEMPLATE.replace("@@SCHEDULING_PARAGRAPH@@", paragraph)
-            .replace("@@WORKDIR@@", str(CODEX_WORKDIR)))
+            .replace("@@WORKDIR@@", str(working_folder())))
     text = text.replace("@@OLD_CONFIG_NOTE@@", old_config_note()).replace("@@CONFIG_ROOT@@", CONFIG_ROOT.as_posix())
     return with_builtin_instructions(text)
 
@@ -5599,7 +5670,7 @@ def create_approval_session(
     else:
         policy = {"type": "readOnly" if mode == "read-only" else "workspaceWrite", "networkAccess": False}
     if mode == "workspace-write":
-        policy["writableRoots"] = [*TASK_WRITABLE_ROOTS, *private_writable_root(final_file.parent / BACKUP_DIR),
+        policy["writableRoots"] = [*task_writable_roots(), *private_writable_root(final_file.parent / BACKUP_DIR),
                                    *private_writable_root(chat_files_dir(task_id)),
                                    *memory_home.root(CONFIG_ROOT)]  # Last: it opens a folder that .codex closes.
     if open_thread:
@@ -6173,6 +6244,8 @@ def live_fingerprint_rows() -> dict[str, Any]:
         "rules": [_rule_file_text(path)
                   for path in (full_access.REQUIREMENTS_PATH, CODEX_AGENTS_LINK, LEGACY_AGENTS_PATH)],
         "page_instructions": build_page_instructions(),
+        # A loaded thread keeps the folder it started in, so a folder that is gone (or back) needs a new process.
+        "working_folder": codex_workdir(),
     }
 
 
@@ -7605,7 +7678,7 @@ def get_agents() -> Response:
             "exists": AGENTS_PATH.exists(),
             "content": content,
             # Shown read-only above the editor; the editor never saves it into AGENTS.md.
-            "builtin": BUILTIN_INSTRUCTIONS,
+            "builtin": builtin_instructions(),
             "notice": legacy_agents_notice(),
         }
     )
@@ -8567,12 +8640,12 @@ def relay_tool_args() -> list[str]:
 def relay_writable_roots_args() -> list[str]:
     """Give the relay's Codex the chat page's writable folders, Codex's memory folder last (memory_home.root).
 
-    The page sends TASK_WRITABLE_ROOTS with each turn; the relay's threads come from the ChatGPT app, so the
+    The page sends task_writable_roots() with each turn; the relay's threads come from the ChatGPT app, so the
     process's config must carry them. Without it a relay thread in workspace-write may write only its start
-    folder, which is the working folder (CODEX_WORKDIR), and asks before each change in CONFIG_ROOT.
+    folder, which is the working folder (codex_workdir), and asks before each change in CONFIG_ROOT.
     """
     return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(
-        [*TASK_WRITABLE_ROOTS, *memory_home.root(CONFIG_ROOT)])]
+        [*task_writable_roots(), *memory_home.root(CONFIG_ROOT)])]
 
 
 remote_control_supervisor = remote_control.Supervisor(
