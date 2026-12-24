@@ -38,7 +38,6 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", "vendor", ".venv", "venv"}
 # standard limit.
 SIZE_EXEMPT = {
     "codex-cli-worker/server.py": "the app's whole API; split in the 0.6 refactor",
-    "codex-cli-worker/web/assets/chat-thread.js": 1500,
     "codex-cli-worker/web/assets/chat-compose.js": 1500,
     "codex-cli-worker/web/assets/chat.css": "the whole chat page; split in the 0.6 refactor",
     "codex-cli-worker/web/assets/chat-settings.js": "the Settings window, cut from chat.js; the cut design "
