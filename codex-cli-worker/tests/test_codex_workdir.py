@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -248,21 +247,11 @@ class ChosenFolderTests(unittest.TestCase):
 
 
 class RemoteControlWorkdirTests(unittest.TestCase):
-    """The relay's Codex starts in the working folder and may write what the chat page's Codex may write."""
+    """Remote Control's Codex starts in the working folder; test_remote_paused.py checks the folders it may write."""
 
     def test_the_app_gives_the_relay_the_working_folder(self) -> None:
         """The one line in server.py that makes remote control start in the working folder, not the CONFIG_ROOT default."""
         self.assertIs(server.remote_control_supervisor.workdir_factory, server.codex_workdir)
-
-    def test_the_relay_gets_the_pages_writable_folders(self) -> None:
-        """A relay thread names no writable folders, so the process's config must; else /homeassistant asks each time."""
-        with patch.object(server, "read_options", return_value={}):
-            args = server.relay_tool_args()
-        values = [args[i + 1] for i, flag in enumerate(args[:-1]) if flag == "--config"]
-        roots = [v.split("=", 1)[1] for v in values if v.startswith("sandbox_workspace_write.writable_roots=")]
-        self.assertEqual(len(roots), 1)
-        self.assertEqual(json.loads(roots[0]), list(server.TASK_WRITABLE_ROOTS))
-        self.assertLessEqual({"/homeassistant", "/share"}, set(json.loads(roots[0])))
 
 
 if __name__ == "__main__":

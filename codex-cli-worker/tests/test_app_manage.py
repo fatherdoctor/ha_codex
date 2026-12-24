@@ -332,8 +332,7 @@ def call_settings(args):
 class LaunchTests(unittest.TestCase):
     """How long each part waits for an install.
 
-    The approval mode of each tool is checked for each launch in test_ha_call.py, test_ha_call_relay.py and
-    test_sched_parity.py.
+    The approval mode of each tool is checked for each launch in test_ha_call.py and test_sched_parity.py.
     """
 
     def test_each_wait_ends_before_the_one_around_it_and_all_before_the_stall_limit(self):

@@ -57,6 +57,7 @@ from ha_call import HomeAssistantCall, RelayCall
 import ha_data_mcp
 import hass_mcp
 import remote_control
+import remote_host
 import task_store
 import terminal_door
 import tool_threads
@@ -1515,7 +1516,8 @@ def ensure_runtime_files() -> None:
     CODEX_HOME.mkdir(parents=True, exist_ok=True)
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     write_git_identity_defaults(read_options())
-    remote_control.prepare_control_parent(DATA_ROOT)
+    # The folders of the Remote Control host's socket, before any chat can start: codex-bwrap hides only what exists.
+    make_remote_host().prepare()
     task_root().mkdir(parents=True, exist_ok=True)
     ensure_codex_workdir()
     ensure_codex_memory()
@@ -1536,11 +1538,28 @@ def ensure_runtime_files() -> None:
                 # Enrollment is in Codex's SQLite state, not in the image or
                 # the transient local control socket. Pin it to durable data.
                 f'sqlite_home = {json.dumps(str(CODEX_HOME))}',
+                *remote_host_config_lines(),
                 "",
             ]
         ),
         encoding="utf-8",
     )
+
+
+def remote_host_config_lines() -> list[str]:
+    """Return the config.toml lines that the Remote Control host needs, since it takes no command line options.
+
+    The Home Assistant MCP server, when its option is on, has the name and the values that the terminal and each chat
+    of the page pass as options, so no chat gets it twice. No credential is in them: hass_mcp_launch.py reads it.
+    The writable folders are a table, so they come last: a plain line after a table would belong to that table.
+    """
+    server_lines = []
+    if hass_mcp.enabled(read_options()):
+        server_lines = [f"mcp_servers.{hass_mcp.SERVER_NAME}.{name} = {json.dumps(value)}"
+                        for name, value in hass_mcp.settings(sys.executable).items()]
+    # A TOML text refuses the surrogate pairs that json.dumps writes for some letters, so the letters stay as they are.
+    roots = json.dumps(relay_writable_roots(), ensure_ascii=False)
+    return [*server_lines, "", "[sandbox_workspace_write]", f"writable_roots = {roots}"]
 
 
 def save_task_index() -> None:
@@ -1693,11 +1712,21 @@ def _read_app_server_reply(lines: queue.Queue[str | None], request_id: int, dead
     raise TimeoutError("Codex did not answer the usage read in time")
 
 
+# Codex's own name for the switch that keeps Remote Control out of an app-server. Only the host may offer the house to
+# the ChatGPT app. It is not in codex_env, which the host's own commands use too.
+NO_REMOTE_CONTROL_ENV = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
+
+
+def without_remote_control(env: dict[str, str]) -> dict[str, str]:
+    """Return the environment for a `codex app-server` that the worker starts itself."""
+    return {**env, NO_REMOTE_CONTROL_ENV: "1"}
+
+
 def read_codex_rate_limits(codex: str) -> dict[str, Any]:
     """Ask `codex app-server` for the account's rate limits (`account/rateLimits/read`) and return its result."""
     proc = subprocess.Popen(
         [codex, "app-server", "--config", "check_for_update_on_startup=false"],
-        cwd=codex_workdir(), env=codex_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cwd=codex_workdir(), env=without_remote_control(codex_env()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, bufsize=1,
     )
     try:
@@ -1724,7 +1753,7 @@ def read_codex_models(codex: str) -> list[dict[str, Any]]:
     """Ask `codex app-server` for the account's model list (`model/list`, every page) and return its entries."""
     proc = subprocess.Popen(
         [codex, "app-server", "--config", "check_for_update_on_startup=false"],
-        cwd=codex_workdir(), env=codex_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cwd=codex_workdir(), env=without_remote_control(codex_env()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, bufsize=1,
     )
     try:
@@ -4446,10 +4475,14 @@ def start_codex_login_flow(force: bool = False) -> dict[str, Any]:
 
 
 def logout_codex() -> dict[str, Any]:
-    """Stop any running sign-in, run `codex logout`, and return the outcome; refused while a task is active."""
+    """Stop any running sign-in and the Remote Control host, run `codex logout`, and return the outcome.
+
+    Refused while a task is active. The owner's choice for Remote Control stays.
+    """
     global auth_process
     if active_task_id():
         return {"ok": False, "error": "cannot log out while a Codex task is running", "status": auth_status_payload()}
+    stop_remote_control_for_sign_out()
     proc_to_stop: subprocess.Popen[str] | None = None
     with auth_lock:
         # Marked before its process stops, as in cancel_codex_login, so its thread reports no failure.
@@ -6090,8 +6123,8 @@ def live_fingerprint_rows() -> dict[str, Any]:
 
 def spawn_live_process(args: list[str], env: dict[str, str]) -> subprocess.Popen[str]:
     """Start the live process in the way run_task starts a process for one exchange."""
-    return subprocess.Popen(args, cwd=codex_workdir(), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1)
+    return subprocess.Popen(args, cwd=codex_workdir(), env=without_remote_control(env), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
 
 
 # The host's wait for a reply. thread/start and thread/resume wait for the required tool programs, so this must be
@@ -6415,7 +6448,7 @@ def start_codex_process(task_id: str, args: list[str]) -> subprocess.Popen[str]:
         proc = subprocess.Popen(
             args,
             cwd=codex_workdir(),
-            env=codex_env(),
+            env=without_remote_control(codex_env()),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -7368,20 +7401,10 @@ SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduli
 
 def render_index() -> str:
     """Return the chat page; while scheduled runs are off, without the markup that belongs to them."""
-    page = mark_remote_paused((WEB_ROOT / "index.html").read_text(encoding="utf-8"))
+    page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
     if scheduling.SCHEDULED_RUNS:
         return page.replace("<!-- scheduling:begin -->", "").replace("<!-- scheduling:end -->", "")
     return SCHEDULING_MARKUP.sub("", page)
-
-
-def mark_remote_paused(page: str) -> str:
-    """While Remote Control is paused, mark the page root so the page hides every part of it and never asks for it.
-
-    The page's scripts look up the remote elements at load, so they stay in the markup and the mark hides them.
-    """
-    if not remote_control.PAUSED:
-        return page
-    return page.replace('<html lang="en">', '<html lang="en" data-remote-paused>', 1)
 
 
 @app.get("/")
@@ -8402,9 +8425,8 @@ def require_ingress(func):
 
 
 def relay_process_state():
-    """Keep the read capability bound to the current live, nonstopping relay."""
-    with remote_control_supervisor.lock:
-        return remote_control_supervisor.proc, remote_control_supervisor.wake.is_set()
+    """Say that no relay process runs: Codex's own host replaced it, so the old relay sockets refuse each request."""
+    return None, False
 
 
 def relay_read_redact(value: str) -> str:
@@ -8477,47 +8499,95 @@ def relay_tool_args() -> list[str]:
             *hass_mcp.mcp_args(read_options(), sys.executable, relay=True)]
 
 
-def relay_writable_roots_args() -> list[str]:
-    """Give the relay's Codex the chat page's writable folders, Codex's memory folder last (memory_home.root).
+def relay_writable_roots() -> list[str]:
+    """Return the chat page's writable folders for a chat from the ChatGPT app, the memory folder last.
 
-    The page sends task_writable_roots() with each turn; the relay's threads come from the ChatGPT app, so the
-    process's config must carry them. Without it a relay thread in workspace-write may write only its start
-    folder, which is the working folder (codex_workdir), and asks before each change in CONFIG_ROOT.
+    The page sends task_writable_roots() with each turn; a chat from the app has only the process's config. Without
+    these folders it may write only its start folder (codex_workdir) and asks before each change in CONFIG_ROOT.
     """
-    return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(
-        [*task_writable_roots(), *memory_home.root(CONFIG_ROOT)])]
+    return [*task_writable_roots(), *memory_home.root(CONFIG_ROOT)]
 
 
-remote_control_supervisor = remote_control.Supervisor(
-    codex_binary=CODEX_BINARY,
-    state_path=DATA_ROOT / "remote_control.json",
-    env_factory=lambda: relay_probe_env(),
-    launch_env_factory=lambda: relay_env(),
-    name_factory=lambda: read_options().get("remote_control_name"),
-    instructions_factory=lambda: remote_control_instructions(read_options()),
-    tool_args_factory=relay_tool_args,
-    workdir_factory=codex_workdir,
-    keep_folders=lambda: memory_home.root(CONFIG_ROOT),
-)
+def relay_writable_roots_args() -> list[str]:
+    """Return relay_writable_roots() as command line options."""
+    return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(relay_writable_roots())]
+
+
+def remote_host_env() -> dict[str, str]:
+    """Return the environment of the host's commands: codex_env without Home Assistant's address and access.
+
+    A command from the ChatGPT app inherits it, so it cannot call Home Assistant's API.
+    """
+    return {name: value for name, value in codex_env().items() if name not in ("HA_TOKEN", "HA_URL")}
+
+
+def house_zone() -> ZoneInfo | None:
+    """Return Home Assistant's time zone, or None while it is not known."""
+    name = schedule_timezone()
+    return ZoneInfo(name) if name else None
+
+
+def make_remote_host() -> remote_host.RemoteHost:
+    """Return the Remote Control host with this worker's folders and options; making it runs and writes nothing."""
+    return remote_host.RemoteHost(
+        run=remote_host.command_runner(CODEX_BINARY, lambda: remote_host_env()),
+        codex_home=CODEX_HOME,
+        state_path=DATA_ROOT / "remote_control.json",
+        name_factory=lambda: read_options().get("remote_control_name"),
+        signed_in=lambda: bool(codex_login_status().get("status_ok")),
+        workdir_factory=codex_workdir,
+        keep_folders=lambda: memory_home.root(CONFIG_ROOT),
+        zone=lambda: house_zone(),
+    )
+
+
+remote_control_supervisor = make_remote_host()
+
+
+def resume_remote_control() -> None:
+    """At the add-on's start, start the host if the owner left it on and Codex is signed in, then watch it.
+
+    The watch also runs with the choice off: it keeps the writable folders of config.toml, and it looks at the host
+    once the owner turns it on.
+    """
+    if remote_control_supervisor.enabled() and remote_control_supervisor.signed_in():
+        remote_control_supervisor.resume()
+    threading.Thread(target=remote_control_supervisor.watch, daemon=True, name="remote-host-watch").start()
+
+
+def stop_remote_control_for_sign_out() -> None:
+    """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in."""
+    try:
+        if remote_control_supervisor.enabled():
+            remote_control_supervisor.stop_for_sign_out()
+    except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
+        print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
 
 def remote_control_summary() -> dict[str, Any]:
-    """Return what the integration needs: whether remote control is on, and its state."""
+    """Return what the integration needs: whether remote control is on, its state, and why the app cannot reach it."""
     state = remote_control_supervisor.snapshot()
-    return {key: state.get(key) for key in ("enabled", "state")}
+    return {key: state.get(key) for key in ("enabled", "state", "down_reason")}
+
+
+REMOTE_CHAT_TOOLS = ("A chat from the ChatGPT app works on files and runs commands. When the option Enable Home "
+                     "Assistant MCP is on, it also has the Home Assistant tools: reads run, and each write asks in the "
+                     "app; no Core API token is needed.")
 
 
 @app.get("/remote-control")
 @require_auth
 def get_remote_control() -> Response:
-    """Return the remote-control state: on or off, connected or not, machine name, pairing code, recent log."""
-    if remote_control.PAUSED:
-        # The page shows the pause line and stops asking; no Core address check runs for a feature that cannot start.
-        return jsonify({"ok": True, "paused": True, "remote_control": remote_control_supervisor.paused()})
+    """Return the remote-control state: on or off, connected or not, machine name, pairing code, recent log.
+
+    can_change says whether this person may turn it on or off: only an administrator on the page, never the API
+    token. Nobody else gets the pairing code.
+    """
     state = dict(remote_control_supervisor.snapshot())
     state["core_address"] = core_address.snapshot(read_options())
-    state["read_tools"] = "Read-only entity tools are offered while remote control is on; no Core API token is needed."
-    if not is_ingress_request() or ingress_admin()[0] is None:
+    state["read_tools"] = REMOTE_CHAT_TOOLS
+    state["can_change"] = is_ingress_request() and ingress_admin()[0] is not None
+    if not state["can_change"]:
         state.pop("pairing_code", None)
         state.pop("pairing_qr", None)
         state.pop("pairing_url", None)
@@ -8537,11 +8607,11 @@ def save_remote_control_name(value: Any) -> bool:
     Supervisor cannot be reached or refuses. Returns False when Supervisor saved the name but the worker's copy could
     not be updated; the name then shows after the app restarts.
 
-    One limit: the name the app shows is cut to remote_control.MAX_NAME_BYTES, so a longer value is refused rather
-    than cut without a word. Other characters are not refused; machine_name turns them into spaces.
+    One limit: the name the app shows is cut to remote_host.MAX_NAME_BYTES, so a longer value is refused rather
+    than cut without a word. Other characters are not refused; remote_host.machine_name turns them into spaces.
     """
-    if not isinstance(value, str) or len(value.strip()) > remote_control.MAX_NAME_BYTES:
-        raise ValueError(f"Enter a name of up to {remote_control.MAX_NAME_BYTES} characters.")
+    if not isinstance(value, str) or len(value.strip()) > remote_host.MAX_NAME_BYTES:
+        raise ValueError(f"Enter a name of up to {remote_host.MAX_NAME_BYTES} characters.")
     name = value.strip()
     headers = {"Authorization": f"Bearer {ha_token()}"}
     try:
@@ -8585,10 +8655,9 @@ def rename_remote_control() -> Response | tuple[Response, int]:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except RuntimeError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 502
-    reply = {"ok": True, "remote_control": remote_control_supervisor.snapshot()}
-    if not applied:
-        reply["notice"] = "The name is saved. It shows here after the app restarts."
-    return jsonify(reply)
+    notice = ("The name is saved. The ChatGPT app may show this house under another name." if applied
+              else "The name is saved. It shows here after the app restarts.")
+    return jsonify({"ok": True, "remote_control": remote_control_supervisor.snapshot(), "notice": notice})
 
 
 # A Supervisor slug: the repository's prefix, an underscore, then the app's own slug.
@@ -8647,14 +8716,11 @@ def get_update_status() -> Response:
 def change_remote_control(action: str) -> Response | tuple[Response, int]:
     """Turn remote control on or off, ask for a new pairing code, or save its machine name.
 
-    Only from an administrator on the app page, never with the API token.
+    Only from an administrator on the app page, never with the API token. A step that failed answers 409.
     """
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
-    if remote_control.PAUSED:
-        return jsonify({"ok": False, "paused": True, "error": remote_control.PAUSED_MESSAGE,
-                        "remote_control": remote_control_supervisor.paused()}), 409
     if action == "name":
         return rename_remote_control()
     if action == "start":
@@ -8667,6 +8733,10 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
             return jsonify({"ok": False, "error": state.get("error") or "No pairing code.", "remote_control": state}), 409
     else:
         return jsonify({"ok": False, "error": "unknown action"}), 404
+    # A failed stop has the state "error" with its line in `message`; only pair() writes an `error` of its own.
+    problem = state.get("error") or (state.get("state") == "error" and state.get("message"))
+    if problem:
+        return jsonify({"ok": False, "error": problem, "remote_control": state}), 409
     return jsonify({"ok": True, "remote_control": state})
 
 
@@ -9151,8 +9221,7 @@ def main() -> None:
     threading.Thread(target=account_access_loop, daemon=True).start()
     # The GitHub access check: at start, then hourly; it never runs a model.
     threading.Thread(target=github_service.loop, daemon=True, name="github-access").start()
-    # Remote control runs again only if the owner left it on, and not while it is paused (remote_control.PAUSED).
-    remote_control_supervisor.resume()
+    resume_remote_control()
     threading.Thread(target=stdin_reader, daemon=True).start()
     # The live Codex process starts now when the owner left warm_start on and a sign-in exists, so the first
     # message does not wait for it. A message that comes first takes the start path; nothing waits on this.
