@@ -97,11 +97,15 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json["task_id"]
 
-    def run_codex(self, task_id, *, on_wait=None, session_id=None, reply=None, final=None):
-        """Run one exchange with a fake Codex process that writes the final response."""
-        final = final or {"status": "completed", "summary": "Here is your sheep.", "details": "", "question": ""}
+    def run_codex(self, task_id, *, on_wait=None, session_id=None, reply=None, final=None, items=None):
+        """Run one exchange with a fake Codex process that writes the final response.
 
-        process = StubAppServer(SESSION_ID, final, on_turn=on_wait)
+        With items and no final, the last message in items is the answer.
+        """
+        if items is None:
+            final = final or {"status": "completed", "summary": "Here is your sheep.", "details": "", "question": ""}
+
+        process = StubAppServer(SESSION_ID, final, items=items or (), on_turn=on_wait)
         with patch.object(server.subprocess, "Popen", return_value=process):
             server.run_task(task_id, "Draw a sheep", session_id, reply)
         server.active_task_runners.discard(task_id)
@@ -179,6 +183,53 @@ class AttachmentTests(unittest.TestCase):
         self.assertIn("not the recorded image", altered.json["error"])
         stored.write_bytes(png)
         self.assertEqual(self.client.get(attachment["url"], headers=self.headers).status_code, 200)
+
+    def test_a_picture_made_before_the_answer_text_has_that_place(self):
+        """Only a picture that Codex reported before its answer gets a place, and none does when the counts differ."""
+        place = "before_answer"
+        # What Codex reports in order, the status of each picture in the session file, and for each stored picture its
+        # position in that file and its place.
+        cases = (
+            ("picture, answer", ["picture", "answer"], ["completed"], [(0, place)], False),
+            ("answer, picture", ["answer", "picture"], ["completed"], [(0, None)], False),
+            ("commentary between", ["picture", "commentary", "picture", "answer"], ["completed"] * 2,
+             [(0, place), (1, place)], False),
+            ("answer between", ["picture", "answer", "picture"], ["completed"] * 2, [(0, place), (1, None)], False),
+            ("the last message wins", ["answer", "picture", "answer"], ["completed"], [(0, place)], False),
+            ("one missing in the file", ["picture", "picture", "answer"], ["completed"], [(0, None)], True),
+            ("a failed one first", ["picture", "picture", "answer"], ["failed", "completed"], [(1, place)], False),
+            ("none reported", ["answer"], ["completed"], [(0, None)], True),
+        )
+        self.use_workdir()
+        for number, (name, report, statuses, expected, logged) in enumerate(cases):
+            with self.subTest(case=name):
+                self.rollout.write_text("", encoding="utf-8")
+                task_id = self.create()
+                # The ids of the report are never those of the session file.
+                items = [{"id": f"report-{index}", "type": "imageGeneration", "status": "completed"} if kind == "picture"
+                         else {"id": f"message-{index}", "type": "agentMessage", "text": "Here is your sheep.",
+                               "phase": "commentary" if kind == "commentary" else "final_answer"}
+                         for index, kind in enumerate(report)]
+
+                def on_wait():
+                    """Simulate Codex saving the pictures and recording them in the rollout."""
+                    for index, status in enumerate(statuses):
+                        path = self.save_generated(f"exec-{number}-{index}.png", png_bytes(shade=index + 1))
+                        self.append_rollout(rollout_line(path.stem, saved_path=str(path), status=status))
+
+                self.run_codex(task_id, on_wait=on_wait, items=items)
+                self.assertEqual(server.tasks[task_id]["status"], "completed")
+                sent = self.events[-1]["attachments"]
+                log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
+                server.tasks.clear()
+                server.load_task_index()
+                loaded = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
+                wanted = [(f"exec-{number}-{index}", {"place": value} if value else {}) for index, value in expected]
+                for records in (sent, loaded["attachments"], loaded["turns"][0]["attachments"]):
+                    self.assertEqual([(record["generation_id"], {key: record[key] for key in ("place",) if key in record})
+                                      for record in records], wanted)
+                self.assertEqual("No place known for 1 picture(s)" in log, logged)
+                self.assertEqual(log.count("No place known"), int(logged))
 
     def use_workdir(self, name="codex"):
         """Let Codex work from a new, real temporary folder and return it."""

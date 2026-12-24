@@ -2795,9 +2795,12 @@ def attachment_record(
 
 
 def store_attachment(
-    task_id: str, source: Path | bytes | None, item: dict[str, Any],
+    task_id: str, source: Path | bytes | None, item: dict[str, Any], before_answer: bool = False,
 ) -> dict[str, Any] | None:
-    """Copy a generated image into the chat's folder in /media, or into this exchange's directory when that fails."""
+    """Copy a generated image into the chat's folder in /media, or into this exchange's directory when that fails.
+
+    The record gets a place only when the picture is known to come before the answer text.
+    """
     if source is None:
         return None
     stored = None
@@ -2822,6 +2825,7 @@ def store_attachment(
         name=f"codex-image-{attachment_id[:8]}{target.suffix}", origin="codex",
         revised_prompt=str(item.get("revised_prompt") or "")[:2000],
         generation_id=str(item.get("id") or ""),
+        **({"place": "before_answer"} if before_answer else {}),
     )
 
 
@@ -2939,14 +2943,24 @@ def prompt_attachment_paths(task_id: str, turn: dict[str, Any]) -> list[Path]:
     return paths
 
 
-def collect_generated_images(task_id: str, session_id: str, known_ids: set[str]) -> list[dict[str, Any]]:
-    """Attach the images this exchange generated, skipping earlier turns' items."""
+def collect_generated_images(
+    task_id: str, session_id: str, known_ids: set[str], reported: tuple[int, int] = (0, 0),
+) -> list[dict[str, Any]]:
+    """Attach the images this exchange generated, skipping earlier turns' items.
+
+    reported is how many pictures Codex reported in the turn, and how many of them before the answer text. The ids in
+    the report and in the session file may differ, so the two lists are tied by count and order, skipped items
+    included. When the counts differ, no picture gets a place.
+    """
     if not session_id:
         return []
     attachments: list[dict[str, Any]] = []
-    for item in image_generation_items(session_id):
-        if item["id"] in known_ids:
-            continue
+    items = [item for item in image_generation_items(session_id) if item["id"] not in known_ids]
+    reported_count, before_answer = reported
+    if len(items) != reported_count:
+        before_answer = 0
+        write_task_log(task_id, "worker", f"No place known for {len(items)} picture(s)")
+    for index, item in enumerate(items):
         if (item["status"] and item["status"] != "completed") or item.get("failure"):
             write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: status={item['status'] or 'unknown'}")
             continue
@@ -2954,7 +2968,8 @@ def collect_generated_images(task_id: str, session_id: str, known_ids: set[str])
             write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: attachment limit reached")
             continue
         try:
-            attachment = store_attachment(task_id, _image_generation_source(item, session_id), item)
+            attachment = store_attachment(task_id, _image_generation_source(item, session_id), item,
+                                          index < before_answer)
         except Exception as exc:
             write_task_log(task_id, "worker", f"Could not attach image generation {item['id']}: {exc}")
             continue
@@ -6715,7 +6730,9 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         or tasks.get(task_id, {}).get("session_id", "")
     )
     try:
-        attachments = collect_generated_images(task_id, session_id, known_image_ids)
+        attachments = collect_generated_images(
+            task_id, session_id, known_image_ids,
+            (approval_session.image_count, approval_session.images_before_answer))
     except Exception as exc:
         attachments = []
         write_task_log(task_id, "worker", f"Could not collect generated images: {exc}")

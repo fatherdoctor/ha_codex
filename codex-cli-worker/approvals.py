@@ -133,7 +133,6 @@ _FILE_EFFECTS = (
 _KIND_WORDS = {"add": "Create", "update": "Change", "delete": "Delete"}
 _ENTITY_ID = re.compile(r"(?<![\w.-])[a-z_][a-z0-9_]*\.[a-z0-9_]+\b")
 
-
 def _entity_ids(text: str) -> list[str]:
     """Return the entity ids a command names, in order, without repeats."""
     return list(dict.fromkeys(_ENTITY_ID.findall(text)))
@@ -451,6 +450,9 @@ class AppServerSession:
         # Only requested summary text is retained, and only while its item is live.
         self._reasoning_summaries: dict[str, list[str]] = {}
         self._final_text = ""
+        # The different pictures that the turn reported, and how many of them had arrived when _final_text was last set.
+        self.image_count = self.images_before_answer = 0
+        self._image_ids: dict[str, None] = {}  # In the order of arrival.
 
     def _write(self, message: dict[str, Any]) -> None:
         """Write one complete JSON-RPC message while the shared lock is held."""
@@ -467,8 +469,7 @@ class AppServerSession:
     def owns_request(self, request_id: Any) -> bool:
         """Return True when the ID has this session's prefix, so a reply with it belongs to this session.
 
-        The check is by prefix only: it does not say whether the request still waits. _reply ignores an ID it does
-        not know.
+        The check is by prefix only: the request may no longer wait. _reply ignores an ID it does not know.
         """
         return isinstance(request_id, str) and request_id.startswith(self.request_prefix + "-")
 
@@ -532,8 +533,7 @@ class AppServerSession:
             try:
                 self.close()
             except OSError:
-                # A failed close must not keep the transport alive.
-                pass
+                pass  # A failed close must not keep the transport alive.
 
     def close(self) -> None:
         """Expire all live requests and close stdin; saved records cannot grant access.
@@ -734,8 +734,7 @@ class AppServerSession:
                 raise LookupError(APPROVAL_GONE)
             record = next(item for item in self._records if item["approval_id"] == approval_id)
             if decision != "deny" and not record["can_allow"]:
-                # The note already says why this request can only be denied.
-                raise ValueError(record["note"])
+                raise ValueError(record["note"])  # The note already says why this request can only be denied.
             if decision == "allow_chat" and not record.get("can_allow_chat"):
                 raise ValueError("This request cannot be allowed for the whole chat. Allow it once or deny it.")
             request_id = self._pending.pop(approval_id)
@@ -781,8 +780,7 @@ class AppServerSession:
                     self.close()
                 elif method in {COMMAND_APPROVAL, FILE_APPROVAL}:
                     self._publish_approval(message["id"], method, params)
-                elif method == "item/permissions/requestApproval":
-                    # Broad turn/session grants are deliberately unsupported.
+                elif method == "item/permissions/requestApproval":  # Broad turn/session grants are deliberately unsupported.
                     self._write({"id": message["id"], "result": {"permissions": {}, "scope": "turn"}})
                     self.on_event({"type": "error", "message": "Broad permission grant denied. Request a single command or file change instead."})
                 elif method == TOOL_APPROVAL and self._tool_card(params):
@@ -871,8 +869,7 @@ class AppServerSession:
             return
         if message.get("error"):
             if method == self._turn_method:
-                # Codex refused the turn, so no turn runs.
-                self._turn_requested = False
+                self._turn_requested = False  # Codex refused the turn, so no turn runs.
             raise ValueError(f"{method}: {message['error'].get('message', 'request failed')}")
         result = message.get("result") or {}
         if method == "initialize":
@@ -976,7 +973,10 @@ class AppServerSession:
         mapped = {"agentMessage": "agent_message", "commandExecution": "command_execution",
                   "fileChange": "file_change", "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
         if kind not in mapped and kind != "reasoning":
-            # Images come from the rollout after completion; image bytes and user input stay out of the activity log.
+            # No event, no image bytes in the log: a picture comes from the session file, its place from this report.
+            if kind == "imageGeneration" and method == "item/completed" and not self._answer_item:
+                self._image_ids[str(item.get("id"))] = None
+                self.image_count = len(self._image_ids)
             return
         event_item = {**item, "type": mapped.get(kind, kind)}
         if item.get("status") == "inProgress":
@@ -996,4 +996,5 @@ class AppServerSession:
             event_item = {"id": item["id"], "type": "reasoning", "text": "\n".join(item.get("summary") or [])}
         elif kind == "agentMessage" and method == "item/completed" and item.get("phase") != "commentary":
             self._final_text = str(item.get("text") or "")
+            self.images_before_answer = self.image_count
         self.on_event({"type": method.replace("/", "."), "item": event_item})
