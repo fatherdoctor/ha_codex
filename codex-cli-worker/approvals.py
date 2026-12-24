@@ -11,10 +11,12 @@ from __future__ import annotations
 import copy
 import json
 import re
+import sys
 import threading
 import time
 import uuid
 from typing import Any, Callable, TextIO
+from urllib.parse import urlsplit
 
 import hass_mcp
 
@@ -31,9 +33,15 @@ COMPACT_ANSWER = "This chat is shorter now. Codex goes on with a summary of what
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
 TOOL_APPROVAL = "mcpServer/elicitation/request"
+# While this is off, each question that a tool server asks itself is declined. The page cannot draw the record yet.
+QUESTION_CARDS = False
+QUESTION_FIELD_LIMIT = 12
+QUESTION_OPTION_LIMIT = 50
+QUESTION_LINK_LIMIT = 2000
 # The answers the page can send. "allow_chat" is the page's word, never a protocol value: the worker alone maps it to
-# Codex's acceptForSession (decision_result), and only for a request that offers it (can_allow_chat).
-DECISIONS = frozenset({"allow", "allow_chat", "deny"})
+# Codex's acceptForSession (decision_result), and only for a request that offers it (can_allow_chat). "answer" is for
+# a tool's question only, which takes no "allow".
+DECISIONS = frozenset({"allow", "allow_chat", "answer", "deny"})
 # Codex's session decision for a command or a file change (app-server-protocol v2/item.rs at rust-v0.166.0). Codex
 # then runs the same command in the same folder, or changes the same files, without a new question while the thread
 # stays loaded (core tools/sandboxing.rs, with_cached_approval). The cache is in memory: a new process or a thread
@@ -43,7 +51,7 @@ SESSION_DECISION = "acceptForSession"
 # The (server, tool) pairs whose action requests get a page card: the two tools of home_assistant_call that change
 # something (call, and app for the apps of this Home Assistant), and the write tools of the bundled Home Assistant MCP
 # server (hass_mcp.py), which Codex asks about before each call. The tools of the ChatGPT apps get a card too
-# (app_tool_request). A question from any other server or tool is still declined (_elicitation_refusal).
+# (app_tool_request). Codex's question about any other server or tool is still declined (_elicitation_refusal).
 TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
                         *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS)})
 
@@ -110,6 +118,123 @@ def app_tool_request(params: dict[str, Any]) -> tuple[str, str] | None:
     if question:
         return CODEX_APPS_SERVER, question.group(1)
     return CODEX_APPS_SERVER, plain_title(params["_meta"].get("tool_title")) or "tool"
+
+def _looks_like_codex_form(params: dict[str, Any]) -> bool:
+    """True when Codex itself may have made this form: an accept could then allow something the card cannot name."""
+    meta = params.get("_meta")
+    if meta is not None and (not isinstance(meta, dict) or "codex_approval_kind" in meta or "tool_params" in meta):
+        return True
+    text = " ".join(str(params.get("message") or "").split())
+    return bool(_TOOL_QUESTION.search(text) or _APP_TOOL_QUESTION.search(text))
+
+def _is_number(value: Any) -> bool:
+    """True for a number that Codex can read: no yes or no, no infinity, nothing larger than a float holds."""
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
+
+def _value_problem(field: dict[str, Any], value: Any) -> str:
+    """Say why the value does not fit the field, or return an empty string. Defaults and answers use the same rules."""
+    kind, size, unit = field["type"], value, ""
+    if kind == "boolean":
+        return "" if type(value) is bool else "must be yes or no"
+    if kind in ("number", "integer"):
+        if not _is_number(value) or (kind == "integer" and type(value) is not int):
+            return "must be a whole number" if kind == "integer" else "must be a number"
+    elif not isinstance(value, str):
+        return "must be text"
+    elif kind == "choice":
+        return "" if any(value == option["value"] for option in field["options"]) else "must be one of the choices"
+    else:
+        size, unit = len(value), " characters long"
+    if field["low"] is not None and size < field["low"]:
+        return f"must be at least {field['low']}{unit}"
+    if field["high"] is not None and size > field["high"]:
+        return f"must be at most {field['high']}{unit}"
+    return ""
+
+def _question_options(schema: dict[str, Any]) -> list[dict[str, str]]:
+    """Read the options of a choice in one of its three forms; raise ValueError when they are not plain text."""
+    if "oneOf" in schema:
+        titled = schema["oneOf"]
+        if not isinstance(titled, list) or not all(isinstance(item, dict) and set(item) == {"const", "title"} for item in titled):
+            raise ValueError("unsupported options")
+        values, labels = [item["const"] for item in titled], [item["title"] for item in titled]
+    else:
+        values = schema["enum"]
+        labels = values if schema.get("enumNames") is None else schema["enumNames"]
+    if (not isinstance(values, list) or not isinstance(labels, list) or len(values) != len(labels)
+            or not 1 <= len(values) <= QUESTION_OPTION_LIMIT or not all(isinstance(text, str) for text in values + labels)
+            or len(set(values)) != len(values)):
+        raise ValueError("unsupported options")
+    return [{"value": value, "label": label} for value, label in zip(values, labels)]
+
+def _question_field(name: str, schema: Any, required: bool) -> dict[str, Any]:
+    """Read one field with its limits (low, high); raise ValueError for a type or constraint that is not enforced here."""
+    kind = schema.get("type") if isinstance(schema, dict) else None
+    options: list[dict[str, str]] = []
+    limits: tuple[str, ...] = ()
+    extra: tuple[str, ...] = ()
+    if kind == "string" and ("enum" in schema or "oneOf" in schema):
+        kind, options = "choice", _question_options(schema)
+        extra = ("oneOf",) if "oneOf" in schema else ("enum", "enumNames")
+    elif kind == "string":
+        kind, limits = "text", ("minLength", "maxLength")
+    elif kind in ("number", "integer"):
+        limits = ("minimum", "maximum")
+    elif kind != "boolean":
+        raise ValueError("unsupported field type")
+    if not name.strip() or not set(schema) <= {"type", "title", "description", "default", *limits, *extra}:
+        raise ValueError("unsupported field")
+    low, high = (schema.get(key) for key in limits) if limits else (None, None)
+    for limit in (low, high):
+        if limit is not None and not (type(limit) is int and limit >= 0 if kind == "text" else _is_number(limit)):
+            raise ValueError("unsupported limit")
+    title, description = (("" if schema.get(key) is None else schema[key]) for key in ("title", "description"))
+    if not isinstance(title, str) or not isinstance(description, str) or None not in (low, high) and low > high:
+        raise ValueError("unsupported field")
+    field = {"name": name, "label": title if title.strip() else name, "type": kind, "required": required,
+             "description": description, "options": options, "default": schema.get("default"), "low": low, "high": high}
+    if field["default"] is not None and _value_problem(field, field["default"]):
+        raise ValueError("the default does not fit the field")
+    return field
+
+def _question_fields(schema: Any) -> list[dict[str, Any]]:
+    """Read a tool's flat form; raise ValueError when any part of it is outside the supported shape.
+
+    The shape is McpElicitationSchema (codex-rs/app-server-protocol/src/protocol/v2/mcp.rs at rust-v0.179.0) without
+    the list fields (choices of more than one) and without the text formats (email, uri, date, date-time).
+    """
+    if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {
+            "$schema", "type", "properties", "required"}:
+        raise ValueError("unsupported form")
+    properties, required = schema.get("properties"), schema.get("required") or []
+    if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
+            or not all(isinstance(name, str) and name in properties for name in required)):
+        raise ValueError("unsupported form")
+    return [_question_field(name, field, name in required) for name, field in properties.items()]
+
+def _question_link(address: Any) -> dict[str, str]:
+    """Return the address and its host, or raise ValueError when a browser could open something else than it shows."""
+    if (not isinstance(address, str) or not address.startswith("https://") or len(address) > QUESTION_LINK_LIMIT
+            or not address.isprintable() or " " in address or "\\" in address):
+        raise ValueError("unsupported link")
+    parts = urlsplit(address)
+    _ = parts.port  # A port that is no number raises ValueError.
+    if not parts.hostname or "@" in parts.netloc or "%" in parts.netloc:
+        raise ValueError("unsupported link")
+    return {"address": address, "host": parts.hostname}
+
+def _check_answer(fields: list[dict[str, Any]], content: Any) -> None:
+    """Raise ValueError, naming the field by its label, unless the content answers this form."""
+    if not isinstance(content, dict):
+        raise ValueError("The answer must hold a value for each field by its name.")
+    if not set(content) <= {field["name"] for field in fields}:
+        raise ValueError("The answer has a field that this question does not have.")
+    for field in fields:
+        if field["name"] not in content:
+            if field["required"]:
+                raise ValueError(f"{field['label']}: an answer is required.")
+        elif problem := _value_problem(field, content[field["name"]]):
+            raise ValueError(f"{field['label']}: the answer {problem}.")
 
 _SERVICE_PATH = re.compile(r"/api/services/([a-z0-9_]+)/([a-z0-9_]+)")
 _SERVICE_WORDS = {"turn_on": "turns on", "turn_off": "turns off", "toggle": "toggles"}
@@ -445,6 +570,8 @@ class AppServerSession:
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
+        # The fields of each question that waits, with the limits its answer must keep; None for a link.
+        self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
         self._file_changes: dict[str, list[dict[str, Any]]] = {}
         # Only requested summary text is retained, and only while its item is live.
@@ -548,6 +675,7 @@ class AppServerSession:
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
+            self._questions.clear()
             self._reasoning_summaries.clear()
             for record in self._records:
                 if record["status"] == "pending":
@@ -702,6 +830,67 @@ class AppServerSession:
             return tool_request(params)
         return tool_request(params) or app_tool_request(params)
 
+    def _hold_question(self, request_id: Any, params: dict[str, Any]) -> bool:
+        """Save a tool server's own question as a waiting record; return False when it must be declined instead."""
+        if not QUESTION_CARDS:
+            return False
+        # Before any reply: a decline with this ID would answer the request that already waits.
+        if request_id in self._pending.values():
+            raise ValueError("duplicate live permission request")
+        if (self.unattended or len(self._records) >= REQUEST_LIMIT or _looks_like_codex_form(params) or not self.turn_id
+                or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id):
+            return False
+        question, fields, link = params.get("message"), None, None
+        try:
+            if params.get("mode") == "form":
+                fields = _question_fields(params.get("requestedSchema"))
+            elif params.get("mode") == "url":
+                link = _question_link(params.get("url"))
+            else:
+                return False
+        except ValueError:
+            return False
+        if not isinstance(question, str) or not question.strip():
+            return False
+        # Shown in full or not at all.
+        texts = [question, *(link or {}).values()]
+        for field in fields or []:
+            texts += [field["name"], field["label"], field["description"]]
+            texts += [text for option in field["options"] for text in option.values()]
+            texts += [] if field["default"] is None else [str(field["default"])]
+        if any(self._display(text)[1] for text in texts):
+            return False
+        name = params.get("serverName")
+        plain = isinstance(name, str) and _SERVER_NAME.fullmatch(name) and not self._display(name)[1]
+        server = name if plain else ""
+        record: dict[str, Any] = {
+            "approval_id": uuid.uuid4().hex, "status": "pending", "reason": "", "kind": "question", "prompt_kind": "other",
+            "can_allow": True, "can_allow_chat": False, "command": "", "cwd": "", "changes": [],
+            "server": server, "question": question,
+            "scope": "Answer this one question. It does not allow a command, a file change or a tool call.",
+            "note": "Your answer goes to the tool as you give it. Do not enter a password or another credential.",
+        }
+        effect = "Nothing is sent until you answer. The tool decides what it does with your answer."
+        if link:
+            record["link"] = link
+            effect = "Your answer tells the tool that you agree to open its link. It sends nothing else."
+        else:
+            record["fields"] = [{key: value for key, value in field.items() if key not in ("low", "high")}
+                                for field in fields or []]
+        record["confirmation"] = {"what": f"Answer a question from {f'the {server} tool' if server else 'a tool'}.",
+                                  "where": "The answer goes to the tool that asked.", "effect": effect}
+        self._records.append(record)
+        self._pending[record["approval_id"]] = request_id
+        self._questions[record["approval_id"]] = fields
+        # Persist the question before it can receive an answer.
+        self.on_approvals(copy.deepcopy(self._records))
+        return True
+
+    def _shown_answer(self, value: Any) -> Any:
+        """Return an answer's value for the record: redacted and cut, and as it is when that changes nothing."""
+        text, changed = self._display(value if isinstance(value, str) else str(value))
+        return text if changed else value
+
     def _decline_tool_question(self, request_id: Any, params: dict[str, Any]) -> None:
         """Decline a tool question that has no card here, say so in the chat, and log the server's name."""
         self._write({"id": request_id, "result": {"action": "decline"}})
@@ -721,14 +910,14 @@ class AppServerSession:
         with self.lock:
             return bool(self._pending) and not self._closed
 
-    def decide(self, approval_id: str, decision: str, decided_by: dict[str, str] | None = None) -> None:
-        """Apply exactly one allow/deny response to a still-live request.
+    def decide(self, approval_id: str, decision: str, decided_by: dict[str, str] | None = None, content: Any = None) -> None:
+        """Apply exactly one response to a still-live request; content holds the values of an answer to a tool's form.
 
         Persistence precedes the write to Codex. If either fails, the connection
         is closed so a retry cannot accidentally authorize the action twice.
         """
         if decision not in DECISIONS:
-            raise ValueError("decision must be allow, allow_chat or deny")
+            raise ValueError("decision must be allow, allow_chat, answer or deny")
         with self.lock:
             if self._closed or not self.is_active() or approval_id not in self._pending:
                 raise LookupError(APPROVAL_GONE)
@@ -737,8 +926,19 @@ class AppServerSession:
                 raise ValueError(record["note"])  # The note already says why this request can only be denied.
             if decision == "allow_chat" and not record.get("can_allow_chat"):
                 raise ValueError("This request cannot be allowed for the whole chat. Allow it once or deny it.")
+            question = record["kind"] == "question"
+            if decision != "deny" and question != (decision == "answer"):
+                raise ValueError("Answer this question or deny it." if question else "This request takes no answer. Allow it or deny it.")
+            result = decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision)
+            if decision == "answer":
+                fields = self._questions[approval_id]
+                if fields is not None:  # A link is accepted with no content.
+                    _check_answer(fields, content)
+                    result["content"] = content
+                record["answer"] = {name: self._shown_answer(value) for name, value in (result["content"] or {}).items()}
             request_id = self._pending.pop(approval_id)
             self._pending_files.pop(approval_id, None)
+            self._questions.pop(approval_id, None)
             # The stall clock starts again from the answer, not from when the request arrived.
             self.last_activity = time.monotonic()
             record["status"] = "denied" if decision == "deny" else "allowed"
@@ -748,19 +948,21 @@ class AppServerSession:
                 record["decided_by"] = dict(decided_by)
             try:
                 self.on_approvals(copy.deepcopy(self._records))
-                self._write({"id": request_id, "result": decision_result(record["kind"], decision)})
+                self._write({"id": request_id, "result": result})
             except (OSError, ValueError):
                 record["status"] = "expired"
                 self.fail("Could not deliver the permission decision. The exchange was stopped.")
                 raise OSError(self.error) from None
             finally:
-                if record["kind"] == "tool":
+                if question or record["kind"] == "tool":
                     # Logged after delivery, so the line shows the final status: a decision that could not
                     # reach Codex reads expired, not allowed. Names only: the arguments can hold a message's text.
                     outcome = record["status"] + " by the owner"
                     if record["status"] == "expired":
                         outcome = "expired: the owner's decision did not reach Codex"
-                    print(f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])} {outcome}.", flush=True)
+                    subject = (f"Question from {record['server'] or 'an unnamed server'}" if question
+                               else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}")
+                    print(f"{subject} {outcome}.", flush=True)
 
     def receive(self, message: dict[str, Any]) -> None:
         """Dispatch a server message without treating model prose as permission."""
@@ -786,9 +988,9 @@ class AppServerSession:
                 elif method == TOOL_APPROVAL and self._tool_card(params):
                     self._publish_approval(message["id"], method, params)
                 elif method == TOOL_APPROVAL:
-                    # The page has no card for any other tool question, so say so in the chat
-                    # instead of declining where nobody can see it.
-                    self._decline_tool_question(message["id"], params)
+                    # A tool question that gets no card is declined in the chat, not where nobody can see it.
+                    if not self._hold_question(message["id"], params):
+                        self._decline_tool_question(message["id"], params)
                 else:
                     self._write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported worker request"}})
                 return

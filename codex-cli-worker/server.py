@@ -3965,7 +3965,8 @@ def notify_permission(task_id: str, approval: dict[str, Any], withdrawn: threadi
     waits; a notification not delivered by then is dropped, so it cannot replace
     a later one about the task's question or failure.
     """
-    subject = {"file_change": "a file change", "tool": "a tool request"}.get(approval.get("kind"), "a command")
+    subject = {"file_change": "a file change", "tool": "a tool request",
+               "question": "a question from a tool"}.get(approval.get("kind"), "a command")
     reason = " ".join(str(approval.get("reason") or "").split())
     if len(reason) > PERMISSION_REASON_MAX:
         reason = reason[:PERMISSION_REASON_MAX].rstrip() + "…"
@@ -8359,10 +8360,11 @@ def decide_approval(task_id: str, approval_id: str) -> Response:
     """Answer a native permission request for the current exchange, once only, as a Home Assistant administrator.
 
     The page sends a word (DECISIONS); the session maps it to Codex's decision, so the page never names a scope.
+    With "answer" the body's content holds the values for a tool's form, which the session checks.
     """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or not isinstance(payload.get("decision"), str) or payload["decision"] not in DECISIONS:
-        return jsonify({"ok": False, "error": "decision must be allow, allow_chat or deny"}), 400
+        return jsonify({"ok": False, "error": "decision must be allow, allow_chat, answer or deny"}), 400
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
@@ -8374,7 +8376,7 @@ def decide_approval(task_id: str, approval_id: str) -> Response:
         if not session or payload.get("turn_id") != task.get("current_turn_id"):
             return jsonify({"ok": False, "error": APPROVAL_GONE}), 409
         try:
-            session.decide(approval_id, payload["decision"], decided_by=admin)
+            session.decide(approval_id, payload["decision"], decided_by=admin, content=payload.get("content"))
         except LookupError:
             return jsonify({"ok": False, "error": APPROVAL_GONE}), 409
         except ValueError as exc:
