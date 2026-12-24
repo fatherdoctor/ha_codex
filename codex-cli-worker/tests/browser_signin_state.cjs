@@ -189,11 +189,13 @@ function watchChat() {
  * The chat page with this worker state; world.auth can change later, and auth/start makes a code wait, or fails with
  * startFails. The sign-in status comes after statusMs milliseconds; with Infinity it never comes.
  */
-async function openChat(browser, {auth, chats = [], clipboard = true, statusMs = 0, startFails = false}) {
-  const context = await browser.newContext({viewport: VIEWPORTS[0]});
+async function openChat(browser, {
+  auth, chats = [], clipboard = true, statusMs = 0, startFails = false, fixtureOnly = false,
+}, viewport) {
+  const context = await browser.newContext({viewport});
   if (clipboard) await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: new URL(PAGE).origin});
   const page = await context.newPage();
-  const world = {auth, statusMs, statusReads: 0, savedChatReads: 0, posts: [], errors: []};
+  const world = {auth, statusMs, statusReads: 0, savedChatReads: 0, posts: [], errors: [], outside: []};
   page.on('pageerror', error => world.errors.push(error.message));
   await page.addInitScript(watchChat);
   if (!clipboard) await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {value: undefined}));
@@ -217,6 +219,13 @@ async function openChat(browser, {auth, chats = [], clipboard = true, statusMs =
     return route.fulfill({json: {ok: true, tasks: chats, total: chats.length,
       next_offset: null, active_task_id: null, queue: []}});
   });
+  if (fixtureOnly) {
+    const origin = new URL(PAGE).origin;
+    await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== origin, route => {
+      world.outside.push(new URL(route.request().url()).origin);
+      return route.abort();
+    });
+  }
   await page.goto(PAGE);
   if (!statusMs)
     await page.locator('#codex-status-summary').filter({hasNotText: 'Loading'}).waitFor({state: 'attached'});
@@ -264,6 +273,36 @@ async function checkCodeOver({page, world}, label) {
   assert.deepEqual(world.posts, ['cancel', 'start'], `${label}: the old code is canceled first`);
 }
 
+/** Set the state of the integration that the fixture reports with its next status. */
+async function setIntegration(context, state) {
+  const answer = await context.request.post(`${PAGE}fixture/integration`, {data: {state}});
+  assert.ok(answer.ok(), `the fixture did not take the integration state ${state}`);
+}
+
+/**
+ * Send one question from the message box and read its reply. The fixture's worker echoes the question, so this proves the
+ * round trip of the page and no real answer.
+ */
+async function checkFirstReply(page, label) {
+  const question = `Which synthetic lights are on? Change nothing. Reference ${Date.now()}`;
+  await page.locator('#message').fill(question);
+  const [sent] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST' && response.url() === `${PAGE}tasks`),
+    page.locator('#send').click(),
+  ]);
+  const {task_id: id, status} = await sent.json();
+  assert.ok(id && status !== 'in_queue', `${label}: the question started a chat, and does not wait in the queue`);
+  const answer = page.getByRole('group', {name: 'Codex reply', exact: true});
+  await answer.getByText(`Preview response: ${question}`, {exact: true}).waitFor();
+  assert.equal(await answer.count(), 1, `${label}: one reply`);
+  assert.match(await answer.locator('.turn-meta').innerText(), /^Completed/, `${label}: the reply is complete`);
+  assert.equal(await page.locator('.message.user').innerText(), question, `${label}: the sent message stands apart`);
+  assert.equal(await page.locator('.exchange.queued').count(), 0, `${label}: nothing waits in the queue`);
+  const {task} = await (await page.request.get(`${PAGE}tasks/${id}`)).json();
+  assert.equal(task.turns.at(-1).summary, `Preview response: ${question}`, `${label}: the reply is of the chat just started`);
+}
+
+// A row runs at phone width, or at each of its own `viewports`.
 const PAGE_CASES = [
   {name: 'the status comes late, signed out, no chat', world: {auth: signedOut, statusMs: 1000}, check: async ({page}, label) => {
     await assertPageShows(page, true, label);
@@ -295,7 +334,10 @@ const PAGE_CASES = [
     assert.ok(world.statusReads >= 3, `${label}: the status was read ${world.statusReads} times`);
     assert.equal(world.savedChatReads, 1, `${label}: requests for the chat list`);
   }},
-  {name: 'signed out, no chat', world: {auth: signedOut}, check: async ({page, world}, label) => {
+  {name: 'signed out, no chat, then a first reply', world: {auth: signedOut, fixtureOnly: true}, viewports: VIEWPORTS,
+    check: async ({page, world, context}, label) => {
+    // The chat must work before the integration is set up; the reload below reads this state.
+    await setIntegration(context, 'not_connected');
     await assertPageShows(page, true, label);
     await page.locator('#signin-page[data-step="1"]').waitFor();
     assert.match(await largeLink(page).getAttribute('href'), /^https:\/\/chatgpt\.com\//, `${label}: the settings link`);
@@ -309,6 +351,14 @@ const PAGE_CASES = [
     assert.ok(!stored.includes(waiting.user_code), `${label}: the code is in browser storage`);
     await pressed(page, 'Back');
     await page.locator('#signin-page[data-step="1"]').waitFor();
+    await pressed(page, 'I did this');
+    await assertCode(page);
+    world.auth = signedIn;
+    await page.locator('#signin-page[data-step="3"]').waitFor({timeout: 10000});
+    await assertPageShows(page, false, label);
+    await page.locator('#integration-notice').waitFor();
+    await checkFirstReply(page, label);
+    assert.deepEqual(world.outside, [], `${label}: requests outside the fixture`);
   }},
   {name: 'signed out, with chats and a draft', world: {auth: signedIn, chats: [savedChat]}, check: async ({page, world}, label) => {
     await page.locator('.chat-row').first().waitFor({state: 'attached'});
@@ -360,11 +410,19 @@ const PAGE_CASES = [
 
 /** The sign-in page and the line, one row of PAGE_CASES at a time. */
 async function checkPageStates(browser) {
-  for (const {name, world, check} of PAGE_CASES) {
-    const opened = await openChat(browser, world);
-    await check(opened, name);
-    assert.deepEqual(opened.world.errors, [], `${name}: no script error`);
-    await opened.context.close();
+  for (const {name, world, check, viewports = [VIEWPORTS[0]]} of PAGE_CASES) {
+    for (const viewport of viewports) {
+      const label = `${name}, ${viewport.width} px`;
+      const opened = await openChat(browser, world, viewport);
+      try {
+        await check(opened, label);
+      } finally {
+        // The other checks share the fixture and expect a connected integration.
+        await setIntegration(opened.context, 'ok');
+      }
+      assert.deepEqual(opened.world.errors, [], `${label}: no script error`);
+      await opened.context.close();
+    }
   }
 }
 
