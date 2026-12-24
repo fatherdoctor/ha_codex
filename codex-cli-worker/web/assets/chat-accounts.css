@@ -1,0 +1,856 @@
+
+/* The ChatGPT and GitHub sign-in details: the same term and value grid. */
+.account-details,
+.github-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0;
+  font-size: calc(12px * var(--text-scale));
+}
+.account-details dt,
+.github-details dt {
+  color: var(--muted);
+}
+.account-details dd,
+.github-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* Connect GitHub: the three lines, each with its mark. The present one is bold. */
+.github-headline {
+  margin: 0 0 4px;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+#github-status {
+  margin-top: 0;
+}
+.github-steps {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.github-step {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  line-height: 24px;
+}
+.github-step[aria-current] {
+  color: var(--text);
+  font-weight: 600;
+}
+.github-step-mark {
+  flex: 0 0 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: center;
+}
+.github-step.done .github-step-mark {
+  color: var(--accent);
+}
+.github-step.stopped .github-step-mark {
+  color: var(--needs-owner);
+}
+.github-step small {
+  display: block;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 400;
+  line-height: 1.5;
+}
+.github-flow-card {
+  margin-bottom: 12px;
+}
+.github-flow-card > .signin-code {
+  justify-self: stretch;
+}
+.github-flow-card > p {
+  margin: 0;
+}
+/* Links to GitHub's page that stand in the button row and look like its buttons. */
+.github-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--accent);
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.github-main-action {
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+}
+.github-repositories {
+  margin: 4px 0 8px;
+  padding-left: 1.25rem;
+  font-size: calc(12px * var(--text-scale));
+  overflow-wrap: anywhere;
+}
+.github-repositories .github-missing {
+  font-weight: 600;
+}
+.github-repositories .github-missing {
+  color: var(--error);
+}
+.github-form {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+.github-form input,
+.github-form select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#github-section details summary {
+  cursor: pointer;
+  font-size: calc(13px * var(--text-scale));
+  margin-top: 8px;
+}
+#github-result.error {
+  color: var(--error);
+}
+#github-result {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * One Material Design Icons arrow, at one size, for every collapsible part of the page:
+ * the Settings section headers, the thread step list, and each <details class="disclosure">
+ * (the checks block, Scheduled runs, the GitHub and remote-control parts). It replaces the
+ * browser's own triangle on <details>.
+ */
+.settings-title::before,
+.activity-chevron::before,
+.step-group-chevron::before,
+details.disclosure > summary::before {
+  content: "";
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-right: 2px;
+  vertical-align: -3px;
+  background: currentColor;
+  -webkit-mask: var(--mdi-chevron-right) center / 16px no-repeat;
+  mask: var(--mdi-chevron-right) center / 16px no-repeat;
+}
+.settings-toggle[aria-expanded="true"] .settings-title::before,
+.activity-toggle[aria-expanded="true"] .activity-chevron::before,
+.step-group-head[aria-expanded="true"] .step-group-chevron::before,
+details.disclosure[open] > summary::before {
+  -webkit-mask-image: var(--mdi-chevron-down);
+  mask-image: var(--mdi-chevron-down);
+}
+details.disclosure > summary {
+  list-style: none;
+}
+details.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The top bands move to the foot of the side bar.
+ * The chat keeps one thin title row; Home Assistant status, the remote connection, the quota and Settings
+ * are rows at the side bar's foot. */
+:root {
+  /* Material Design Icons (Apache-2.0, @mdi/js 7.4.47): mdiCog for Settings, mdiStop for the stop button. */
+  --mdi-cog: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z'/%3E%3C/svg%3E");
+  --mdi-stop: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M18,18H6V6H18V18Z'/%3E%3C/svg%3E");
+  --mdi-arrow-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M13,20H11V8L5.5,13.5L4.08,12.08L12,4.16L19.92,12.08L18.5,13.5L13,8V20Z'/%3E%3C/svg%3E");
+  /* The sidebar-panel icon of the phone's chat-list buttons: a rounded box with a left panel line. */
+  --mdi-sidebar: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='4.5' width='17' height='15' rx='2.5'/%3E%3Cpath d='M9.5 4.5v15'/%3E%3C/svg%3E");
+  /* A row that needs the owner shows an amber dot: Home Assistant's warning color, else the page's own. */
+  --needs-owner: var(--warning-color, #b26a00);
+}
+.mdi-icon {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  background: currentColor;
+}
+.mdi-cog {
+  -webkit-mask: var(--mdi-cog) center / 18px no-repeat;
+  mask: var(--mdi-cog) center / 18px no-repeat;
+}
+/*
+ * While something needs the owner (body[data-attention], set by showAttention in chat-settings.js),
+ * a small dot shows at the top right of the Settings cog and of the phone's chat-list buttons:
+ * yellow while something waits, red on a sign-out. The dismiss row under Settings carries the
+ * same dot in front of its label. No warning symbol replaces an icon.
+ */
+#settings-button .mdi-icon,
+#attention-dismiss .mdi-icon {
+  position: relative;
+}
+body[data-attention] #settings-button::after,
+body[data-attention] #menu::after,
+body[data-attention] #phone-history::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--needs-owner);
+}
+body[data-attention="red"] #settings-button::after,
+body[data-attention="red"] #menu::after,
+body[data-attention="red"] #phone-history::after {
+  background: var(--error);
+}
+body[data-attention] #settings-button {
+  position: relative;
+}
+body[data-attention] #settings-button::after {
+  top: 6px;
+  left: 22px;
+}
+#attention-dismiss .mdi-icon {
+  -webkit-mask: none;
+  mask: none;
+  width: 9px;
+  height: 9px;
+  margin: 0 4.5px;
+  border-radius: 50%;
+  background: var(--needs-owner);
+}
+body[data-attention="red"] #attention-dismiss .mdi-icon {
+  background: var(--error);
+}
+/* The phone's chat-list buttons: the sidebar-panel icon (a rounded box with a left panel line), the same
+ * size as Home Assistant's own menu button, its center 28px from the page edge so it sits under it. */
+#menu,
+#phone-history {
+  position: relative;
+  font-size: 0;
+  width: 56px;
+  height: 48px;
+  padding: 0;
+}
+#menu::before,
+#phone-history::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 24px;
+  height: 24px;
+  background: currentColor;
+  -webkit-mask: var(--mdi-sidebar) center / 24px no-repeat;
+  mask: var(--mdi-sidebar) center / 24px no-repeat;
+}
+body[data-attention] #menu::after,
+body[data-attention] #phone-history::after {
+  top: 8px;
+  right: 12px;
+}
+.mdi-stop {
+  -webkit-mask: var(--mdi-stop) center / 20px no-repeat;
+  mask: var(--mdi-stop) center / 20px no-repeat;
+}
+.mdi-arrow-up {
+  -webkit-mask: var(--mdi-arrow-up) center / 20px no-repeat;
+  mask: var(--mdi-arrow-up) center / 20px no-repeat;
+}
+
+/* The thin title row above the messages: the title and the chat menu. */
+main > .chat-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 24px;
+  gap: 8px;
+  border-bottom: 0;
+  background: transparent;
+}
+main > .chat-header h1 {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+}
+
+/* The button with three dots at the end of the title row, on a wide screen and on a phone. */
+.title-menu {
+  flex: none;
+  min-width: 44px;
+}
+.title-menu[aria-expanded="true"] {
+  background: var(--hover);
+}
+@media (max-width: 700px) {
+  .title-menu {
+    min-height: 44px;
+  }
+}
+
+/* The side bar's foot, top to bottom: Home Assistant, remote connection, quota, Settings. */
+.sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+  font-family: var(--ha-font-family-body, inherit);
+}
+.sidebar-footer .foot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 400;
+  text-align: left;
+}
+.sidebar-footer .foot-row:hover:not(:disabled),
+.sidebar-footer .foot-row:focus-visible {
+  background: var(--hover);
+  filter: none;
+}
+.foot-row .foot-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.foot-row .foot-label > span {
+  color: var(--muted);
+}
+.foot-row .status-dot {
+  width: 8px;
+  height: 8px;
+  margin: 0 5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.foot-row[data-state="ready"] .status-dot,
+.foot-row[data-state="starting"] .status-dot {
+  background: var(--accent);
+}
+.foot-row[data-state="needs-owner"] .status-dot {
+  background: var(--needs-owner);
+}
+.foot-row[data-state="error"] .status-dot {
+  background: var(--error);
+}
+.sidebar-footer .usage {
+  /* 15px = the foot row's 10px padding + the status dot's 5px margin: the dots' left edge. */
+  padding: 6px 10px 0 15px;
+  font-size: calc(11px * var(--text-scale));
+}
+.usage-plan,
+.sidebar-footer .usage-note {
+  margin: 4px 10px 4px 15px;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* The stop button stands at the right end of the running answer's line; a touch screen makes it 44 px high (below). */
+.stop-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 5px 12px 5px 8px;
+  border-color: var(--line);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+}
+.stop-button:hover:not(:disabled) {
+  background: var(--hover);
+  filter: none;
+}
+.pending:has(> .stop-button) {
+  display: flex;
+  align-items: center;
+  padding-block: 8px;
+}
+.pending:has(> .stop-button)::before {
+  flex-shrink: 0;
+}
+/* The time starts with a space, which a flex item would drop. */
+.pending > .elapsed {
+  white-space: pre;
+}
+.activity:has(> .stop-button) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+.activity:has(> .stop-button) > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.activity:has(> .stop-button) > .activity-toggle {
+  grid-area: 1 / 1;
+  justify-self: start;
+  text-align: left;
+}
+.activity > .stop-button {
+  grid-area: 1 / 2;
+}
+
+@media (max-width: 700px) {
+  /* A phone keeps its slim row (chats, title, new chat, chat menu); the status rows are in the chats drawer. */
+  main > .chat-header {
+    display: none;
+  }
+}
+/* FB2-LIST: "Your chats" as one Home Assistant list card, and a visible side bar divider. */
+:root {
+  --sidebar-width: 260px;
+  --fb2-row-height: 36px;
+  --fb2-row-selected: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.chats-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin-top: 14px;
+  overflow: hidden;
+  background: var(--card-background-color, var(--bg));
+  border: 1px solid var(--divider-color, var(--line));
+  border-radius: var(--ha-card-border-radius, 12px);
+}
+.chats-card .list-heading {
+  padding: 8px 4px 4px 14px;
+  color: var(--primary-text-color, var(--text));
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+}
+.chats-card .sidebar-error {
+  margin: 0;
+  padding: 4px 14px;
+}
+.chats-card #chat-list {
+  padding-bottom: 4px;
+}
+.chats-card .list-group {
+  margin: 6px 0 2px;
+  padding: 0 14px;
+  font-size: calc(11px * var(--text-scale));
+  letter-spacing: 0.4px;
+}
+.chats-card .list-group + .list-group,
+.chats-card .chat-row + .list-group {
+  margin-top: 8px;
+}
+.chats-card #list-empty {
+  padding: 4px 14px 10px;
+}
+/* A flat row: icon, title on one line, age at the right, the menu on hover or focus. */
+.chats-card .chat-row {
+  margin: 0;
+  border-radius: 0;
+  min-height: var(--fb2-row-height);
+}
+.chats-card .chat-row:hover,
+.chats-card .chat-row.menu-open {
+  background: var(--hover);
+}
+.chats-card .chat-row.current {
+  background: var(--fb2-row-selected);
+  box-shadow: none;
+  color: var(--accent);
+}
+.chats-card .chat-row.current .row-main,
+.chats-card .chat-row.current .row-title {
+  color: var(--accent);
+}
+.chats-card .chat-row.queued {
+  outline-offset: -3px;
+}
+.chats-card .row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  min-height: var(--fb2-row-height);
+  padding: 0 14px;
+  border-radius: 0;
+  font-size: calc(13px * var(--text-scale));
+}
+.chats-card .row-title {
+  padding-right: 0;
+  gap: 8px;
+  font-weight: 400;
+}
+.chats-card .row-preview {
+  display: none;
+}
+.chats-card .row-meta {
+  margin: 0;
+  font-size: calc(12px * var(--text-scale));
+  white-space: nowrap;
+}
+/* The status word is for a screen reader. A chat that waits for the owner shows a dot in its place. */
+.chats-card .row-meta > span:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.chats-card .row-meta > .waiting {
+  position: static;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--warning-color, #f59e0b);
+  font-size: 0;
+  clip-path: none;
+}
+.chats-card .row-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.chats-card .row-menu {
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  font-size: calc(16px * var(--text-scale));
+  background: transparent;
+}
+.chats-card .chat-row:hover .row-meta > span:last-child,
+.chats-card .chat-row:focus-within .row-meta > span:last-child,
+.chats-card .chat-row.menu-open .row-meta > span:last-child {
+  visibility: hidden;
+}
+.row-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  fill: var(--muted);
+}
+.chats-card .chat-row.current .row-icon {
+  fill: var(--accent);
+}
+.chats-card .pin-icon,
+.chats-card .queue-icon {
+  fill: var(--accent);
+  stroke: none;
+}
+.row-spinner {
+  box-sizing: border-box;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  fill: none;
+  animation: row-spin 0.9s linear infinite;
+}
+@keyframes row-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row-spinner {
+    animation: none;
+  }
+}
+/* "Archived chats" and "Load older chats" are text rows at the foot of the card. */
+.chats-card .subtle {
+  width: 100%;
+  min-height: var(--fb2-row-height);
+  padding: 0 14px;
+  text-align: left;
+  border: 0;
+  border-top: 1px solid var(--divider-color, var(--line));
+  border-radius: 0;
+  color: var(--accent);
+  font-size: calc(13px * var(--text-scale));
+}
+.chats-card .subtle:hover:not(:disabled) {
+  background: var(--hover);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  :root {
+    --fb2-row-height: 48px;
+  }
+}
+/* The divider: a 1 px line at the side bar's edge in a 9 px grab area. */
+.app {
+  grid-template-columns: var(--sidebar-width) 9px minmax(0, 1fr);
+}
+#divider {
+  position: relative;
+  background: transparent;
+  border-right: 0;
+  cursor: ew-resize;
+}
+#divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 4px;
+  width: 1px;
+  background: var(--divider-color, var(--line));
+}
+#divider:hover::before,
+#divider:focus-visible::before,
+body.resizing #divider::before {
+  background: var(--accent);
+}
+#divider:hover,
+#divider:focus-visible {
+  background: transparent;
+}
+body.resizing {
+  cursor: ew-resize;
+}
+/* FB2-FLOW */
+/*
+ * The chat flow, with the desktop app as the model (the chat-flow design, sections 4 and 6). The chat column and
+ * the prompt box share one 720 px column; the owner's message is a bubble up to 70 % of it on a wide screen.
+ * Each answer has one gray "Worked for" line above it that opens its steps and checks. A failed check keeps
+ * one short line under the answer, and an answered permission request is one closed line.
+ * studio.css loads after this file and sets the column (860 px) and the prompt box (920 px), so the two
+ * width rules name the main area to win; a phone keeps studio.css's own padding.
+ */
+@media (min-width: 701px) {
+  main .messages {
+    padding-left: max(24px, calc((100% - 720px) / 2));
+    padding-right: max(24px, calc((100% - 720px) / 2));
+  }
+  main .compose-area {
+    max-width: calc(720px + 60px);
+  }
+  .message.user {
+    max-width: 70%;
+  }
+}
+.activity.worked,
+.answer .activity.worked {
+  margin: 10px 0 8px;
+}
+.activity.worked .activity-toggle,
+.worked-line {
+  font-size: calc(13px * var(--text-scale));
+  color: var(--muted);
+}
+.worked-line {
+  margin: 10px 0 8px;
+  padding: 4px 0;
+}
+.activity.worked .step-group > .verification {
+  margin: 8px 0 4px 8px;
+}
+.check-failed-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--error);
+  font: inherit;
+  font-size: calc(13px * var(--text-scale));
+  cursor: pointer;
+}
+.check-failed-line.is-unconfirmed {
+  color: var(--muted);
+}
+.check-failed-line:hover {
+  text-decoration: underline;
+}
+details.permission-card.is-answered {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-color: var(--line);
+  border-radius: 8px;
+}
+details.permission-card.is-answered > summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+  font-size: calc(13px * var(--text-scale));
+  color: var(--muted);
+}
+details.permission-card.is-answered > summary strong {
+  flex: none;
+  font-weight: 500;
+  color: var(--text);
+}
+details.permission-card.is-answered > summary .permission-headline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+details.permission-card.is-answered[open] {
+  padding-bottom: 12px;
+}
+
+/* FB2-SPLIT */
+/*
+ * The Add-on configuration row at the foot of Settings: a link that looks like Home Assistant's navigation rows,
+ * the name and a gray line at the left and a chevron at the right. It lines up with the section headers above it.
+ */
+a.ha-nav-row {
+  padding-left: 0;
+  padding-right: 0;
+  color: inherit;
+  text-decoration: none;
+}
+a.ha-nav-row:not([href]) .ha-nav-chevron {
+  /* No address from Supervisor yet: the row is text, not a link. */
+  visibility: hidden;
+}
+a.ha-nav-row[href]:hover strong {
+  color: var(--primary-color, var(--accent));
+}
+a.ha-nav-row:focus-visible {
+  outline: 2px solid var(--primary-color, var(--accent));
+  outline-offset: 2px;
+}
+.ha-nav-chevron {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background: var(--secondary-text-color, var(--muted));
+  -webkit-mask: var(--mdi-chevron-right) center / 24px no-repeat;
+  mask: var(--mdi-chevron-right) center / 24px no-repeat;
+}
+
+/* A chat set to Full access is marked in the error color. */
+#permission-button.full-access {
+  color: var(--error);
+}
+/* The Share dialog's two choices: the whole chat, or its last lines. */
+.share-range {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+.share-range label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#share-lines {
+  width: 7em;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+/* Text messages of the running exchange, shown outside the closed step list; a finished exchange keeps them in its list. */
+.activity-text:empty {
+  display: none;
+}
+/* Each one is a block of its own, one paragraph gap (as in .markdown) from the next one and from the answer. */
+.activity-text > .message {
+  margin-bottom: 12px;
+}
+/* While a turn runs, its four rows (the steps line, the Thinking line, the progress text and the "Working" footer)
+   get clear vertical room, so they do not read as one dense block; a finished exchange keeps its layout. */
+.activity.running .activity-toggle {
+  padding-block: 8px;
+}
+.activity.running .activity-thinking {
+  padding-block: 4px 10px;
+  line-height: 1.6;
+}
+.activity.running ~ .activity-text > .message {
+  margin-block: 6px 16px;
+}
+.activity.running ~ .answer .turn-meta {
+  margin-top: 22px;
+}
+/* At phone width the rows are 48 px (--fb2-row-height) and the menu button 44 px, and the selected chat shows its menu button in place of its date. */
+@media (max-width: 700px) {
+  .chats-card .chat-row .row-menu {
+    min-width: 44px;
+    min-height: 44px;
+    right: 0;
+    padding: 0;
+  }
+  .chats-card .chat-row.current .row-menu {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .chats-card .chat-row.current:has(.row-menu) .row-meta > span:last-child {
+    visibility: hidden;
+  }
+}
+
+/* On a touch screen every button is at least 44 x 44 px, the size of a finger. The named buttons set a smaller
+   least size of their own above; the two pills of the message box are in studio.css. */
+@media (pointer: coarse) {
+  button,
+  .md-copy,
+  .model-option,
+  .sidebar-footer .foot-row {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .step-meta {
+    align-items: center;
+  }
+  /* The thinking time slider has a larger knob for a finger. */
+  #effort-slider::-webkit-slider-thumb {
+    width: 32px;
+    height: 32px;
+    margin-top: -4px;
+  }
+  #effort-slider::-moz-range-thumb {
+    width: 32px;
+    height: 32px;
+  }
+  /* The outer dots stay under the middle of the larger knob. */
+  #effort-dots {
+    inset: 0 14px;
+  }
+}
+/* The drawer's title keeps clear of the larger close button beside it. */
+@media (pointer: coarse) and (max-width: 700px) {
+  .brand {
+    padding-right: 52px;
+  }
+}
+
+/* The Back control sits left of the title; the title takes the space between it and the X. */
+#connection-dialog .dialog-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+}
+#remote-control-name {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
