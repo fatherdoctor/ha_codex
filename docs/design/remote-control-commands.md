@@ -1,7 +1,7 @@
 # What Codex's Remote Control commands answer
 
 Seen in real runs of the pinned Codex 0.179.0 without an account. The tests in `RemoteControlCommands`
-(`codex-cli-worker/tests/test_live_proofs_more.py`, which `test_live_proofs.py` loads) repeat the runs in the image. Where a line comes from the source or the
+(`codex-cli-worker/tests/test_live_proofs.py`) repeat the runs in the image. Where a line comes from the source or the
 README of Codex, or was not seen, it says so. `value` stands for a value; no code, id or address is written here.
 
 **The first finding: `start` could not run in the image.** `codex remote-control start` copies its own package before it

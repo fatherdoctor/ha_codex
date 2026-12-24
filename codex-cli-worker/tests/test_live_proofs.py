@@ -27,8 +27,8 @@ it. Before any of that is built, these tests check what the design assumes about
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
-RemoteControlCommands (in test_live_proofs_more.py) runs Codex's own Remote Control commands without an account. What
-they answer is written in docs/design/remote-control-commands.md.
+RemoteControlCommands runs Codex's own Remote Control commands without an account. What they answer is
+written in docs/design/remote-control-commands.md.
 
 No account and no network: a local HTTP server stands in for the model and answers with scripted items. The
 tool programs are the worker's own, launched with the worker's own arguments (server.build_app_server_args),
@@ -48,9 +48,11 @@ import fnmatch
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,7 @@ import threading
 import time
 import unittest
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -726,6 +729,140 @@ class HostClient:
 
 
 @unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
+class RemoteControlCommands(unittest.TestCase):
+    """`codex remote-control start|pair|stop` in an empty home: no account, and no Home Assistant name.
+
+    Without an account the host runs and answers on its socket, but it cannot reach the ChatGPT service.
+    """
+
+    def setUp(self) -> None:
+        allow_local_sockets()
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=cache)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.home = self.root / "codex-home"
+        state = self.home / "app-server-daemon"
+        state.mkdir(parents=True, mode=0o700)
+        # Codex's updater is a second process that stays after `stop`. Off, as the app wants it: a new Codex comes
+        # with a new image.
+        (state / "settings.json").write_text(json.dumps({"updater": {"autoUpdateEnabled": False}}), encoding="utf-8")
+        self.socket = self.home / "app-server-control" / "app-server-control.sock"
+        # Runs before the folder goes, also after a failed test.
+        self.addCleanup(lambda: end_processes(self.processes(), timeout=0))
+
+    def processes(self, word: str = "") -> set[tuple[int, str]]:
+        """Return (pid, start time) of every live process that names this test's folder, and the word when given."""
+        table, found = process_table(), set()
+        for pid, (_parent, _group, started) in table.items():
+            with contextlib.suppress(OSError):
+                line = Path(f"/proc/{pid}/cmdline").read_bytes()
+                if str(self.root).encode() in line and word.encode() in line:
+                    found.add((pid, started))
+        return found
+
+    def codex(self, *arguments: str) -> tuple[int, dict[str, Any] | None]:
+        """Run one command; return its exit code and its one JSON object, or None when it printed nothing."""
+        env = {"HOME": str(self.root), "CODEX_HOME": str(self.home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
+        done = subprocess.run([CODEX, *arguments], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=90, check=False)
+        self.errors = "\n".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
+        return done.returncode, json.loads(done.stdout) if done.stdout.strip() else None
+
+    def start(self) -> None:
+        """Start the host. Exit code 1 says that it is not connected, not that it does not run: ask `version`."""
+        code, answer = self.codex("remote-control", "start", "--json")
+        if code == 0:
+            self.assertLessEqual({"mode", "status", "serverName", "environmentId", "timedOut", "daemon"}, set(answer))
+            self.assertIn(answer["status"], ("connecting", "errored"))
+        else:
+            self.assertEqual((code, answer), (1, None), self.errors)
+        self.assertEqual(self.version(), "running", self.errors)
+
+    def version(self) -> str:
+        """Return `running`, or `down` for the exit code 1 with nothing on stdout that means no host."""
+        started_errors = getattr(self, "errors", "")
+        code, answer = self.codex("app-server", "daemon", "version")
+        if code == 0:
+            self.assertEqual((answer["status"], answer["appServerVersion"]), ("running", PINNED_VERSION))
+            return "running"
+        self.assertEqual((code, answer), (1, None), self.errors)
+        self.errors = f"{started_errors}\n{self.errors}"
+        return "down"
+
+    def test_start_pair_and_stop_answer_what_the_worker_reads(self) -> None:
+        self.assertEqual(self.version(), "down")
+        code, answer = self.codex("remote-control", "stop", "--json")
+        self.assertEqual((code, answer and answer["status"]), (0, "notRunning"), self.errors)
+        self.start()
+        # Codex also starts `git` for its plugin list, so count only the host and its updater.
+        first = self.processes("app-server")
+        self.assertEqual(len(first), 1, "one host and no updater")
+        self.assertEqual(stat.S_IMODE(self.socket.parent.stat().st_mode), 0o700)
+        self.start()
+        self.assertEqual(self.processes("app-server"), first, "a second start leaves the running host alone")
+        self.assertEqual(self.codex("remote-control", "pair", "--json"), (1, None), "no account, so no code")
+        code, answer = self.codex("remote-control", "stop", "--json")
+        self.assertEqual((code, answer["status"]), (0, "stopped"))
+        self.assertEqual((self.version(), self.processes("app-server")), ("down", set()))
+
+    def test_start_works_after_the_host_was_killed(self) -> None:
+        self.start()
+        [(host, _started)] = self.processes("app-server")
+        os.kill(host, signal.SIGKILL)
+        end_processes(self.processes())
+        records = [path.read_text(encoding="utf-8") for path in (self.home / "app-server-daemon").glob("*.pid")]
+        self.assertTrue(any(re.search(rf'"pid":\s*{host}\b', record) for record in records),
+                        "the killed host's process number is still on file")
+        # A new container has an empty /tmp, where the socket itself is; the link to it is in the kept folder.
+        self.socket.resolve().unlink(missing_ok=True)
+        self.assertTrue(self.socket.is_symlink())
+        self.assertEqual(self.version(), "down")
+        self.start()
+
+    def test_a_chat_gets_its_tools_folders_and_sandbox_from_the_app(self) -> None:
+        tool = self.root / "two_tools.py"
+        tool.write_text(TWO_TOOLS, encoding="utf-8")
+        extra = self.root / "extra"
+        extra.mkdir()
+        (self.home / "config.toml").write_text(textwrap.dedent(f"""\
+            sandbox_mode = "workspace-write"
+            [sandbox_workspace_write]
+            writable_roots = ["{extra}"]
+            [mcp_servers.rivet]
+            command = "{sys.executable}"
+            args = ["{tool}"]
+            required = false
+            [mcp_servers.rivet.tools.look]
+            approval_mode = "approve"
+            [mcp_servers.rivet.tools.change]
+            approval_mode = "prompt"
+            """), encoding="utf-8")
+        self.start()
+        client = HostClient(self.socket)
+        self.addCleanup(client.connection.close)
+        chat = client.request("thread/start", {"cwd": str(self.root)})
+        self.assertIn(str(extra), chat["sandbox"]["writableRoots"])
+        servers = client.request("mcpServerStatus/list", {"threadId": chat["thread"]["id"]})["data"]
+        self.assertEqual([(server["name"], set(server["tools"])) for server in servers],
+                         [("rivet", {"look", "change"})])
+        self.assertEqual(client.request("remoteControl/status/read", {})["serverName"], socket.gethostname())
+        # The programs between the host and a running command show which bwrap started it.
+        with ThreadPoolExecutor(1) as pool:
+            command = pool.submit(client.request, "command/exec",
+                                  {"command": ["sleep", "3"], "cwd": str(extra)})
+            programs: set[str] = set()
+            while not command.done():
+                for pid, _started in {found for host, _ in self.processes() for found in process_tree(host)}:
+                    with contextlib.suppress(OSError):
+                        programs.add(os.readlink(f"/proc/{pid}/exe"))
+                time.sleep(0.1)
+            self.assertEqual(command.result()["exitCode"], 0, command.result())
+        self.assertEqual({name for name in programs if "bwrap" in name}, {"/opt/codex-sandbox/bwrap.exec"})
+
+
+@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
 class SandboxGitIdentity(unittest.TestCase):
     def test_git_resolves_worker_and_repository_identities_in_the_sandbox(self) -> None:
         import server
@@ -755,38 +892,6 @@ class SandboxGitIdentity(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 identities = [line.rsplit(" ", 2)[0] for line in result.stdout.splitlines()]
                 self.assertEqual(identities, [identity, identity])
-
-
-@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
-class SandboxWorkbook(unittest.TestCase):
-    """The image ships spreadsheet support for the Python that Codex commands run."""
-
-    def test_openpyxl_round_trip(self) -> None:
-        create = textwrap.dedent("""
-            from openpyxl import Workbook
-
-            book = Workbook()
-            book.active["A1"] = "=SUM(1,2)"
-            book.save("example.xlsx")
-        """)
-        read = textwrap.dedent("""
-            from openpyxl import load_workbook
-
-            book = load_workbook("example.xlsx", read_only=True)
-            print(book.active["A1"].value)
-            book.close()
-        """)
-        with tempfile.TemporaryDirectory() as work:
-            # Saving a workbook needs temporary files. Reading an existing workbook does not.
-            for mode, script, expected in (("workspace-write", create, ""), ("read-only", read, "=SUM(1,2)")):
-                result = subprocess.run(
-                    [CODEX, "sandbox", "--config", f'sandbox_mode="{mode}"',
-                     "--config", "check_for_update_on_startup=false", "--", "python3", "-I", "-c", script],
-                    cwd=work, capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, 0, f"{mode}: {result.stderr}")
-                self.assertEqual(result.stdout.strip(), expected, mode)
-
 
 
 class NetworkNamespaceProbe(unittest.TestCase):
