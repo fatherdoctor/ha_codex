@@ -64,7 +64,8 @@ class PrivateControlTests(unittest.TestCase):
             wrapper = root / "wrapper"
             source = (WORKER / "codex-bwrap").read_text()
             source = source.replace("REAL_BWRAP=/opt/codex-sandbox/bwrap.real", f"REAL_BWRAP={real}")
-            source = source.replace("/data/remote_control_control", str(hidden))
+            self.assertIn(" /data/codex-home/app-server-control ", source)
+            source = source.replace("/data/codex-home/app-server-control", str(hidden))
             wrapper.write_text(source)
             wrapper.chmod(0o755)
             subprocess.run([str(wrapper), "--ro-bind", "/", "/", "--bind", str(hidden), str(hidden),
@@ -99,10 +100,11 @@ class PrivateControlTests(unittest.TestCase):
             wrapper = root / "wrapper"
             source = (WORKER / "codex-bwrap").read_text()
             source = source.replace("REAL_BWRAP=/opt/codex-sandbox/bwrap.real", f"REAL_BWRAP={real}")
-            source = source.replace("/data/remote_control_control", str(hidden))
+            # The folder that holds the host's socket itself; the other one holds only a link to it.
+            source = source.replace("/tmp/codex-daemon-0", str(hidden))
             wrapper.write_text(source)
             wrapper.chmod(0o755)
-            result = subprocess.run([str(wrapper), *args], capture_output=True, timeout=10)
+            result =subprocess.run([str(wrapper), *args], capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 9, "sandbox connected to the worker control socket")
             self.assertIn(b"No such file or directory", result.stderr)
 

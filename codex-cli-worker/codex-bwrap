@@ -9,7 +9,9 @@ REAL_BWRAP=/opt/codex-sandbox/bwrap.real
 # add-on, the app leaves secrets.yaml and .storage to the owner's AGENTS.md.
 # /run/codex-terminal holds the sockets of the optional terminal (terminal_door.py): behind them is a shell with no
 # sandbox. The mask hides them by path, so it also holds in a sandbox with network access.
-HIDDEN_DIRS="/run/s6 /data/remote_control_control /data/github /run/codex-terminal"
+# The Remote Control host (remote_host.py) runs commands for whoever reaches its socket. Codex keeps the socket in
+# /tmp/codex-daemon-<user id> (the worker is root) and a link to it in app-server-control, so both are hidden.
+HIDDEN_DIRS="/run/s6 /tmp/codex-daemon-0 /data/codex-home/app-server-control /data/github /run/codex-terminal"
 HIDDEN_FILES="/data/options.json /data/worker_api_token /data/schedules.sqlite3 /data/schedules.sqlite3-journal /data/schedules.sqlite3-wal /data/schedules.sqlite3-shm"
 
 if [ "${1:-}" = "--version" ]; then
