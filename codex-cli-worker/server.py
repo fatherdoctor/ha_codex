@@ -3705,11 +3705,13 @@ def exchange_source(task: dict[str, Any]) -> str | None:
 
 
 def unattended_mode(task: dict[str, Any]) -> str | None:
-    """Return the mode of unattended work ('default' or 'read-only') for the chat's current exchange, or None.
+    """Return the schedule's saved mode (a key of protected_policy.MODES) for the chat's current exchange, or None.
 
     A chat that a schedule started is unattended for good. A scheduled run in a
     chat the owner made marks only its own exchange, so the owner's next message
-    runs in the chat's own mode again.
+    runs in the chat's own mode again. The mode an exchange really runs in comes
+    from exchange_mode: a person's later message in a chat that a schedule
+    started never gets a mode wider than Ask for approval.
     """
     turn = current_turn(task)
     if turn.get('task_source') in BACKGROUND_SOURCES:
@@ -5300,39 +5302,56 @@ def github_mcp_args() -> list[str]:
             for argument in ('--config', f'mcp_servers.codex_github.{name}={json.dumps(value)}')]
 
 
-def task_options(task_id: str) -> dict[str, Any]:
-    """Return the app options for the chat's turn, with codex_sandbox narrowed to read-only when the chat asks.
+def exchange_mode(task: dict[str, Any]) -> str:
+    """Return the permission mode that the chat's current exchange runs in; call with the lock held.
 
-    A Read only chat, or an unattended run set to read-only, narrows the sandbox
-    option; these options never widen it. The chat's permission mode, which can
-    widen it, comes from task_mode_settings.
+    A person's exchange runs in the chat's saved mode, and one that a schedule
+    started in the schedule's. A person's later message in a chat that a schedule
+    opened runs in Default, or in Read only when the schedule or the chat has it:
+    the chat does not show the schedule's mode, so a wider one is not carried
+    over. Full access needs the owner's switch to be on now; else it is Default.
+
+    A Read only chat also narrows scheduled work in Default, because a wakeup
+    that Codex set there runs with nobody's yes. It does not narrow a run in
+    Auto-review or Full access, which only the owner can save.
+    """
+    chat_mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
+    mode = unattended_mode(task) or chat_mode
+    if unattended_mode(task) is not None and not unattended_run(task) and mode != 'read-only':
+        mode = protected_policy.DEFAULT_MODE
+    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
+        mode = protected_policy.DEFAULT_MODE
+    if chat_mode == 'read-only' and mode == protected_policy.DEFAULT_MODE:
+        mode = 'read-only'
+    return mode
+
+
+def task_options(task_id: str) -> dict[str, Any]:
+    """Return the app options for the chat's turn, with codex_sandbox narrowed to read-only when the turn is Read only.
+
+    exchange_mode says when it is. These options never widen the sandbox; the
+    permission mode, which can widen it, comes from task_mode_settings.
     """
     options = dict(read_options())
     with lock:
-        task = tasks.get(task_id, {})
-        if task.get('permission_mode') == 'read-only' or unattended_mode(task) == 'read-only':
+        if exchange_mode(tasks.get(task_id, {})) == 'read-only':
             options['codex_sandbox'] = 'read-only'
     return options
 
 
 def task_mode_settings(task_id: str, options: dict[str, Any] | None = None) -> dict[str, str]:
-    """Return the Codex settings for the chat's permission mode (protected_policy.MODES).
+    """Return the Codex settings for the current exchange's permission mode (protected_policy.MODES).
 
     options are the turn's task_options; their codex_sandbox narrows Default and
-    Auto-review to read-only. Scheduled work always runs in Default
-    (or Read only through task_options). Any other chat runs in its saved mode,
-    whoever set it: the page, or an API client with the worker's token (the
-    integration sends no mode, so its tasks run in Default). Full access needs
-    the owner's switch to be on now.
+    Auto-review to read-only. A scheduled run has its schedule's mode, any of the
+    four (exchange_mode). A person's exchange has the chat's saved mode, whoever
+    set it: the page, or an API client with the worker's token (the integration
+    sends no mode, so its tasks run in Default). Full access needs the owner's
+    switch to be on now.
     """
     options = task_options(task_id) if options is None else options
     with lock:
-        task = tasks.get(task_id, {})
-        mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-        if unattended_mode(task) is not None:
-            mode = protected_policy.DEFAULT_MODE
-    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
-        mode = protected_policy.DEFAULT_MODE
+        mode = exchange_mode(tasks.get(task_id, {}))
     return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))
 
 

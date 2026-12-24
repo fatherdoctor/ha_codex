@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -304,6 +305,75 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(self.request_owner('POST', route + '/resume', {}).status_code, 200)
         self.assertEqual(self.request_owner('POST', route + '/delete', {}).status_code, 200)
         self.assertEqual(self.request_owner('GET', '/schedules').json['schedules'], [])
+
+    def test_owner_saves_each_of_the_four_modes(self):
+        """A new schedule and an edit take each mode, Full access also while its switch is off."""
+        for switch in (False, True):
+            for mode in ('default', 'auto-review', 'read-only', 'full-access'):
+                with self.subTest(mode=mode, switch=switch), \
+                        patch.object(server.full_access, 'is_on', return_value=switch):
+                    made = self.request_owner('POST', '/schedules', proposal(mode=mode))
+                    self.assertEqual((made.status_code, made.json['schedule']['mode']), (201, mode))
+                    other = self.request_owner('POST', '/schedules', proposal()).json['schedule']
+                    edited = self.request_owner('PATCH', '/schedules/' + other['id'], proposal(mode=mode))
+                    self.assertEqual((edited.status_code, edited.json['schedule']['mode']), (200, mode))
+                    saved = {row['id']: row['mode'] for row in self.service.engine().store.schedules()}
+                    self.assertEqual((saved[made.json['schedule']['id']], saved[other['id']]), (mode, mode))
+
+    def exchange_settings(self, task_id):
+        """Return what Codex would get for the chat's current exchange, and then end that exchange."""
+        proc = types.SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
+        with patch.object(server, 'AppServerSession') as constructor, patch.object(server, 'CONFIG_ROOT', self.root):
+            server.create_approval_session(task_id, proc, 'Sample prompt', self.root / 'final.json', None, {}, server.task_options(task_id))
+        thread, turn = (constructor.call_args.kwargs[name] for name in ('thread_params', 'turn_params'))
+        self.assertEqual((thread['approvalPolicy'], thread['approvalsReviewer']),
+                         (turn['approvalPolicy'], turn['approvalsReviewer']))
+        server.update_task(task_id, status='completed')
+        server.active_task_runners.discard(task_id)
+        return thread['sandbox'], turn['sandboxPolicy']['type'], turn['approvalPolicy'], turn['approvalsReviewer']
+
+    def test_only_the_owners_wider_modes_are_not_narrowed_by_a_read_only_chat(self):
+        """Each run continues one Read only chat; the owner's next message there is Read only again."""
+        chat = 'sample-chat'
+        read_only = ('read-only', 'readOnly', 'on-request', 'user')
+        automatic = ('workspace-write', 'workspaceWrite', 'on-request', 'auto_review')
+        full = ('danger-full-access', 'dangerFullAccess', 'never', 'user')
+        server.tasks[chat] = {
+            'task_id': chat, 'status': 'completed', 'title': 'Sample chat', 'prompt': 'First message',
+            'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'permission_mode': 'read-only',
+            'current_turn_id': 'first', 'turns': [{'turn_id': 'first', 'message': 'First message', 'status': 'completed'}]}
+        for item in (patch.object(server, 'session_available', return_value=True),
+                     patch.object(self.service.worker, 'session_available', return_value=True)):
+            item.start(); self.addCleanup(item.stop)
+
+        def owner_message():
+            sent = self.request_owner('POST', f'/tasks/{chat}/continue', {'message': 'Thanks'})
+            self.assertEqual(sent.status_code, 200)
+
+        for what, mode, by_owner, switch, expected in (
+            ('Approve for me of the owner', 'auto-review', True, False, automatic),
+            ('Ask for approval of the owner', 'default', True, False, read_only),
+            ('a one-time wakeup that Codex set', 'default', False, False, read_only),
+            ('Full access with the switch off', 'full-access', True, False, read_only),
+            ('Full access with the switch on', 'full-access', True, True, full),
+        ):
+            with self.subTest(what), patch.object(server.full_access, 'is_on', return_value=switch):
+                item = proposal(mode=mode, spec={'kind': 'once', 'at': time.time() + 3600})
+                if by_owner:
+                    self.assertEqual(self.request_owner('POST', '/schedules', {**item, 'chat_id': chat}).status_code, 201)
+                else:
+                    owner_message()  # Codex sets the wakeup in an exchange that a person started.
+                    server.update_task(chat, status='running')
+                    thread = open_exchange(self, chat)
+                    answer = self.service.dispatch({'operation': 'propose_schedule', 'arguments': item, 'thread_id': thread})
+                    self.assertTrue(answer['approved'])
+                    self.assertEqual(self.exchange_settings(chat), read_only)
+                self.service.engine().tick(time.time() + 7200)
+                turn = server.current_turn(server.tasks[chat])
+                self.assertEqual((turn['task_source'], turn['background_mode']), ('schedule', mode))
+                self.assertEqual(self.exchange_settings(chat), expected)
+                owner_message()
+                self.assertEqual(self.exchange_settings(chat), read_only)
 
     def test_agent_cannot_answer_native_approval_or_create_bypass_fields(self):
         call = self.agent()
