@@ -24,7 +24,8 @@ except ImportError:
 
 SLUG = "a1b2c3d4_codex_cli_worker"
 VERSION = "1.2.3"
-FRAME = '<section id="signin-page"><a class="signin-go" href="https://chatgpt.com/#settings">Open</a></section>'
+FRAME = ('<section id="signin-page" data-step="1">'
+         '<a class="signin-go" href="https://chatgpt.com/#settings/Security">Open</a></section>')
 PAGE = """<!doctype html><nav></nav><main></main><script>
 const {slug, name, stalled, automatic} = CONFIG;
 let app = localStorage.app || "new";
@@ -70,6 +71,7 @@ CASES = [
      {"repository": 2, "app": 1}),
     ("another repository", {"source": "https://example.invalid/other"}, compat.FAIL, "repository", None,
      {"repository": 2, "app": 1}),
+    ("a generic ChatGPT link", {"generic_link": True}, compat.FAIL, "start", None, STARTED),
 ]
 
 
@@ -88,6 +90,7 @@ class StandInLab(compat.Lab):
 
 def serve(config):
     """Serve the stand-in pages on a free local port."""
+    frame = FRAME.replace("#settings/Security", "") if config["generic_link"] else FRAME
     page = PAGE.replace("CONFIG", json.dumps({"slug": SLUG, "name": first_day.APP_NAME, **config}), 1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -95,7 +98,7 @@ def serve(config):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            self.wfile.write((FRAME if self.path == "/frame" else page).encode())
+            self.wfile.write((frame if self.path == "/frame" else page).encode())
 
         def log_message(self, *args):
             pass
@@ -110,7 +113,7 @@ class WalkTests(unittest.TestCase):
     def walk(self, browser, setup):
         """Walk through one stand-in; return how it ended and the report."""
         lab_answers = {key: setup[key] for key in ("offered", "source") if key in setup}
-        server = serve({key: setup.get(key, False) for key in ("stalled", "automatic")})
+        server = serve({key: setup.get(key, False) for key in ("stalled", "automatic", "generic_link")})
         context = browser.new_context()
         trace = first_day.Trace()
         try:

@@ -189,11 +189,13 @@ function watchChat() {
  * The chat page with this worker state; world.auth can change later, and auth/start makes a code wait, or fails with
  * startFails. The sign-in status comes after statusMs milliseconds; with Infinity it never comes.
  */
-async function openChat(browser, {auth, chats = [], clipboard = true, statusMs = 0, startFails = false}, viewport) {
+async function openChat(browser, {
+  auth, chats = [], clipboard = true, statusMs = 0, startFails = false, fixtureOnly = false,
+}, viewport) {
   const context = await browser.newContext({viewport});
   if (clipboard) await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: new URL(PAGE).origin});
   const page = await context.newPage();
-  const world = {auth, statusMs, statusReads: 0, savedChatReads: 0, posts: [], errors: []};
+  const world = {auth, statusMs, statusReads: 0, savedChatReads: 0, posts: [], errors: [], outside: []};
   page.on('pageerror', error => world.errors.push(error.message));
   await page.addInitScript(watchChat);
   if (!clipboard) await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {value: undefined}));
@@ -217,6 +219,13 @@ async function openChat(browser, {auth, chats = [], clipboard = true, statusMs =
     return route.fulfill({json: {ok: true, tasks: chats, total: chats.length,
       next_offset: null, active_task_id: null, queue: []}});
   });
+  if (fixtureOnly) {
+    const origin = new URL(PAGE).origin;
+    await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== origin, route => {
+      world.outside.push(new URL(route.request().url()).origin);
+      return route.abort();
+    });
+  }
   await page.goto(PAGE);
   if (!statusMs)
     await page.locator('#codex-status-summary').filter({hasNotText: 'Loading'}).waitFor({state: 'attached'});
@@ -325,13 +334,8 @@ const PAGE_CASES = [
     assert.ok(world.statusReads >= 3, `${label}: the status was read ${world.statusReads} times`);
     assert.equal(world.savedChatReads, 1, `${label}: requests for the chat list`);
   }},
-  {name: 'signed out, no chat, then a first reply', world: {auth: signedOut}, viewports: VIEWPORTS,
+  {name: 'signed out, no chat, then a first reply', world: {auth: signedOut, fixtureOnly: true}, viewports: VIEWPORTS,
     check: async ({page, world, context}, label) => {
-    const outside = [];
-    page.on('request', request => {
-      const {protocol, origin} = new URL(request.url());
-      if (protocol.startsWith('http') && origin !== new URL(PAGE).origin) outside.push(origin);
-    });
     // The chat must work before the integration is set up; the reload below reads this state.
     await setIntegration(context, 'not_connected');
     await assertPageShows(page, true, label);
@@ -354,7 +358,7 @@ const PAGE_CASES = [
     await assertPageShows(page, false, label);
     await page.locator('#integration-notice').waitFor();
     await checkFirstReply(page, label);
-    assert.deepEqual(outside, [], `${label}: requests outside the fixture`);
+    assert.deepEqual(world.outside, [], `${label}: requests outside the fixture`);
   }},
   {name: 'signed out, with chats and a draft', world: {auth: signedIn, chats: [savedChat]}, check: async ({page, world}, label) => {
     await page.locator('.chat-row').first().waitFor({state: 'attached'});

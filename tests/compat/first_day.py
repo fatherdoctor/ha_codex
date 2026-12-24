@@ -154,10 +154,10 @@ def check_offer(lab: compat.Lab, slug: str, version: str) -> None:
 
 def require_sign_in(page: Any) -> None:
     """The app's page, inside Home Assistant, shows the link to the ChatGPT settings. It is not opened."""
-    link = page.frame_locator(f'iframe[title="{APP_NAME}"]').locator("#signin-page a.signin-go")
+    link = page.frame_locator(f'iframe[title="{APP_NAME}"]').locator('#signin-page[data-step="1"] a.signin-go')
     link.wait_for(timeout=START_TIMEOUT * 1000)
-    if urlsplit(link.get_attribute("href") or "").hostname != "chatgpt.com":
-        raise compat.failed("the first link of the sign-in page does not go to ChatGPT")
+    if link.get_attribute("href") != "https://chatgpt.com/#settings/Security":
+        raise compat.failed("the first sign-in link does not open ChatGPT security settings")
 
 
 def walk(page: Any, lab: compat.Lab, trace: Trace, version: str) -> None:
