@@ -609,6 +609,9 @@ class HistoricalDataTests(unittest.TestCase):
                 [("light.odd_name", ""), ("light.unnamed", "")]),
             "configured credential in a name": (
                 [row("light.den", "Lamp supervisor-secret")], [("light.den", "Lamp [redacted]")]),
+            "configured credential across the cut": (
+                [row("light.den", "Lamp " + "x" * 100 + " supervisor-secret")],
+                [("light.den", "Lamp " + "x" * 100 + " [redacted]")]),
             "no entities": ([], []),
         }
         for name, (states, expected) in cases.items():
