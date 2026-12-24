@@ -5,15 +5,97 @@ Ask Codex, in a chat inside Home Assistant, to explain your setup or change its 
 
 ## Install and sign in
 
-1. Add `https://github.com/fatherdoctor/ha_codex` under **Settings** > **Apps** > **Install app** > menu >
-   **Repositories**, then install and start this app.
-2. Restart Home Assistant when the notification asks, then add **Discovered: Codex** under **Settings** >
-   **Devices & services**.
-3. Open the chat with **Open Web UI**. In ChatGPT, turn on **Enable device code authorization for Codex**
-   (**Settings** > **Security**). In the chat, choose **Settings** > **Sign in**, open the link and enter the
-   one-time code.
+One route, from an empty Home Assistant to a first answer. Every step names the page and the button it uses. The
+detail behind a step is in [the app reference](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
 
-More: [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in).
+### Before you start
+
+- Home Assistant OS or Supervised, version 2026.5 or later. An app needs one of the two; Home Assistant Core alone
+  has no app store.
+- An architecture this app is published for: `amd64` and `aarch64`. Another one has no image, so nothing installs.
+- A ChatGPT account with Codex access. Your plan and your workspace set the limits.
+- A Home Assistant administrator account: only an administrator can install an app and answer a permission card.
+
+### 1. Add the app repository
+
+Open the [add-repository link](https://my.home-assistant.io/redirect/supervisor_add_addon_repository?repository_url=https%3A%2F%2Fgithub.com%2Ffatherdoctor%2Fha_codex)
+and choose **Add**. Check two things before you do: that the link opens the Home Assistant you mean, and that the
+repository it offers is `https://github.com/fatherdoctor/ha_codex`.
+
+If the link opens nothing, add the repository by hand: **Settings** > **Apps** > **Install app** > menu (top right)
+> **Repositories**, and enter `https://github.com/fatherdoctor/ha_codex`. When the repository is already listed
+there is nothing to add: look for **Codex for Home Assistant** under **Settings** > **Apps**.
+
+### 2. Install the app and start it
+
+Choose **Codex for Home Assistant**, read its options, then choose **Install** and, when that is done, **Start**.
+Wait for **Open Web UI**: it appears when the app has started. On the app's **Info** page you can turn on
+**Show in sidebar**; an app cannot put itself in the sidebar, so without that switch the sidebar has no entry.
+
+- **No version is offered, or the install stops.** The image of that version is not published yet. Check the
+  version in the store against the release, and your machine against `amd64` and `aarch64`, then wait and try
+  again.
+- **The app starts and stops again.** Open its **Log** tab and read the last lines. Every start writes one line
+  that begins `Integration install:`, which says what the app did with the integration folder.
+
+To come back to the chat later, open the app from the sidebar, or from **Settings** > **Apps** > **Codex for Home
+Assistant** > **Open Web UI**.
+
+### 3. Sign in to ChatGPT
+
+Choose **Open Web UI**. While you are not signed in and this device has no saved chat, the sign-in page takes the
+place of the chat.
+
+1. **Step 1 of 3, Allow sign-in with a code.** Choose **Open ChatGPT settings** and, under **Security**, turn on
+   **Enable device code authorization for Codex**. If that option is locked, ask your workspace administrator.
+   Come back to this tab and choose **I did this**.
+2. **Step 2 of 3, Enter this code in ChatGPT.** Choose **Copy code and open ChatGPT**, or open the ChatGPT sign-in
+   page yourself and type the code (on a phone-sized window its QR code starts folded away). Approve it there and
+   come back to this tab. Never type the code into the chat. **Back** returns to step 1, and **Get a new code**
+   asks for another code when the countdown ends or the sign-in did not finish.
+3. **Step 3 of 3, Signed in.** After a moment the page gives the chat back.
+
+Choosing the ChatGPT link on its own signs in nothing: the page then waits for the app's sign-in state, so come
+back to this tab and wait for the message box. If the page opens with only a greeting and no message box, the
+first read of the sign-in state did not answer: read the ChatGPT status line in **Settings**, or close the page
+and open the app again. A session of the app page can expire while a phone sleeps; the page then says so and
+offers **Reload**, which is all it takes.
+
+### 4. Ask your first question
+
+**Read only** changes nothing, so it is the quietest first mode; pick it with the **Permissions** button. Copy
+this, and replace the bracketed part first:
+
+> What is the current state of [an entity ID from **Developer Tools** > **States**]? Include its unit if
+> available. Change nothing.
+
+Wait for the reply in that chat, then compare its value with **Developer Tools** > **States** at the same moment.
+A state of `unavailable` or `unknown` is a result too: report it, and never take a value the page does not show.
+
+- A card asks for access you did not expect: choose **Deny**.
+- The entity is not found: check its ID under **States** and ask again.
+- The task fails: read the error the chat shows, check that you are signed in and that your quota is not used up,
+  and try again only once the turn has ended.
+
+More about the modes: [Permission modes](#permission-modes).
+
+### 5. Add the integration, when you want it
+
+The chat works without the integration. The integration adds the entities of the Codex device, the `codex_cli.*`
+actions for automations, the repairs and the notification buttons.
+
+At its start the app copies the integration to `custom_components/codex_cli`, and a notification asks you to
+restart Home Assistant. Restart once, then choose **Settings** > **Devices & services** > **Discovered: Codex** >
+**Add** > **Submit**. There is no address and no token to enter.
+
+If **Discovered: Codex** is not there, check that the app option **Install the Codex integration** is on, read the
+app's **Log** tab, and look for a Codex entry under **Devices & services** before you add another.
+
+Installing the integration from the Marketplace or HACS is a different route. It needs a GitHub release of this
+repository that holds `codex_cli.zip`, and a version can have an image and no such release; the app's own copy
+needs nothing from GitHub. More: [the integration README](https://github.com/fatherdoctor/ha_codex/blob/main/custom_components/codex_cli/README.md),
+[Integration install](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#integration-install)
+and [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in).
 
 ## Connect GitHub
 
@@ -274,6 +356,8 @@ More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 ## Get help
 
 Open the app's **Log** tab, download the integration diagnostics (**Devices & services** > Codex > three-dot menu),
-remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). Steps:
+remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). When a
+step of [Install and sign in](#install-and-sign-in) stops, say which one it was and what the page or the log said.
+Keep sign-in codes, account details and anything about your household out of the report. Steps:
 [Reporting a bug](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#reporting-a-bug).
 For every option and feature, see [the app reference](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
