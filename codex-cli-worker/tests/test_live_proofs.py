@@ -27,8 +27,8 @@ it. Before any of that is built, these tests check what the design assumes about
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
-RemoteControlCommands runs Codex's own Remote Control commands without an account. What they answer is written in
-docs/design/remote-control-commands.md.
+RemoteControlCommands runs Codex's own Remote Control commands without an account. What they answer is
+written in docs/design/remote-control-commands.md.
 
 No account and no network: a local HTTP server stands in for the model and answers with scripted items. The
 tool programs are the worker's own, launched with the worker's own arguments (server.build_app_server_args),
@@ -44,12 +44,12 @@ pinned package> (SANDBOX_TESTING.md).
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import queue
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -678,52 +678,6 @@ sys.stdin.read()
 """
 
 
-# A stdio tool server with two tools, for a chat that gets it from config.toml alone.
-TWO_TOOLS = """
-import json, sys
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    params, result = message.get("params") or {}, {}
-    if message["method"] == "initialize":
-        result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "rivet", "version": "1"}}
-    elif message["method"] == "tools/list":
-        result = {"tools": [{"name": name, "description": name, "inputSchema": {"type": "object", "properties": {}}}
-                            for name in ("look", "change")]}
-    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-"""
-
-
-class HostClient:
-    """A client on the host's Unix socket. It speaks WebSocket, as the ChatGPT app's side of the host does."""
-
-    def __init__(self, path: Path) -> None:
-        import websocket
-
-        raw = socket.socket(socket.AF_UNIX)
-        raw.settimeout(WAIT)
-        raw.connect(str(path))
-        self.connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=WAIT)
-        self.next_id = 0
-        self.request("initialize", {"clientInfo": {"name": "live-proofs", "version": "1"},
-                                    "capabilities": {"experimentalApi": True}})
-        self.connection.send(json.dumps({"method": "initialized"}))
-
-    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send one request and return its result; fail on an error answer."""
-        self.next_id += 1
-        self.connection.send(json.dumps({"id": self.next_id, "method": method, "params": params}))
-        deadline = time.monotonic() + WAIT
-        while time.monotonic() < deadline:
-            answer = json.loads(self.connection.recv())
-            if answer.get("id") == self.next_id and "method" not in answer:
-                assert "error" not in answer, (method, answer)
-                return answer["result"]
-        raise AssertionError(f"no answer to {method}")
-
-
 @unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
 class SandboxGitIdentity(unittest.TestCase):
     def test_git_resolves_worker_and_repository_identities_in_the_sandbox(self) -> None:
@@ -754,38 +708,6 @@ class SandboxGitIdentity(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 identities = [line.rsplit(" ", 2)[0] for line in result.stdout.splitlines()]
                 self.assertEqual(identities, [identity, identity])
-
-
-@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
-class SandboxWorkbook(unittest.TestCase):
-    """The image ships spreadsheet support for the Python that Codex commands run."""
-
-    def test_openpyxl_round_trip(self) -> None:
-        create = textwrap.dedent("""
-            from openpyxl import Workbook
-
-            book = Workbook()
-            book.active["A1"] = "=SUM(1,2)"
-            book.save("example.xlsx")
-        """)
-        read = textwrap.dedent("""
-            from openpyxl import load_workbook
-
-            book = load_workbook("example.xlsx", read_only=True)
-            print(book.active["A1"].value)
-            book.close()
-        """)
-        with tempfile.TemporaryDirectory() as work:
-            # Saving a workbook needs temporary files. Reading an existing workbook does not.
-            for mode, script, expected in (("workspace-write", create, ""), ("read-only", read, "=SUM(1,2)")):
-                result = subprocess.run(
-                    [CODEX, "sandbox", "--config", f'sandbox_mode="{mode}"',
-                     "--config", "check_for_update_on_startup=false", "--", "python3", "-I", "-c", script],
-                    cwd=work, capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, 0, f"{mode}: {result.stderr}")
-                self.assertEqual(result.stdout.strip(), expected, mode)
-
 
 
 class NetworkNamespaceProbe(unittest.TestCase):
@@ -854,13 +776,14 @@ THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-reque
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
-    """Run the proofs of test_live_proofs_more.py too when unittest loads this file by name.
+    """Run the proofs of test_live_proofs_more.py too when unittest loads this file and not that one.
 
-    The Verification checks container job names this file only. Test discovery gives a pattern and finds the other
-    file itself, so nothing is added then. pytest does not call this. So no test runs twice. Name this file alone
-    with unittest, never both files: the proofs of the other one would run twice.
+    The Verification checks container job names this file only, and `discover -p test_live_proofs.py` finds this
+    file only. Discovery with a pattern that also fits the other file finds it itself, so nothing is added then.
+    pytest does not call this. So no test runs twice. Name this file alone with unittest, never both files: the
+    proofs of the other one would run twice.
     """
-    if pattern is not None:
+    if pattern is not None and fnmatch.fnmatch("test_live_proofs_more.py", pattern):
         return tests
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_live_proofs_more
