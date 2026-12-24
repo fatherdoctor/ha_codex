@@ -214,7 +214,7 @@ class ExchangeRecordTests(unittest.TestCase):
                 info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Fix it")
                 self.assertTrue(message.startswith(server.RULES_POINTER + "\n\n"))
                 self.assertEqual(info["rules"], server.build_page_instructions())
-                self.assertIn(server.BUILTIN_INSTRUCTIONS, info["rules"])
+                self.assertIn(server.builtin_instructions(), info["rules"])
                 info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Again")
                 self.assertEqual(message, "Again")
                 self.assertNotIn("rules", info)

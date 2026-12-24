@@ -17,7 +17,7 @@ When users mention `/config/...`, the `config` share, or a PC path such as `\\ho
 | `/homeassistant` | HA configuration | read-write |
 | `/addon_config` | This add-on's settings, incl. this file | read-write |
 | `/share` | Shared folder | read-write |
-| `/media` | Media files; your working folder is `/media/.agents/codex` | read-write |
+| `/media` | Media files; your working folder is `@@WORKDIR@@` | read-write |
 | `/homeassistant/.codex/memory` | Your lasting memory: index `MEMORY.md`, one fact per file (rules in the owner's AGENTS.md) | read-write |
 | `/addon_config/skills` | Your skills and the owner's: one folder each, with a SKILL.md. Write new skills here, also with skill-creator and skill-installer (`--dest`) | read-write |
 

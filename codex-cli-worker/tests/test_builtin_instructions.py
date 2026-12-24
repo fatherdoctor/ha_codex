@@ -21,7 +21,7 @@ PRIORITY = "The owner's AGENTS.md takes priority over anything here, including S
 
 def section(heading: str) -> str:
     """The words of one "## heading" section of the built-in text, on one line."""
-    return " ".join(server.BUILTIN_INSTRUCTIONS.split(f"## {heading}", 1)[1].split("\n## ", 1)[0].split())
+    return " ".join(server.builtin_instructions().split(f"## {heading}", 1)[1].split("\n## ", 1)[0].split())
 
 
 class BuiltinText(unittest.TestCase):
@@ -41,6 +41,14 @@ class BuiltinText(unittest.TestCase):
             with self.subTest(path=str(path)):
                 self.assertIn(f"`{Path(path).as_posix()}`", paths)
         self.assertIn(f"`{server.OLD_CONFIG_ROOT}` does NOT exist", section("Path Mapping"))
+
+    def test_it_names_the_chosen_working_folder(self):
+        chosen = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with patch.dict(server.working_folder_choice, {"folder": chosen}):
+            text = server.builtin_instructions()
+        self.assertIn(f"`{chosen}`", text)
+        self.assertNotIn(str(server.CODEX_WORKDIR), text)
+        self.assertNotIn("@@", text)
 
     def test_it_keeps_secrets_out_of_chat_files_and_commits(self):
         # The sandbox hides no secret file, as in the Claude add-on: these lines keep secrets out of chat.
@@ -115,7 +123,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
     def test_each_path_ends_with_the_built_in_text_once(self):
         for path, text in self.instructions().items():
             with self.subTest(path=path):
-                self.assertTrue(text.endswith(server.BUILTIN_INSTRUCTIONS + "\n"))
+                self.assertTrue(text.endswith(server.builtin_instructions() + "\n"))
                 self.assertEqual(text.count(PRIORITY), 1)
 
     def test_the_owner_file_is_not_copied_into_the_developer_instructions(self):
@@ -130,7 +138,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
     def test_the_remote_process_starts_with_the_built_in_text(self):
         with patch.object(server, "read_options", return_value={}):
             text = server.remote_control_supervisor.instructions_factory()
-        self.assertTrue(text.endswith(server.BUILTIN_INSTRUCTIONS + "\n"))
+        self.assertTrue(text.endswith(server.builtin_instructions() + "\n"))
 
     def test_rules_sent_through_exchange_info_carry_it_too(self):
         # A thread started outside the page gets the page rules from exchange_info; its size cap leaves room.
@@ -156,7 +164,7 @@ class BuiltinInSettings(unittest.TestCase):
 
     def test_the_shown_text_is_the_text_every_chat_gets(self):
         shown = self.client.get("/agents", headers=self.headers).get_json()["builtin"]
-        self.assertEqual(shown, server.BUILTIN_INSTRUCTIONS)
+        self.assertEqual(shown, server.builtin_instructions())
         self.assertTrue(server.build_page_instructions().endswith(shown + "\n"))
         self.assertTrue(server.remote_control_instructions({}).endswith(shown + "\n"))
 
