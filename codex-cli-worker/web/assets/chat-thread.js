@@ -415,7 +415,8 @@ function renderTask(force = false) {
       ),
     );
   const turns = task.turns || [];
-  let newApproval = false;
+  let newCard = null;
+  let waitsAboveAnswer = false;
   state.latestChecks = null;
   for (const turn of turns) {
     const latest = turn === turns[turns.length - 1];
@@ -435,15 +436,23 @@ function renderTask(force = false) {
       );
     if (turn.message)
       exchange.append(renderMarkdown(turn.message, "message user"));
-    // A request still waiting for the owner goes last, below the working lines, so it is not missed.
     const active = latest && task.status === "running";
-    const waiting = (turn.approvals || []).filter(approval => active && approval.status === "pending");
-    for (const approval of turn.approvals || [])
-      if (!waiting.includes(approval))
-        exchange.append(renderApproval(approval, task.task_id, turn.turn_id, active));
     const attachments = imageAttachments(turn.attachments);
     const hasAnswer =
       turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length;
+    // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
+    const cards = (turn.approvals || []).map(approval => {
+      const card = renderApproval(approval, task.task_id, turn.turn_id, active);
+      if (active && approval.status === "pending") {
+        if (hasAnswer) waitsAboveAnswer = true;
+        // Bring each new request into view once, even if the owner scrolled up.
+        if (!state.approvalsShown.has(approval.approval_id)) {
+          state.approvalsShown.add(approval.approval_id);
+          newCard = card;
+        }
+      }
+      return card;
+    });
     if (hasAnswer) {
       // The steps and checks sit closed behind one "Worked for" line above the answer, as in the desktop app.
       const evidence = renderVerification(turn);
@@ -463,6 +472,7 @@ function renderTask(force = false) {
         if (worked) exchange.append(worked);
         openChecks = () => worked?.openChecks?.();
       }
+      exchange.append(...cards);
       const answer = textNode("div", "", "answer");
       // No visible "Codex" label above the reply; a screen reader still hears whose reply it is.
       answer.setAttribute("role", "group");
@@ -517,14 +527,7 @@ function renderTask(force = false) {
       exchange.append(pending);
       if (latest) exchange.append(activityBlock(), activityText());
     }
-    for (const approval of waiting) {
-      exchange.append(renderApproval(approval, task.task_id, turn.turn_id, active));
-      // Bring each new request into view once, even if the owner scrolled up.
-      if (!state.approvalsShown.has(approval.approval_id)) {
-        state.approvalsShown.add(approval.approval_id);
-        newApproval = true;
-      }
-    }
+    if (!hasAnswer) exchange.append(...cards);
     const stopped = renderStoppedEarly(turn);
     if (stopped) exchange.append(stopped);
     area.append(exchange);
@@ -535,7 +538,10 @@ function renderTask(force = false) {
   // Before the scroll: Stop can make its line higher.
   placeStop();
   if (stopFocused && !stopButton.hidden) stopButton.focus({preventScroll: true});
-  area.scrollTop = force || nearBottom || newApproval ? area.scrollHeight : oldScroll;
+  // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
+  const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
+  area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
+  if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   controls();
   ensureActivity();
 }
@@ -693,7 +699,8 @@ async function sendApproval(taskId, turnId, approvalId, decision) {
   } catch (error) {
     showError(error);
   } finally {
-    await Promise.allSettled([loadList(), fetchSelected(true)]);
+    // Not forced: a forced redraw scrolls to the end of the chat, away from a card with a partial answer below it.
+    await Promise.allSettled([loadList(), fetchSelected()]);
     state.busy = false;
     controls();
   }
