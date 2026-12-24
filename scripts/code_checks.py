@@ -43,7 +43,6 @@ SIZE_EXEMPT = {
     "codex-cli-worker/web/assets/chat-settings.js": "the Settings window, cut from chat.js; the cut design "
     "(CX-RF-JS) keeps it as one file of about 1,200 lines",
     "codex-cli-worker/github_access.py": "GitHub sign-in and repository access; split in the 0.6 refactor",
-    "codex-cli-worker/tests/test_github_access.py": "follows github_access.py; split with it",
     "codex-cli-worker/tests/test_live_proofs.py": "split in the 0.6 refactor",
     "codex-cli-worker/tests/browser_smoke.cjs": "the chat page's browser check; split with chat.js",
 }

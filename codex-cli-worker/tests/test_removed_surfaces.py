@@ -6,7 +6,7 @@
 - 0.3.6 removed the add-on's own guards: the command check (hook) and its rules, the
   managed command-prefix rules, the refusal of named paths on the approval card, the check after
   each exchange, and the gate in front of remote control. Codex's modes and the sandbox are the
-  protection. The GitHub read-only limit is covered in test_github_access.py
+  protection. The GitHub read-only limit is covered in test_github_access_clone_link.py
   (test_every_operation_reaches_the_runner_in_a_read_only_chat).
 - The image bundles no house rules. The owner's own instructions are read and never changed, and
   the start-up clean-up removes only an exact old bundled copy.
