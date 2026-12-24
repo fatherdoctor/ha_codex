@@ -15,7 +15,8 @@ OPTIONS = {
     "reasoning_effort_choice": ("default reasoning effort drop-down", "server.py", "test_model_list.py"),
     "model_reasoning_effort": ("default reasoning effort", "server.py", "test_conversations.py"),
     "reasoning_summary": ("reasoning headlines in the activity list", "server.py", "test_activity.py"),
-    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals.py"),
+    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals_approval_api.py"),
+    "working_folder": ("the folder Codex starts in", "server.py", "test_codex_workdir.py"),
     "notify_service": ("questions and failures sent to a notify service", "server.py", "test_choices.py"),
     "git_author_name": ("commit author and committer", "server.py", "test_git_author.py"),
     "git_author_email": ("commit author and committer", "server.py", "test_git_author.py"),
@@ -46,6 +47,8 @@ def read_form(key: str, text: str) -> re.Pattern:
 
 
 MAX_DESCRIPTION_WORDS = 25
+# One description is longer: it must also say what the choice does to the size of Home Assistant's backup.
+LONGER_DESCRIPTIONS = {"working_folder": 33}
 CODE_WORDS = ("HA_TOKEN", "HA_URL", "_seconds", "_mib", "_days")
 
 
@@ -88,7 +91,8 @@ class ConfigurationOptionsTests(unittest.TestCase):
                 for word in CODE_WORDS:
                     self.assertNotIn(word, name, f"the name of {key} uses the code word {word}")
                 words = len(entry["description"].split())
-                self.assertLessEqual(words, MAX_DESCRIPTION_WORDS, f"the description of {key} has {words} words")
+                limit = LONGER_DESCRIPTIONS.get(key, MAX_DESCRIPTION_WORDS)
+                self.assertLessEqual(words, limit, f"the description of {key} has {words} words")
 
     def test_no_option_belongs_to_a_hidden_feature(self):
         names = " ".join(self.config["schema"]).lower()

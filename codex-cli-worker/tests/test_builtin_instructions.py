@@ -3,12 +3,16 @@
 The owner's AGENTS.md is the other layer. It takes priority: the built-in text says so in its first line, and
 it is placed last in the developer instructions, directly before the AGENTS.md that Codex loads after them.
 """
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+
+import relay_reads_mcp
+import verification_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILTIN = ROOT / "builtin_instructions.md"
@@ -17,7 +21,7 @@ PRIORITY = "The owner's AGENTS.md takes priority over anything here, including S
 
 def section(heading: str) -> str:
     """The words of one "## heading" section of the built-in text, on one line."""
-    return " ".join(server.BUILTIN_INSTRUCTIONS.split(f"## {heading}", 1)[1].split("\n## ", 1)[0].split())
+    return " ".join(server.builtin_instructions().split(f"## {heading}", 1)[1].split("\n## ", 1)[0].split())
 
 
 class BuiltinText(unittest.TestCase):
@@ -38,6 +42,14 @@ class BuiltinText(unittest.TestCase):
                 self.assertIn(f"`{Path(path).as_posix()}`", paths)
         self.assertIn(f"`{server.OLD_CONFIG_ROOT}` does NOT exist", section("Path Mapping"))
 
+    def test_it_names_the_chosen_working_folder(self):
+        chosen = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with patch.dict(server.working_folder_choice, {"folder": chosen}):
+            text = server.builtin_instructions()
+        self.assertIn(f"`{chosen}`", text)
+        self.assertNotIn(str(server.CODEX_WORKDIR), text)
+        self.assertNotIn("@@", text)
+
     def test_it_keeps_secrets_out_of_chat_files_and_commits(self):
         # The sandbox hides no secret file, as in the Claude add-on: these lines keep secrets out of chat.
         secrets = section("Secrets")
@@ -56,6 +68,37 @@ class BuiltinText(unittest.TestCase):
 
     def test_it_is_plain_ascii(self):
         self.assertTrue(server.BUILTIN_INSTRUCTIONS.isascii())
+
+    def test_home_assistant_guidance_matches_each_paths_tools(self):
+        integration = server.BUILTIN_INSTRUCTIONS.split("## Home Assistant Integration\n", 1)[1]
+        integration = integration.split("\n## ", 1)[0]
+        _, page, remote, shared = re.split(r"(?m)^### .+\n", integration)
+        shared += " " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
+        common_tools = {"home_assistant_call.call", "home_assistant_call.app", "home_assistant_call.app_read"}
+        cases = (
+            (server.build_app_server_args, page, verification_mcp.TOOL,
+             {"home_assistant.verify", "home_assistant_data.exchange_info",
+              "home_assistant_data.history", "home_assistant_data.statistics"},
+             {"entity", "find", "logs", "config_check", "dashboard_readback"}),
+            (server.relay_tool_args, remote, relay_reads_mcp.TOOL,
+             {"home_assistant_relay.read"}, {"state", "states"}),
+        )
+        for launch, guidance, schema, tools, operations in cases:
+            references = set(re.findall(r"`(home_assistant\w*\.\w+)`", guidance + shared))
+            mentioned_operations = set(re.findall(r"`(\w+)`", guidance))
+            mentioned_operations.update(re.findall(r'"operation"\s*:\s*"(\w+)"', guidance))
+            supported_operations = schema["inputSchema"]["properties"]["operation"]["enum"]
+            for bundled in (True, False):
+                with self.subTest(path=launch.__name__, bundled=bundled):
+                    with patch.object(server, "read_options", return_value={"home_assistant_mcp": bundled}):
+                        args = launch()
+                    registered = set(re.findall(
+                        r"(?m)^mcp_servers\.(\w+)\.tools\.(\w+)\.approval_mode=", "\n".join(args)
+                    ))
+                    self.assertEqual(references, tools | common_tools)
+                    self.assertLessEqual(references, {".".join(tool) for tool in registered})
+                    self.assertEqual(mentioned_operations, operations)
+                    self.assertLessEqual(mentioned_operations, set(supported_operations))
 
     def test_the_image_ships_it_beside_the_worker(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
@@ -80,7 +123,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
     def test_each_path_ends_with_the_built_in_text_once(self):
         for path, text in self.instructions().items():
             with self.subTest(path=path):
-                self.assertTrue(text.endswith(server.BUILTIN_INSTRUCTIONS + "\n"))
+                self.assertTrue(text.endswith(server.builtin_instructions() + "\n"))
                 self.assertEqual(text.count(PRIORITY), 1)
 
     def test_the_owner_file_is_not_copied_into_the_developer_instructions(self):
@@ -95,7 +138,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
     def test_the_remote_process_starts_with_the_built_in_text(self):
         with patch.object(server, "read_options", return_value={}):
             text = server.remote_control_supervisor.instructions_factory()
-        self.assertTrue(text.endswith(server.BUILTIN_INSTRUCTIONS + "\n"))
+        self.assertTrue(text.endswith(server.builtin_instructions() + "\n"))
 
     def test_rules_sent_through_exchange_info_carry_it_too(self):
         # A thread started outside the page gets the page rules from exchange_info; its size cap leaves room.
@@ -121,7 +164,7 @@ class BuiltinInSettings(unittest.TestCase):
 
     def test_the_shown_text_is_the_text_every_chat_gets(self):
         shown = self.client.get("/agents", headers=self.headers).get_json()["builtin"]
-        self.assertEqual(shown, server.BUILTIN_INSTRUCTIONS)
+        self.assertEqual(shown, server.builtin_instructions())
         self.assertTrue(server.build_page_instructions().endswith(shown + "\n"))
         self.assertTrue(server.remote_control_instructions({}).endswith(shown + "\n"))
 

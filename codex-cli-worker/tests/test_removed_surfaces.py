@@ -6,7 +6,7 @@
 - 0.3.6 removed the add-on's own guards: the command check (hook) and its rules, the
   managed command-prefix rules, the refusal of named paths on the approval card, the check after
   each exchange, and the gate in front of remote control. Codex's modes and the sandbox are the
-  protection. The GitHub read-only limit is covered in test_github_access.py
+  protection. The GitHub read-only limit is covered in test_github_access_clone_link.py
   (test_every_operation_reaches_the_runner_in_a_read_only_chat).
 - The image bundles no house rules. The owner's own instructions are read and never changed, and
   the start-up clean-up removes only an exact old bundled copy.
@@ -25,6 +25,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 import test_approvals as fixtures
+import test_approvals_approval_api as approval_api
 
 import approvals
 import remote_control
@@ -152,8 +153,8 @@ class GuardExchangeTests(unittest.TestCase):
     """0.3.6: no check after an exchange: an edit that adds a shell command stays as Codex wrote it."""
 
     def setUp(self) -> None:
-        # A worker with a fake Codex process from test_approvals.py, used here as a fixture.
-        self.run_fixture = fixtures.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
+        # A worker with a fake Codex process from test_approvals_approval_api.py, used here as a fixture.
+        self.run_fixture = approval_api.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
         self.run_fixture.setUp()
         self.addCleanup(self.run_fixture.doCleanups)
 

@@ -11,6 +11,9 @@
     <link rel="icon" type="image/svg+xml" href="assets/brand/icon.svg" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/svg+xml" href="assets/brand/dark_icon.svg" media="(prefers-color-scheme: dark)" />
     <link rel="stylesheet" href="assets/chat.css" />
+    <link rel="stylesheet" href="assets/chat-messages.css" />
+    <link rel="stylesheet" href="assets/chat-dialogs.css" />
+    <link rel="stylesheet" href="assets/chat-accounts.css" />
     <link rel="stylesheet" href="assets/studio.css" />
     <link rel="stylesheet" href="assets/terminal.css" />
     <script src="assets/text-size.js"></script>
@@ -35,8 +38,11 @@
     <script src="assets/markdown.js" defer></script>
     <script src="assets/chat-core.js" defer></script>
     <script src="assets/chat-thread.js" defer></script>
+    <script src="assets/chat-activity.js" defer></script>
     <script src="assets/chat-settings.js" defer></script>
+    <script src="assets/chat-connections.js" defer></script>
     <script src="assets/chat-compose.js" defer></script>
+    <script src="assets/chat-commands.js" defer></script>
     <script src="assets/chat-shell.js" defer></script>
     <script src="assets/studio.js" defer></script>
     <script src="assets/schedules.js" defer></script>
@@ -194,7 +200,7 @@
           <div class="welcome"><h2 id="greeting">Good evening</h2></div>
         </div>
         <div class="compose-area">
-          <!-- Stop waits here while nothing runs; placeStop in chat-thread.js moves it into the running answer's line. -->
+          <!-- Stop waits here while nothing runs; placeStop in chat-activity.js moves it into the running answer's line. -->
           <div id="stop-home"><button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden
             ><span class="mdi-icon mdi-stop" aria-hidden="true"></span>Stop</button></div>
           <!-- The hint sits above the composer, not above the chat: the integration notice stays next to the list. -->

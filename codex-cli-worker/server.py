@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP worker that runs Codex CLI for Home Assistant: working folder /media/.agents/codex, configuration in CONFIG_ROOT."""
+"""HTTP worker that runs Codex CLI for Home Assistant: working folder codex_workdir(), configuration in CONFIG_ROOT."""
 
 from __future__ import annotations
 
@@ -70,17 +70,21 @@ import scheduling
 import github_access
 from account_access import AccountAccess, rejected_sign_in_error
 import safety_block
+import media_files
 import memory_home
 import old_path_scan
 from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
+from exchange_wait import reap_approval_process, stall_summary, terminate_and_reap_process, wait_for_exchange
 from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT, from_old_config_path
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
 # make every backup larger. It is created at start and is never moved or emptied. CONFIG_ROOT stays a writable
 # root (TASK_WRITABLE_ROOTS), so configuration edits work as before; only the folder Codex starts in changes.
-# One constant, so a later option for the folder replaces one read.
+# This is the default: the working_folder option can name another folder, and working_folder() gives the one in use.
+# Generated pictures and the link to the memory folder stay here, whatever the option says.
 MEDIA_ROOT = Path("/media")
+SHARE_ROOT = Path("/share")
 CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
 # Where a workspace-write task may write without an approval. /share is the owner's ruling of 2026-11-16:
 # the add-on gets the same /share access as the Claude add-on (clones live there). /media is the ruling of
@@ -97,14 +101,20 @@ CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
 # The app's own folder (config.yaml maps addon_config here); AGENTS_PATH below is in it.
 ADDON_CONFIG_ROOT = Path("/addon_config")
 TASK_WRITABLE_ROOTS = (
-    str(CONFIG_ROOT), "/share", str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
+    str(CONFIG_ROOT), str(SHARE_ROOT), str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
 )
+# The folder of the working_folder option, read once at the start (ensure_codex_workdir). None: the option is empty,
+# or its folder cannot be used.
+working_folder_choice: dict[str, Path | None] = {"folder": None}
 DATA_ROOT = Path("/data")
 TERMINAL_FOLDER = terminal_door.FOLDER
 # Files a person attaches to a message live in their own folder in the app's data folder, and the
 # backup leaves them out (config.yaml, backup_exclude: "*/chat_uploads"). The Supervisor matches each
-# pattern from the right of the full path, so the folder name must be one no other folder has:
-# generated images live in /data/codex_tasks/<chat>/turns/<turn>/attachments and stay in the backup.
+# pattern from the right of the full path, so the folder name must be one no other folder has.
+# A picture that Codex makes is in up to three places. Two are left out of the backup: the stored picture in
+# CODEX_WORKDIR/files (/media is not in it) and Codex's own file in CODEX_HOME/generated_images ("*/generated_images").
+# Codex's session file is not left out, because a chat cannot go on without it, and it can hold the picture's data.
+# A picture stored the old way, in /data/codex_tasks/<chat>/turns/<turn>/attachments, is in the backup too.
 ATTACHMENTS_ROOT = DATA_ROOT / "chat_uploads"
 ATTACHMENT_KEEP_DAYS = 7
 ATTACHMENT_CLEANUP_INTERVAL_SECONDS = 86400
@@ -148,6 +158,7 @@ LEGACY_STARTER_MARKER = b"The app wrote this starter text once"
 STARTER_AGENTS_PATH = Path(__file__).resolve().parent / "starter_agents.md"
 # The built-in layer of the instructions: the app's own rules (paths, tools, logs, secrets, git), sent with every
 # chat's developer instructions, so an update of the app updates them. The owner's AGENTS.md is the other layer.
+# This is the text as shipped, with the mark @@WORKDIR@@; builtin_instructions() fills it.
 BUILTIN_INSTRUCTIONS = (Path(__file__).resolve().parent / "builtin_instructions.md").read_text(encoding="utf-8").strip()
 TASK_STATE_FILE = DATA_ROOT / "task_index.json"
 MESSAGE_QUEUE_FILE = DATA_ROOT / "message_queue.json"
@@ -1336,20 +1347,63 @@ FINAL_RESPONSE_SCHEMA = {
 
 
 def ensure_codex_workdir() -> None:
-    """Create Codex's working folder if it is missing; log one line when Codex must work from CONFIG_ROOT.
+    """Read the working_folder option and make its folder, and always make the default folder too.
+
+    The default folder holds the generated pictures, and Codex works there when the chosen folder cannot be used. The
+    owner then gets one log line and one notice with the reason.
+    """
+    working_folder_choice["folder"] = None
+    problem = ""
+    text = str(read_options().get("working_folder") or "").strip()
+    if text:
+        try:
+            working_folder_choice["folder"] = make_chosen_folder(text)
+        except (OSError, ValueError) as err:
+            problem = str(err)
+    _ensure_default_workdir()
+    if problem:
+        message = f"The working folder {text} is not used: {problem}. Codex works from {codex_workdir()}."
+        print(message, flush=True)
+        create_persistent_notification("Codex: the working folder is not used", message, "codex_cli_working_folder")
+
+
+def make_chosen_folder(text: str) -> Path:
+    """Return the folder that the working_folder option names, made when it is missing.
+
+    Raises ValueError or OSError with the reason when it cannot be used. The folders are made one at a time from the
+    mapped folder on, and a link stops the walk, so nothing is made behind a link.
+    """
+    folder = Path(text)
+    if not folder.is_absolute() or ".." in folder.parts:
+        raise ValueError("it must be a full path without '..'")
+    roots = (CONFIG_ROOT, SHARE_ROOT, MEDIA_ROOT, ADDON_CONFIG_ROOT)
+    root = next((root for root in roots if folder.is_relative_to(root)), None)
+    if root is None:
+        raise ValueError(f"it must be one of {', '.join(map(str, roots))}, or a folder inside one")
+    if not is_plain_folder(root):
+        raise ValueError(f"{root} is missing or is not a plain folder")
+    for part in _folders_below(root, folder):
+        if part.is_symlink():
+            raise ValueError(f"{part} is a link")
+        part.mkdir(exist_ok=True)
+    return folder
+
+
+def _ensure_default_workdir() -> None:
+    """Create CODEX_WORKDIR if it is missing; log one line when it cannot be used.
 
     A folder that is there already is left as it is. /media itself is never created, so a missing /media
-    leaves Codex in CONFIG_ROOT. The app does not check that /media is the mapped folder: config.yaml maps it
-    (tests/test_codex_workdir.py checks the map). Below /media the folders are made one at a time and a link
-    stops the walk, so the start never creates a folder through a link below /media.
+    leaves Codex in CONFIG_ROOT, unless the option names a good folder. The app does not check that /media is the
+    mapped folder: config.yaml maps it (tests/test_codex_workdir.py checks the map). Below /media the folders are
+    made one at a time and a link stops the walk, so the start never creates a folder through a link below /media.
     """
     if MEDIA_ROOT.is_dir():
         try:
             _make_workdir_below_media()
         except OSError as err:
-            print(f"Cannot create {CODEX_WORKDIR}; Codex works from {CONFIG_ROOT}: {err}", flush=True)
+            print(f"Cannot create {CODEX_WORKDIR}; Codex works from {codex_workdir()}: {err}", flush=True)
             return
-    if codex_workdir() != str(CODEX_WORKDIR):
+    if not is_plain_folder(CODEX_WORKDIR):
         print(workdir_fallback_line(), flush=True)
 
 
@@ -1358,7 +1412,7 @@ def ensure_codex_memory() -> None:
     try:
         if not memory_home.prepare(CONFIG_ROOT):
             return
-        workdir = CODEX_WORKDIR if codex_workdir() == str(CODEX_WORKDIR) else None
+        workdir = CODEX_WORKDIR if is_plain_folder(CODEX_WORKDIR) else None
         moves = memory_home.move_old(CONFIG_ROOT, workdir)
         if moves:
             create_persistent_notification("Codex: the memory has moved", memory_home.notice(moves, CONFIG_ROOT),
@@ -1376,11 +1430,11 @@ def ensure_terminal_folder() -> None:
 
 
 def workdir_fallback_line() -> str:
-    """The start's log line when Codex works from CONFIG_ROOT: the link in the path, or that the folder is missing."""
+    """The start's log line when CODEX_WORKDIR cannot be used: the link in the path, or that the folder is missing."""
     link = _first_link_below_media()
     if link is None:
-        return f"{CODEX_WORKDIR} is missing or is not a plain folder; Codex works from {CONFIG_ROOT}."
-    line = f"{CODEX_WORKDIR} has a link in its path, at {link}; Codex works from {CONFIG_ROOT}."
+        return f"{CODEX_WORKDIR} is missing or is not a plain folder; Codex works from {codex_workdir()}."
+    line = f"{CODEX_WORKDIR} has a link in its path, at {link}; Codex works from {codex_workdir()}."
     if link == CODEX_WORKDIR.parent:
         # Codex keeps a folder named .agents read-only inside a writable root. When that name is a link (to
         # anything, or to nothing) it refuses to build the workspace-write sandbox ("crosses writable symlink"), so
@@ -1393,36 +1447,53 @@ def workdir_fallback_line() -> str:
 
 def _first_link_below_media() -> Path | None:
     """The first part of the path from /media down to CODEX_WORKDIR that is a link, or None."""
-    return next((folder for folder in _folders_below_media() if folder.is_symlink()), None)
+    return next((folder for folder in _folders_below(MEDIA_ROOT, CODEX_WORKDIR) if folder.is_symlink()), None)
 
 
 def _make_workdir_below_media() -> None:
     """Make each missing folder from /media down to CODEX_WORKDIR; stop at the first link."""
-    for folder in _folders_below_media():
+    for folder in _folders_below(MEDIA_ROOT, CODEX_WORKDIR):
         if folder.is_symlink():
             return
         folder.mkdir(exist_ok=True)
 
 
-def _folders_below_media() -> list[Path]:
-    """Each folder from /media down to CODEX_WORKDIR, /media itself left out: /media/.agents, then its codex."""
+def _folders_below(root: Path, target: Path) -> list[Path]:
+    """Each folder from root down to target, root itself left out: for the default, /media/.agents, then its codex."""
     folders = []
-    folder = MEDIA_ROOT
-    for part in CODEX_WORKDIR.relative_to(MEDIA_ROOT).parts:
+    folder = root
+    for part in target.relative_to(root).parts:
         folder = folder / part
         folders.append(folder)
     return folders
 
 
-def codex_workdir() -> str:
-    """The folder each Codex process starts in: CODEX_WORKDIR, or CONFIG_ROOT when it is not a real folder.
+def is_plain_folder(folder: Path) -> bool:
+    """Whether folder exists with no link in any part of its path, so a link cannot point Codex somewhere else."""
+    return folder.is_dir() and folder.resolve() == folder
 
-    A link in any part of the path is refused, so a file in /media cannot point the working folder
-    somewhere else.
+
+def working_folder() -> Path:
+    """The folder that Codex's texts name: the chosen one while it is a real folder, else the default CODEX_WORKDIR."""
+    chosen = working_folder_choice["folder"]
+    return chosen if chosen is not None and is_plain_folder(chosen) else CODEX_WORKDIR
+
+
+def codex_workdir() -> str:
+    """The folder each Codex process starts in: working_folder(), or CONFIG_ROOT when the default is not a real folder."""
+    folder = working_folder()
+    return str(folder if is_plain_folder(folder) else CONFIG_ROOT)
+
+
+def task_writable_roots() -> list[str]:
+    """TASK_WRITABLE_ROOTS, and the chosen working folder at the end while it is a real folder.
+
+    A project below a folder named .agents is read-only without a root of its own. A root that does not exist makes
+    every command fail, so each turn calls this again.
     """
-    if CODEX_WORKDIR.is_dir() and CODEX_WORKDIR.resolve() == CODEX_WORKDIR:
-        return str(CODEX_WORKDIR)
-    return str(CONFIG_ROOT)
+    folder = str(working_folder())
+    known = folder in TASK_WRITABLE_ROOTS or folder == str(CODEX_WORKDIR)
+    return [*TASK_WRITABLE_ROOTS, *([] if known else [folder])]
 
 
 def write_git_identity_defaults(options: dict[str, Any]) -> None:
@@ -1983,6 +2054,8 @@ def attachment_base(task_id: str, attachment: dict[str, Any]) -> Path:
     """Return the folder an attachment record's relative path starts from."""
     if attachment.get("store") == "data":
         return ATTACHMENTS_ROOT / task_id
+    if attachment.get("store") == "media":
+        return media_files.files_root(CODEX_WORKDIR)
     return get_task_dir(task_id)
 
 
@@ -2002,25 +2075,104 @@ DECLINED_FILE_CHANGE_VERBS = {"add": "Did not add", "update": "Did not edit", "d
 task_activity: dict[str, dict[str, Any]] = {}
 
 
+# A worker step changes the base phase. Permission and open calls can mask it.
+ACTIVITY_PHASE_TRANSITIONS = {
+    "worker:snapshot": ("preparation", "snapshot", "preparation"),
+    "worker:launch": ("preparation", "launch", "session_setup"),
+    "worker:think": ("session_setup", "thinking", "other_turn"),
+    "worker:command": ("session_setup", "execution", "other_turn"),
+    "worker:review": ("answer_processing", "review", "answer_processing"),
+}
+
+
+class ActivityPhaseClock:
+    """Partition one turn's elapsed time. All updates hold the worker lock."""
+
+    def __init__(self, started: float) -> None:
+        self.started = started
+        self.base = self.phase = "preparation"
+        self.boundary_ms = 0
+        self.totals = {"preparation": 0}
+        self.executing: set[str] = set()
+        self.waiting = False
+
+    def elapsed_ms(self, now: float) -> int:
+        return max(0, int((now - self.started) * 1000))
+
+    def update(self, now: float) -> None:
+        phase = self.base
+        if self.waiting:
+            phase = "approval_wait"
+        elif self.executing and phase in {"thinking", "other_turn"}:
+            phase = "execution"
+        if phase != self.phase:
+            boundary = self.elapsed_ms(now)
+            self.totals[self.phase] += boundary - self.boundary_ms
+            self.totals.setdefault(phase, 0)
+            self.phase, self.boundary_ms = phase, boundary
+
+    def step(self, step: dict[str, Any], previous: str | None, now: float) -> None:
+        item_id, status = step["id"], step["status"]
+        transition = ACTIVITY_PHASE_TRANSITIONS.get(item_id)
+        if transition is not None:
+            before, during, after = transition
+            if previous is None and status == "running" and self.base == before:
+                self.base = during
+            elif previous == "running" and status != "running" and self.base == during:
+                self.base = after
+        elif item_id and step["kind"] in {"tool_call", "command"}:
+            # Only steps accepted by the activity log can add ids, so its cap bounds this set.
+            if previous is None and status == "running":
+                self.executing.add(item_id)
+            elif status != "running":
+                self.executing.discard(item_id)
+        self.update(now)
+
+    def summary(self, total_ms: int) -> dict[str, int]:
+        parts = self.totals.copy()
+        parts[self.phase] += total_ms - self.boundary_ms
+        return parts
+
+
+def set_activity_base(task_id: str, phase: str, *, after: str | None = None) -> None:
+    with lock:
+        record = task_activity.get(task_id)
+        if record is None or not record["running"] or record["timings"] is not None:
+            return
+        clock = record["phase_clock"]
+        if after is None or clock.base == after:
+            clock.base = phase
+            clock.update(time.monotonic())
+
+
 def start_activity(task_id: str, turn_id: str) -> None:
     """Begin collecting steps for the exchange that is about to run."""
     with lock:
+        started = time.monotonic()
         task_activity[task_id] = {
             "turn_id": turn_id, "seq": 0, "running": True, "capped": False,
             "steps": [], "by_id": {}, "clock": {},
-            "started": time.monotonic(),
+            "started": started,
+            "phase_clock": ActivityPhaseClock(started),
             "approval_resolved": None,
             "call_after_approval_ms": None,
             "timings": None,
         }
 
 
-def note_approval_resolved(task_id: str) -> None:
-    """Record the monotonic time when an approval decision completed on the running exchange."""
+def note_activity_approvals(task_id: str, turn_id: str, records: list[dict[str, Any]], approved: bool) -> None:
+    """Use the session's full request list to time the union of pending requests."""
     with lock:
         record = task_activity.get(task_id)
-        if record is not None and record["running"]:
-            record["approval_resolved"] = time.monotonic()
+        if (record is None or not record["running"] or record["turn_id"] != turn_id
+                or record["timings"] is not None):
+            return
+        now = time.monotonic()
+        clock = record["phase_clock"]
+        clock.waiting = any(item["status"] == "pending" for item in records)
+        clock.update(now)
+        if approved:
+            record["approval_resolved"] = now
 
 
 def start_phase(task_id: str, phase: str, text: str) -> None:
@@ -2175,17 +2327,23 @@ def append_activity_step(task_id: str, step: dict[str, Any], *, force: bool = Fa
             steps.append(existing)
             if step["id"]:
                 record["by_id"][step["id"]] = existing
-                clock[step["id"]] = time.monotonic()
+                now = time.monotonic()
+                clock[step["id"]] = now
+                if record["timings"] is None:
+                    record["phase_clock"].step(step, None, now)
             return
+        now = time.monotonic()
+        if record["timings"] is None:
+            record["phase_clock"].step(step, existing["status"], now)
         record["seq"] += 1
         existing.update({key: value for key, value in step.items() if key != "id"})
         existing["seq"] = record["seq"]
         if step["status"] != "running" and existing["duration_ms"] is None and step["id"] in clock:
-            existing["duration_ms"] = int((time.monotonic() - clock.pop(step["id"])) * 1000)
-        if (step["status"] != "running" and existing.get("kind") == "tool_call"
-                and existing.get("text") == "home_assistant_call · call"
-                and record.get("approval_resolved") is not None):
-            record["call_after_approval_ms"] = max(0, int((time.monotonic() - record["approval_resolved"]) * 1000))
+            existing["duration_ms"] = int((now - clock.pop(step["id"])) * 1000)
+            if (existing.get("kind") == "tool_call"
+                    and existing.get("text") == "home_assistant_call · call"
+                    and record.get("approval_resolved") is not None):
+                record["call_after_approval_ms"] = max(0, int((now - record["approval_resolved"]) * 1000))
 
 
 def append_activity_error(task_id: str, message: Any) -> None:
@@ -2262,6 +2420,7 @@ def record_activity_event(task_id: str, event: Any) -> None:
         finish_phase(task_id, "launch", "think")
         item = event.get("item")
         if isinstance(item, dict):
+            set_activity_base(task_id, "other_turn", after="session_setup")
             if item.get("type") == "command_execution" and core_access_module.text_has_auth_response(
                 item.get("aggregated_output")
             ):
@@ -2326,8 +2485,12 @@ def summarize_turn_timings(record: dict[str, Any], *, now: float | None = None) 
     approval_to_answer_ms = (
         max(0, int((end - approval_resolved) * 1000)) if approval_resolved is not None else None
     )
+    clock = record["phase_clock"]
+    total_ms = clock.elapsed_ms(end)
     return {
-        "total_ms": max(0, int((end - record["started"]) * 1000)),
+        "total_ms": total_ms,
+        "phases_ms": clock.summary(total_ms),
+        "phases_complete": not record["capped"],
         "approval_to_answer_ms": approval_to_answer_ms,
         "steps": steps,
     }
@@ -2343,6 +2506,8 @@ def format_turn_timings(timings: dict[str, Any]) -> str:
         entry = steps.get(name) or {"count": 0, "duration_ms": 0}
         extra = f"/after_approval={entry['after_approval_ms']}ms" if "after_approval_ms" in entry else ""
         parts.append(f"{name}={entry['count']}x/{entry['duration_ms']}ms{extra}")
+    parts.extend(f"{name}={duration}ms" for name, duration in timings["phases_ms"].items())
+    parts.append(f"phases_complete={str(timings['phases_complete']).lower()}")
     return "Turn timings: " + ", ".join(parts)
 
 
@@ -2350,7 +2515,7 @@ def record_turn_timings(task_id: str) -> dict[str, Any] | None:
     """Snapshot and log the running exchange's per-step timings right when the answer is saved."""
     with lock:
         record = task_activity.get(task_id)
-        if record is None:
+        if record is None or not record["running"] or record["timings"] is not None:
             return None
         timings = summarize_turn_timings(record)
         record["timings"] = timings
@@ -2383,38 +2548,41 @@ def finish_activity(task_id: str) -> None:
     """Close the running exchange's steps, note how it ended, and save them once."""
     with lock:
         record = task_activity.get(task_id)
-        if record is None:
+        if record is None or not record["running"]:
             return
         task = tasks.get(task_id, {})
         status = str(task.get("status") or "")
         summary = str(task.get("summary") or "").strip()
-    if status == "cancelled":
-        outcome: dict[str, Any] | None = {"id": "", "kind": "outcome", "status": "failed", "text": "Stopped"}
-    elif status == "failed":
-        outcome = {"id": "", "kind": "outcome", "status": "failed", "text": f"Failed: {summary}" if summary else "Failed"}
-    else:
-        outcome = None
-    if outcome is not None:
-        with lock:
+        end = time.monotonic()
+        if status in {"cancelled", "failed"}:
+            if status == "cancelled":
+                outcome = "Stopped"
+            else:
+                outcome = f"Failed: {summary}" if summary else "Failed"
             for step in record["steps"]:
                 if step.get("status") == "running":
                     step["status"] = "failed"
-        append_activity_step(task_id, outcome, force=True)
-    else:
-        with lock:
+            append_activity_step(task_id, {"id": "", "kind": "outcome", "status": "failed", "text": outcome},
+                                 force=True)
+        else:
             # A worker step still open when the exchange ends well has simply finished.
             for step in record["steps"]:
                 if step.get("kind") == "phase" and step.get("status") == "running":
                     record["seq"] += 1
                     if step.get("duration_ms") is None and step.get("id") in record["clock"]:
-                        step["duration_ms"] = int((time.monotonic() - record["clock"].pop(step["id"])) * 1000)
+                        step["duration_ms"] = int((end - record["clock"].pop(step["id"])) * 1000)
                     step.update(status="done", seq=record["seq"])
-    with lock:
-        if record.get("timings") is None:
-            record["timings"] = summarize_turn_timings(record)
+        timings = None
+        if record["timings"] is None:
+            timings = record["timings"] = summarize_turn_timings(record, now=end)
         record["running"] = False
         payload = activity_payload_locked(record)
         turn_id = record["turn_id"]
+    if timings is not None:
+        try:
+            write_task_log(task_id, "worker", format_turn_timings(timings))
+        except OSError as exc:
+            print(f"Could not log turn timings for {task_id}: {redact(str(exc))}", flush=True)
     try:
         path = activity_file(task_id, turn_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2620,8 +2788,9 @@ def _image_generation_source(item: dict[str, Any], session_id: str) -> Path | by
 
 def _write_attachment_file(
     task_id: str, source: Path | bytes, turn_id: str | None = None, *, uploaded: bool = False,
+    folder: Path | None = None,
 ) -> tuple[str, Path, str] | None:
-    """Verify image content and copy it into an exchange's attachment directory.
+    """Verify image content and copy it into folder, or into an exchange's attachment directory without one.
 
     Returns the attachment id, the stored path and the MIME type, or None when
     the content is empty, too large, or not a supported image.
@@ -2639,7 +2808,9 @@ def _write_attachment_file(
         return None
     mime_type, suffix = sniffed
     attachment_id = uuid.uuid4().hex
-    if uploaded and turn_id:
+    if folder is not None:
+        target_dir = folder
+    elif uploaded and turn_id:
         target_dir = upload_dir(task_id, turn_id)
     else:
         run_dir = get_task_dir(task_id) / "turns" / turn_id if turn_id else get_run_dir(task_id)
@@ -2668,7 +2839,12 @@ def attachment_record(
     task_id: str, attachment_id: str, target: Path, mime_type: str, *, name: str, origin: str, **extra: Any,
 ) -> dict[str, Any]:
     """Describe a stored image so the UI, API and result event can reference it."""
-    stored_in_data = target.is_relative_to(ATTACHMENTS_ROOT)
+    store_name = None
+    if target.is_relative_to(ATTACHMENTS_ROOT):
+        store_name = "data"
+    elif target.is_relative_to(media_files.files_root(CODEX_WORKDIR)):
+        store_name = "media"
+    place = {"store": store_name} if store_name else {}
     return {
         "attachment_id": attachment_id,
         "kind": "image",
@@ -2679,27 +2855,44 @@ def attachment_record(
         "sha256": file_hash(target),
         "created_at": utc_now(),
         **extra,
-        **({"store": "data"} if stored_in_data else {}),
-        "path": target.relative_to(ATTACHMENTS_ROOT / task_id if stored_in_data else get_task_dir(task_id)).as_posix(),
+        **place,
+        "path": target.relative_to(attachment_base(task_id, place)).as_posix(),
         "url": f"/tasks/{task_id}/attachments/{attachment_id}",
     }
 
 
 def store_attachment(
-    task_id: str, source: Path | bytes | None, item: dict[str, Any],
+    task_id: str, source: Path | bytes | None, item: dict[str, Any], before_answer: bool = False,
 ) -> dict[str, Any] | None:
-    """Copy a generated image into this exchange's attachment directory."""
+    """Copy a generated image into the chat's folder in /media, or into this exchange's directory when that fails.
+
+    The record gets a place only when the picture is known to come before the answer text.
+    """
     if source is None:
         return None
-    stored = _write_attachment_file(task_id, source)
+    stored = None
+    fallback = ""
+    if is_plain_folder(CODEX_WORKDIR):
+        try:
+            folder = media_files.make_chat_folder(CODEX_WORKDIR, task_id)
+            stored = _write_attachment_file(task_id, source, folder=folder)
+        except OSError as exc:
+            fallback = str(exc) or type(exc).__name__
+    else:
+        fallback = f"{CODEX_WORKDIR} is missing or is not a plain folder"
+    if fallback:
+        stored = _write_attachment_file(task_id, source)
     if stored is None:
         return None
     attachment_id, target, mime_type = stored
+    if fallback:
+        write_task_log(task_id, "worker", f"Stored picture {attachment_id} in the chat's folder, not in /media: {fallback}")
     return attachment_record(
         task_id, attachment_id, target, mime_type,
         name=f"codex-image-{attachment_id[:8]}{target.suffix}", origin="codex",
         revised_prompt=str(item.get("revised_prompt") or "")[:2000],
         generation_id=str(item.get("id") or ""),
+        **({"place": "before_answer"} if before_answer else {}),
     )
 
 
@@ -2817,14 +3010,24 @@ def prompt_attachment_paths(task_id: str, turn: dict[str, Any]) -> list[Path]:
     return paths
 
 
-def collect_generated_images(task_id: str, session_id: str, known_ids: set[str]) -> list[dict[str, Any]]:
-    """Attach the images this exchange generated, skipping earlier turns' items."""
+def collect_generated_images(
+    task_id: str, session_id: str, known_ids: set[str], reported: tuple[int, int] = (0, 0),
+) -> list[dict[str, Any]]:
+    """Attach the images this exchange generated, skipping earlier turns' items.
+
+    reported is how many pictures Codex reported in the turn, and how many of them before the answer text. The ids in
+    the report and in the session file may differ, so the two lists are tied by count and order, skipped items
+    included. When the counts differ, no picture gets a place.
+    """
     if not session_id:
         return []
     attachments: list[dict[str, Any]] = []
-    for item in image_generation_items(session_id):
-        if item["id"] in known_ids:
-            continue
+    items = [item for item in image_generation_items(session_id) if item["id"] not in known_ids]
+    reported_count, before_answer = reported
+    if len(items) != reported_count:
+        before_answer = 0
+        write_task_log(task_id, "worker", f"No place known for {len(items)} picture(s)")
+    for index, item in enumerate(items):
         if (item["status"] and item["status"] != "completed") or item.get("failure"):
             write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: status={item['status'] or 'unknown'}")
             continue
@@ -2832,7 +3035,8 @@ def collect_generated_images(task_id: str, session_id: str, known_ids: set[str])
             write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: attachment limit reached")
             continue
         try:
-            attachment = store_attachment(task_id, _image_generation_source(item, session_id), item)
+            attachment = store_attachment(task_id, _image_generation_source(item, session_id), item,
+                                          index < before_answer)
         except Exception as exc:
             write_task_log(task_id, "worker", f"Could not attach image generation {item['id']}: {exc}")
             continue
@@ -3583,11 +3787,13 @@ def exchange_source(task: dict[str, Any]) -> str | None:
 
 
 def unattended_mode(task: dict[str, Any]) -> str | None:
-    """Return the mode of unattended work ('default' or 'read-only') for the chat's current exchange, or None.
+    """Return the schedule's saved mode (a key of protected_policy.MODES) for the chat's current exchange, or None.
 
     A chat that a schedule started is unattended for good. A scheduled run in a
     chat the owner made marks only its own exchange, so the owner's next message
-    runs in the chat's own mode again.
+    runs in the chat's own mode again. The mode an exchange really runs in comes
+    from exchange_mode: a person's later message in a chat that a schedule
+    started never gets a mode wider than Ask for approval.
     """
     turn = current_turn(task)
     if turn.get('task_source') in BACKGROUND_SOURCES:
@@ -4693,7 +4899,7 @@ def remote_control_instructions(options: dict[str, Any]) -> str:
     """Offer token-free observational reads, keep native command decisions intact, and end with the built-in layer."""
     return with_builtin_instructions(
         f"You are running in the Home Assistant add-on. {old_config_note()} "
-        f"Put notes, scratch files and drafts in {CODEX_WORKDIR}, not in {CONFIG_ROOT}. "
+        f"Put notes, scratch files and drafts in {working_folder()}, not in {CONFIG_ROOT}. "
         + (f"Owner workspace instructions: {AGENTS_PATH}. " if AGENTS_PATH.is_file() else "")
         + "When this thread continues on the Home Assistant page, "
         "call the home_assistant_data exchange_info tool first there. "
@@ -4786,21 +4992,26 @@ def old_config_note() -> str:
     )
 
 
+def builtin_instructions() -> str:
+    """The built-in layer as Codex and the Settings page get it, with the name of the working folder filled in."""
+    return BUILTIN_INSTRUCTIONS.replace("@@WORKDIR@@", str(working_folder()))
+
+
 def with_builtin_instructions(text: str) -> str:
-    """Put BUILTIN_INSTRUCTIONS at the end of a chat's developer instructions.
+    """Put builtin_instructions() at the end of a chat's developer instructions.
 
     Codex sends the owner's AGENTS.md as user instructions after the developer instructions. The built-in text
     gives the owner's file priority in its first line, and coming last it sits directly before that file, so
     "anything here" means the built-in text only, not the page's tool rules above it.
     """
-    return text.rstrip("\n") + "\n\n" + BUILTIN_INSTRUCTIONS + "\n"
+    return text.rstrip("\n") + "\n\n" + builtin_instructions() + "\n"
 
 
 def build_page_instructions():
     """The page rules and the built-in layer; the scheduling paragraph is in them only while scheduled runs are on."""
     paragraph = SCHEDULING_PARAGRAPH + "\n\n" if scheduling.SCHEDULED_RUNS else ""
     text = (_PAGE_INSTRUCTIONS_TEMPLATE.replace("@@SCHEDULING_PARAGRAPH@@", paragraph)
-            .replace("@@WORKDIR@@", str(CODEX_WORKDIR)))
+            .replace("@@WORKDIR@@", str(working_folder())))
     text = text.replace("@@OLD_CONFIG_NOTE@@", old_config_note()).replace("@@CONFIG_ROOT@@", CONFIG_ROOT.as_posix())
     return with_builtin_instructions(text)
 
@@ -5064,7 +5275,7 @@ def verification_mcp_args() -> list[str]:
 
 
 def data_mcp_args() -> list[str]:
-    """Register the separate read-only recorder tools, approved without granting shell networking."""
+    """Register the separate read-only data tools, approved without granting shell networking."""
     settings = {
         "command": sys.executable,
         "args": [str(Path(__file__).with_name("ha_data_mcp.py"))],
@@ -5074,6 +5285,7 @@ def data_mcp_args() -> list[str]:
         "tool_timeout_sec": 90,
         "tools.history.approval_mode": "approve",
         "tools.statistics.approval_mode": "approve",
+        "tools.house_reference.approval_mode": "approve",
         "tools.exchange_info.approval_mode": "approve",
         "tools.ask_owner.approval_mode": "approve",
         "tools.report_failure.approval_mode": "approve",
@@ -5177,39 +5389,56 @@ def github_mcp_args() -> list[str]:
             for argument in ('--config', f'mcp_servers.codex_github.{name}={json.dumps(value)}')]
 
 
-def task_options(task_id: str) -> dict[str, Any]:
-    """Return the app options for the chat's turn, with codex_sandbox narrowed to read-only when the chat asks.
+def exchange_mode(task: dict[str, Any]) -> str:
+    """Return the permission mode that the chat's current exchange runs in; call with the lock held.
 
-    A Read only chat, or an unattended run set to read-only, narrows the sandbox
-    option; these options never widen it. The chat's permission mode, which can
-    widen it, comes from task_mode_settings.
+    A person's exchange runs in the chat's saved mode, and one that a schedule
+    started in the schedule's. A person's later message in a chat that a schedule
+    opened runs in Default, or in Read only when the schedule or the chat has it:
+    the chat does not show the schedule's mode, so a wider one is not carried
+    over. Full access needs the owner's switch to be on now; else it is Default.
+
+    A Read only chat also narrows scheduled work in Default, because a wakeup
+    that Codex set there runs with nobody's yes. It does not narrow a run in
+    Auto-review or Full access, which only the owner can save.
+    """
+    chat_mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
+    mode = unattended_mode(task) or chat_mode
+    if unattended_mode(task) is not None and not unattended_run(task) and mode != 'read-only':
+        mode = protected_policy.DEFAULT_MODE
+    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
+        mode = protected_policy.DEFAULT_MODE
+    if chat_mode == 'read-only' and mode == protected_policy.DEFAULT_MODE:
+        mode = 'read-only'
+    return mode
+
+
+def task_options(task_id: str) -> dict[str, Any]:
+    """Return the app options for the chat's turn, with codex_sandbox narrowed to read-only when the turn is Read only.
+
+    exchange_mode says when it is. These options never widen the sandbox; the
+    permission mode, which can widen it, comes from task_mode_settings.
     """
     options = dict(read_options())
     with lock:
-        task = tasks.get(task_id, {})
-        if task.get('permission_mode') == 'read-only' or unattended_mode(task) == 'read-only':
+        if exchange_mode(tasks.get(task_id, {})) == 'read-only':
             options['codex_sandbox'] = 'read-only'
     return options
 
 
 def task_mode_settings(task_id: str, options: dict[str, Any] | None = None) -> dict[str, str]:
-    """Return the Codex settings for the chat's permission mode (protected_policy.MODES).
+    """Return the Codex settings for the current exchange's permission mode (protected_policy.MODES).
 
     options are the turn's task_options; their codex_sandbox narrows Default and
-    Auto-review to read-only. Scheduled work always runs in Default
-    (or Read only through task_options). Any other chat runs in its saved mode,
-    whoever set it: the page, or an API client with the worker's token (the
-    integration sends no mode, so its tasks run in Default). Full access needs
-    the owner's switch to be on now.
+    Auto-review to read-only. A scheduled run has its schedule's mode, any of the
+    four (exchange_mode). A person's exchange has the chat's saved mode, whoever
+    set it: the page, or an API client with the worker's token (the integration
+    sends no mode, so its tasks run in Default). Full access needs the owner's
+    switch to be on now.
     """
     options = task_options(task_id) if options is None else options
     with lock:
-        task = tasks.get(task_id, {})
-        mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-        if unattended_mode(task) is not None:
-            mode = protected_policy.DEFAULT_MODE
-    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
-        mode = protected_policy.DEFAULT_MODE
+        mode = exchange_mode(tasks.get(task_id, {}))
     return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))
 
 
@@ -5378,8 +5607,7 @@ def create_approval_session(
                 item["resolved_at"] = older.get("resolved_at") or utc_now()
                 if item["status"] in {"allowed", "approved"} and older.get("status") in {None, "pending"}:
                     approved_now = True
-        if approved_now:
-            note_approval_resolved(task_id)
+        note_activity_approvals(task_id, turn_id, records, approved_now)
         needs_yes = needs_yes_steps(records)
         if needs_yes:
             # On the exchange only, so a later message keeps it; update_task saves it with the records.
@@ -5443,7 +5671,7 @@ def create_approval_session(
     else:
         policy = {"type": "readOnly" if mode == "read-only" else "workspaceWrite", "networkAccess": False}
     if mode == "workspace-write":
-        policy["writableRoots"] = [*TASK_WRITABLE_ROOTS, *private_writable_root(final_file.parent / BACKUP_DIR),
+        policy["writableRoots"] = [*task_writable_roots(), *private_writable_root(final_file.parent / BACKUP_DIR),
                                    *private_writable_root(chat_files_dir(task_id)),
                                    *memory_home.root(CONFIG_ROOT)]  # Last: it opens a folder that .codex closes.
     if open_thread:
@@ -5624,56 +5852,6 @@ def clean_choices(value: Any) -> list[str]:
         if len(choices) == CHOICES_MAX:
             break
     return choices
-
-
-def terminate_and_reap_process(
-    proc: subprocess.Popen[Any],
-    *,
-    terminate_timeout: float = 20,
-    kill_timeout: float = 5,
-) -> bool:
-    """Terminate and reap a child, returning whether exit was confirmed."""
-    try:
-        exited = proc.poll() is not None
-    except OSError:
-        exited = False
-    if exited:
-        try:
-            proc.wait(timeout=0)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        return True
-    try:
-        proc.terminate()
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=terminate_timeout)
-        return True
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
-    try:
-        proc.wait(timeout=kill_timeout)
-        return True
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    try:
-        return proc.poll() is not None
-    except OSError:
-        return False
-
-
-def reap_approval_process(proc: subprocess.Popen[Any]) -> bool:
-    """Let app-server process EOF and an interrupt before falling back to termination."""
-    try:
-        proc.wait(timeout=5)
-        return True
-    except (OSError, subprocess.TimeoutExpired):
-        return terminate_and_reap_process(proc)
 
 
 def request_task_cancellation(
@@ -5947,36 +6125,6 @@ def record_background_start_failure(task_id: str, exc: Exception) -> None:
         )
 
 
-def wait_for_exchange(
-    session: Any, timeout: float, stall_seconds: float, *, poll: float = 5.0,
-    clock: Callable[[], float] = time.monotonic,
-) -> str:
-    """Wait for an app-server exchange; return "finished", "timeout", or "stalled".
-
-    "stalled" means Codex sent nothing for `stall_seconds` while no permission request was
-    waiting for the user. A turn can hang this way after the network drops: the app-server
-    never reports an error, so without this the task would sit until the full timeout.
-    A stall limit of 0 turns the check off.
-    """
-    started = clock()
-    while True:
-        remaining = timeout - (clock() - started)
-        if remaining <= 0:
-            return "timeout"
-        if session.finished.wait(timeout=min(poll, remaining)):
-            return "finished"
-        if stall_seconds > 0 and not session.waiting_for_user() and clock() - session.last_activity >= stall_seconds:
-            return "stalled"
-
-
-def stall_summary(stall_seconds: int) -> str:
-    """Return the plain words for a task the stall watchdog stopped."""
-    minutes = max(1, round(stall_seconds / 60))
-    unit = "minute" if minutes == 1 else "minutes"
-    return (f"Codex stopped responding for {minutes} {unit}, so the task was stopped. "
-            "The network may have dropped. Send the request again, or continue the conversation.")
-
-
 # The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
@@ -6017,6 +6165,8 @@ def live_fingerprint_rows() -> dict[str, Any]:
         "rules": [_rule_file_text(path)
                   for path in (full_access.REQUIREMENTS_PATH, CODEX_AGENTS_LINK, LEGACY_AGENTS_PATH)],
         "page_instructions": build_page_instructions(),
+        # A loaded thread keeps the folder it started in, so a folder that is gone (or back) needs a new process.
+        "working_folder": codex_workdir(),
     }
 
 
@@ -6469,6 +6619,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
                          detail_prefix=refused.detail_prefix)
         return
+    set_activity_base(task_id, "answer_processing")
     approval_session, returncode, timed_out, stalled, lifecycle_error = ended
     task_dir, final_file = prepared.task_dir, prepared.final_file
     permissions = prepared.permissions
@@ -6573,7 +6724,9 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         or tasks.get(task_id, {}).get("session_id", "")
     )
     try:
-        attachments = collect_generated_images(task_id, session_id, known_image_ids)
+        attachments = collect_generated_images(
+            task_id, session_id, known_image_ids,
+            (approval_session.image_count, approval_session.images_before_answer))
     except Exception as exc:
         attachments = []
         write_task_log(task_id, "worker", f"Could not collect generated images: {exc}")
@@ -7446,7 +7599,7 @@ def get_agents() -> Response:
             "exists": AGENTS_PATH.exists(),
             "content": content,
             # Shown read-only above the editor; the editor never saves it into AGENTS.md.
-            "builtin": BUILTIN_INSTRUCTIONS,
+            "builtin": builtin_instructions(),
             "notice": legacy_agents_notice(),
         }
     )
@@ -8408,12 +8561,12 @@ def relay_tool_args() -> list[str]:
 def relay_writable_roots_args() -> list[str]:
     """Give the relay's Codex the chat page's writable folders, Codex's memory folder last (memory_home.root).
 
-    The page sends TASK_WRITABLE_ROOTS with each turn; the relay's threads come from the ChatGPT app, so the
+    The page sends task_writable_roots() with each turn; the relay's threads come from the ChatGPT app, so the
     process's config must carry them. Without it a relay thread in workspace-write may write only its start
-    folder, which is the working folder (CODEX_WORKDIR), and asks before each change in CONFIG_ROOT.
+    folder, which is the working folder (codex_workdir), and asks before each change in CONFIG_ROOT.
     """
     return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(
-        [*TASK_WRITABLE_ROOTS, *memory_home.root(CONFIG_ROOT)])]
+        [*task_writable_roots(), *memory_home.root(CONFIG_ROOT)])]
 
 
 remote_control_supervisor = remote_control.Supervisor(

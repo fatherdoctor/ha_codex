@@ -102,6 +102,7 @@ WORKDIR /data
 COPY run.sh /
 COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
+COPY exchange_wait.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
@@ -119,7 +120,7 @@ COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY app_paths.py ha_client.py old_path_scan.py memory_home.py full_access.py core_address.py core_access.py ban_file.py hass_mcp.py relay_reads.py relay_reads_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py policy.py remote_control.py relay_diagnostics.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py name_match.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
+COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py core_access.py ban_file.py hass_mcp.py relay_reads.py relay_reads_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py policy.py remote_control.py relay_diagnostics.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py name_match.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
 COPY web /web
 # The app's first skills, which app_paths.py copies to /addon_config/skills once.
 COPY starter_skills /usr/share/ha_codex/starter_skills

@@ -164,6 +164,89 @@ class CodexWorkdirTests(unittest.TestCase):
                 self.assertFalse(server.secret_config_path(path))
 
 
+class ChosenFolderTests(unittest.TestCase):
+    """The working_folder option: where Codex starts, what the owner is told, and what a turn may write."""
+
+    def setUp(self) -> None:
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(server.working_folder_choice))
+
+    def start(self, name: str, option: str | None, prepare=None):
+        """Run the start with this option on a new set of mapped folders; return the root, the log and the notices."""
+        root = self.base / name
+        for folder in ("homeassistant", "share", "media", "addon_config", "elsewhere"):
+            (root / folder).mkdir(parents=True)
+        for constant, value in (("CONFIG_ROOT", root / "homeassistant"), ("SHARE_ROOT", root / "share"),
+                                ("MEDIA_ROOT", root / "media"), ("ADDON_CONFIG_ROOT", root / "addon_config"),
+                                ("CODEX_WORKDIR", root / "media" / ".agents" / "codex")):
+            self.enterContext(patch.object(server, constant, value))
+        if prepare:
+            prepare(root)
+        options = {} if option is None else {"working_folder": option.replace("ROOT", str(root))}
+        with (patch.object(server, "read_options", return_value=options), patch("builtins.print") as printed,
+              patch.object(server, "create_persistent_notification") as notify):
+            server.ensure_codex_workdir()
+        return root, printed, notify
+
+    def turn(self) -> tuple[str, list[str]]:
+        """Return the folder and the writable roots that the next turn of a saved chat gets."""
+        with patch.object(server.memory_home, "root", return_value=[]):
+            session = server.create_approval_session(
+                "task", type("Process", (), {"stdin": None})(), "Prompt", self.base / "none" / "final", "thread", {},
+                {**server.DEFAULT_OPTIONS, "codex_sandbox": "workspace-write"})
+        return session.thread_params["cwd"], session.turn_params["sandboxPolicy"]["writableRoots"]
+
+    def test_each_option_gives_its_folder(self) -> None:
+        """A good folder is made and used; a bad one gives the default, one log line and one notice."""
+        def link(root: Path) -> None:
+            (root / "share" / "link").symlink_to(root / "elsewhere", target_is_directory=True)
+
+        default = "media/.agents/codex"
+        cases = (
+            # name, option, what is there before, the folder in use, whether the owner is told
+            ("missing", None, None, default, False),
+            ("empty", "", None, default, False),
+            ("there", "ROOT/share/project", lambda root: (root / "share" / "project").mkdir(), "share/project", False),
+            ("not there", "ROOT/share/a/project", None, "share/a/project", False),
+            ("below .agents", "ROOT/share/a/.agents/b", None, "share/a/.agents/b", False),
+            ("the default itself", f"ROOT/{default}", None, default, False),
+            ("configuration", "ROOT/homeassistant", None, "homeassistant", False),
+            ("app folder", "ROOT/addon_config/x", None, "addon_config/x", False),
+            ("another root", "/etc", None, default, True),
+            ("a root's name with more behind it", "ROOT/shared/x", None, default, True),
+            ("not a full path", "share/x", None, default, True),
+            ("two dots", "ROOT/share/../etc", None, default, True),
+            ("a link", "ROOT/share/link/project", link, default, True),
+            ("a link at the end", "ROOT/share/link", link, default, True),
+            ("a file", "ROOT/share/file/x", lambda root: (root / "share" / "file").write_text("x"), default, True),
+            ("no mapped folder", "ROOT/share/x", lambda root: (root / "share").rmdir(), default, True),
+        )
+        for name, option, prepare, expected, told in cases:
+            with self.subTest(name):
+                root, printed, notify = self.start(name, option, prepare)
+                folder = str(root / expected)
+                cwd, roots = self.turn()
+                self.assertEqual((server.codex_workdir(), cwd), (folder, folder))
+                self.assertTrue(Path(folder).is_dir())
+                self.assertEqual((printed.call_count, notify.call_count), (int(told), int(told)))
+                self.assertEqual(roots, [*server.TASK_WRITABLE_ROOTS, *([] if expected == default else [folder])])
+                self.assertEqual(list((root / "elsewhere").iterdir()), [], "nothing is made behind a link")
+                self.assertTrue(server.CODEX_WORKDIR.is_dir(), "the default folder keeps the pictures")
+                for text in (server.build_page_instructions(), server.remote_control_instructions({})):
+                    self.assertIn(folder, text)
+                    self.assertNotIn("@@WORKDIR@@", text)
+
+    def test_a_folder_deleted_while_the_app_runs(self) -> None:
+        """The next turn starts in the default, with no missing root, and the live process starts again for it."""
+        root, _printed, _notify = self.start("deleted", "ROOT/share/project")
+        with patch.object(server, "codex_env", return_value={}), \
+                patch.object(server, "build_app_server_args", return_value=[]):
+            before = server.live_fingerprint_rows()
+            (root / "share" / "project").rmdir()
+            self.assertNotEqual(server.live_fingerprint_rows(), before)
+        self.assertEqual(self.turn(), (str(server.CODEX_WORKDIR), list(server.TASK_WRITABLE_ROOTS)))
+
+
 class RemoteControlWorkdirTests(unittest.TestCase):
     """The relay's Codex starts in the working folder and may write what the chat page's Codex may write."""
 

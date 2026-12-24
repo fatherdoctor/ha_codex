@@ -48,8 +48,9 @@ MCP_DASHBOARD = tuple(MCP + tool for tool in (
 # Each request kind and the tools that serve it on each way in. An empty tuple means not available.
 WAYS_IN = {
     "Read an entity's state or find an entity": {
-        PAGE: ("home_assistant.verify", *MCP_FIND), APP: ("home_assistant_relay.read", *MCP_FIND),
-        SERVICE: ("home_assistant.verify", *MCP_FIND)},
+        PAGE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND),
+        APP: ("home_assistant_relay.read", *MCP_FIND),
+        SERVICE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND)},
     "Read history or long-term statistics": {
         PAGE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY), APP: MCP_HISTORY,
         SERVICE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY)},

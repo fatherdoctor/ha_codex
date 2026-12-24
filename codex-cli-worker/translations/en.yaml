@@ -20,6 +20,9 @@ configuration:
   codex_sandbox:
     name: Sandbox mode
     description: What Codex may do without asking. Workspace-write lets it edit files in /homeassistant. Read-only lets it look but not change.
+  working_folder:
+    name: Working folder
+    description: The folder Codex starts in. Leave it empty for /media/.agents/codex, which Home Assistant's backup leaves out. A folder in /share or /homeassistant is in the backup, so large scratch files make it bigger.
   notify_service:
     name: Notification service
     description: A notify service for questions and failures. Leave it empty to use Home Assistant persistent notifications.

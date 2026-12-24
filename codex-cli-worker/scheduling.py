@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
+import policy
+
 # Build-time switch for scheduled runs. While it is True (the 0.4 series), the pages offer schedules, Codex gets
 # the scheduling tools and saved schedules fire. Set it to False to hide all of it again: the code and the saved
 # schedules then stay in place, and nothing fires.
@@ -201,8 +203,8 @@ def owner_fields(payload: dict[str, Any]) -> dict[str, Any]:
 def validate(payload: Any, now: float, zone: str | None = "UTC", *, owner: bool = False) -> dict[str, Any]:
     """Check a schedule request and return its clean name, prompt, mode, spec and next due time.
 
-    An owner's request may also name the chat and the model; Codex's may not. A refusal is a ValueError whose text
-    says why.
+    An owner's request may also name the chat and the model, and any of the four permission modes; Codex's may not
+    name a chat or a model, and only default or read-only as its mode. A refusal is a ValueError whose text says why.
     """
     allowed = {'name', 'prompt', 'mode', 'spec'}
     if not isinstance(payload, dict) or set(payload) - (allowed | OWNER_FIELDS if owner else allowed):
@@ -216,7 +218,12 @@ def validate(payload: Any, now: float, zone: str | None = "UTC", *, owner: bool 
     if '[redacted]' in prompt:
         raise ValueError('A schedule cannot save redaction placeholders. Enter a complete new prompt.')
     mode = payload.get('mode', 'default')
-    if mode not in ('default', 'read-only'):
+    if owner:
+        # Full access is saved while its switch is off too: each run looks at the switch (server.exchange_mode).
+        if mode not in tuple(policy.MODES):
+            raise ValueError('Mode must be Ask for approval, Approve for me, Read only or Full access.')
+    elif mode not in ('default', 'read-only'):
+        # Codex's one-time wakeup runs with no person's yes (starts_approved), so it cannot name a wider mode.
         raise ValueError('Mode must be default or read-only.')
     spec: Any = payload.get('spec')
     if not isinstance(spec, dict):

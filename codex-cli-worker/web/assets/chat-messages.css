@@ -1,0 +1,952 @@
+/* Messages formatted as Markdown. A message shown as plain text keeps pre-wrap. */
+.markdown {
+  white-space: normal;
+}
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown .md-code,
+.markdown .md-table {
+  margin: 0 0 12px;
+}
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 20px 0 8px;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
+  line-height: 1.4;
+}
+.markdown h3 {
+  font-size: calc(18px * var(--text-scale));
+}
+.markdown h4 {
+  font-size: calc(16px * var(--text-scale));
+}
+.markdown h6 {
+  color: var(--muted);
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown ul,
+.markdown ol {
+  padding-left: 24px;
+}
+.markdown li > ul,
+.markdown li > ol {
+  margin: 2px 0;
+}
+.markdown li > p {
+  margin-bottom: 6px;
+}
+.markdown .md-task {
+  list-style: none;
+}
+.markdown .md-task input {
+  margin: 0 8px 0 -20px;
+  vertical-align: -1px;
+}
+.markdown blockquote {
+  padding-left: 14px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+.markdown hr {
+  margin: 18px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.markdown a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+.markdown code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(12px * var(--text-scale));
+}
+.md-code {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.md-code-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px 0;
+  user-select: none;
+}
+.md-copy {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(11px * var(--text-scale));
+  cursor: pointer;
+}
+.md-copy:hover { color: var(--text); }
+.md-lang {
+  color: var(--muted);
+  font-size: calc(10px * var(--text-scale));
+  line-height: 1.5;
+  letter-spacing: 0.5px;
+  user-select: none;
+}
+.md-code pre {
+  margin: 0;
+  padding: 10px 14px;
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+.md-code code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.md-table {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+/* Math from the bundled KaTeX, drawn by the browser as MathML in the text color.
+   The bundled font comes first, so brackets and roots stretch on every device. */
+@font-face {
+  font-family: "Codex Math";
+  src: url("vendor/noto-sans-math.woff2") format("woff2");
+  font-display: swap;
+}
+.md-math math {
+  font-family: "Codex Math", math;
+}
+.md-math-display {
+  display: block;
+  margin: 0 0 12px;
+  /* A wide formula scrolls sideways inside the message. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  font-size: 1.1em;
+  text-align: center;
+  scrollbar-width: thin;
+}
+.markdown > .md-math-display:last-child {
+  margin-bottom: 0;
+}
+.markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: calc(13px * var(--text-scale));
+  line-height: 1.6;
+  /* Columns keep whole words; a table that is too wide scrolls sideways. */
+  overflow-wrap: normal;
+}
+.markdown th,
+.markdown td {
+  padding: 6px 12px;
+  border: 0;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.markdown thead th,
+.markdown tbody tr:not(:last-child) td {
+  border-bottom: 1px solid var(--line);
+}
+/* The bubble of a sent message already has the surface colour. */
+.message.user :not(pre) > code,
+.message.user .md-code {
+  background: var(--bg);
+}
+.message.user.queued :not(pre) > code,
+.message.user.queued .md-code {
+  background: var(--surface);
+}
+.check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 12px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.check-mark {
+  font-weight: 700;
+}
+.check-valid .check-mark {
+  color: var(--accent);
+}
+.check-invalid {
+  color: var(--error);
+}
+.check-detail {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+.turn-meta {
+  color: var(--muted);
+  font-size: calc(10px * var(--text-scale));
+  margin-top: 15px;
+  line-height: 1.5;
+}
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 14px;
+}
+.attachment {
+  margin: 0;
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+.attachment > a {
+  display: block;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.attachment > a:focus-visible {
+  outline-offset: 2px;
+}
+.attachment-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 480px;
+  object-fit: contain;
+}
+.attachment figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  padding: 0 4px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.attachment figcaption a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.attachment figcaption a:hover {
+  text-decoration: underline;
+}
+.user-attachments {
+  justify-content: flex-end;
+  margin: 0 0 8px;
+}
+.user-attachments .attachment {
+  flex: 0 1 220px;
+}
+.user-attachments .attachment-image {
+  max-height: 220px;
+}
+.attachment-missing {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.history-note {
+  background: var(--sidebar);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+  line-height: 1.6;
+  margin-bottom: 25px;
+}
+.pending {
+  color: var(--muted);
+  font-size: calc(13px * var(--text-scale));
+  padding: 16px 0;
+}
+.pending::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 10px;
+  animation: activity-pulse 1.4s ease-in-out infinite;
+}
+.elapsed {
+  font-variant-numeric: tabular-nums;
+}
+.activity {
+  margin-top: 14px;
+}
+.answer .activity {
+  margin-top: 10px;
+}
+.activity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--text-scale));
+  cursor: pointer;
+}
+.activity-toggle:hover {
+  color: var(--text);
+}
+/* The pulsing dot is a flex item, so the line centers it; as an inline box it sat on the text baseline. */
+.activity.running .activity-chevron {
+  display: flex;
+}
+.activity.running .activity-chevron::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin: 0 4px;
+  -webkit-mask: none;
+  mask: none;
+  animation: activity-pulse 1.4s ease-in-out infinite;
+}
+@keyframes activity-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.activity-steps {
+  margin: 6px 0 4px;
+}
+/* The rows sit indented behind a rule; the text messages between the groups start where the answer starts. */
+.step-group {
+  padding-left: 2px;
+  border-left: 2px solid var(--line);
+}
+/* A group of several steps opens from a one-line heading that sums it up. */
+.step-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 4px 10px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(13px * var(--text-scale));
+  text-align: left;
+  cursor: pointer;
+}
+.step-group-head:hover {
+  color: var(--text);
+}
+.activity-steps > .message.interim {
+  margin: 12px 0;
+}
+.activity-thinking {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step {
+  display: flex;
+  gap: 10px;
+  padding: 5px 0 5px 12px;
+  font-size: calc(13px * var(--text-scale));
+  line-height: 1.5;
+  color: var(--muted);
+}
+.step-icon {
+  flex: 0 0 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.7;
+  user-select: none;
+}
+.step-body {
+  min-width: 0;
+  flex: 1;
+}
+.step-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Thinking lines get more room between them than the other steps, so each one reads on its own. */
+.step-reasoning {
+  padding-block: 9px;
+  line-height: 1.6;
+}
+.step-reasoning .step-text {
+  font-style: italic;
+}
+.step-message .step-text {
+  color: var(--text);
+}
+/* A command shows on one line, as in the desktop app; all of it once its output is open. */
+.step-command .step-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.step-command.output-open .step-text {
+  white-space: pre-wrap;
+  max-height: 7.5em;
+  overflow: auto;
+}
+.step-file_change .step-text {
+  color: var(--text);
+}
+.step.is-running .step-text {
+  color: var(--text);
+}
+.step.is-failed .step-icon,
+.step-error .step-text,
+.step-outcome .step-text {
+  color: var(--error);
+}
+.step-outcome .step-text {
+  font-weight: 600;
+}
+.step-notice .step-text {
+  font-style: italic;
+}
+.step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+}
+.step-output-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: calc(11px * var(--text-scale));
+  font-weight: 600;
+  cursor: pointer;
+}
+.step-output-toggle:hover {
+  text-decoration: underline;
+}
+.step-output {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+}
+.compose-area {
+  width: 100%;
+  max-width: 846px;
+  padding: 12px 28px 15px;
+  margin: 0 auto;
+}
+#composer {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  padding: 14px 15px 10px;
+  box-shadow: 0 3px 16px #00000004;
+  background: var(--bg);
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 12px;
+  line-height: 1.65;
+}
+#message {
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  max-height: 180px;
+  padding: 0 3px;
+  display: block;
+}
+#composer:focus-within {
+  border-color: var(--muted);
+}
+textarea::placeholder {
+  color: var(--muted);
+}
+.compose-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 7px;
+}
+.compose-tools {
+  position: relative; /* Anchors the pop-ups; placePicker (chat.js) puts the picker panel right above the chip. */
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.chat-picker {
+  min-width: 0;
+}
+#attach {
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  padding: 0;
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#attach svg {
+  width: 18px;
+  height: 18px;
+}
+#attach:hover:not(:disabled),
+#attach:focus-visible {
+  background: var(--surface);
+  color: var(--text);
+}
+#attach:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#composer.dropping {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.pending-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.pending-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+}
+.pending-file.preparing {
+  min-height: 50px;
+  padding: 4px 12px;
+  font-style: italic;
+}
+.pending-file img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex-shrink: 0;
+  background: var(--bg);
+}
+.pending-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pending-remove {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(16px * var(--text-scale));
+  line-height: 1;
+}
+.pending-remove:hover,
+.pending-remove:focus-visible {
+  background: var(--bg);
+  color: var(--text);
+}
+/* One chip, as in the ChatGPT desktop app: the model name, then the reasoning level in grey. */
+.picker-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 20px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 10px 7px 12px;
+  font-size: calc(12px * var(--text-scale));
+  white-space: nowrap;
+}
+.picker-text {
+  display: flex;
+  align-items: center;
+  gap: 0 6px;
+  min-width: 0;
+}
+#picker-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#effort-label {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.picker-pill .picker-chevron {
+  color: var(--muted);
+}
+.picker-chevron {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.picker-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: min(256px, calc(100vw - 56px));
+  max-height: min(360px, 55dvh);
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow:
+    0 5px 22px #00000012,
+    0 1px 4px #00000008;
+  padding: 6px;
+  z-index: 10;
+}
+/* The model panel: the models, the thinking time, Fast and the link to the default. placePicker() sets its height. */
+.model-popover {
+  width: min(360px, calc(100vw - 16px));
+  padding: 12px;
+}
+.panel-title {
+  margin: 2px 7px 8px;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
+}
+.model-option {
+  display: block;
+  text-align: left;
+  width: 100%;
+  border-radius: 11px;
+  padding: 8px 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--text-scale));
+  min-height: 34px;
+}
+.model-option:hover,
+.model-option:focus-visible {
+  background: var(--surface);
+}
+.model-option-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.model-check {
+  font-size: calc(15px * var(--text-scale));
+  line-height: 1;
+}
+.model-option-help,
+#fast-help {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.4;
+}
+.effort-part {
+  margin-top: 8px;
+  padding: 12px 7px 8px;
+  border-top: 1px solid var(--line);
+}
+.effort-part label {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 600;
+}
+.effort-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+#effort-level {
+  color: var(--text);
+  font-weight: 600;
+}
+/* The Fast row, with a switch at its end; dimmed when the model has no Fast tier. */
+.fast-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 7px;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: calc(13px * var(--text-scale));
+}
+#fast-name {
+  font-weight: 600;
+}
+.fast-switch {
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--muted);
+}
+.fast-switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: margin 0.15s;
+}
+.fast-row[aria-checked="true"] .fast-switch {
+  background: var(--accent);
+}
+.fast-row[aria-checked="true"] .fast-switch::before {
+  margin-left: 16px;
+}
+/* The chip's small bolt while the chat runs on Fast. */
+#picker-fast {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: #467ced;
+}
+#picker-fast[hidden] {
+  display: none;
+}
+#picker-fast svg {
+  width: 13px;
+  height: 13px;
+}
+/* A text link at the end of the model panel. */
+#effort-reset {
+  padding: 6px 7px;
+  background: transparent;
+  color: var(--accent);
+  font-size: calc(12px * var(--text-scale));
+}
+#effort-reset:hover:not(:disabled) {
+  text-decoration: underline;
+}
+/* The slider takes a press on all of its 44 px (square corners, so none is cut off); the bar stays 24 px. A swipe
+   up or down on it scrolls the panel. The room around the bar is part of the 44 px, so the margins are small. */
+.effort-track {
+  position: relative;
+  margin: 1px 0 0;
+  height: 44px;
+}
+#effort-slider {
+  --effort-fill: 33%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  position: relative;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  cursor: pointer;
+  border-radius: 0;
+  touch-action: pan-y;
+}
+#effort-slider::-webkit-slider-runnable-track {
+  height: 24px;
+  border-radius: 20px;
+  background: linear-gradient(
+    to right,
+    #5284f4 var(--effort-fill),
+    var(--hover) var(--effort-fill)
+  );
+}
+#effort-slider::-moz-range-track {
+  height: 24px;
+  border-radius: 20px;
+  background: var(--hover);
+}
+#effort-slider::-moz-range-progress {
+  height: 24px;
+  border-radius: 20px;
+  background: #5284f4;
+}
+#effort-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 26px;
+  height: 26px;
+  margin-top: -1px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid #0000000a;
+  box-shadow: 0 1px 4px #0002;
+  position: relative;
+  z-index: 2;
+}
+#effort-slider::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid #0000000a;
+  box-shadow: 0 1px 4px #0002;
+}
+#effort-dots {
+  position: absolute;
+  inset: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 1;
+}
+#effort-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #9999;
+}
+@media (max-width: 400px) {
+  .picker-pill {
+    font-size: calc(11px * var(--text-scale));
+    padding-left: 9px;
+    padding-right: 8px;
+    gap: 5px;
+  }
+}
+/* The arrow is an icon centered in the circle, not a text glyph that sits on the font's baseline. */
+#send {
+  font-size: calc(22px * var(--text-scale));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  padding: 0;
+  flex-shrink: 0;
+}
+/* Sending now adds the message to the queue, behind this chat's running answer or another chat. */
+#send.queueing {
+  background: transparent;
+  color: var(--text);
+  border: 1.5px dashed var(--muted);
+}
+#notice,
+#error {
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.6;
+  margin: 0 0 10px;
+}
+#error {
+  color: var(--error);
+}
+#notice {
+  color: var(--muted);
+}
+.mobile {
+  display: none;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+dialog {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  width: min(650px, calc(100% - 28px));
+  max-height: 85dvh;
+  padding: 24px;
+}
+dialog::backdrop {
+  background: #0007;
+}

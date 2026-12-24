@@ -37,9 +37,13 @@ from test_tool_card import QUESTION, tool_params
 CALL_PREFIX = "mcp_servers.home_assistant_call."
 THREAD = "33333333-2222-4333-8444-555555555555"
 # What a schedule's mode saves on its run's task (schedule_api.Worker.submit), by the name the page shows.
-SCHEDULE_MODES = {"Default": "default", "Read only": "read-only"}
+SCHEDULE_MODES = {"Ask for approval": "default", "Approve for me": "auto-review", "Read only": "read-only",
+                  "Full access": "full-access"}
 # What a chat on the page saves on its task for the same mode.
-PAGE_CHATS = {"Default": {"permission_mode": "default"}, "Read only": {"permission_mode": "read-only"}}
+PAGE_CHATS = {"Ask for approval": {"permission_mode": "default"}, "Approve for me": {"permission_mode": "auto-review"},
+              "Read only": {"permission_mode": "read-only"}, "Full access": {"permission_mode": "full-access"}}
+# The modes in which Codex's question goes to a person.
+PERSON_MODES = ("default", "read-only")
 
 
 def scheduled_task(background_mode="default", **fields):
@@ -151,18 +155,37 @@ class ModeParityTests(ModeTestCase):
     """Each mode a schedule offers gives its run the settings of a page chat in that mode."""
 
     def test_each_schedule_mode_runs_with_the_page_chats_settings(self):
+        self.full_access.return_value = True
         for name, background_mode in SCHEDULE_MODES.items():
             with self.subTest(mode=name):
                 scheduled = self.mode_of(scheduled_task(background_mode))
                 self.assertEqual(scheduled, self.mode_of(page_task(**PAGE_CHATS[name])))
                 self.assertEqual(scheduled, policy.MODES[background_mode])
 
-    def test_each_schedule_mode_leaves_the_question_to_a_person(self):
-        """on-request with the user as reviewer: Codex asks, and no reviewer model answers for the person."""
+    def test_only_ask_for_approval_and_read_only_leave_the_question_to_a_person(self):
+        """There on-request with the user as reviewer: Codex asks, and no reviewer model answers for the person."""
+        self.full_access.return_value = True
         for name, background_mode in SCHEDULE_MODES.items():
             with self.subTest(mode=name):
                 settings = self.mode_of(scheduled_task(background_mode))
-                self.assertEqual((settings["approval_policy"], settings["approvals_reviewer"]), ("on-request", "user"))
+                asks = (settings["approval_policy"], settings["approvals_reviewer"])
+                if background_mode in PERSON_MODES:
+                    self.assertEqual(asks, ("on-request", "user"))
+                else:
+                    self.assertEqual(settings, policy.MODES[background_mode])
+                    self.assertNotEqual(asks, ("on-request", "user"))
+
+    def test_a_persons_message_in_a_chat_a_schedule_opened_is_never_wider_than_ask_for_approval(self):
+        self.full_access.return_value = True
+        for background_mode, expected in (("full-access", "default"), ("auto-review", "default"),
+                                          ("default", "default"), ("read-only", "read-only")):
+            with self.subTest(mode=background_mode):
+                turns = [{"turn_id": "run", "task_source": "schedule", "background_mode": background_mode},
+                         {"turn_id": "own"}]
+                run = scheduled_task(background_mode, turns=turns[:1], current_turn_id="run")
+                self.assertEqual(self.mode_of(run), policy.MODES[background_mode])
+                after = scheduled_task(background_mode, turns=turns, current_turn_id="own")
+                self.assertEqual(self.mode_of(after), policy.MODES[expected])
 
 
 def codex_requests(thread, turn):
@@ -297,6 +320,8 @@ class NeedsYesTests(ModeTestCase):
         return [message for message in self.writer.messages() if "result" in message]
 
     def test_a_scheduled_run_is_refused_every_step_at_once(self):
+        """In each of the four modes, for a request that reaches the worker."""
+        self.full_access.return_value = True
         for name, background_mode in SCHEDULE_MODES.items():
             saved = []
             session = self.start(scheduled_task(background_mode), saved.append)
@@ -314,7 +339,8 @@ class NeedsYesTests(ModeTestCase):
             self.assertEqual(len(self.answers()), 3)
 
     def test_a_scheduled_run_is_refused_an_app_change_at_once(self):
-        """The app tool asks like the call tool, so a scheduled run cannot change an app: nobody answers."""
+        """A question of the app tool that reaches the worker is refused like the call tool's: nobody answers."""
+        self.full_access.return_value = True
         message = asking("tool", message=APP_QUESTION,
                          _meta=tool_meta({"action": "install", "slug": "example_app"}))[-1]
         for name, background_mode in SCHEDULE_MODES.items():
@@ -420,23 +446,38 @@ class StoppedEarlyTests(unittest.TestCase):
         self.assertIn("Evening check", server.notify.call_args.args[1])
         self.assertIn("stopped early", server.notify.call_args.args[1])
 
+    def test_a_saved_full_access_schedule_follows_the_switch_at_each_run(self):
+        engine = server.schedule_service.engine()
+        engine.store.save(proposal(mode="full-access"), owner=True, now=NOW)
+        for now, switch, expected in ((NOW + 3601, False, "default"), (NOW + 7300, True, "full-access")):
+            with self.subTest(switch=switch), patch.object(server.full_access, "is_on", return_value=switch):
+                engine.tick(now)
+                (task_id,) = [key for key, task in server.tasks.items() if task["status"] == "queued"]
+                self.assertEqual(server.task_mode_settings(task_id), policy.MODES[expected])
+                self.assertEqual(engine.store.schedules()[0]["mode"], "full-access")
+                server.update_task(task_id, status="completed")
+                server.active_task_runners.discard(task_id)
+
 
 class KeptDifferenceTests(ModeTestCase):
     """What still differs between a scheduled run and a chat on the page; each is a limit the app makes."""
 
-    def test_a_schedule_offers_default_and_read_only_only(self):
-        """A schedule cannot be saved in Auto-review or Full access."""
-        spec = {"type": "interval", "minutes": 60}
-        for mode in ("auto-review", "full-access"):
-            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Mode must be default or read-only"):
-                scheduling.validate({"name": "Evening check", "prompt": "Check the doors.", "mode": mode,
-                                     "spec": spec}, 0)
+    def test_the_owner_saves_each_mode_and_codex_only_the_two_narrow_ones(self):
+        """A wakeup that Codex sets runs with no person's yes, so Codex cannot name one of the two wider modes."""
+        for mode in SCHEDULE_MODES.values():
+            with self.subTest(mode=mode):
+                self.assertEqual(scheduling.validate(proposal(mode=mode), NOW, owner=True)["mode"], mode)
+                if mode in PERSON_MODES:
+                    self.assertEqual(scheduling.validate(proposal(mode=mode), NOW)["mode"], mode)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Mode must be default or read-only"):
+                        scheduling.validate(proposal(mode=mode), NOW)
 
-    def test_a_scheduled_run_never_runs_in_full_access_or_auto_review(self):
-        """Even with the Full access switch on and the mode saved on the task, the run uses Default.
+    def test_a_scheduled_run_never_takes_the_wider_mode_of_its_chat(self):
+        """The run uses the schedule's mode, here Ask for approval, also with the Full access switch on.
 
-        So Codex always asks before a call in a scheduled run, and the call is refused. In a Full access chat on the
-        page Codex does not ask (approval policy "never"); a scheduled run cannot be put in that mode.
+        The chat's own mode, saved on the task, is for the messages of a person. Only the owner can give a run a wider
+        mode, by saving it on the schedule.
         """
         self.full_access.return_value = True
         for mode in ("full-access", "auto-review"):
