@@ -113,14 +113,22 @@ const TAP_CASES = [
   },
 ];
 
-/** Open a new page in the given context, at the chat page, and wait for the chat list. */
+// The fixture's chat that holds the generated image.
+const IMAGE_CHAT = "preview-02";
+
+/**
+ * Open a new page in the given context, at the chat page, and open the chat with the image. It is opened by its id,
+ * not by its row: the list first shows the 20 newest chats, and the earlier steps of the smoke run start so many
+ * that this one is no longer among them.
+ */
 async function openPage(context, errors) {
   await context.addInitScript(stubShare);
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://127.0.0.1:9137/preview/");
   await page.locator(".chat-row").first().waitFor({ state: "attached" });
-  await page.locator('[data-task-id="preview-02"]').click();
+  await page.evaluate((id) => selectChat(id), IMAGE_CHAT);
+  await imageLink(page).waitFor();
   return page;
 }
 
