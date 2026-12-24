@@ -34,11 +34,19 @@ async function testHaLinks(browser, _output, errors) {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://127.0.0.1:9137/preview/");
   await page.locator(".chat-row").first().waitFor();
-  const drawn = await page.evaluate((texts) => texts.map((text) => {
-    const node = renderMarkdown(text, "message");
-    const link = node.querySelector("a");
-    return [text, node.textContent, link && [link.getAttribute("href"), link.getAttribute("target")]];
-  }), CASES.map(([text]) => text));
+  const table = [
+    "| Markdown | Rendered |",
+    "| --- | --- |",
+    ...CASES.map(([text]) => `| \`${text}\` | ${text} |`),
+  ].join("\n");
+  const drawn = await page.evaluate((markdown) => {
+    const node = renderMarkdown(markdown, "message");
+    return Array.from(node.querySelectorAll("tbody tr"), (row) => {
+      const [source, result] = row.cells;
+      const link = result.querySelector("a");
+      return [source.textContent, result.textContent, link && [link.getAttribute("href"), link.getAttribute("target")]];
+    });
+  }, table);
   assert.deepEqual(drawn, CASES.map(([text, link]) => [text, "open", link]));
   await page.close();
 }
