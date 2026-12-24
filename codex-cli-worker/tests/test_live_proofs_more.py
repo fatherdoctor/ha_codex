@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -113,7 +114,8 @@ class RemoteControlCommands(unittest.TestCase):
 
     def test_start_pair_and_stop_answer_what_the_worker_reads(self) -> None:
         self.assertEqual(self.version(), "down")
-        self.assertEqual(self.codex("remote-control", "stop", "--json")[1]["status"], "notRunning")
+        code, answer = self.codex("remote-control", "stop", "--json")
+        self.assertEqual((code, answer and answer["status"]), (0, "notRunning"), self.errors)
         self.start()
         # Codex also starts `git` for its plugin list, so count only the host and its updater.
         first = self.processes("app-server")
@@ -128,9 +130,12 @@ class RemoteControlCommands(unittest.TestCase):
 
     def test_start_works_after_the_host_was_killed(self) -> None:
         self.start()
-        for process, _started in self.processes("app-server"):
-            os.kill(process, signal.SIGKILL)
+        [(host, _started)] = self.processes("app-server")
+        os.kill(host, signal.SIGKILL)
         end_processes(self.processes())
+        records = [path.read_text(encoding="utf-8") for path in (self.home / "app-server-daemon").glob("*.pid")]
+        self.assertTrue(any(re.search(rf'"pid":\s*{host}\b', record) for record in records),
+                        "the killed host's process number is still on file")
         # A new container has an empty /tmp, where the socket itself is; the link to it is in the kept folder.
         self.socket.resolve().unlink(missing_ok=True)
         self.assertTrue(self.socket.is_symlink())

@@ -1,7 +1,7 @@
 # What Codex's Remote Control commands answer
 
 Seen in real runs of the pinned Codex 0.179.0 without an account. The tests in `RemoteControlCommands`
-(`codex-cli-worker/tests/test_live_proofs.py`) repeat the runs in the image. Where a line comes from the source or the
+(`codex-cli-worker/tests/test_live_proofs_more.py`, which `test_live_proofs.py` loads) repeat the runs in the image. Where a line comes from the source or the
 README of Codex, or was not seen, it says so. `value` stands for a value; no code, id or address is written here.
 
 **The first finding: `start` could not run in the image.** `codex remote-control start` copies its own package before it
@@ -28,6 +28,14 @@ All were run with `--json`.
 | `app-server daemon version` | no host | 1 | empty |
 
 The first `start` also copies the package, which takes 12 to 14 s of its time.
+
+What the worker uses, a choice made from the table:
+
+- `start`: not its exit code alone. The host runs when `app-server daemon version` then ends with 0 and `status: running`.
+  With exit 0, `status` and `serverName` of `start` say how the connection is.
+- `pair`: exit 0 and the code fields. Exit 1 with an empty stdout means that there is no code.
+- `stop`: exit 0. `stopped` and `notRunning` both mean that no host runs now.
+- `app-server daemon version`: exit 0 means that the host runs, exit 1 with an empty stdout that none answers.
 
 ## The questions
 

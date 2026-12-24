@@ -27,8 +27,8 @@ it. Before any of that is built, these tests check what the design assumes about
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
-RemoteControlCommands runs Codex's own Remote Control commands without an account. What they answer is written in
-docs/design/remote-control-commands.md.
+RemoteControlCommands (in test_live_proofs_more.py) runs Codex's own Remote Control commands without an account. What
+they answer is written in docs/design/remote-control-commands.md.
 
 No account and no network: a local HTTP server stands in for the model and answers with scripted items. The
 tool programs are the worker's own, launched with the worker's own arguments (server.build_app_server_args),
@@ -44,6 +44,7 @@ pinned package> (SANDBOX_TESTING.md).
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import queue
@@ -854,13 +855,14 @@ THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-reque
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
-    """Run the proofs of test_live_proofs_more.py too when unittest loads this file by name.
+    """Run the proofs of test_live_proofs_more.py too when unittest loads this file and not that one.
 
-    The Verification checks container job names this file only. Test discovery gives a pattern and finds the other
-    file itself, so nothing is added then. pytest does not call this. So no test runs twice. Name this file alone
-    with unittest, never both files: the proofs of the other one would run twice.
+    The Verification checks container job names this file only, and `discover -p test_live_proofs.py` finds this
+    file only. Discovery with a pattern that also fits the other file finds it itself, so nothing is added then.
+    pytest does not call this. So no test runs twice. Name this file alone with unittest, never both files: the
+    proofs of the other one would run twice.
     """
-    if pattern is not None:
+    if pattern is not None and fnmatch.fnmatch("test_live_proofs_more.py", pattern):
         return tests
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_live_proofs_more
