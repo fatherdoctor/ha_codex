@@ -930,7 +930,19 @@ You can also ask the assistant in chat to clone or link a connected repository t
 
 ### The `github_git` tool
 
-Codex can call `repos`, `fetch`, `pull`, `push`, `clone` and `link`, for connected repositories only and only during a chat or scheduled run. Every operation is available in every sandbox mode (0.3.6). A pull fetches only; the assistant then fast-forwards the work tree in its own shell (`git merge --ff-only`), so the app never checks files out into a folder a task can change. A push never forces, deletes or pushes tags. `fetch`, `pull`, `push` and `link` take the full path of the work tree, starting with `/` (for example `/share/house_repo` or `/homeassistant`); the app refuses a relative path such as `.`, because Codex starts in `/media/.agents/codex` and a relative path could name a different repository than the one Codex means. The **Link** form under **Settings** > **GitHub** uses the same check.
+Codex can call `repos`, `fetch`, `pull`, `push`, `clone` and `link`, for connected repositories only and only during a chat or scheduled run. The same tool also reads and writes on GitHub itself: `pr_list` and `issue_list` list the newest open pull requests and issues, `pr_view` and `issue_view` give one of them with its text and its newest comments (`pr_view` also the files it changed), `checks` gives the state, the result and the link of each Actions run of one commit, and `pr_open`, `pr_comment`, `issue_open` and `issue_comment` write a text there. Nothing merges, closes, edits or deletes.
+
+`repos` and the five git operations need no switch. Each of the nine others needs one of the owner's three switches, and a switch is off until an administrator turns it on:
+
+- **Pull requests** for `pr_list`, `pr_view`, `pr_open` and `pr_comment`.
+- **Issues** for `issue_list`, `issue_view`, `issue_open` and `issue_comment`.
+- **Actions** for `checks`.
+
+A switch that is off refuses the operation before any request goes to GitHub. The GitHub card has no control for the three switches in this version: only the app's route `POST /github/options`, an administrator through Ingress, turns one, and the refusal's own words point to **Settings** > **GitHub**. With an App sign-in the App must also hold that permission on the repository (Pull requests write, Issues write and Actions read); when it does not, the refusal says to allow it in the App's settings on GitHub, and the next check sees the change. GitHub does not list a token's permissions, so with a token the switch is the only limit. Every writing operation reads what it writes with the push guard first (the title and the text of `pr_open` and `issue_open`, the text of a comment) and refuses it when the guard finds something.
+
+A chat whose turn runs in the read-only sandbox can call `repos`, `fetch` and the five reads only. `pull`, `push`, `clone`, `link` and the four writing operations are refused there, and the answer says to switch the chat to Ask for approval. That is the Read only mode, and also Ask for approval or Approve for me while the app's `codex_sandbox` option is `read-only`. In every other turn the mode refuses nothing, and the three switches above still apply.
+
+A pull fetches only; the assistant then fast-forwards the work tree in its own shell (`git merge --ff-only`), so the app never checks files out into a folder a task can change. A push never forces, deletes or pushes tags. `fetch`, `pull`, `push` and `link` take the full path of the work tree, starting with `/` (for example `/share/house_repo` or `/homeassistant`); the app refuses a relative path such as `.`, because Codex starts in `/media/.agents/codex` and a relative path could name a different repository than the one Codex means. The **Link** form under **Settings** > **GitHub** uses the same check.
 
 Limits of a push:
 
@@ -1224,7 +1236,7 @@ Only the display changes. Codex receives your message exactly as you typed it, t
 Messages are treated as untrusted text:
 
 - HTML is shown as typed and is never interpreted. The one exception is `<br>` inside a table cell, which breaks the line.
-- Links open in a new tab and are limited to `http`, `https`, and `mailto` addresses. Any other target, such as a file path or a script address, shows its label as plain text.
+- Links open in a new tab and are limited to `http`, `https`, and `mailto` addresses. Any other target, such as a file path or a script address, shows its label as plain text. Five Home Assistant screens are the exception: the page links them and opens them in the top window, because the chat runs in a frame of Home Assistant. The path must be the whole target: `/config/integrations/dashboard`, `/config/integrations/dashboard/add?domain=<domain>`, `/config/devices/dashboard`, `/config/automation/dashboard` and `/config/automation/edit/<id>`. Another Home Assistant path stays plain text, and a picture never links to one of them.
 - Images are never loaded from a message, because a remote image would tell its server that the message was read. They appear as links. Images that Codex generates or that you attach are shown as before.
 - A message longer than 50,000 characters, or one that takes unusually long to format, is shown as plain text.
 
