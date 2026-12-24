@@ -792,20 +792,42 @@ class RemoteControlCommands(unittest.TestCase):
         return "down"
 
     def test_start_pair_and_stop_answer_what_the_worker_reads(self) -> None:
-        self.assertEqual(self.version(), "down")
-        code, answer = self.codex("remote-control", "stop", "--json")
-        self.assertEqual((code, answer and answer["status"]), (0, "notRunning"), self.errors)
-        self.start()
-        # Codex also starts `git` for its plugin list, so count only the host and its updater.
-        first = self.processes("app-server")
-        self.assertEqual(len(first), 1, "one host and no updater")
-        self.assertEqual(stat.S_IMODE(self.socket.parent.stat().st_mode), 0o700)
-        self.start()
-        self.assertEqual(self.processes("app-server"), first, "a second start leaves the running host alone")
-        self.assertEqual(self.codex("remote-control", "pair", "--json"), (1, None), "no account, so no code")
-        code, answer = self.codex("remote-control", "stop", "--json")
-        self.assertEqual((code, answer["status"]), (0, "stopped"))
-        self.assertEqual((self.version(), self.processes("app-server")), ("down", set()))
+        start, pair, stop = (("remote-control", name, "--json") for name in ("start", "pair", "stop"))
+        version = ("app-server", "daemon", "version")
+        common = {"status", "managedCodexPath", "socketPath", "cliVersion"}
+        ready = {"mode", "status", "serverName", "environmentId", "timedOut", "daemon"}
+        # Exit code 1 of `start` does not say whether the host runs, so `version` follows each one.
+        started = {(0, "connecting"), (0, "errored"), (1, None)}
+        # Each row: the command, each (exit code, status) it may give, the fields of its JSON object, and what the
+        # worker uses. The status is None when stdout is empty.
+        steps = (
+            (version, {(1, None)}, set(), "exit code: no host"),
+            (stop, {(0, "notRunning")}, common, "exit code: no host is left"),
+            (start, started, ready, "status and serverName, with exit code 0 only"),
+            (version, {(0, "running")}, common | {"appServerVersion"}, "exit code and status: the host runs"),
+            (start, started, ready, "the same; the running host stays"),
+            (version, {(0, "running")}, common | {"appServerVersion"}, "exit code and status: the host runs"),
+            (pair, {(1, None)}, set(), "exit code: no account, so no code"),
+            (stop, {(0, "stopped")}, common, "exit code: no host is left"),
+            (version, {(1, None)}, set(), "exit code: no host"),
+        )
+        hosts: set[tuple[int, str]] = set()
+        said = ""
+        for number, (command, outcomes, fields, use) in enumerate(steps, 1):
+            code, answer = self.codex(*command)
+            said += f"\n{number}. {' '.join(command)} ({use}): {code} {self.errors}"
+            self.assertIn((code, None if answer is None else answer["status"]), outcomes, said)
+            self.assertLessEqual(fields if code == 0 else set(), set(answer or {}), said)
+            if command != version:
+                continue
+            # Codex also starts `git` for its plugin list, so count only the host and its updater.
+            found = self.processes("app-server")
+            self.assertEqual(len(found), 1 if code == 0 else 0, f"one host and no updater, or nothing{said}")
+            if code == 0:
+                self.assertEqual(answer["appServerVersion"], PINNED_VERSION)
+                self.assertEqual(stat.S_IMODE(self.socket.parent.stat().st_mode), 0o700)
+                self.assertEqual(found, hosts or found, f"a second start leaves the running host alone{said}")
+            hosts = found
 
     def test_start_works_after_the_host_was_killed(self) -> None:
         self.start()

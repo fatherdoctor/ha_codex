@@ -55,7 +55,7 @@ What the worker uses, a choice made from the table:
 5. **Do the folders of `config.toml` hold for a chat of the host?** Yes. `writable_roots` comes back in the answer to
    `thread/start`. A command could write there and not outside.
 6. **Does the image need `ps`?** The source calls `ps -p PID -o stat= -o lstart=` and reads `/proc` when `ps` does not know
-   these options. No package was added; the test in the image shows that `start` and `stop` work.
+   these options. No package was added; the test in the image checks that `start` and `stop` work.
 7. **Which name does the owner see?** `serverName` is the host name of the machine; in the container, the container's.
    No setting for it was seen in the source that was read, which was not all of it.
 8. **Does a chat of the host get our tools?** Yes. An MCP server of `config.toml` is listed once for the thread, with
