@@ -1,0 +1,885 @@
+/* While a keyboard is open, a dialog sits above it, so a text field in the dialog can scroll into view. */
+:root[data-keyboard="open"] dialog[open]:not(#permissions-dialog) {
+  margin-top: 8px;
+  max-height: calc(var(--visible-height) - 16px);
+}
+.small-dialog {
+  width: min(420px, calc(100% - 28px));
+}
+.small-dialog h2 {
+  margin: 0 0 14px;
+  font-size: calc(18px * var(--text-scale));
+  font-weight: 500;
+}
+.small-dialog p {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#rename-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+#rename-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.dialog-error {
+  margin-top: 10px !important;
+  color: var(--error);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+.dialog-actions .danger {
+  background: var(--error);
+  color: #fff;
+}
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dialog-header h2 {
+  margin: 0;
+  font-size: calc(21px * var(--text-scale));
+  font-weight: 500;
+}
+dialog section {
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+  padding-top: 8px;
+}
+dialog h3 {
+  font-size: calc(14px * var(--text-scale));
+}
+dialog p {
+  font-size: calc(12px * var(--text-scale));
+}
+dialog label {
+  display: block;
+  margin: 12px 0 8px;
+  font-size: calc(12px * var(--text-scale));
+}
+#agents {
+  font-family: ui-monospace, monospace;
+  font-size: calc(12px * var(--text-scale));
+  margin-bottom: 10px;
+}
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+/* On a phone the buttons of a row share it in equal columns and never run past the edge. */
+@media (max-width: 480px) {
+  .settings-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  }
+  .settings-actions > button {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+/* A collapsed settings section: the header button shows the title and a one-line status. */
+dialog :is(h3, h4):has(> .settings-toggle) {
+  margin: 0;
+}
+/*
+ * Every settings section, and each part of Accounts and connections, is a
+ * divider line and a header of the same height. An open section adds its
+ * body with the same space below it, so the gap from each divider to the
+ * next header or button is the same throughout.
+ */
+#settings section {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+#settings > section:last-of-type {
+  border-bottom: 1px solid var(--line);
+}
+/* The three parts of Accounts and connections sit inside it, indented to its title text (after the chevron). */
+#accounts-section section {
+  margin-left: 18px;
+}
+#accounts-section h4 .settings-toggle {
+  font-size: calc(13px * var(--text-scale));
+}
+.settings-body {
+  /* 18px = the chevron (16px) and its margin (2px): the body starts at the title text's left edge. */
+  padding: 2px 0 16px 18px;
+}
+.settings-body > :first-child {
+  margin-top: 0;
+}
+.settings-body > :last-child,
+.settings-body > :last-child > :last-child {
+  margin-bottom: 0;
+}
+/* A status line with nothing to say yet takes no space, so it does not widen the gap above the next divider. */
+.settings-body p:empty {
+  margin: 0;
+}
+/* Accounts and connections holds only the headers of its parts; each open part adds its own space below. */
+#accounts-section > .settings-body {
+  padding: 0;
+}
+#settings > .dialog-header {
+  margin-bottom: 16px;
+}
+.settings-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 10px 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
+  text-align: left;
+}
+.settings-status {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+/* Only the section's own header: a marked Accounts and connections must not mark the parts inside it. */
+.needs-attention > :is(h3, h4) .settings-status,
+.needs-attention > .settings-body > #app-pairing-status {
+  color: var(--error);
+  font-weight: 600;
+}
+.needs-attention > :is(h3, h4) .settings-status:not(:empty)::before,
+.needs-attention > .settings-body > #app-pairing-status:not(:empty)::before {
+  content: "⚠ ";
+}
+.signin-expired {
+  color: var(--error);
+}
+#login-card img {
+  max-width: 220px;
+  background: #fff;
+  padding: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #212321;
+    --sidebar: #191b19;
+    --surface: #30332f;
+    --hover: #2b2e29;
+    --text: #e7e9e2;
+    --muted: #a1a59a;
+    --line: #363932;
+    --accent: #8cbea6;
+    --error: #f4a09c;
+    --quota-track: #e7e9e2;
+    --notice: #3a3220;
+    --notice-text: #f1d892;
+  }
+}
+@media (max-width: 700px) {
+  .app {
+    display: flex;
+  }
+  aside {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(320px, 86vw);
+    z-index: 20;
+    transform: translateX(-100%);
+    transition: transform 0.18s;
+  }
+  body.sidebar-open aside {
+    transform: translateX(0);
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: #0006;
+    border: 0;
+    border-radius: 0;
+    z-index: 19;
+  }
+  #divider {
+    display: none;
+  }
+  main {
+    width: 100%;
+  }
+  .mobile {
+    display: block;
+  }
+  .brand {
+    position: relative;
+  }
+  .brand .mobile {
+    position: absolute;
+    right: 0;
+    top: 0;
+  }
+  .chat-header {
+    height: 65px;
+    min-height: 65px;
+    padding: 0 14px 0 0;
+    gap: 9px;
+  }
+  #integration-notice,
+  #retention-warning {
+    padding: 8px 14px;
+  }
+  .messages {
+    padding: 23px 19px;
+  }
+  .compose-area {
+    padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+  }
+  .welcome {
+    padding: 20px 0;
+  }
+  .welcome h2 {
+    font-size: calc(25px * var(--text-scale));
+  }
+  .message.user,
+  .queued-edit,
+  .queued-actions {
+    max-width: 94%;
+  }
+  .row-title {
+    font-size: calc(14px * var(--text-scale));
+  }
+  #message,
+  #rename-input,
+  .queued-edit {
+    font-size: calc(16px * var(--text-scale));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* Keep verification evidence readable in narrow Ingress panels. */
+.verification { margin: 10px 0; min-width: 0; }
+.verification > summary { cursor: pointer; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
+/* A failed check shows on the closed line, in the error color; a check that could not confirm stays calm. */
+.verification > summary.has-failed { color: var(--error); }
+.verification > summary.has-unconfirmed { color: var(--text); }
+.verification-result { border: 1px solid var(--border, #8885); border-radius: 8px; margin: 6px 0; padding: 10px; overflow-wrap: anywhere; }
+.verification-result summary { cursor: pointer; font-size: calc(13px * var(--text-scale)); }
+.verification-result pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(12px * var(--text-scale)); max-height: 260px; overflow: auto; }
+.verification-result.is-failed { border-color: #d18a48; }
+.text-size-options {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.text-size-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: calc(13px * var(--text-scale));
+}
+.text-size-option:hover {
+  background: var(--hover);
+}
+.text-size-option input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.text-size-option span {
+  flex: 1;
+}
+.text-size-option small {
+  color: var(--muted);
+  font-size: calc(11px * var(--text-scale));
+}
+.settings-text-size {
+  max-width: 260px;
+}
+
+/* The list of slash commands that opens above the message box. */
+.slash-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  max-height: min(320px, 45dvh);
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow:
+    0 5px 22px #00000012,
+    0 1px 4px #00000008;
+  padding: 6px;
+  z-index: 15;
+}
+.slash-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  border-radius: 11px;
+  padding: 9px 9px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: calc(14px * var(--text-scale));
+  user-select: none;
+}
+.slash-option[aria-selected="true"] {
+  background: var(--surface);
+}
+@media (hover: hover) {
+  .slash-option:hover {
+    background: var(--surface);
+  }
+}
+.slash-name {
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.slash-description {
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.slash-icon {
+  flex: 0 0 1.6em;
+  text-align: center;
+  color: var(--muted);
+}
+.slash-match {
+  background: color-mix(in srgb, var(--accent, currentColor) 22%, transparent);
+  border-radius: 3px;
+}
+/* On a touch screen each row is one line, 44 px high; a description that is too long is cut. */
+@media (pointer: coarse) {
+  .slash-option {
+    flex-wrap: nowrap;
+    align-items: center;
+    height: 44px;
+    padding-block: 0;
+  }
+  .slash-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+/* The table that /status shows below the last message. */
+.status-card {
+  margin-bottom: 32px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.status-head h3 {
+  margin: 0;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+.status-head button {
+  padding: 5px 12px;
+  font-size: calc(12px * var(--text-scale));
+}
+/* Remote-control pairing code: large, steady, and in a font that tells 0 from O. */
+.pairing-code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  margin: 0.25rem 0 0.75rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.pairing-qr {
+  display: block;
+  width: min(220px, 100%);
+  height: auto;
+  background: #fff;
+  border-radius: 8px;
+}
+#remote-control-log {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
+
+.remote-control-warning {
+  font-weight: 600;
+}
+
+/* Sign-in: a code that reads the same on every screen, with 0 and O told apart. */
+.page-banner {
+  margin: 0 1rem 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  /* The window clips the chat column and nothing else scrolls it, so a tall banner on
+   * a phone stops at 60 % of the window height and scrolls inside itself. */
+  flex-shrink: 0;
+  max-height: 60vh;
+  max-height: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#agents-hint,
+#agents-notice {
+  margin: 0 0 10px;
+}
+/* The update banner's link to the app's Info page looks like the banner's other buttons. */
+.page-banner .banner-link {
+  display: inline-block;
+  border-radius: 9px;
+  padding: 10px 16px;
+  background: var(--text);
+  color: var(--bg);
+  text-align: center;
+  text-decoration: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#remote-control-name {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+.signin-card {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+}
+.signin-code {
+  margin: 0;
+  font-family: "DejaVu Sans Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: slashed-zero;
+  font-feature-settings: "zero" 1;
+  font-size: clamp(1.75rem, 8vw, 2.75rem);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.signin-qr {
+  display: block;
+  width: min(220px, 60vw);
+  height: auto;
+  margin-top: 0.5rem;
+  background: #fff;
+  border-radius: 4px;
+}
+.signin-qr-fold > summary {
+  cursor: pointer;
+}
+.signin-card a {
+  overflow-wrap: anywhere;
+}
+/* The sign-in link is the main button of the card, drawn like the filled buttons of Settings. */
+.signin-card a.signin-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+  font-weight: 500;
+  text-decoration: none;
+}
+/* The sign-in page: one column of 640 px at most, in place of the messages and the message box. */
+.signin-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 32px max(20px, calc((100% - 640px) / 2)) max(24px, env(safe-area-inset-bottom));
+}
+.signin-bars {
+  display: flex;
+  gap: 8px;
+}
+.signin-bars span {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.signin-page[data-step="1"] .signin-bars span:nth-child(-n + 1),
+.signin-page[data-step="2"] .signin-bars span:nth-child(-n + 2),
+.signin-page[data-step="3"] .signin-bars span {
+  background: var(--accent);
+}
+#signin-step {
+  margin: 10px 0 20px;
+  font-size: calc(12px * var(--text-scale));
+}
+.signin-page h2 {
+  margin: 0 0 8px;
+  font-size: calc(24px * var(--text-scale));
+  font-weight: 500;
+}
+.signin-page h2:focus {
+  outline: none;
+}
+.signin-page p {
+  overflow-wrap: anywhere;
+}
+#signin-help {
+  margin: 0 0 20px;
+}
+.signin-body {
+  display: grid;
+  gap: 16px;
+}
+.signin-body > p {
+  margin: 0;
+  line-height: 1.6;
+}
+/* The code sits in a box, on one line. */
+.github-flow-card > .signin-code,
+.signin-body > .signin-code {
+  padding: 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: clamp(1.25rem, 7vw, 2.75rem);
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+/* The one main action of each step, a link or a button. */
+.signin-body > .signin-go,
+.signin-body > .signin-expiry + button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+.signin-body > .signin-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.signin-copied:empty {
+  display: none;
+}
+.signin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.signin-text-button {
+  min-height: 44px;
+  padding: 8px 0;
+  background: transparent;
+  color: var(--accent);
+}
+.signin-page .signin-qr-fold > summary {
+  color: var(--accent);
+}
+/* A code that ran out goes with its link and QR code; its reason and "Get a new code" stay. */
+:is(.signin-body, .signin-card):has(> .signin-expiry.signin-expired) .signin-live {
+  display: none;
+}
+.signin-error {
+  color: var(--error);
+}
+/* The sign-in ended: one line above the message box; the chat and the draft stay. */
+.signin-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 0 10px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.signin-line p {
+  flex: 1 1 14rem;
+  margin: 0;
+  line-height: 1.5;
+}
+/* While a sign-in waits, a section shows only its card and Cancel. */
+.signing-in .signin-hide {
+  display: none;
+}
+
+/*
+ * Settings and its dialogs (Status, Remote connection, Permissions, Workspace rules) look like Home Assistant's
+ * own settings pages. The page copies the look with plain HTML and CSS: Home Assistant's own components are not
+ * published for add-on pages and change between releases. haTheme() in chat-core.js copies the theme variables used
+ * here; every use has a fallback, so the standalone preview and an older frontend still draw each part.
+ */
+
+/* A settings row: the name, a smaller gray line under it, the control at the right and a divider below. */
+.ha-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--divider-color, var(--line));
+  cursor: pointer;
+}
+/* Two lines of text make the 72 px row of Home Assistant's two-line lists. */
+.ha-row:has(.ha-row-description) {
+  min-height: 72px;
+}
+.ha-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.ha-row strong {
+  display: block;
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 500;
+  color: var(--text);
+}
+.ha-row-description {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(var(--ha-font-size-s, 12px) * var(--text-scale));
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/*
+ * Text, number and list fields: the filled field of the Configuration tab. A tinted background, a line under it
+ * that takes the primary color on focus, and the label as small text above. The workspace instructions editor
+ * (#agents) keeps its own look: it is a text editor, not a field.
+ */
+:is(#settings, .studio-sheet) :is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"]), select, textarea):not(#agents) {
+  display: block;
+  width: 100%;
+  min-height: 56px;
+  padding: 16px 12px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--input-idle-line-color, var(--muted));
+  border-radius: 4px 4px 0 0;
+  background: var(--input-fill-color, color-mix(in srgb, var(--text) 5%, transparent));
+  color: var(--input-ink-color, var(--text));
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+:is(#settings, .studio-sheet) :is(input, select, textarea):not(#agents):focus-visible {
+  outline: 0;
+  border-bottom: 2px solid var(--accent);
+}
+/* The schedule editor: four round choices, then the day or date, the time and the next run in one row that wraps. */
+.schedule-approval {
+  margin: 12px 0 0;
+  color: var(--needs-owner);
+  font-weight: 600;
+}
+.schedule-when {
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.schedule-when legend {
+  padding: 0;
+  color: var(--input-label-ink-color, var(--muted));
+  font-size: calc(var(--ha-font-size-s, 12px) * var(--text-scale));
+}
+.schedule-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-sheet .schedule-choice {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--text);
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+/* The radio button covers its whole pill, unseen, so a press and the keyboard reach it. */
+.schedule-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.studio-sheet .schedule-choice:has(input:checked) {
+  border-color: transparent;
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+}
+.schedule-choice:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.schedule-choice:has(input:disabled) {
+  opacity: 0.45;
+}
+.schedule-moment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0 12px;
+}
+.schedule-moment > div {
+  flex: 1 1 8.5rem;
+}
+#schedule-next {
+  flex: 1 1 12rem;
+  margin: 12px 0;
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+}
+#schedule-next:empty {
+  display: none;
+}
+.schedule-facts p {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-facts {
+  margin: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.schedule-facts strong,
+.schedule-facts span {
+  display: block;
+  line-height: 1.5;
+}
+.schedule-facts strong {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 500;
+}
+.schedule-facts span {
+  color: var(--muted);
+}
+.schedule-done {
+  width: 100%;
+  min-height: 52px;
+  margin: 4px 0 12px;
+  border-radius: 26px;
+}
+#schedule-advanced > summary {
+  width: fit-content;
+  padding: 12px 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+/* One schedule in Settings: its name, when it runs, its last and its next run, and its buttons. */
+.schedule-row {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-row p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.schedule-row .schedule-name {
+  font-size: calc(var(--ha-font-size-m, 14px) * var(--text-scale));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.schedule-row .schedule-name a {
+  color: var(--accent);
+}
+#settings label,
+.studio-sheet label {
+  color: var(--input-label-ink-color, var(--muted));
+  font-size: calc(var(--ha-font-size-s, 12px) * var(--text-scale));
+}
+
+/*
+ * Buttons: the main action of a part is a filled button in the primary color; the others (class "subtle") are
+ * text buttons in the primary color, as Home Assistant draws them. Icon buttons, section headers, text links and
+ * the permission choices keep their own look.
+ */
+:is(#settings, .studio-sheet) button:not(.icon, .subtle, .settings-toggle, .permission-option) {
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, #fff);
+  font-weight: 500;
+}
+:is(#settings, .studio-sheet) button.subtle {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+}
+:is(#settings, .studio-sheet) button.subtle:hover:not(:disabled) {
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* Material Design Icons (Apache-2.0, @mdi/js 7.4.47): mdiClose for the close button of each window. */
+.icon-close::before {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 24px;
+  background: currentColor;
+  -webkit-mask: var(--mdi-close) center / 24px no-repeat;
+  mask: var(--mdi-close) center / 24px no-repeat;
+}
+.icon-back::before {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 24px;
+  background: currentColor;
+  -webkit-mask: var(--mdi-arrow-left) center / 24px no-repeat;
+  mask: var(--mdi-arrow-left) center / 24px no-repeat;
+}
+.icon.icon-close,
+.icon.icon-back {
+  padding: 8px;
+  border-radius: 50%;
+  line-height: 0;
+}
