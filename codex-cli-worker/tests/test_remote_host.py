@@ -95,13 +95,17 @@ class StartTests(unittest.TestCase):
         rows = (
             ("good", {}, False, ["stop", "start", "version"], "ready", ""),
             ("a copy is refreshed first", {}, True, ["stop", "refresh", "start", "version"], "ready", ""),
-            ("a copy that is not refreshed still starts", {"refresh": [(1, "")]}, True,
-             ["stop", "refresh", "start", "version"], "ready", ""),
+            ("a failed refresh blocks the old copy", {"refresh": [(1, "")]}, True,
+             ["stop", "refresh"], "error", "start_failed"),
             ("failed", {"start": [(1, "")], "version": [DOWN]}, False, ["stop", "start", "version"], "error", "start_failed"),
-            ("no JSON", {"start": [(0, CODEX_TEXT)]}, False, ["stop", "start"], "error", "start_failed"),
-            ("a list", {"start": [(0, [CODEX_TEXT])]}, False, ["stop", "start"], "error", "start_failed"),
-            ("errored", {"start": [(0, {"status": "errored"})]}, False, ["stop", "start"], "error", "start_failed"),
-            ("disabled", {"start": [(0, {"status": "disabled"})]}, False, ["stop", "start"], "error", "start_failed"),
+            ("no JSON", {"start": [(0, CODEX_TEXT)]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("a list", {"start": [(0, [CODEX_TEXT])]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("errored", {"start": [(0, {"status": "errored"})]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("disabled", {"start": [(0, {"status": "disabled"})]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("command timeout", {"start": [(remote_host.NO_ANSWER, ""), GOOD]}, False,
+             ["stop", "start", "version"], "error", "start_failed"),
+            ("exit 1 with invalid output", {"start": [(1, CODEX_TEXT), GOOD]}, False,
+             ["stop", "start", "version"], "error", "start_failed"),
             ("connecting, then good", {"start": [WAITING, WAITING, GOOD]}, False,
              ["stop"] + ["start", "version"] * 3, "ready", ""),
             ("exit 1 while the host runs, then good", {"start": [(1, ""), GOOD]}, False,
@@ -127,7 +131,21 @@ class StartTests(unittest.TestCase):
         house.answers["start"] = [WAITING]
         self.assertEqual(house.started()["down_reason"], "start_failed")
         self.assertEqual(house.now - TUESDAY, 120)
-        self.assertEqual(house.ran.count("start"), 9)
+        self.assertEqual(house.ran.count("start"), 8)
+
+    def test_version_probe_shares_the_retry_deadline(self):
+        house = House(self)
+        house.answers["start"] = [WAITING, GOOD]
+
+        def run(arguments, **options):
+            if tuple(arguments) == remote_host.VERSION:
+                house.now += options["timeout"]
+            return house.run(arguments, **options)
+
+        house.host.run = run
+        self.assertEqual(house.started()["down_reason"], "start_failed")
+        self.assertEqual(house.now - TUESDAY, 120)
+        self.assertEqual(house.limits["version"], 15)
 
     def test_settings_of_the_host_that_exist_stay(self):
         house = House(self)
@@ -222,6 +240,16 @@ class StopAndBusyTests(unittest.TestCase):
 
 
 class PairTests(unittest.TestCase):
+    def test_a_malformed_qr_value_keeps_the_manual_code(self):
+        house = House(self)
+        house.started()
+        value = secrets.token_hex(4)
+        house.answers["pair"] = [(0, {"manualPairingCode": value, "pairingCode": chr(0xD800),
+                                     "expiresAt": TUESDAY + 600})]
+        ok, shown = house.host.pair()
+        self.assertTrue(ok)
+        self.assertEqual((shown["pairing_code"], shown["pairing_url"]), (value, ""))
+
     def test_a_code_shows_until_its_end(self):
         house = House(self)
         house.started()

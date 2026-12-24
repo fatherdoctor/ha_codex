@@ -360,17 +360,25 @@ class RemoteHost:
         if self.program.exists():
             code, answer = self._ask(REFRESH, COMMAND_SECONDS, cancel)
             refreshed = code == 0 and answer is not None and answer.get("status") in ("updated", "noUpdate")
-            if not refreshed and not cancel.is_set():
-                # The copy that is there is a Codex the app shipped before, so the owner keeps Remote Control.
-                self._note("The host's copy of Codex could not be refreshed; it starts with the copy it has.")
+            if not refreshed:
+                with self.lock:
+                    if not cancel.is_set():
+                        self.host = "old"
+                        self.log.append("The host's copy of Codex could not be refreshed.")
+                return None
         deadline: float | None = None
         while not cancel.is_set():
-            limit = COMMAND_SECONDS if deadline is None else min(COMMAND_SECONDS, max(1.0, deadline - self.ticks()))
-            code, answer = self._ask(START, limit, cancel)
-            if code == 0 and answer is None:
+            limit = COMMAND_SECONDS if deadline is None else min(COMMAND_SECONDS, deadline - self.ticks())
+            if limit <= 0:
                 return None
+            code, answer = self._ask(START, limit, cancel)
+            now = self.ticks()
+            deadline = now + CONNECT_SECONDS if deadline is None else deadline
             # Exit code 1 does not say that no host runs: it can also run without a connection yet.
-            if not self._runs(cancel):
+            remaining = deadline - now
+            if remaining <= 0 or not self._runs(cancel, min(COMMAND_SECONDS, remaining)):
+                return None
+            if self.ticks() >= deadline or (answer is None and code != 1):
                 return None
             if answer is not None:
                 status = answer.get("status")
@@ -378,9 +386,11 @@ class RemoteHost:
                     return answer
                 if status not in ("connected", "connecting", "timedOut"):
                     return None
-            now = self.ticks()
-            deadline = now + CONNECT_SECONDS if deadline is None else deadline
-            if now + RETRY_SECONDS > deadline or self.pause(cancel, RETRY_SECONDS):
+            remaining = deadline - self.ticks()
+            if remaining <= RETRY_SECONDS:
+                self.pause(cancel, remaining)
+                return None
+            if self.pause(cancel, RETRY_SECONDS):
                 return None
         return None
 
@@ -420,9 +430,9 @@ class RemoteHost:
             self.host = "stopped" if stopped else "old"
         return stopped
 
-    def _runs(self, cancel: threading.Event) -> bool:
+    def _runs(self, cancel: threading.Event, limit: float = COMMAND_SECONDS) -> bool:
         """Ask Codex whether the host runs; this step only reads."""
-        code, answer = self._ask(VERSION, COMMAND_SECONDS, cancel)
+        code, answer = self._ask(VERSION, limit, cancel)
         return code == 0 and answer is not None and answer.get("status") == "running"
 
     def _why_down(self, cancel: threading.Event) -> str:
@@ -450,8 +460,12 @@ class RemoteHost:
         # Seconds since 1970, as in the fixture of codex-rs/cli/src/remote_control_cmd.rs, rust-v0.179.0.
         if isinstance(end, bool) or not isinstance(end, (int, float)) or not self.clock() < end < float("inf"):
             return None
-        url = ("https://chatgpt.com/codex/pair?pairing_code=" + urllib.parse.quote(opaque, safe="")
-               if isinstance(opaque, str) and 0 < len(opaque) <= 2048 else "")
+        url = ""
+        if isinstance(opaque, str) and 0 < len(opaque) <= 2048:
+            try:
+                url = "https://chatgpt.com/codex/pair?pairing_code=" + urllib.parse.quote(opaque, safe="")
+            except UnicodeError:
+                pass
         return typed, url if len(url.encode("utf-8")) <= 2048 else "", end
 
     def _write_settings(self) -> None:
@@ -469,7 +483,9 @@ class RemoteHost:
             return NO_ANSWER, None
         try:
             code, text = self.run(list(command), cwd=self.workdir_factory(), timeout=limit, cancelled=cancel)
-            answer = json.loads(text) if code == 0 else None
+            if code != 0:
+                return (NO_ANSWER if text.strip() else code), None
+            answer = json.loads(text)
         except ValueError:
             return 0, None
         except Exception:
@@ -479,10 +495,6 @@ class RemoteHost:
         return code, answer
 
     # State --------------------------------------------------------------------------------------
-
-    def _note(self, line: str) -> None:
-        with self.lock:
-            self.log.append(line)
 
     def _clear_code(self) -> None:
         self.code, self.code_url, self.code_end = "", "", 0.0
