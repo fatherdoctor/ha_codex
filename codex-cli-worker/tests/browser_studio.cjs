@@ -146,7 +146,7 @@ fs.mkdirSync(output,{recursive:true});
    await page.locator('#save-agents').click();
    assert.deepEqual((await saved).postDataJSON(),{content:'Synthetic workspace rules.'});
    await page.locator('#workspace-result').filter({hasText:'saved'}).waitFor();
-   await page.locator('[data-close="workspace-dialog"]').click();
+   await page.locator('[data-close="workspace-dialog"]').first().click();
    // Five real state shapes, all from a synthetic intercepted status response.
    for (const state of ['off','starting','ready','reconnecting','error']) {
     remote={...remote,enabled:state!=='off',state,message:state==='error'?'Synthetic connection error':'Connected',pairing_code:'',pairing_url:''};
