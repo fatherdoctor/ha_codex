@@ -87,8 +87,15 @@ markdownParser.use({
 });
 const markdownInlineTags = { strong: "strong", em: "em", del: "del" };
 const markdownLinkSchemes = ["http:", "https:", "mailto:"];
-/** Return a link target that is safe to open, or nothing for any other URL. */
+// The only Home Assistant screens a message can link to, each as the whole target.
+const markdownScreenPath =
+  /^\/config\/(?:integrations\/dashboard(?:\/add\?domain=[a-z0-9_]+)?|devices\/dashboard|automation\/(?:dashboard|edit\/[A-Za-z0-9_]+))$/;
+/** Return a link target that is safe to open: a Home Assistant screen, a web or a mail address. */
 function markdownUrl(href) {
+  return markdownScreenPath.test(href) ? href : markdownWebUrl(href);
+}
+/** Return a web or mail address that is safe to open, or nothing for any other URL. */
+function markdownWebUrl(href) {
   try {
     const url = new URL(href);
     return markdownLinkSchemes.includes(url.protocol) ? url.href : "";
@@ -101,7 +108,8 @@ function markdownUrl(href) {
 function markdownLink(href, title) {
   const link = document.createElement("a");
   link.href = href;
-  link.target = "_blank";
+  // The chat runs in a frame of Home Assistant, so its screens open in the top window.
+  link.target = markdownScreenPath.test(href) ? "_top" : "_blank";
   link.rel = "noreferrer noopener";
   if (title) link.title = title;
   return link;
@@ -141,7 +149,7 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       parent.append(markdownCheckbox(token));
     } else if (token.type === "link") {
       const href = markdownUrl(token.href);
-      // A target that is not a web or mail address keeps its label only.
+      // Any other target keeps its label only.
       const node = href
         ? markdownLink(href, token.title)
         : document.createElement("span");
@@ -150,7 +158,7 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
     } else if (token.type === "image") {
       // Images are never loaded from a message, because a remote one would
       // tell its server that the message was read. Offer a link instead.
-      const href = parent.closest("a") ? "" : markdownUrl(token.href);
+      const href = parent.closest("a") ? "" : markdownWebUrl(token.href);
       const label = token.text || token.href;
       if (href) {
         const link = markdownLink(href, token.title);
