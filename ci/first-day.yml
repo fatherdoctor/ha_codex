@@ -1,0 +1,73 @@
+name: First day
+
+# A clean Home Assistant OS, from the repository link to the ChatGPT sign-in step (tests/compat/first_day.py).
+# Nightly it takes the public route: the version on the default branch. After a beta release it takes that beta from the
+# beta address. A run by hand takes either. "NOT RUN: blocked" (exit 77) makes the job red too: it is never a pass.
+# The Actions run and its artifact are the record; keep the first real run apart from runs of the stand-in.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: App version with a published image (empty for the version on the default branch)
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # Move the version and the checksum together. The checksum is the digest that the GitHub release shows.
+  HAOS_VERSION: "18.4"
+  HAOS_SHA256: 756ec485b1b153099ca53e88a5eebd63a801d56b791afe5c6d63ef94a35dc02d
+
+jobs:
+  first-day:
+    name: Clean install to sign-in
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && contains(github.event.workflow_run.head_branch, '-beta.'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install QEMU and the browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          pip install requests websocket-client playwright==1.63.0
+          playwright install --with-deps chromium
+          # Without this device the driver records the missing acceleration and stops as blocked.
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+      - name: Try the driver on the local stand-in
+        run: python codex-cli-worker/tests/test_first_day.py -v
+      - name: Download and verify the Home Assistant OS disk
+        run: |
+          disk="$RUNNER_TEMP/haos.qcow2"
+          curl --fail --silent --show-error --location --retry 3 --output "$disk.xz" \
+            "https://github.com/home-assistant/operating-system/releases/download/$HAOS_VERSION/haos_ova-$HAOS_VERSION.qcow2.xz"
+          echo "$HAOS_SHA256  $disk.xz" | sha256sum --check
+          xz --decompress "$disk.xz"
+      - name: Install the app and reach the sign-in step
+        env:
+          COMPAT_RUN_DIR: ${{ runner.temp }}/first-day
+          VERSION: ${{ inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -nE 's/^version:[[:space:]]*"?([^"]+)"?$/\1/p' codex-cli-worker/config.yaml)"
+          fi
+          python tests/compat/first_day.py --disk "$RUNNER_TEMP/haos.qcow2" --version "${VERSION#v}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: first-day
+          path: ${{ runner.temp }}/first-day
+          if-no-files-found: ignore
