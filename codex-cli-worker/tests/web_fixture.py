@@ -159,7 +159,7 @@ def main():
 
         @server.app.post('/fixture/studio-pairing')
         def studio_pairing():
-            from remote_control import qr_data_url
+            from remote_host import qr_data_url
             return {'qr': qr_data_url('https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID')}
 
         release = threading.Event()

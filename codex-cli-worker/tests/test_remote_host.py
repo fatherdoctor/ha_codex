@@ -1,0 +1,424 @@
+"""The Remote Control host: Codex's three commands with a fake command and a fake clock. No Codex runs."""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+
+WORKER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(WORKER))
+import remote_host  # noqa: E402
+
+NAMES = {remote_host.START: "start", remote_host.PAIR: "pair", remote_host.STOP: "stop",
+         remote_host.VERSION: "version", remote_host.REFRESH: "refresh"}
+TUESDAY = datetime(2026, 12, 22, 9, tzinfo=timezone.utc).timestamp()
+DAY = 86400
+GOOD = (0, {"status": "connected", "serverName": "Kite house", "timedOut": False})
+WAITING = (0, {"status": "connecting", "serverName": "Kite house", "timedOut": True})
+RUNS, DOWN = (0, {"status": "running"}), (1, "")
+CODEX_TEXT = "text of Codex"
+
+
+class House:
+    """One RemoteHost in a temporary folder, with a scripted Codex and a clock that only the test moves."""
+
+    def __init__(self, test, enabled=False, copy=False):
+        folder = tempfile.TemporaryDirectory()
+        test.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.now = TUESDAY
+        self.signed_in = True
+        self.ran, self.limits, self.kept = [], {}, 0
+        # For each command, its answers in turn; the last one repeats.
+        self.answers = {"start": [GOOD], "stop": [(0, {"status": "stopped"})], "version": [RUNS],
+                        "refresh": [(0, {"status": "noUpdate"})], "pair": [DOWN]}
+        self.hold = ""  # The command that waits until it is cancelled or released.
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.saved = self.root / "remote_control.json"
+        if enabled:
+            self.saved.write_text(json.dumps({"enabled": True}), encoding="utf-8")
+        self.host = remote_host.RemoteHost(
+            run=self.run, codex_home=self.root / "codex-home", state_path=self.saved, name_factory=lambda: "Kite house",
+            signed_in=lambda: self.signed_in, workdir_factory=lambda: str(self.root), keep_folders=self.keep,
+            zone=lambda: timezone.utc, clock=lambda: self.now, ticks=lambda: self.now, pause=self.pause,
+            private_socket_folder=self.root / "socket")
+        if copy:
+            self.host.program.parent.mkdir(parents=True)
+            self.host.program.write_text("a copy", encoding="utf-8")
+
+    def keep(self):
+        self.kept += 1
+
+    def pause(self, event, seconds):
+        self.now += seconds
+        return event.is_set()
+
+    def run(self, arguments, *, cwd, timeout, cancelled):
+        assert cwd == str(self.root)
+        name = NAMES[tuple(arguments)]
+        self.ran.append(name)
+        self.limits[name] = timeout
+        if name == self.hold:
+            self.entered.set()
+            deadline = time.monotonic() + 10
+            while not cancelled.is_set() and not self.release.is_set() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            if cancelled.is_set():
+                return remote_host.NO_ANSWER, ""
+        answers = self.answers[name]
+        code, answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        return code, answer if isinstance(answer, str) else json.dumps(answer)
+
+    def settled(self):
+        """Wait until no start is under way, and return the state."""
+        deadline = time.monotonic() + 10
+        while self.host.snapshot()["state"] == "starting" and time.monotonic() < deadline:
+            time.sleep(0.005)
+        with self.host.turn:  # The start's thread gives the turn back just after it sets the state.
+            return self.host.snapshot()
+
+    def started(self):
+        self.host.start()
+        return self.settled()
+
+
+class StartTests(unittest.TestCase):
+    def test_what_each_start_runs_and_shows(self):
+        # Each row: the case, the answers of Codex, whether a copy exists, the commands, the state, the reason.
+        rows = (
+            ("good", {}, False, ["stop", "start", "version"], "ready", ""),
+            ("a copy is refreshed first", {}, True, ["stop", "refresh", "start", "version"], "ready", ""),
+            ("a failed refresh blocks the old copy", {"refresh": [(1, "")]}, True,
+             ["stop", "refresh"], "error", "start_failed"),
+            ("failed", {"start": [(1, "")], "version": [DOWN]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("no JSON", {"start": [(0, CODEX_TEXT)]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("a list", {"start": [(0, [CODEX_TEXT])]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("errored", {"start": [(0, {"status": "errored"})]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("disabled", {"start": [(0, {"status": "disabled"})]}, False, ["stop", "start", "version"], "error", "start_failed"),
+            ("command timeout", {"start": [(remote_host.NO_ANSWER, ""), GOOD]}, False,
+             ["stop", "start", "version"], "error", "start_failed"),
+            ("exit 1 with invalid output", {"start": [(1, CODEX_TEXT), GOOD]}, False,
+             ["stop", "start", "version"], "error", "start_failed"),
+            ("connecting, then good", {"start": [WAITING, WAITING, GOOD]}, False,
+             ["stop"] + ["start", "version"] * 3, "ready", ""),
+            ("exit 1 while the host runs, then good", {"start": [(1, ""), GOOD]}, False,
+             ["stop"] + ["start", "version"] * 2, "ready", ""),
+            ("the stop before it fails", {"stop": [(1, "")]}, False, ["stop"], "error", "start_failed"),
+        )
+        for case, answers, copy, commands, state, reason in rows:
+            with self.subTest(case=case):
+                house = House(self, copy=copy)
+                house.answers.update(answers)
+                shown = house.started()
+                self.assertEqual(house.ran, commands)
+                self.assertEqual((shown["state"], shown["down_reason"]), (state, reason))
+                self.assertEqual(bool(shown["down_since"]), state == "error")
+                self.assertEqual(json.loads(house.saved.read_text()), {"enabled": True}, "a failed start keeps the choice")
+                self.assertNotIn(CODEX_TEXT, json.dumps(shown))
+                if "start" in commands:
+                    settings = json.loads((house.root / "codex-home/app-server-daemon/settings.json").read_text())
+                    self.assertIs(settings["updater"]["autoUpdateEnabled"], False)
+
+    def test_connecting_that_never_ends_fails_after_two_minutes(self):
+        house = House(self)
+        house.answers["start"] = [WAITING]
+        self.assertEqual(house.started()["down_reason"], "start_failed")
+        self.assertEqual(house.now - TUESDAY, 120)
+        self.assertEqual(house.ran.count("start"), 8)
+
+    def test_version_probe_shares_the_retry_deadline(self):
+        house = House(self)
+        house.answers["start"] = [WAITING, GOOD]
+
+        def run(arguments, **options):
+            if tuple(arguments) == remote_host.VERSION:
+                house.now += options["timeout"]
+            return house.run(arguments, **options)
+
+        house.host.run = run
+        self.assertEqual(house.started()["down_reason"], "start_failed")
+        self.assertEqual(house.now - TUESDAY, 120)
+        self.assertEqual(house.limits["version"], 15)
+
+    def test_settings_of_the_host_that_exist_stay(self):
+        house = House(self)
+        house.host.settings_path.parent.mkdir(parents=True)
+        house.host.settings_path.write_text("{}", encoding="utf-8")
+        house.started()
+        self.assertEqual(house.host.settings_path.read_text(), "{}")
+
+    def test_another_server_name_gives_a_warning(self):
+        for name, warns in (("Kite house", False), ("moss-box", True)):
+            with self.subTest(name=name):
+                house = House(self)
+                house.answers["start"] = [(0, {"status": "connected", "serverName": name})]
+                shown = house.started()
+                self.assertEqual(shown["machine_name"], name)
+                self.assertEqual(name in shown["name_warning"], warns)
+
+    def test_a_start_after_a_failed_stop_stops_first_and_an_old_host_is_never_ready(self):
+        house = House(self)
+        house.started()
+        house.answers["stop"] = [(1, "")]
+        self.assertEqual(house.host.stop()["state"], "error")
+        house.ran.clear()
+        self.assertEqual(house.started()["down_reason"], "start_failed")
+        self.assertEqual(house.ran, ["stop"])
+        self.assertTrue(house.host.check())
+        self.assertEqual(house.host.snapshot()["state"], "error", "the old host runs, but with old rules")
+        house.answers["stop"] = [(0, {"status": "notRunning"})]
+        house.ran.clear()
+        self.assertEqual(house.started()["state"], "ready")
+        self.assertEqual(house.ran, ["stop", "start", "version"])
+
+    def test_resume_follows_the_saved_choice(self):
+        for enabled, state, commands in ((True, "ready", ["stop", "start", "version"]), (False, "off", [])):
+            with self.subTest(enabled=enabled):
+                house = House(self, enabled=enabled)
+                house.host.resume()
+                self.assertEqual(house.settled()["state"], state)
+                self.assertEqual(house.ran, commands)
+
+
+class StopAndBusyTests(unittest.TestCase):
+    def test_both_stops_end_the_host_and_only_one_keeps_the_choice(self):
+        for name, choice in (("stop", False), ("stop_for_sign_out", True)):
+            with self.subTest(name=name):
+                house = House(self)
+                house.started()
+                stop = house.host.stop if name == "stop" else house.host.stop_for_sign_out
+                shown = stop()
+                self.assertEqual((shown["state"], shown["enabled"], shown["down_since"]), ("off", choice, ""))
+                self.assertEqual((house.ran[-1], house.limits["stop"], house.limits["start"]), ("stop", 30, 90))
+
+    def test_a_stop_ends_a_start_that_still_runs(self):
+        house = House(self)
+        house.hold = "start"
+        self.assertEqual(house.host.start()["state"], "starting")
+        self.assertTrue(house.entered.wait(10))
+        self.assertEqual(house.host.stop()["state"], "off")
+        self.assertEqual(house.ran, ["stop", "start", "stop"])
+        self.assertFalse(house.host.enabled())
+
+    def test_a_stop_that_a_newer_start_overtakes_does_not_end_the_new_host(self):
+        house = House(self)
+        house.started()
+        house.ran.clear()
+        with house.host.turn:  # Another step has the turn, so the stop and the start both wait.
+            stop = threading.Thread(target=house.host.stop, daemon=True)
+            stop.start()
+            deadline = time.monotonic() + 10
+            while house.host.snapshot()["state"] != "off" and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(house.host.start()["state"], "starting")
+        self.assertEqual(house.settled()["state"], "ready")
+        stop.join(10)
+        self.assertFalse(stop.is_alive())
+        self.assertEqual(house.ran, ["stop", "start", "version"], "the old host stops once, before the new start")
+        self.assertEqual((house.host.snapshot()["state"], house.host.enabled()), ("ready", True))
+
+    def test_one_command_at_a_time(self):
+        house = House(self)
+        house.hold = "start"
+        house.host.start()
+        self.assertTrue(house.entered.wait(10))
+        self.assertEqual(house.host.start()["state"], "starting")
+        ok, shown = house.host.pair()
+        self.assertEqual((ok, shown["state"]), (False, "starting"))
+        self.assertTrue(shown["error"])
+        self.assertFalse(house.host.check(), "a check waits for the next turn")
+        house.release.set()
+        self.assertEqual(house.settled()["state"], "ready")
+        self.assertEqual(house.ran, ["stop", "start", "version"])
+
+
+class PairTests(unittest.TestCase):
+    def test_a_malformed_qr_value_keeps_the_manual_code(self):
+        house = House(self)
+        house.started()
+        value = secrets.token_hex(4)
+        house.answers["pair"] = [(0, {"manualPairingCode": value, "pairingCode": chr(0xD800),
+                                     "expiresAt": TUESDAY + 600})]
+        ok, shown = house.host.pair()
+        self.assertTrue(ok)
+        self.assertEqual((shown["pairing_code"], shown["pairing_url"]), (value, ""))
+
+    def test_a_code_shows_until_its_end(self):
+        house = House(self)
+        house.started()
+        value, opaque = secrets.token_hex(4), secrets.token_hex(16) + "/+"
+        house.answers["pair"] = [(0, {"manualPairingCode": value, "pairingCode": opaque, "expiresAt": TUESDAY + 600})]
+        ok, shown = house.host.pair()
+        self.assertTrue(ok)
+        url = "https://chatgpt.com/codex/pair?pairing_code=" + opaque.replace("/", "%2F").replace("+", "%2B")
+        # Each row: seconds after the pairing, the code and the address that the page gets.
+        for seconds, code, address in ((0, value, url), (599, value, url), (600, "", ""), (601, "", "")):
+            with self.subTest(seconds=seconds):
+                house.now = TUESDAY + seconds
+                shown = house.host.snapshot()
+                self.assertEqual((shown["pairing_code"], shown["pairing_url"]), (code, address))
+                self.assertFalse(not code and shown["pairing_qr"])
+                self.assertNotIn(value, " ".join(shown["log"]))
+
+    def test_an_answer_without_a_usable_code_is_refused(self):
+        value = secrets.token_hex(4)
+        rows = (
+            ("exit code 1", DOWN),
+            ("no code to type", (0, {"pairingCode": value, "expiresAt": TUESDAY + 600})),
+            ("a code of another form", (0, {"manualPairingCode": f"<{value}>", "expiresAt": TUESDAY + 600})),
+            ("no end", (0, {"manualPairingCode": value})),
+            ("an end in the past", (0, {"manualPairingCode": value, "expiresAt": TUESDAY - 1})),
+        )
+        for case, answer in rows:
+            with self.subTest(case=case):
+                house = House(self)
+                house.started()
+                house.answers["pair"] = [answer]
+                ok, shown = house.host.pair()
+                self.assertFalse(ok)
+                self.assertTrue(shown["error"])
+                self.assertEqual(shown["pairing_code"], "")
+                self.assertNotIn(value, json.dumps(shown))
+
+    def test_no_pairing_while_the_choice_is_off(self):
+        house = House(self)
+        ok, shown = house.host.pair()
+        self.assertFalse(ok)
+        self.assertTrue(shown["error"])
+        self.assertEqual(house.ran, [])
+
+
+class CheckTests(unittest.TestCase):
+    def test_one_bad_check_sets_the_line_and_one_good_check_clears_it(self):
+        rows = (("the host was stopped", "host_down"), ("signed out", "signed_out"))
+        for case, reason in rows:
+            with self.subTest(case=case):
+                house = House(self)
+                house.started()
+                house.ran.clear()
+                if reason == "signed_out":
+                    house.signed_in = False
+                else:
+                    house.answers["version"] = [DOWN]
+                self.assertTrue(house.host.check())
+                shown = house.host.snapshot()
+                self.assertEqual((shown["state"], shown["down_reason"]), ("error", reason))
+                self.assertTrue(shown["message"].startswith("The ChatGPT app can't reach this house since Tuesday. "))
+                since = shown["down_since"]
+                house.now += DAY
+                house.host.check()
+                self.assertEqual(house.host.snapshot()["down_since"], since, "the first bad check sets the day")
+                house.signed_in, house.answers["version"] = True, [RUNS]
+                self.assertTrue(house.host.check())
+                shown = house.host.snapshot()
+                self.assertEqual((shown["state"], shown["down_since"], shown["down_reason"]), ("ready", "", ""))
+                self.assertNotIn("can't reach", shown["message"])
+                self.assertEqual(set(house.ran), {"version"}, "a check changes nothing")
+
+    def test_the_day_becomes_a_date_and_needs_a_zone(self):
+        house = House(self)
+        house.started()
+        house.answers["version"] = [DOWN]
+        house.host.check()
+        for days, zone, words in ((5, timezone.utc, "house since Tuesday."), (6, timezone.utc, "house since December 22."),
+                                  (0, None, "this house. ")):
+            with self.subTest(days=days, zone=zone):
+                house.now = TUESDAY + days * DAY
+                house.host.zone = lambda zone=zone: zone
+                self.assertIn(words, house.host.snapshot()["message"])
+
+    def test_nothing_runs_while_the_choice_is_off(self):
+        house = House(self)
+        self.assertFalse(house.host.check())
+        self.assertEqual(house.ran, [])
+
+    def test_the_loop_checks_each_day_and_each_hour_while_down(self):
+        for answer, checks in ((RUNS, 2), (DOWN, 25)):
+            with self.subTest(answer=answer):
+                house = House(self, enabled=True)
+                house.answers["version"] = [answer]
+                ended = threading.Event()
+
+                def pause(event, seconds):
+                    house.now += seconds
+                    return house.now > TUESDAY + DAY
+
+                house.host.pause = pause
+                house.host.watch(ended)
+                self.assertEqual(house.ran, ["version"] * checks)
+                self.assertEqual(house.kept, 24 * 60 + 1)
+
+
+class PrivateFilesTests(unittest.TestCase):
+    def test_prepare_makes_the_folders_private_and_refuses_a_link(self):
+        house = House(self)
+        house.host.private_folders[1].mkdir()
+        house.host.private_folders[1].chmod(0o755)
+        house.host.prepare()
+        for folder in house.host.private_folders:
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        house.host.private_folders[1].rmdir()
+        house.host.private_folders[1].symlink_to(house.root, target_is_directory=True)
+        with self.assertRaises(OSError):
+            house.host.prepare()
+
+    def test_the_sandbox_wrapper_hides_both_folders_of_the_socket(self):
+        source = (WORKER / "codex-bwrap").read_text(encoding="utf-8")
+        hidden = re.search(r'^HIDDEN_DIRS="([^"]*)"', source, re.MULTILINE).group(1).split()
+        host = remote_host.RemoteHost(
+            run=lambda *_args, **_options: DOWN, codex_home=Path("/data/codex-home"), state_path=Path("/data/none"),
+            name_factory=str, signed_in=bool, workdir_factory=str, private_socket_folder=remote_host.socket_folder(0))
+        for folder in host.private_folders:
+            self.assertIn(str(folder), hidden)
+
+    def test_the_backup_leaves_out_the_copy_and_keeps_the_pairing(self):
+        text = (WORKER / "config.yaml").read_text(encoding="utf-8").split("backup_exclude:\n", 1)[1]
+        patterns = re.findall(r'"([^"]+)"', re.match(r"(?:  - .*\n)+", text).group(0))
+        data = PurePosixPath("/backup/data")
+        rows = (
+            ("codex-home/packages/app-server-daemon/current/bin/codex", True),
+            ("codex-home/packages/other/file", False),
+            ("codex-home/app-server-daemon/settings.json", False),
+            ("codex-home/auth.json", False),
+            ("codex-home/state.sqlite", False),
+            ("remote_control.json", False),
+        )
+        for name, left_out in rows:
+            with self.subTest(name=name):
+                path = data / name
+                found = any(part.match(pattern) for part in (path, *path.parents) if part.is_relative_to(data)
+                            for pattern in patterns)
+                self.assertEqual(found, left_out)
+
+
+class CommandRunnerTests(unittest.TestCase):
+    """The real runner, with Python in the place of Codex."""
+
+    def test_answer_stdin_limit_and_cancel(self):
+        run = remote_host.command_runner(sys.executable, lambda: {})
+        ended = threading.Event()
+        ended.set()
+        sleep = "import time; time.sleep(60)"
+        rows = (
+            ("stdin is closed", "import sys; print(repr(sys.stdin.read())); sys.exit(3)", 30, threading.Event(), (3, "''\n")),
+            ("limit", sleep, 0.3, threading.Event(), (remote_host.NO_ANSWER, "")),
+            ("cancelled", sleep, 30, ended, (remote_host.NO_ANSWER, "")),
+        )
+        for case, program, limit, cancelled, expected in rows:
+            with self.subTest(case=case):
+                began = time.monotonic()
+                self.assertEqual(run(["-c", program], cwd="/", timeout=limit, cancelled=cancelled), expected)
+                self.assertLess(time.monotonic() - began, 20)
+        missing = remote_host.command_runner("/no-such-program", lambda: {})
+        self.assertEqual(missing([], cwd="/", timeout=5, cancelled=threading.Event()), (remote_host.NO_ANSWER, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
