@@ -239,13 +239,13 @@ restarts nothing itself.
 
 | Banner | When it shows |
 |---|---|
-| **Version X is installed. Restart Home Assistant to finish.** | The integration in `/homeassistant/custom_components/codex_cli` has a version that Home Assistant has not loaded. Home Assistant keeps the integration it loaded at its last start, so this shows after the app writes a new version, and after the first install. The app asks Home Assistant which version it loaded (the WebSocket command `manifest/get`), so it never guesses. With the option below off, this banner never shows. |
+| The restart banner: the chat works, and a later restart of Home Assistant loads the integration version it names | The integration in `/homeassistant/custom_components/codex_cli` has a version that Home Assistant has not loaded. Home Assistant keeps the integration it loaded at its last start, so this shows after the app writes a new version, and after the first install. The app asks Home Assistant which version it loaded (the WebSocket command `manifest/get`), so it never guesses. With the option below off, this banner never shows. |
 | **Update available: version X** | Supervisor offers a newer version of the app. The banner links to the app's Info page, where you choose **Update**. |
 
-**What the banners mean for the chat.** Neither one stops the chat. The first says that the version on disk is not
-the one Home Assistant loaded: the chat keeps answering on that loaded version, and a later restart is what loads
-the newer one. The second is an offer, not a request. Read both as "the chat works; a later restart loads the
-integration", not as "something is broken".
+**What the banners mean for the chat.** Neither one stops the chat, which does not need the integration. The first
+says that Home Assistant has not loaded the integration version on disk; after a first install it has loaded none.
+Restart when it suits you. The second is an offer to update the app, and a restart of Home Assistant does not
+install it.
 
 **Dismiss** hides a banner for that version, in that browser; a newer version shows it again. If Home Assistant or
 Supervisor cannot answer, the page shows no banner.
@@ -268,9 +268,8 @@ The app's web UI works without the **Codex** integration, but some features need
 
 With integration **0.1.71** or newer, status polling keeps running even if all its entities are disabled. If you turn off polling in the integration's system options, the app can show "not connected" while the integration is still loaded. Turn polling back on for this check.
 
-None of the three lines stops the chat: the page keeps answering while one of them shows. What each of them asks
-for ends in a restart of Home Assistant, and a restart is what makes Home Assistant load the integration; the chat
-waits for nothing.
+None of the three lines stops the chat. Once the integration's files are installed or updated, a later restart of
+Home Assistant loads them; a first install also needs the **Codex** entry under **Devices & services**.
 
 The line cannot be dismissed. It goes away by itself, within a minute, once the integration is installed, up to date, and connected. During the first two minutes after the app starts, a missing call is not reported, because the integration may still be reconnecting.
 
@@ -831,7 +830,7 @@ Before starting sign-in, enable **Enable device code authorization for Codex** i
 For a managed workspace, an administrator may need to enable device-code login in the workspace permissions; when
 the toggle is locked, ask the workspace administrator. See [Codex authentication](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta).
 
-**Where the sign-in shows.** Three cases, and only the first takes the chat away:
+**Where the sign-in shows.** Three cases:
 
 - **A first visit, with no saved chat.** The sign-in page takes the place of the messages and the message box, and
   says which step it is on. **Step 1 of 3, Allow sign-in with a code** holds the link **Open ChatGPT settings** and
@@ -839,7 +838,8 @@ the toggle is locked, ask the workspace administrator. See [Codex authentication
   3, Enter this code in ChatGPT** shows the code, the link **Copy code and open ChatGPT**, the QR code of the
   ChatGPT page and the countdown. **Step 3 of 3, Signed in** lasts a moment and gives the chat back.
 - **A chat you have used before.** The chat and your draft stay. One line above the message box says that the
-  sign-in ended; choose **Sign in** in **Settings**, or **Sign in again**, and the steps above follow.
+  sign-in ended. **Sign in again** opens the sign-in page above in place of the chat until you finish or leave it;
+  **Sign in** in **Settings** shows the code there.
 - **An automation, not a person.** `codex_cli.start_login` starts the same flow and returns its state, and
   `codex_cli.get_login_status` reads it. A person in the chat needs neither.
 
@@ -848,7 +848,8 @@ the app tab and wait for the message box. **Back** returns to step 1, and **Get 
 when the countdown ends or the sign-in did not finish. Never type the code into the chat: it is a credential, and
 the chat is a place Codex reads.
 
-When the page opens with only a greeting and no message box, the first read of the sign-in state did not answer.
+When the page opens with a greeting and no sign-in page, the first read of the sign-in state may be slow: the page
+waits 3 seconds for it, then shows the chat. A message box there does not prove that you are signed in.
 Read the ChatGPT status line under **Settings** > **Accounts and connections**, or close the page and open the app
 again.
 

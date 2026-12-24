@@ -32,9 +32,9 @@ Choose **Codex for Home Assistant**, read its options, then choose **Install** a
 Wait for **Open Web UI**: it appears when the app has started. On the app's **Info** page you can turn on
 **Show in sidebar**; an app cannot put itself in the sidebar, so without that switch the sidebar has no entry.
 
-- **No version is offered, or the install stops.** The image of that version is not published yet. Check the
-  version in the store against the release, and your machine against `amd64` and `aarch64`, then wait and try
-  again.
+- **The install fails.** The image of that version may not be published yet: the store shows a version before its
+  image can be downloaded. Check that version against the published image, and your machine against `amd64` and
+  `aarch64`, then wait and try again.
 - **The app starts and stops again.** Open its **Log** tab and read the last lines. Every start writes one line
   that begins `Integration install:`, which says what the app did with the integration folder.
 
@@ -56,9 +56,9 @@ place of the chat.
 3. **Step 3 of 3, Signed in.** After a moment the page gives the chat back.
 
 Choosing the ChatGPT link on its own signs in nothing: the page then waits for the app's sign-in state, so come
-back to this tab and wait for the message box. If the page opens with only a greeting and no message box, the
-first read of the sign-in state did not answer: read the ChatGPT status line in **Settings**, or close the page
-and open the app again. A session of the app page can expire while a phone sleeps; the page then says so and
+back to this tab and wait for the message box. If the page opens with a greeting and no sign-in page, the first
+read of the sign-in state may be slow, and a message box there does not prove that you are signed in: read the
+ChatGPT status line in **Settings**, or close the page and open the app again. A session of the app page can expire while a phone sleeps; the page then says so and
 offers **Reload**, which is all it takes.
 
 ### 4. Ask your first question
