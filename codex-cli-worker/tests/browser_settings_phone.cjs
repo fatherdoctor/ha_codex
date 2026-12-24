@@ -167,22 +167,23 @@ async function openThemedSections(target) {
       await page.goto('http://127.0.0.1:9137/preview/');
       await openSettings();
       // Each section fills its header status when its data arrives.
-      // Remote Control is hidden in this version (browser_remote_paused.cjs): its part has no status and is left out.
+      // The ChatGPT app pairing part has one too (browser_remote_paused.cjs): Remote Control is off in the fixture.
       await page.waitForFunction(() => [...document.querySelectorAll('#settings .settings-status')]
-        .filter(s => !s.closest('[data-remote]')).every(s => s.textContent !== ''));
+        .every(s => s.textContent !== ''));
 
       // Every section starts collapsed, with its title and status in the header.
       const headers = await page.evaluate(() => [...document.querySelectorAll('#settings .settings-toggle')]
-        .filter(t => !t.closest('[data-remote]')).map(t => ({
+        .map(t => ({
         title: t.querySelector('.settings-title').textContent, status: t.querySelector('.settings-status').textContent,
         open: t.getAttribute('aria-expanded'), attention: t.closest('section').classList.contains('needs-attention')})));
       assert.ok(headers.every(h => h.open === 'false'), 'every section starts collapsed');
       // Every header has a status. The fixture has no Home Assistant, so the schedules wait for its time zone.
-      // A code that waits is no trouble, so no part of Accounts and connections has the mark, and it names both parts.
+      // A code that waits is no trouble, so no part of Accounts and connections has the mark, and it names all three parts.
       assert.deepEqual(headers.map(({title, status, attention}) => ({title, status, attention})), [
-        {title: 'Accounts and connections', status: 'ChatGPT signing in: enter the code · GitHub connected', attention: false},
+        {title: 'Accounts and connections', status: 'ChatGPT signing in: enter the code · GitHub connected · app off', attention: false},
         {title: 'ChatGPT account', status: 'Signing in: enter the code', attention: false},
         {title: 'GitHub', status: 'Connected as synthetic-owner, 1 repository', attention: false},
+        {title: 'ChatGPT app pairing', status: 'Off', attention: false},
         {title: 'Full access', status: 'Off', attention: false},
         {title: 'Text size', status: 'Normal', attention: false},
         {title: 'Scheduled runs', status: 'Paused: time zone unavailable', attention: true},
@@ -194,8 +195,8 @@ async function openThemedSections(target) {
       const collapsedSize = await windowSize(page);
       await checkLayout(page);
 
-      // Open Accounts and connections, then its two visible parts: the code shows its countdown, and the button rows
-      // fit the phone. The app pairing part is hidden with Remote Control in this version.
+      // Open Accounts and connections, then its first two parts: the code shows its countdown, and the button rows
+      // fit the phone. The app pairing part stays collapsed, so its button does not show.
       await page.locator('#accounts-section > h3 .settings-toggle').click();
       assert.equal(await page.getByRole('button', {name: 'Manage remote connection', exact: true}).isVisible(), false);
       for (const id of ['chatgpt-section', 'github-section'])
@@ -243,9 +244,9 @@ async function openThemedSections(target) {
       await page.route('**/github', route => route.fulfill({json: {ok: true, github}}));
       await page.goto('http://127.0.0.1:9137/preview/');
       await page.getByRole('button', {name: 'Open settings', exact: true}).click();
-      // Remote Control is hidden in this version (browser_remote_paused.cjs): its part has no status and is left out.
+      // Every part has its status, the ChatGPT app pairing part too.
       await page.waitForFunction(() => [...document.querySelectorAll('#settings .settings-status')]
-        .filter(s => !s.closest('[data-remote]')).every(s => s.textContent !== ''));
+        .every(s => s.textContent !== ''));
       const size = await windowSize(page);
       await checkLayout(page);
       await page.screenshot({path: path.join(SHOTS, `settings-collapsed-${colorScheme}-1280.png`)});

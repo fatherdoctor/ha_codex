@@ -5,13 +5,13 @@ it is placed last in the developer instructions, directly before the AGENTS.md t
 """
 import re
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
 
-import relay_reads_mcp
 import verification_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,16 +72,16 @@ class BuiltinText(unittest.TestCase):
     def test_home_assistant_guidance_matches_each_paths_tools(self):
         integration = server.BUILTIN_INSTRUCTIONS.split("## Home Assistant Integration\n", 1)[1]
         integration = integration.split("\n## ", 1)[0]
-        _, page, remote, shared = re.split(r"(?m)^### .+\n", integration)
-        shared += " " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
+        # The page's part comes first and the part for every chat last.
+        parts = re.split(r"(?m)^### .+\n", integration)
+        page, shared = parts[1], parts[-1]
+        shared +=" " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
         common_tools = {"home_assistant_call.call", "home_assistant_call.app", "home_assistant_call.app_read"}
         cases = (
             (server.build_app_server_args, page, verification_mcp.TOOL,
              {"home_assistant.verify", "home_assistant_data.exchange_info",
               "home_assistant_data.history", "home_assistant_data.statistics"},
              {"entity", "find", "logs", "config_check", "dashboard_readback"}),
-            (server.relay_tool_args, remote, relay_reads_mcp.TOOL,
-             {"home_assistant_relay.read"}, {"state", "states"}),
         )
         for launch, guidance, schema, tools, operations in cases:
             references = set(re.findall(r"`(home_assistant\w*\.\w+)`", guidance + shared))
@@ -106,7 +106,7 @@ class BuiltinText(unittest.TestCase):
 
 
 class BuiltinReachesEveryChat(unittest.TestCase):
-    """Page chats and remote chats both end their developer instructions with the built-in text."""
+    """Page chats end their developer instructions with the built-in text."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -118,7 +118,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def instructions(self):
-        return {"page": server.build_page_instructions(), "remote": server.remote_control_instructions({})}
+        return {"page": server.build_page_instructions()}
 
     def test_each_path_ends_with_the_built_in_text_once(self):
         for path, text in self.instructions().items():
@@ -134,11 +134,6 @@ class BuiltinReachesEveryChat(unittest.TestCase):
 
     # A page thread sends PAGE_INSTRUCTIONS (test_app_thread_store.py), and Codex loads AGENTS_PATH from its
     # home through CODEX_AGENTS_LINK (test_agents_home.py): together they give the placement this class checks.
-
-    def test_the_remote_process_starts_with_the_built_in_text(self):
-        with patch.object(server, "read_options", return_value={}):
-            text = server.remote_control_supervisor.instructions_factory()
-        self.assertTrue(text.endswith(server.builtin_instructions() + "\n"))
 
     def test_rules_sent_through_exchange_info_carry_it_too(self):
         # A thread started outside the page gets the page rules from exchange_info; its size cap leaves room.
@@ -166,7 +161,6 @@ class BuiltinInSettings(unittest.TestCase):
         shown = self.client.get("/agents", headers=self.headers).get_json()["builtin"]
         self.assertEqual(shown, server.builtin_instructions())
         self.assertTrue(server.build_page_instructions().endswith(shown + "\n"))
-        self.assertTrue(server.remote_control_instructions({}).endswith(shown + "\n"))
 
     def test_saving_writes_only_the_owner_text(self):
         response = self.client.post("/agents", json={"content": "Synthetic owner rules."}, headers=self.headers)
@@ -182,6 +176,27 @@ class BuiltinInSettings(unittest.TestCase):
         script = (ROOT / "web" / "assets" / "studio.js").read_text(encoding="utf-8")
         self.assertIn('$("builtin-text").textContent = data.builtin', script)
         self.assertIn('api("agents", {content: $("agents").value})', script)
+
+
+class ManagedConfigTests(unittest.TestCase):
+    """The shipped managed config keeps the tool keys out of commands for every client, and holds nothing else."""
+
+    def setUp(self):
+        self.data = tomllib.loads((ROOT / "gate" / "managed_config.toml").read_text(encoding="utf-8"))
+
+    def test_the_shipped_managed_config_excludes_the_tool_keys(self):
+        policy = self.data["shell_environment_policy"]
+        self.assertIn("HA_*_CAPABILITY", policy["exclude"])
+        # With filters in the same table, Codex does not read exclude at all.
+        self.assertNotIn("filters", policy)
+
+    def test_the_managed_config_has_no_hooks(self):
+        # 0.3.6 removed the command check; allow_managed_hooks_only with no managed hooks keeps every hook off.
+        self.assertEqual(set(self.data), {"shell_environment_policy"})
+
+    def test_the_image_installs_it_where_codex_reads_managed_config(self):
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"COPY gate/requirements\.toml gate/managed_config\.toml /etc/codex/")
 
 
 if __name__ == "__main__":
