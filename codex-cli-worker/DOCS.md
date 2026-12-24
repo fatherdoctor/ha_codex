@@ -5,15 +5,89 @@ Ask Codex, in a chat inside Home Assistant, to explain your setup or change its 
 
 ## Install and sign in
 
-1. Add `https://github.com/fatherdoctor/ha_codex` under **Settings** > **Apps** > **Install app** > menu >
-   **Repositories**, then install and start this app.
-2. Restart Home Assistant when the notification asks, then add **Discovered: Codex** under **Settings** >
-   **Devices & services**.
-3. Open the chat with **Open Web UI**. In ChatGPT, turn on **Enable device code authorization for Codex**
-   (**Settings** > **Security**). In the chat, choose **Settings** > **Sign in**, open the link and enter the
-   one-time code.
+This route takes you from the install to a first answer that you can check. You need:
 
-More: [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in).
+- Home Assistant OS or Supervised, version 2026.5 or later, and an administrator account.
+- A 64-bit machine: `amd64` (most PCs) or `aarch64` (64-bit ARM, such as a Raspberry Pi 4 with the 64-bit system).
+- A ChatGPT account with access to Codex. Your plan and workspace set the limits.
+
+**From the Marketplace or HACS?** The integration alone gives you no chat. Install the app with the steps below.
+
+### Install the app
+
+1. [Add the repository to my Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Ffatherdoctor%2Fha_codex).
+   Before you confirm, check that the page opens your own Home Assistant and that the repository is
+   `https://github.com/fatherdoctor/ha_codex`.
+   - If the link fails, open **Settings** > **Apps** > **Install app** > menu > **Repositories** and add that address.
+   - If the repository is already there, find **Codex for Home Assistant** under **Settings** > **Apps** >
+     **Install app**. If the app is already installed, it is under **Settings** > **Apps**.
+2. Choose **Codex for Home Assistant**, then **Install**.
+3. Choose **Start** and wait until **Open Web UI** shows. Turn on **Show in sidebar** if you want a shortcut.
+
+| Problem | What to do |
+|---|---|
+| The app does not install or update | Its image may be missing. Compare the version on the app's page with the [published images](https://github.com/fatherdoctor/ha_codex/pkgs/container/codex-cli-worker), and your machine with the two types above. If the version is not there yet, wait and try again. |
+| The app installs but does not start | Read the app's **Log** tab. |
+| The Marketplace or HACS cannot download Codex | That is the integration, not the app. The app brings its own copy, so you do not need this download. |
+
+### Open the chat and sign in
+
+Choose **Open Web UI**. To come back later, use the sidebar or **Settings** > **Apps** > **Codex for Home Assistant** >
+**Open Web UI**. If the page says that your Home Assistant session expired, choose **Reload**.
+
+The chat works now, without a restart. If a banner asks for one, you can do it [later](#add-the-integration-later).
+
+On a new install, the page shows the sign-in:
+
+1. Choose **Open ChatGPT settings**. In ChatGPT, under **Security**, turn on device code authorization for Codex. If
+   you cannot change it, ask the administrator of your ChatGPT workspace.
+2. Return to the Codex page and choose **I did this**.
+3. Choose **Copy code and open ChatGPT**. Enter the code on the ChatGPT page that opens, by paste or by hand, and
+   approve. Never put the code in a chat.
+4. Return to the Codex page and wait for the message box. Opening the link is not enough: the page goes on only after
+   ChatGPT confirms the approval.
+
+**Back** on the code step returns to the ChatGPT setting. **Get a new code** replaces a code that ran out or does not
+work; use only the newest one.
+
+If you see only a greeting and no sign-in, the status was slow to load. Choose the **Codex** row at the foot of the
+chat's sidebar to see the account status, or close the page and open it again. If chats are already saved, choose
+**Sign in again** above the message box.
+
+### Check a first answer
+
+1. In Home Assistant, open **Settings** > **Developer tools** (**Tools** from version 2026.8) > **States**. Pick a sensor and copy
+   its entity ID.
+2. In the Codex chat, choose **New chat**. Press the button in the message box that names the permission mode (at first
+   **Ask for approval**) and choose **Read only**.
+3. Send this, with your entity ID in place of the bracketed part:
+
+   > What is the current state of [an entity ID from Developer Tools > States]? Include its unit if available. Change
+   > nothing.
+
+4. Wait for the reply in that chat, and compare it with **States** at the same moment. A sensor can change between the
+   two. `unavailable` or `unknown` is a correct result if **States** shows it too; Codex must not guess a value.
+
+- **Codex asks for access you did not expect:** choose **Deny**. This question needs no change.
+- **Codex cannot find the entity:** check the entity ID for a typing error.
+- **The task fails:** read the error in the chat, then check the sign-in and the quota at the foot of the sidebar. Send
+  the question again only after the task has ended.
+
+You are done. GitHub, app pairing and the advanced settings can wait.
+
+### Add the integration later
+
+The integration is optional for the chat. It adds entities, actions for automations, and repairs. The app has already
+put its files in place.
+
+1. Restart Home Assistant at a time that suits you: **Settings** > **System** > restart.
+2. Open **Settings** > **Devices & services**. At **Discovered: Codex**, choose **Add**, then **Submit**.
+
+If it is not there, look for a **Codex** entry that already exists, check that **Install the Codex integration** is on
+in the app's **Configuration** tab, and read the `Integration install:` line in the app's **Log** tab.
+
+More: [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in) and
+[Integration install](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#integration-install).
 
 ## Connect GitHub
 

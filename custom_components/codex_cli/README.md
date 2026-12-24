@@ -4,13 +4,10 @@ Codex connects Home Assistant to the local Codex for Home Assistant app. It lets
 
 ## Installation
 
-The Codex for Home Assistant app installs this integration for you. The steps with every detail are in the [repository README](../../README.md#installation).
+**This integration alone provides no chat.** The chat is in the Codex for Home Assistant app, which needs Home Assistant OS or Supervised. If you came from the Marketplace or HACS, install the app too.
 
-1. Add `https://github.com/fatherdoctor/ha_codex` as a Home Assistant app repository: **Settings** > **Apps** > **Install app** > menu > **Repositories**.
-2. Install and start the Codex for Home Assistant app. At start it copies this integration, in its own version, to `custom_components/codex_cli` in Home Assistant's configuration folder.
-3. Restart Home Assistant when the notification asks.
-4. Add **Discovered: Codex** under **Settings** > **Devices & services**.
-5. Open the app web UI and choose **Settings > Sign in** to sign in to Codex. See the [sign-in prerequisites](../../README.md#sign-in).
+1. Follow [Install and sign in](../../codex-cli-worker/DOCS.md#install-and-sign-in): it takes you from the app's install to a first answer that you can check. The chat works before this integration is loaded.
+2. Then [add the integration](../../codex-cli-worker/DOCS.md#add-the-integration-later). The app has already copied it, in its own version, to `custom_components/codex_cli` in Home Assistant's configuration folder, so it needs only a restart of Home Assistant and your confirmation.
 
 To install the integration yourself, first turn off the app option **Install the Codex integration**. Then add `https://github.com/fatherdoctor/ha_codex` as a custom repository of the category **Integration**, in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases; Codex is not in the default list, so a search finds it only after that step. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`. Restart Home Assistant, and add the integration from **Settings** > **Devices & services**. If the download fails, see [If a download is missing](../../README.md#if-a-download-is-missing).
 
@@ -103,7 +100,7 @@ When a task completes, fails or needs input, the worker fires the event `codex_c
 
 ## Task output
 
-A task returns a structured response with `status`, `summary`, `question`, `details` and `choices`. The first four are plain strings, and the Home Assistant consumer or notification service that receives them decides how they look. `choices` is a list of up to three short answers that Codex offers with a question; it is empty otherwise. The chat page formats Markdown in them (see [Formatted messages](../../codex-cli-worker/DOCS.md#formatted-messages)).
+A task returns a structured response with `status`, `summary`, `question`, `details` and `choices`. The first four are plain strings, and the Home Assistant consumer or notification service that receives them decides how they look. `choices` is a list of up to three short answers that Codex offers with a question; it is empty otherwise. The chat page formats Markdown in them (see [Formatted messages](../../docs/app-reference.md#formatted-messages)).
 
 To ask for a preferred style, add an instruction to the app's `AGENTS.md`, which you can edit from the app's web page (**Settings** > **Workspace instructions**). Codex treats it as guidance, not as a formatting guarantee. For Markdown-friendly output, add this:
 
