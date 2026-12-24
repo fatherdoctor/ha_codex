@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_server import server
-from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers, listing, repo_item
+from test_github_access import APP_TOKEN, OTHER, REPO, FakeHttp, Response, app_answers, listing, repo_item
 
 import github_access
 
@@ -261,6 +261,19 @@ class GitHubRouteTests(unittest.TestCase):
         with patch.object(self.service, "find_task", return_value="chat"), \
                 patch.dict(server.tasks, {"chat": {"permission_mode": "default"}}, clear=True):
             self.assertTrue(ask("push", writing["push"])["ok"])
+
+    def test_check_stores_an_added_repository_and_accept_makes_it_usable(self):
+        self.service._complete_app(APP_TOKEN)
+        self.http.gets = app_answers((REPO, OTHER))
+        for path, extra, usable in (("/github/check", [OTHER], [REPO]), ("/github/accept", [], [OTHER, REPO])):
+            with self.subTest(path=path):
+                response = self.ingress("POST", path)
+                self.assertEqual(response.status_code, 200, response.json)
+                github, stored = response.json["github"], self.service.store.read_state()
+                self.assertEqual((github["state"], github["extra"], github["can_accept"]), ("ok", extra, bool(extra)))
+                self.assertCountEqual(github["usable_repositories"], usable)
+                self.assertEqual(stored["extra"], extra)
+                self.assertCountEqual([repo["full_name"] for repo in stored["repositories"]], [REPO, OTHER])
 
     def test_a_state_change_notifies_under_its_own_id(self):
         self.service._complete_app(APP_TOKEN)
