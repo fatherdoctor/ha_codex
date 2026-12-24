@@ -88,8 +88,13 @@ markdownParser.use({
 const markdownInlineTags = { strong: "strong", em: "em", del: "del" };
 const markdownLinkSchemes = ["http:", "https:", "mailto:"];
 // The only Home Assistant screens a message can link to, each as the whole target.
-const markdownScreenPath =
-  /^\/config\/(?:integrations\/dashboard(?:\/add\?domain=[a-z0-9_]+)?|devices\/dashboard|automation\/(?:dashboard|edit\/[A-Za-z0-9_]+))$/;
+const markdownScreenPath = new RegExp(`^(?:${[
+  "/config/integrations/dashboard",
+  "/config/integrations/dashboard/add\\?domain=[a-z0-9_]+",
+  "/config/devices/dashboard",
+  "/config/automation/dashboard",
+  "/config/automation/edit/[A-Za-z0-9_]+",
+].join("|")})$`);
 /** Return a link target that is safe to open: a Home Assistant screen, a web or a mail address. */
 function markdownUrl(href) {
   return markdownScreenPath.test(href) ? href : markdownWebUrl(href);

@@ -18,8 +18,10 @@ import app_paths  # noqa: E402
 # builtin_instructions.md is not read either: it tells Codex that /config does not exist, so it names it on purpose.
 SKIPPED = {"app_paths.py"}
 # "/config" as the folder: at the start of a path, not after a name ("api/config", "lovelace/config", ".git/config",
-# "<slug>/config"), and not Home Assistant's frontend address of the app's pages ("/config/app/<slug>/...").
-OLD_FOLDER = re.compile(r"(?<![\w}>.\-/])/config(?![\w-])(?!/app/)")
+# "<slug>/config"), and not a Home Assistant frontend address: the app's pages ("/config/app/<slug>/...") and the
+# screens a chat message can link to (markdown.js).
+OLD_FOLDER = re.compile(r"(?<![\w}>.\-/])/config(?![\w-])(?!/app/)"
+                        r"(?!/(?:integrations|devices|automation)/dashboard\b|/automation/edit/)")
 SCRIPTS = ("codex-bwrap", "relay-launcher", "relay-tool-launcher", "apparmor.txt", "Dockerfile", "config.yaml")
 
 
@@ -59,9 +61,12 @@ class ConfigRootTests(unittest.TestCase):
             self.assertIn(name, names)
 
     def test_the_check_finds_a_planted_path_and_keeps_the_frontend_address(self):
-        for line in ('cwd="/config"', "ls /config/automations.yaml", "under /share or /config.", "/config/** rix,"):
+        for line in ('cwd="/config"', "ls /config/automations.yaml", "under /share or /config.", "/config/** rix,",
+                     "/config/automation/lights.yaml", "/config/integrations/x"):
             self.assertRegex(line, OLD_FOLDER)
-        for line in ('f"/config/app/{slug}/config"', '"http://supervisor/core/api/config/core/check_config"',
+        for line in ('f"/config/app/{slug}/config"', '"/config/integrations/dashboard/add?domain=met"',
+                     '"/config/devices/dashboard"', '"/config/automation/dashboard"', '"/config/automation/edit/17"',
+                     '"http://supervisor/core/api/config/core/check_config"',
                      '{"type": "lovelace/config"}', "the task's .git/config", "/configuration.yaml"):
             self.assertNotRegex(line, OLD_FOLDER)
 
