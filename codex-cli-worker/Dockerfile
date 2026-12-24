@@ -117,6 +117,8 @@ RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/
 COPY github_access.py github_local.py github_options.py github_mcp.py /
 # The device sign-in, the HTTP wrapper and the private store, which github_access.py imports by name.
 COPY github_signin.py /
+# The checked git operations (clone, link, fetch, pull and push), which github_access.py imports by name.
+COPY github_runner.py /
 COPY github_api.py /
 COPY github_askpass.py /usr/local/bin/codex-github-askpass
 COPY push_guard.py /usr/share/ha_codex/push_guard.py
