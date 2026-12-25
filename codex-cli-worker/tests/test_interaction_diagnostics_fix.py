@@ -85,17 +85,17 @@ class DiagnosticsReviewTests(unittest.TestCase):
             run.assert_called_once()
             release.assert_called_once_with(release='sample')
 
-    def test_f4_relay_reads_group_by_capability_and_keep_running_tasks(self):
-        with patch.object(server, 'diagnostics', self.recorder):
-            self.recorder.begin('long-task', 'addon_page')
-            for index in range(30):
-                server.record_relay_read(
-                    {'operation': 'state', 'domain': 'light', 'session': 'synthetic-session'},
-                    {'ok': True},
-                    None,
-                    self.recorder.clock(),
-                )
-            self.recorder.flush()
+    def test_f4_relay_reads_group_by_session_and_keep_running_tasks(self):
+        # The read tool of the old Remote Control is gone; the recorder still reads the records of older versions.
+        self.recorder.begin('long-task', 'addon_page')
+        for index in range(30):
+            self.recorder.relay_read(
+                'synthetic-session',
+                {'operation': 'state', 'domain': 'light'},
+                None,
+                self.recorder.clock(),
+            )
+        self.recorder.flush()
         rows = self.store.export()['interactions']
         self.assertEqual(len(rows), 2)
         self.assertEqual(sum((row['source'] == 'addon_page' for row in rows)), 1)

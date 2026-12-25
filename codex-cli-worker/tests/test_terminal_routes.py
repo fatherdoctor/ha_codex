@@ -75,7 +75,7 @@ OTHER_STEPS = (
     "retire_public_sign_in_images", "ensure_runtime_files", "link_agents_file", "write_full_access_requirements_at_start",
     "apply_interaction_limit", "interaction_logs", "refresh_core_address", "load_task_index", "load_message_queue",
     "schedule_service", "old_path_scan", "verification", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
-    "migrate_attachments", "attachment_cleanup_loop", "ha_call", "relay_call", "relay_reads", "github_service",
+    "migrate_attachments", "attachment_cleanup_loop", "ha_call", "github_service",
     "prepare_ha_docs", "ha_docs_refresh_loop", "auto_start_login_if_needed", "account_access_loop",
     "remote_control_supervisor", "stdin_reader", "live_codex", "start_next_queued",
 )

@@ -53,7 +53,7 @@ from ha_client import (
 )
 import policy as protected_policy
 from ha_data import HomeAssistantData
-from ha_call import HomeAssistantCall, RelayCall
+from ha_call import HomeAssistantCall
 import ha_data_mcp
 import ha_setup_mcp
 import hass_mcp
@@ -65,7 +65,6 @@ import tool_threads
 import update_status
 from core_address import CoreAddress, probe_core
 import core_access as core_access_module
-from relay_reads import RelayReads, ReadError as RelayReadError
 import retention
 import schedule_api
 import scheduling
@@ -140,7 +139,6 @@ def record_diagnostic(method, *args, **kwargs):
         return None
 
 
-RELAY_CALL_SOCKET = DATA_ROOT / "ha-call-relay.sock"
 CODEX_HOME = DATA_ROOT / "codex-home"
 OPTIONS_PATH = DATA_ROOT / "options.json"
 WORKER_TOKEN_PATH = DATA_ROOT / "worker_api_token"
@@ -7500,10 +7498,6 @@ def export_interaction_logs() -> Response:
         admin, refusal = ingress_admin()
         if admin is None:
             return jsonify({"ok": False, "error": refusal}), 403
-    try:
-        relay_reads.finish_observation_if_stopped()
-    except Exception:
-        pass
     record_diagnostic("flush")
     response = jsonify(interaction_logs.export())
     response.headers["Content-Disposition"] = 'attachment; filename="codex-interactions.json"'
@@ -8410,50 +8404,13 @@ def require_ingress(func):
     return wrapper
 
 
-def relay_process_state():
-    """Say that no relay process runs: Codex's own host replaced it, so the old relay sockets refuse each request."""
-    return None, False
-
-
-def relay_read_redact(value: str) -> str:
-    for secret in (ha_token(), api_token(), str(read_options().get('HA_TOKEN') or '').strip()):
-        if secret:
-            value = value.replace(secret, '[redacted]')
-    return redact(value)
-
-
-def record_relay_read(metadata, result, error, started):
-    """Group only worker-owned relay RPC observations within a capability lifetime."""
-    session = metadata.get("session")
-    if metadata.get("event") == "end":
-        record_diagnostic("relay_end", session)
-    else:
-        record_diagnostic("relay_read", session, metadata, error, started)
-
-
-relay_reads = RelayReads(relay_process_state, ha_token, relay_read_redact, observer=record_relay_read)
-
-
-def relay_running() -> bool:
-    """Return whether the remote-control process runs now and is not stopping; the app's calls hold only then."""
-    proc, stopping = relay_process_state()
-    return proc is not None and not stopping and proc.poll() is None
-
-
-def relay_probe_env() -> dict[str, str]:
-    """Return the environment of a relay probe: it starts no read session, so a probe never ends a running relay's."""
-    return codex_env()
-
-
 def relay_env() -> dict[str, str]:
-    """Return the environment of one relay launch; a read of the earlier launch can no longer finish.
+    """Return the environment of one relay launch; no tool gets a key.
 
-    Only Supervisor._loop calls it, just before the process starts (launch_env_factory); the probes use
-    relay_probe_env. The call bridge gets the app's own socket here; no tool gets a key.
+    Only Supervisor._loop calls it, just before the process starts (launch_env_factory).
     """
     refresh_core_address()
-    relay_reads.new_launch()
-    env = {**codex_env(), "HA_CALL_SOCKET": str(RELAY_CALL_SOCKET)}
+    env = dict(codex_env())
     # The relay cannot read s6's container environment, so the Home Assistant MCP server gets its token here,
     # under a name the shell exclude HA_*_CAPABILITY keeps from every command (hass_mcp.py).
     token = ha_token()
@@ -9056,9 +9013,7 @@ verification = Verification(
 ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,
                             read_options=read_options, redact=redact, diagnostics=diagnostics)
 # The one tool that changes the house; the worker sends each call with its own access and keeps no log of it.
-# A chat's calls and the ChatGPT app's calls come in on two sockets; the app's hold while its relay process runs.
 ha_call = HomeAssistantCall(store, ha_token, redact)
-relay_call = RelayCall(store, ha_token, relay_running=relay_running)
 
 
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
@@ -9175,8 +9130,12 @@ def main() -> None:
     verification.serve(DATA_ROOT / "verification.sock")
     ha_data.serve(DATA_ROOT / "ha-data.sock")
     ha_call.serve(DATA_ROOT / "ha-call.sock")
-    relay_call.serve(RELAY_CALL_SOCKET)
-    relay_reads.serve(DATA_ROOT / "relay-read.sock")
+    # The two sockets of the old Remote Control are not served any more; a file one of them left goes once.
+    for old in (DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock"):
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove the old socket {old.name}: {exc}", flush=True)
     schedule_service.serve(DATA_ROOT / "schedules.sock")
     github_service.serve(DATA_ROOT / "github.sock")
     # Nothing else is running yet, so interrupted work from the last run can go.

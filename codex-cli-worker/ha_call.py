@@ -2,11 +2,9 @@
 
 Codex asks the person before each call (the tool is not approved ahead), then its bridge,
 ha_call_mcp.py, passes the request here over a private socket with the thread id that Codex put in
-the call. A chat and the ChatGPT app's remote control each have their own socket, so the socket
-tells the worker which of the two asks. This module, not the bridge, holds the checks:
+the call. This module, not the bridge, holds the checks:
 
 - on the chat socket, a request that does not name the thread of a running chat sends nothing;
-- on the app's socket (RelayCall), a request while remote control does not run sends nothing;
 - a malformed request (a service that is not domain.service, an unknown field) sends nothing;
 - a request that names the entity ("name") is sent only when the name fits exactly one entity
   of the service's domain (name_match.py); otherwise it sends nothing and lists the candidates.
@@ -30,8 +28,8 @@ the action gives no data (script.turn_on, script.reload); only then is the same 
 
 It refuses no service by name: the person's answer to Codex's request is the gate.
 
-The same server has two tools for the apps (add-ons) of this Home Assistant, on the same two sockets and behind the
-same check of who asks. The bridge names the tool in its request; a request with no tool name is "call".
+The same server has two tools for the apps (add-ons) of this Home Assistant, on the same socket and behind the same
+check of who asks. The bridge names the tool in its request; a request with no tool name is "call".
 
 - "app" changes one app: install, update, start, stop or restart. Codex asks before each call, as for "call".
 - "app_read" reads: the store's list, one app's info, one app's logs. It is approved ahead, like the other reads.
@@ -84,9 +82,6 @@ RESPONSE_DOMAINS = frozenset({"script", "shell_command", "python_script"})
 # Home Assistant's whole message, from the same file, when ?return_response is sent to an action that gives no data.
 # It answers this before the action runs too, so the call may be sent again without the query.
 RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
-# The task name of the ChatGPT app's remote control. A page chat's id never has this form (it starts with a
-# date). The app's calls hold while the relay process runs, not for one turn.
-RELAY_TASK = "remote-control"
 
 # The apps (add-ons) of this Home Assistant: the Supervisor's own API, which the role "manager" opens.
 SUPERVISOR_URL = "http://supervisor"
@@ -476,7 +471,7 @@ class HomeAssistantCall:
         with self.lock:
             noted = self.noted.get(task_id)
             if noted is None:
-                return  # Not a chat exchange (the app's relay), or it has ended.
+                return  # Not a chat exchange, or it has ended.
             for row in rows:
                 noted.pop(row["entity_id"], None)
                 noted[row["entity_id"]] = (row, expected.get(row["entity_id"]))
@@ -624,7 +619,7 @@ class HomeAssistantCall:
 
     def canceled(self, task_id):
         """Whether the exchange that made the call was canceled, which ends the readback's wait."""
-        return task_id is not None and task_id != RELAY_TASK and self.store.cancellation_requested(task_id)
+        return task_id is not None and self.store.cancellation_requested(task_id)
 
     @staticmethod
     def read_entity(entity_id, token, seconds):
@@ -818,27 +813,3 @@ class HomeAssistantCall:
         os.chmod(path, 0o600)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
-
-
-class RelayCall(HomeAssistantCall):
-    """Answer the ChatGPT app's own socket: a request on it is remote control's, and holds while the relay runs.
-
-    The socket, not a key, says that the request is the app's: only the relay's bridge gets this
-    socket's path (server.relay_env), and a page chat's bridge uses the chat socket. The app has no chat on the
-    page; Codex in the relay asks the person in the app before each call.
-    """
-
-    def __init__(self, store, ha_token, relay_running):
-        """Keep the store and the token as the chat tool does, and relay_running, which says whether the
-        remote-control process runs now."""
-        super().__init__(store, ha_token)
-        self.relay_running = relay_running
-
-    def dispatch(self, payload):
-        if isinstance(payload, dict) and payload.get("tool") in (*PROMPT_TOOLS, *READ_TOOLS):
-            return {"status": "refused", "message": "Automation setup is available in page chats."}
-        return super().dispatch(payload)
-
-    def task_for(self, payload):
-        """Return RELAY_TASK while the relay runs and is not stopping, else None; the request's thread id is not read."""
-        return RELAY_TASK if self.relay_running() else None
