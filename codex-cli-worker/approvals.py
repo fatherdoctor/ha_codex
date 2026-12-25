@@ -18,8 +18,10 @@ import uuid
 from typing import Any, Callable, TextIO
 from urllib.parse import urlsplit
 
+import ha_setup
+import ha_setup_mcp
 import hass_mcp
-from approval_words import CODEX_APPS_SERVER, confirmation
+from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 DISPLAY_LIMIT = 32000
@@ -54,7 +56,8 @@ SESSION_DECISION = "acceptForSession"
 # server (hass_mcp.py), which Codex asks about before each call. The tools of the ChatGPT apps get a card too
 # (app_tool_request). Codex's question about any other server or tool is still declined (_elicitation_refusal).
 TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
-                        *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS)})
+                        *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
+                        *((ha_setup_mcp.SERVER_NAME, tool) for tool in ha_setup_mcp.PROMPT_TOOLS)})
 
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
 # arguments in tool_params. The tool name is only in its message, which for a tool outside the ChatGPT apps is always
@@ -74,6 +77,28 @@ _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
 # The log line names a tool in the characters of the first-form tool name only, so a title with spaces and a period
 # cannot add a second sentence to the line.
 _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
+
+def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
+    """Describe an editor change using the same redacted arguments the page displays."""
+    if (record.get("kind") != "tool" or not record["can_allow"]
+            or record.get("tool") != f"{ha_setup_mcp.SERVER_NAME}.automation"):
+        return confirmation(record)
+    try:
+        args = json.loads(record["arguments"])
+        ha_setup.validate("automation", args)
+    except (ValueError, RecursionError):
+        return confirmation(record)
+    title = _one_line(args["title"])
+    if args["operation"] == "restore":
+        verb = "Put back the earlier version of"
+        effect = "Home Assistant puts back the earlier configuration."
+    else:
+        verb = "Change" if "id" in args else "Save"
+        effect = "Home Assistant updates this automation. Codex describes it: " + _one_line(args["sentence"])
+    return {"what": f'{verb} the automation "{title}".',
+            "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
+            "effect": effect}
+
 
 def _elicitation_refusal(params: dict[str, Any]) -> str:
     """Name the tool server, when it has a plain name, in the refusal shown in the chat."""
@@ -527,7 +552,7 @@ class AppServerSession:
         else:
             record["note"] = "Known credentials are hidden. This does not change your sandbox setting or approve future requests."
         record.update(self._chat_offer(record))
-        record["confirmation"] = confirmation(record)
+        record["confirmation"] = _tool_confirmation(record)
         self._records.append(record)
         if self.unattended:
             # Saved before the answer. If the save fails, the error ends the exchange and Codex gets no answer.

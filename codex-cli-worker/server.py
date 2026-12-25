@@ -55,6 +55,7 @@ import policy as protected_policy
 from ha_data import HomeAssistantData
 from ha_call import HomeAssistantCall, RelayCall
 import ha_data_mcp
+import ha_setup_mcp
 import hass_mcp
 import remote_control
 import remote_host
@@ -5375,6 +5376,22 @@ def call_mcp_args(relay: bool = False) -> list[str]:
             for argument in ("--config", f"mcp_servers.home_assistant_call.{name}={json.dumps(value)}")]
 
 
+def setup_mcp_args() -> list[str]:
+    """Register the page chat's editor tools with their per-call approval modes."""
+    settings = {
+        "command": sys.executable,
+        "args": [str(Path(__file__).with_name("ha_setup_mcp.py"))],
+        "enabled": True,
+        "required": False,
+        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
+        "tool_timeout_sec": ha_setup_mcp.WAIT_SECONDS + 10,
+        **{f"tools.{name}.approval_mode": "prompt" for name in ha_setup_mcp.PROMPT_TOOLS},
+        **{f"tools.{name}.approval_mode": "approve" for name in ha_setup_mcp.READ_TOOLS},
+    }
+    return [argument for name, value in settings.items()
+            for argument in ("--config", f"mcp_servers.{ha_setup_mcp.SERVER_NAME}.{name}={json.dumps(value)}")]
+
+
 # Remote control's keys reach its bridges through their env_vars; a shell command of the relay must not see
 # them. A chat holds no key: its tool requests name the chat by thread id.
 SHELL_EXCLUDED_ENV = (remote_control.TOOL_KEY_EXCLUDE,)
@@ -5546,7 +5563,7 @@ def build_app_server_args() -> list[str]:
     """
     return [CODEX_BINARY, "app-server", "--config", 'approval_policy="on-request"',
             "--config", 'approvals_reviewer="user"', *verification_mcp_args(),
-            *data_mcp_args(), *scheduling_mcp_args(), *github_mcp_args(), *call_mcp_args(),
+            *data_mcp_args(), *scheduling_mcp_args(), *github_mcp_args(), *call_mcp_args(), *setup_mcp_args(),
             *hass_mcp.mcp_args(read_options(), sys.executable)]
 
 
@@ -9116,7 +9133,7 @@ ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api
                             read_options=read_options, redact=redact, diagnostics=diagnostics)
 # The one tool that changes the house; the worker sends each call with its own access and keeps no log of it.
 # A chat's calls and the ChatGPT app's calls come in on two sockets; the app's hold while its relay process runs.
-ha_call = HomeAssistantCall(store, ha_token)
+ha_call = HomeAssistantCall(store, ha_token, redact)
 relay_call = RelayCall(store, ha_token, relay_running=relay_running)
 
 

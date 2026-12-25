@@ -55,6 +55,8 @@ import requests
 
 import name_match
 import tool_threads
+import ha_setup
+from ha_setup_mcp import PROMPT_TOOLS, READ_TOOLS
 from relay_reads import ATTRIBUTES, PRIVATE, fetch_states, password_state
 
 SERVICE_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -447,10 +449,11 @@ def log_tail(raw):
 class HomeAssistantCall:
     """Answer the chat socket: send a call of a chat's running exchange to Home Assistant."""
 
-    def __init__(self, store, ha_token):
+    def __init__(self, store, ha_token, redact=lambda text: text):
         """Keep the chat store, and ha_token, which returns the worker's Home Assistant token or an empty string."""
         self.store = store
         self.ha_token = ha_token
+        self.redact = redact
         self.begun = set()
         # task id -> {entity id: (last readback row, expected state)} for the running exchange.
         self.noted = {}
@@ -522,6 +525,9 @@ class HomeAssistantCall:
             return {"status": "unavailable", "message": "No running exchange: nothing was sent"}
         arguments = payload.get("arguments")
         tool = payload.get("tool", "call")  # A request with no tool name is "call".
+        if tool in (*PROMPT_TOOLS, *READ_TOOLS):
+            return ha_setup.answer(tool, arguments, self.store, task_id, self.ha_token, self.redact,
+                                   is_active=lambda: self.task_for(payload) == task_id)
         if tool in ("app", "app_read"):
             return self.app_request(tool, arguments)
         if tool != "call":
@@ -827,6 +833,11 @@ class RelayCall(HomeAssistantCall):
         remote-control process runs now."""
         super().__init__(store, ha_token)
         self.relay_running = relay_running
+
+    def dispatch(self, payload):
+        if isinstance(payload, dict) and payload.get("tool") in (*PROMPT_TOOLS, *READ_TOOLS):
+            return {"status": "refused", "message": "Automation setup is available in page chats."}
+        return super().dispatch(payload)
 
     def task_for(self, payload):
         """Return RELAY_TASK while the relay runs and is not stopping, else None; the request's thread id is not read."""

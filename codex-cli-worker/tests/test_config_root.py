@@ -27,6 +27,10 @@ SCREEN_DECLARATIONS = {
     '"/config/automation/dashboard",',
     '"/config/automation/edit/[A-Za-z0-9_]+",',
 }
+FRONTEND_LINES = {
+    "web/assets/markdown.js": SCREEN_DECLARATIONS,
+    "ha_setup.py": {'"edit_path": f"/config/automation/edit/{automation_id}"}'},
+}
 SCRIPTS = ("codex-bwrap", "relay-launcher", "relay-tool-launcher", "apparmor.txt", "Dockerfile", "config.yaml")
 
 
@@ -50,7 +54,7 @@ def stray_config_lines():
             continue
         relative = path.relative_to(WORKER).as_posix()
         for number, line in enumerate(text.splitlines(), 1):
-            if relative == "web/assets/markdown.js" and line.strip() in SCREEN_DECLARATIONS:
+            if line.strip() in FRONTEND_LINES.get(relative, ()):
                 continue
             if OLD_FOLDER.search(line):
                 found.append(f"{relative}:{number}: {line.strip()}")
