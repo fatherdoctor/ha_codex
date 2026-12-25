@@ -102,21 +102,26 @@ class EditorTests(unittest.TestCase):
                 self.assertEqual(self.made()[0]["has_earlier_version"], earlier)
 
     def test_readback_and_reload(self):
-        for label, old, visibility, status, state in (
-            ("same title", True, [[ENTITY]], "unconfirmed", None),
-            ("delayed entity", False, [[], [ENTITY]], "saved", "off"),
-            ("missing entity", False, [[]], "saved", "unknown"),
+        def with_value(config, value):
+            return {**config, "triggers": [{**CONFIG["triggers"][0], "event_data": {"active": value}}]}
+
+        for label, old, config, visibility, status, state in (
+            ("same title", OLDER, CONFIG, [[ENTITY]], "unconfirmed", None),
+            ("true stored as 1", with_value(BODY, 1), with_value(CONFIG, True), [[ENTITY]], "unconfirmed", None),
+            ("0 stored as false", with_value(BODY, False), with_value(CONFIG, 0), [[ENTITY]], "unconfirmed", None),
+            ("delayed entity", None, CONFIG, [[], [ENTITY]], "saved", "off"),
+            ("missing entity", None, CONFIG, [[]], "saved", "unknown"),
         ):
             with self.subTest(label=label):
                 self.events.clear()
                 self.visible = visibility
-                self.keep_old = old
-                self.remote = {AUTOMATION_ID: OLDER} if old else {}
-                args = {**SAVE, "id": AUTOMATION_ID} if old else SAVE
+                self.keep_old = old is not None
+                self.remote = {AUTOMATION_ID: old} if old else {}
+                args = {**SAVE, "id": AUTOMATION_ID, "config": config} if old else SAVE
                 result = self.ask(args)
                 self.assertEqual((result["status"], result.get("state")), (status, state))
                 row = next(row for row in self.made() if row["id"] == result["id"])
-                self.assertEqual(row["confirmed"], not old)
+                self.assertEqual(row["confirmed"], old is None)
                 if label == "delayed entity":
                     self.assertEqual(self.events.count(("states",)), 2)
                 if state == "unknown":

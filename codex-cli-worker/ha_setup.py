@@ -111,12 +111,15 @@ def get_config(access, automation_id):
 
 
 def normalization(config):
-    """Account for the editor's id and the automation schema's renamed top-level keys."""
+    """Account for the editor's id and the automation schema's renamed top-level keys.
+
+    The result is JSON text, because Python finds true equal to 1 and false equal to 0.
+    """
     result = {key: value for key, value in config.items() if key != "id"}
     for old, new in (("trigger", "triggers"), ("condition", "conditions"), ("action", "actions")):
         if old in result and new not in result:
             result[new] = result.pop(old)
-    return result
+    return json.dumps(result, sort_keys=True)
 
 
 def made(record):
