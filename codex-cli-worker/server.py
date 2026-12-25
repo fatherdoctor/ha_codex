@@ -4937,43 +4937,6 @@ def home_assistant_api_instructions(options: dict[str, Any]) -> str:
     )
 
 
-def remote_control_instructions(options: dict[str, Any]) -> str:
-    """Offer token-free observational reads, keep native command decisions intact, and end with the built-in layer."""
-    return with_builtin_instructions(
-        f"You are running in the Home Assistant add-on. {old_config_note()} "
-        f"Put notes, scratch files and drafts in {working_folder()}, not in {CONFIG_ROOT}. "
-        + (f"Owner workspace instructions: {AGENTS_PATH}. " if AGENTS_PATH.is_file() else "")
-        + "When this thread continues on the Home Assistant page, "
-        "call the home_assistant_data exchange_info tool first there. "
-        "Use the home_assistant_relay.read tool for entity listings and state readback; it needs no hand-made HA_TOKEN. "
-        "Use operation states with a domain and bounded page, or state with an exact entity_id. It is read-only: "
-        "no service calls, reloads or credential access. A state read does not prove automation behavior. "
-        "To change the house, a reload and a restart included, use the home_assistant_call call tool when the user "
-        "asked for the change: Codex asks the owner before each call, and the request shows the service, target and "
-        "data. For an entity target, the call waits up to about 3 s for the requested state and returns its readback; "
-        "report the state that was read back, and say so if an entity did not change. Read any other state back "
-        "with home_assistant_relay.read. "
-        "To install, update, start, stop or restart an app (add-on) of this Home Assistant, use the "
-        "home_assistant_call tools app_read (list, info, logs) and app (Codex asks the owner before each app call); "
-        "the Apps section of the built-in text below has their rules. "
-        "The chat page's per-turn verification/history capabilities are separate and must not be reused. "
-        "For a supported read, prefer this tool instead of a shell socket command. If a different read needs shell networking, "
-        "request native approval for that specific network command on your own; do not silently give up after a sandbox network denial. "
-        "Keep API credentials private. A sandboxed command needing network or file access outside its sandbox must request "
-        "native approval for that specific action. Never bypass a denial or request permanent permission rules. "
-        "Native approval does not supply credentials. HA_URL is set only with a configured HA_TOKEN; when it is unset, use the tools instead of guessing a port. "
-        "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token. "
-        "Use the Home Assistant tools. If they cannot do it, say so and stop. "
-        "For an action that answers with data (calendar.get_events, weather.get_forecasts, todo.get_items), use home_assistant_call.call: home_assistant_mcp's call_service_tool cannot return that data. "
-        "An unauthenticated call counts as a failed login and gets the app banned. "
-        "The only exception is an API call with a configured HA_TOKEN, as the text below allows. "
-        + (home_assistant_api_instructions(options) or
-           "No Core API token is configured for direct commands. The read tool and the call tool still work through "
-           "the worker. "
-           "Direct API commands require a separately configured HA_TOKEN; do not obtain credentials from stores or process environments.")
-    )
-
-
 # The page's fixed instructions, sent as developerInstructions when the page starts or resumes a thread.
 # Codex reads them into the thread once, at its first turn (and again after a compaction), so they hold
 # only text that never changes. What changes from one message to the next is in exchange_info().
@@ -5341,7 +5304,7 @@ def data_mcp_args() -> list[str]:
 CALL_TOOL_TIMEOUT_SECONDS = 585
 
 
-def call_mcp_args(relay: bool = False) -> list[str]:
+def call_mcp_args() -> list[str]:
     """Register the tool that changes the house and the tool that changes an app, with the approval mode "prompt".
 
     With no mode a tool is "auto", and Codex's question then offers "Allow for this session", which ends the
@@ -5356,14 +5319,12 @@ def call_mcp_args(relay: bool = False) -> list[str]:
     counts a quiet tool call as silence.
 
     In a chat the bridge sends the thread id that Codex puts in each call, and the worker checks that a
-    person attends that chat's running exchange. Under remote control (relay=True) the bridge gets
-    HA_CALL_SOCKET, the path of the app's own socket (relay_env), so the socket says the call is the app's.
-    The worker behind the socket checks the chat or the relay, and the form of the request (ha_call.py).
+    person attends that chat's running exchange; the worker behind the socket checks the form of the
+    request (ha_call.py).
     """
     settings = {
         "command": sys.executable,
         "args": [str(Path(__file__).with_name("ha_call_mcp.py"))],
-        **({"env_vars": ["HA_CALL_SOCKET"]} if relay else {}),
         "enabled": True,
         "required": True,
         "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
@@ -5390,20 +5351,6 @@ def setup_mcp_args() -> list[str]:
     }
     return [argument for name, value in settings.items()
             for argument in ("--config", f"mcp_servers.{ha_setup_mcp.SERVER_NAME}.{name}={json.dumps(value)}")]
-
-
-# Remote control's keys reach its bridges through their env_vars; a shell command of the relay must not see
-# them. A chat holds no key: its tool requests name the chat by thread id.
-SHELL_EXCLUDED_ENV = (remote_control.TOOL_KEY_EXCLUDE,)
-
-
-def shell_exclude_args() -> list[str]:
-    """Keep every HA_*_CAPABILITY name out of the environment of the commands the relay's Codex runs.
-
-    The tools hold no key since 0.4.0; the one such name left is HA_MCP_CAPABILITY, the Supervisor token
-    that relay_env gives the bundled hass-mcp server.
-    """
-    return ["--config", "shell_environment_policy.exclude=" + json.dumps(list(SHELL_EXCLUDED_ENV))]
 
 
 # Each tool is bounded by its own rules (see docs/app-reference.md): a proposal stays disabled until the
@@ -8515,29 +8462,6 @@ def relay_env() -> dict[str, str]:
     return env
 
 
-def relay_read_mcp_args() -> list[str]:
-    settings = {
-        'command': sys.executable, 'args': [str(Path(__file__).with_name('relay_reads_mcp.py'))],
-        'enabled': True, 'required': True,
-        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 20,
-        'tools.read.approval_mode': 'approve',
-    }
-    return [argument for name, value in settings.items()
-            for argument in ('--config', f'mcp_servers.home_assistant_relay.{name}={json.dumps(value)}')]
-
-
-def relay_tool_args() -> list[str]:
-    """The relay's settings beside its instructions: the page's writable folders, and the app's tools: the read
-    tool, approved ahead, the call tool, which Codex asks for each time, and the Home Assistant MCP server when its
-    option is on (hass_mcp.py): its read tools approved ahead, its write tools asked about before each call.
-
-    The shell exclude keeps HA_MCP_CAPABILITY, the token relay_env gives hass-mcp, out of every command;
-    /etc/codex/managed_config.toml holds the same exclude for every client.
-    """
-    return [*shell_exclude_args(), *relay_writable_roots_args(), *relay_read_mcp_args(), *call_mcp_args(relay=True),
-            *hass_mcp.mcp_args(read_options(), sys.executable, relay=True)]
-
-
 def relay_writable_roots() -> list[str]:
     """Return the chat page's writable folders for a chat from the ChatGPT app, the memory folder last.
 
@@ -8548,7 +8472,7 @@ def relay_writable_roots() -> list[str]:
 
 
 def relay_writable_roots_args() -> list[str]:
-    """Return relay_writable_roots() as command line options."""
+    """Return relay_writable_roots() as command line options; the terminal's Codex takes them at its start."""
     return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(relay_writable_roots())]
 
 

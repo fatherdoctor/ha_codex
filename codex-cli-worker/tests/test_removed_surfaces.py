@@ -28,7 +28,6 @@ import test_approvals as fixtures
 import test_approvals_approval_api as approval_api
 
 import approvals
-import remote_control
 
 server = fixtures.server  # the worker module as the approval fixtures loaded it (test_server's copy)
 
@@ -67,10 +66,6 @@ class GrantLayerLaunchTests(unittest.TestCase):
                 self.assertNotIn(REMOVED_SERVER, servers)
                 for module in REMOVED_MODULES:
                     self.assertFalse(any(module in arg for arg in args))
-
-    def test_the_app_launch_registers_the_read_tool_the_call_tool_and_the_ha_mcp_server(self):
-        self.assertEqual(configured_servers(server.relay_tool_args()), {"home_assistant_relay", "home_assistant_call",
-                                                                   "home_assistant_mcp"})
 
     def test_the_page_rules_no_longer_name_the_act_tool(self):
         self.assertNotIn(REMOVED_SERVER, server.PAGE_INSTRUCTIONS)
@@ -176,16 +171,6 @@ class GuardExchangeTests(unittest.TestCase):
         self.assertNotIn("unchecked_edits", task)
         self.assertNotIn("refused actions were undone", str(task.get("summary")))
         self.assertFalse(hasattr(server, "refuse_planted_edits"))
-
-
-class GuardRemoteControlTests(unittest.TestCase):
-    """0.3.6: turn on starts the process with no check of the app's own in front of it."""
-
-    def test_the_supervisor_has_no_gate_or_watch(self) -> None:
-        for name in ("gate_problem", "hook_problem", "requirements_problem", "managed_exec_rules_problem",
-                     "exec_rules_self_test", "record_exec_rules_warning", "ConfigWatch", "GATE_MARKER"):
-            self.assertFalse(hasattr(remote_control, name), name)
-        self.assertNotIn("review", remote_control.Supervisor.__dict__)
 
 
 class HouseRulesTests(unittest.TestCase):

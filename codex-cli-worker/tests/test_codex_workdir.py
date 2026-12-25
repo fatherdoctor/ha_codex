@@ -231,9 +231,9 @@ class ChosenFolderTests(unittest.TestCase):
                 self.assertEqual(roots, [*server.TASK_WRITABLE_ROOTS, *([] if expected == default else [folder])])
                 self.assertEqual(list((root / "elsewhere").iterdir()), [], "nothing is made behind a link")
                 self.assertTrue(server.CODEX_WORKDIR.is_dir(), "the default folder keeps the pictures")
-                for text in (server.build_page_instructions(), server.remote_control_instructions({})):
-                    self.assertIn(folder, text)
-                    self.assertNotIn("@@WORKDIR@@", text)
+                text = server.build_page_instructions()
+                self.assertIn(folder, text)
+                self.assertNotIn("@@WORKDIR@@", text)
 
     def test_a_folder_deleted_while_the_app_runs(self) -> None:
         """The next turn starts in the default, with no missing root, and the live process starts again for it."""

@@ -554,10 +554,7 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(call_values)
         self.assertFalse([value for value in call_values if ".env_vars=" in value])
 
-    def test_only_the_relay_launch_hands_the_bridge_the_apps_socket(self):
-        relay = [value for value in configured(server.relay_tool_args())
-                 if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertIn('mcp_servers.home_assistant_call.env_vars=["HA_CALL_SOCKET"]', relay)
+    def test_no_launch_hands_the_bridge_the_apps_socket(self):
         for name, args in self.launches().items():
             with self.subTest(launch=name):
                 self.assertFalse([value for value in configured(args) if "env_vars" in value
@@ -586,12 +583,11 @@ class LaunchTests(unittest.TestCase):
             if ".env_vars=" in value and not value.startswith("mcp_servers.home_assistant_call."):
                 self.assertNotIn("HA_CALL_CAPABILITY", value)
 
-    def test_a_chat_launch_holds_no_key_and_only_the_relay_excludes_keys_from_shell_commands(self):
+    def test_a_chat_launch_holds_no_key(self):
         for name, args in self.launches().items():
             with self.subTest(launch=name):
                 self.assertFalse([value for value in configured(args) if value.startswith("shell_environment_policy.")])
                 self.assertFalse([value for value in configured(args) if "HA_CALL_CAPABILITY" in value])
-        self.assertIn('shell_environment_policy.exclude=["HA_*_CAPABILITY"]', configured(server.relay_tool_args()))
 
     def test_codex_never_inherits_a_call_key_from_the_worker(self):
         with patch.dict("os.environ", {"HA_CALL_CAPABILITY": "x", "HA_CALL_SOCKET": "/tmp/x"}), \
@@ -683,13 +679,13 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("home_assistant_call call tool", server.PAGE_INSTRUCTIONS)
 
     def test_every_chat_is_told_how_to_manage_apps(self):
-        """The page and the relay name the two app tools; the rules for them come with the built-in text."""
-        for text in (server.build_page_instructions(), server.remote_control_instructions({})):
-            self.assertIn("home_assistant_call tools app_read (list, info, logs) and app", text)
-            rules = " ".join(text.split("## Apps (Add-ons)", 1)[1].split("\n## ", 1)[0].split())
-            for words in ("which repository", "readback shows the version and the state",
-                          "only when the user asked", "cannot update itself"):
-                self.assertIn(words, rules)
+        """The page names the two app tools; the rules for them come with the built-in text."""
+        text = server.build_page_instructions()
+        self.assertIn("home_assistant_call tools app_read (list, info, logs) and app", text)
+        rules = " ".join(text.split("## Apps (Add-ons)", 1)[1].split("\n## ", 1)[0].split())
+        for words in ("which repository", "readback shows the version and the state",
+                      "only when the user asked", "cannot update itself"):
+            self.assertIn(words, rules)
 
     def test_the_token_text_points_changes_to_the_tool(self):
         text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})
@@ -700,16 +696,10 @@ class InstructionTests(unittest.TestCase):
     def test_the_rules_forbid_calling_home_assistant_directly(self):
         """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
         rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
-        for text in (server.build_page_instructions(), server.remote_control_instructions({}),
-                     server.remote_control_instructions({"HA_TOKEN": "invented-token"})):
-            self.assertIn(rule, text)
-            self.assertIn("If they cannot do it, say so and stop.", text)
-            self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
-
-    def test_the_app_token_text_points_changes_to_the_tool_too(self):
-        text = server.remote_control_instructions({"HA_TOKEN": "invented-token"})
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
+        text = server.build_page_instructions()
+        self.assertIn(rule, text)
+        self.assertIn("If they cannot do it, say so and stop.", text)
+        self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
 
 
 if __name__ == "__main__":
