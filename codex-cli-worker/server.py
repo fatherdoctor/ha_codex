@@ -8427,7 +8427,7 @@ def require_ingress(func):
 def relay_env() -> dict[str, str]:
     """Return the environment of one relay launch; no tool gets a key.
 
-    Only Supervisor._loop calls it, just before the process starts (launch_env_factory).
+    The old Remote Control engine called it; the host that replaced it uses remote_host_env. Only tests call it now.
     """
     refresh_core_address()
     env = dict(codex_env())
