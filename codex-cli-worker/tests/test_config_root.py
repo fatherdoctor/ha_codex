@@ -31,7 +31,7 @@ FRONTEND_LINES = {
     "web/assets/markdown.js": SCREEN_DECLARATIONS,
     "ha_setup.py": {'"edit_path": f"/config/automation/edit/{automation_id}"}'},
 }
-SCRIPTS = ("codex-bwrap", "relay-launcher", "relay-tool-launcher", "apparmor.txt", "Dockerfile", "config.yaml")
+SCRIPTS = ("codex-bwrap", "apparmor.txt", "Dockerfile", "config.yaml")
 
 
 def checked_files():

@@ -37,15 +37,12 @@ RUN apk add --no-cache \
     util-linux-misc \
     tzdata
 
-RUN install -D -m 0755 /usr/bin/bwrap /opt/codex-sandbox/bwrap.exec \
-    && install -m 0755 /usr/bin/bwrap /opt/codex-sandbox/relay-bwrap
+RUN install -D -m 0755 /usr/bin/bwrap /opt/codex-sandbox/bwrap.real
 
-COPY relay-launcher /opt/codex-sandbox/relay-launcher
-COPY relay-tool-launcher /opt/codex-sandbox/bwrap.real
 COPY codex-bwrap /opt/codex-sandbox/bwrap
 COPY codex-bwrap-probe.py /opt/codex-sandbox/codex-bwrap-probe.py
 
-RUN chmod 0555 /opt/codex-sandbox/bwrap /opt/codex-sandbox/relay-launcher /opt/codex-sandbox/bwrap.real /opt/codex-sandbox/bwrap.exec /opt/codex-sandbox/relay-bwrap
+RUN chmod 0555 /opt/codex-sandbox/bwrap /opt/codex-sandbox/bwrap.real
 
 ENV PATH="/opt/codex-sandbox:${PATH}"
 
