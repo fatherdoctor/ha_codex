@@ -46,6 +46,7 @@ class EditorTests(unittest.TestCase):
         self.enterContext(patch.object(ha_setup, "fetch_states", side_effect=self.states))
         self.enterContext(patch.object(ha_setup.time, "time_ns", return_value=123_000_000))
         self.enterContext(patch.object(ha_setup.time, "sleep"))
+        self.enterContext(patch.object(ha_setup, "LAST_ID", 0))
 
     def worker(self):
         store = chat_store({"chat": {"status": "running"}}, self.root)
@@ -151,6 +152,14 @@ class EditorTests(unittest.TestCase):
                     result = self.ask({"operation": "restore", "id": AUTOMATION_ID, "title": SAVE["title"]})
                     self.assertEqual(result["status"], "refused")
                     self.assertIn("automation.turn_off", result["message"])
+
+    def test_an_unanswered_save_keeps_its_id(self):
+        self.on_post = ha_client.requests.Timeout(ACCESS)
+        first = self.ask()
+        self.on_post = 200
+        second = self.ask()  # the clock stands still, and Home Assistant holds nothing under the first id yet
+        self.assertEqual((first["status"], second["status"]), ("unconfirmed", "saved"))
+        self.assertNotEqual(first["id"], second["id"])
 
     def test_refusals_never_post(self):
         unknown = {**CONFIG, "actions": [{"target": {"entity_id": "light.missing"}}]}

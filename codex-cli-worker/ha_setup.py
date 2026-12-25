@@ -14,6 +14,7 @@ from task_store import atomic_json_write
 
 CONFIG_LIMIT = 20_000
 RECORD_LOCK = threading.Lock()
+LAST_ID = 0  # the newest id that `prepare` gave out; its caller holds RECORD_LOCK
 TURN_OFF = "To turn it off, use automation.turn_off through home_assistant_call.call."
 ID = re.compile(r"[A-Za-z0-9_]+")
 ENTITY = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -153,6 +154,7 @@ def trim_versions(record):
 
 def prepare(access, args, record, is_active=lambda: True):
     """Choose the id and editor body, and stage an unconfirmed record entry."""
+    global LAST_ID
     operation = args["operation"]
     automation_id = args.get("id")
     entry = record.get(automation_id)
@@ -181,11 +183,12 @@ def prepare(access, args, record, is_active=lambda: True):
     ensure_active(is_active)
     new = automation_id is None
     if new:
-        candidate = now // 1_000_000
+        candidate = max(now // 1_000_000, LAST_ID + 1)
         while get_config(access, str(candidate)) is not None:
             ensure_active(is_active)
             candidate += 1
         ensure_active(is_active)
+        LAST_ID = candidate
         automation_id = str(candidate)
     else:
         previous = get_config(access, automation_id)
