@@ -6173,7 +6173,7 @@ def run_live_exchange(
 
     Return None when the live process cannot take the exchange before turn/start is sent (switched off, signed out,
     a failed start or wake); run_task then starts a process for this exchange, as before. The chat stays live after
-    the exchange; a timeout, a stall or a cancel interrupts only this chat's turn.
+    the exchange unless Remote Control is on. A timeout, a stall or a cancel interrupts only this chat's turn.
     """
     if not live_codex.ready_for_message():
         return None
@@ -6211,9 +6211,25 @@ def run_live_exchange(
         return ExchangeEnd(session, session.returncode, outcome == "timeout", outcome == "stalled", error)
     finally:
         live_codex.detach(task_id)
+        if remote_control_supervisor.enabled():
+            release_live_chat(task_id)
         with lock:
             if approval_sessions.get(task_id) is session:
                 approval_sessions.pop(task_id, None)
+
+
+def release_live_chat(task_id: str) -> None:
+    """Release an idle thread for Remote Control and recover from a failed unsubscribe."""
+    with lock:
+        if live_codex.chat(task_id).working:
+            return
+    try:
+        live_codex.pause(task_id)
+    except codex_host.HostError:
+        with lock:
+            if live_codex.chat(task_id).working:
+                return
+        live_codex.request_restart("a chat could not unload for Remote Control")
 
 
 def live_thread(task_id: str, thread_params: dict[str, Any]) -> tuple[str, subprocess.Popen[str]]:
@@ -8724,7 +8740,11 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     if action == "name":
         return rename_remote_control()
     if action == "start":
+        was_enabled = remote_control_supervisor.enabled()
         state = remote_control_supervisor.start()
+        if not was_enabled and remote_control_supervisor.enabled():
+            for task_id in live_codex.live_chats():
+                release_live_chat(task_id)
     elif action == "stop":
         state = remote_control_supervisor.stop()
     elif action == "pair":

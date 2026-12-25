@@ -9,7 +9,7 @@ import pytest
 
 
 BRIDGES = (
-    "github_mcp", "ha_call_mcp", "ha_data_mcp", "relay_reads_mcp",
+    "github_mcp", "ha_call_mcp", "ha_data_mcp",
     "scheduling_mcp", "verification_mcp",
 )
 WORKER = Path(__file__).resolve().parents[1]
@@ -85,7 +85,7 @@ def test_tool_call_forwards_arguments_and_reports_transport_failure(name, monkey
     module = importlib.import_module(name)
     adapter = {
         "github_mcp": "fetch", "ha_call_mcp": "call", "ha_data_mcp": "fetch",
-        "relay_reads_mcp": "read", "scheduling_mcp": "fetch", "verification_mcp": "verify",
+        "scheduling_mcp": "fetch", "verification_mcp": "verify",
     }[name]
     available = module.respond({"method": "tools/list"})["tools"]
     tool_name = available[0]["name"]
@@ -102,8 +102,7 @@ def test_tool_call_forwards_arguments_and_reports_transport_failure(name, monkey
     assert result["isError"] is False
     assert result["content"][0]["type"] == "text"
     assert {"sample": 1} in calls[0]
-    if name != "relay_reads_mcp":
-        assert calls[0][-1] == "thread-1"
+    assert calls[0][-1] == "thread-1"
 
     def unavailable(*args):
         raise OSError("disconnected")

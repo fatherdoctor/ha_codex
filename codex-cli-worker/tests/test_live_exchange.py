@@ -32,13 +32,14 @@ class LiveCodex:
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
-                 interrupt_delay: float = 0.0) -> None:
+                 interrupt_delay: float = 0.0, refuse_unload: bool = False) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
         self.crash_on_turn = crash_on_turn
         self.deaf = deaf  # Ignore turn/interrupt, as a turn that hangs would.
         self.interrupt_delay = interrupt_delay
+        self.refuse_unload = refuse_unload
         self.error_lines = error_lines
         self.sent: list[dict] = []
         self.lines: queue.Queue[str] = queue.Queue()
@@ -81,6 +82,8 @@ class LiveCodex:
                 threading.Timer(self.interrupt_delay, completed).start()
             else:
                 completed()
+        elif method == "thread/unsubscribe" and self.refuse_unload:
+            self.emit(id=request_id, error={"code": -32000, "message": "Unload refused"})
         elif method == "thread/unsubscribe":
             self.emit(id=request_id, result={})
             self.emit(method="thread/closed", params={"threadId": params["threadId"]})
@@ -250,6 +253,65 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertIsNone(live.returncode, "the live process stays up after the exchange")
         self.assertEqual(self.host.live_chats(), ["task"])
         self.assertNotIn("task", server.running_processes)
+
+    def test_remote_control_releases_threads(self):
+        cases = (
+            ("off", False, False, False),
+            ("on", True, False, False),
+            ("unload refused", True, True, False),
+            ("turned on with two loaded chats", False, False, True),
+        )
+        for label, enabled, refuse_unload, turn_on in cases:
+            with self.subTest(label=label), patch.dict(server.tasks, clear=True), patch.object(
+                server.remote_control_supervisor, "enabled", return_value=enabled
+            ) as remote_enabled:
+                self.host.close()
+                self.host = server.make_live_codex(**LIMITS)
+                server.live_codex = self.host
+                self.addCleanup(self.host.close)
+                self.spawned.clear()
+                self.next_live = lambda: LiveCodex(refuse_unload=refuse_unload)
+                first = self.message()
+                self.assertEqual(first["status"], "completed")
+                live = self.spawned[0]
+                session_id = first["session_id"]
+                if turn_on:
+                    working_id = self.host.wake("working", {}, server.live_tool_programs())
+                    try:
+                        with server.lock:
+                            self.host.chat("working").turn_running = True
+
+                        def start():
+                            remote_enabled.return_value = True
+                            return {"state": "starting"}
+
+                        with patch.object(server.remote_control_supervisor, "start", side_effect=start), patch.object(
+                            server, "ingress_admin", return_value=({"user_id": "fixture-admin"}, "")
+                        ):
+                            response = server.app.test_client().post(
+                                "/remote-control/start",
+                                headers={"X-Ingress-Path": "/api/hassio_ingress/test"},
+                                environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP},
+                            )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(self.host.live_chats(), ["working"])
+                        self.assertNotEqual(working_id, session_id)
+                    finally:
+                        with server.lock:
+                            self.host.chat("working").turn_running = False
+                self.assertEqual(
+                    [call["params"]["threadId"] for call in live.methods("thread/unsubscribe")],
+                    [session_id] if enabled or turn_on else [],
+                )
+                self.assertEqual(self.host.restart_due, refuse_unload)
+                second = self.message(session_id)
+                self.assertEqual(second["status"], "completed")
+                self.assertEqual(second["session_id"], session_id)
+                self.assertEqual(self.started_alone, [])
+                if (enabled and not refuse_unload) or turn_on:
+                    self.assertEqual(
+                        [call["params"]["threadId"] for call in live.methods("thread/resume")], [session_id]
+                    )
 
     def test_option_off_starts_codex_for_each_message(self):
         self.options["warm_start"] = False
