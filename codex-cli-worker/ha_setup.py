@@ -234,6 +234,9 @@ def save(access, args, path, record, redact, is_active=lambda: True):
     ensure_active(is_active)
     body = {key: value for key, value in config.items() if key != "id"}
     atomic_json_write(path, record)
+    if not is_active():
+        atomic_json_write(path, original)
+        raise Unavailable("No running exchange: nothing was sent")
     uncertain = {"status": "unconfirmed", "id": automation_id,
                  "message": "Could not confirm the save. Read the automation before retrying."}
     try:

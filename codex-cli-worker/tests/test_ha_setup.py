@@ -210,6 +210,18 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.assertEqual(self.made(), [])
 
+        self.calls.begin("chat")
+        self.events.clear()
+        real_write = ha_setup.atomic_json_write
+        def end_on_write(path, data):
+            real_write(path, data)
+            self.calls.end("chat")
+
+        with patch.object(ha_setup, "atomic_json_write", side_effect=end_on_write):
+            self.assertEqual(self.ask()["status"], "unavailable")
+        self.assertEqual(self.events, [("GET", AUTOMATION_ID, None)])
+        self.assertEqual(self.made(), [])
+
     def test_device_id_and_all_are_accepted_and_rejection_rolls_back(self):
         self.remote[AUTOMATION_ID] = OLDER
         config = {**CONFIG, "triggers": [{"trigger": "device", "entity_id": secrets.token_hex(16)}],
