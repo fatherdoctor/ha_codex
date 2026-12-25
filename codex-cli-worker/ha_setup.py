@@ -76,8 +76,9 @@ def entity_ids(value, field=None):
         if any(marker in value for marker in ("{{", "{%", "{#")):
             return
         for candidate in value.split(","):
-            if ENTITY.fullmatch(candidate.strip()):
-                yield candidate.strip()
+            candidate = candidate.strip().lower()  # Home Assistant lower-cases an entity id before it uses it.
+            if ENTITY.fullmatch(candidate):
+                yield candidate
 
 
 def states(access, timeout=None):

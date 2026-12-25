@@ -152,7 +152,9 @@ class EditorTests(unittest.TestCase):
     def test_refusals_never_post(self):
         unknown = {**CONFIG, "actions": [{"target": {"entity_id": "light.missing"}}]}
         restore = {"operation": "restore", "id": AUTOMATION_ID, "title": "Wrong"}
+        capital = {**CONFIG, "actions": [{"target": {"entity_id": "light.Missing"}}]}
         for args, status in (
+            ({**SAVE, "config": capital}, "refused"),
             ({**SAVE, "extra": True}, "refused"),
             ({**SAVE, "id": "../example"}, "refused"),
             ({**SAVE, "config": {**CONFIG, "mode": "x" * 20_000}}, "too_large"),
