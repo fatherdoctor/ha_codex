@@ -183,8 +183,6 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(self.ask()["status"], "failed")
         self.calls.end("chat")
         self.assertEqual(self.ask()["status"], "unavailable")
-        relay = ha_call.RelayCall(self.calls.store, lambda: ACCESS, lambda: True)
-        self.assertEqual(self.ask(worker=relay)["status"], "refused")
         self.assertFalse(any(event[0] == "POST" for event in self.events))
 
     def test_ended_chat_stops_before_post_and_record(self):

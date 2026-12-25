@@ -252,6 +252,22 @@ def test_ttyd_gets_codex_and_no_supervisor_token(running, monkeypatch):
     assert f"mcp_servers.{server.hass_mcp.SERVER_NAME}." in start["args"][-1]
 
 
+def test_the_start_removes_the_old_remote_control_sockets_and_serves_the_others(running):
+    old = [server.DATA_ROOT / name for name in ("ha-call-relay.sock", "relay-read.sock")]
+    for path in old:
+        path.write_text("invented", encoding="utf-8")
+    steps = {name: MagicMock() for name in OTHER_STEPS}
+    with patch.multiple(server, codex_version_status=lambda: {"version": "invented", "error": ""},
+                        sandbox_readiness=lambda: {"message": "invented"}, **steps), \
+            patch.object(server.app, "run"), patch.object(server.atexit, "register"):
+        server.main()
+    assert not [path.name for path in old if path.exists()]
+    served = {"verification": "verification.sock", "ha_data": "ha-data.sock", "ha_call": "ha-call.sock",
+              "schedule_service": "schedules.sock", "github_service": "github.sock"}
+    for name, socket_name in served.items():
+        assert steps[name].serve.call_args_list == [call(server.DATA_ROOT / socket_name)], name
+
+
 @pytest.mark.parametrize("usable", [True, False])
 def test_the_start_makes_the_folder_before_codex_and_goes_on_without_it(running, usable):
     """main() makes the folder before the first Codex process; without the folder the app still serves the chat page."""
