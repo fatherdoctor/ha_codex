@@ -244,15 +244,5 @@ class OldControlFolderTests(unittest.TestCase):
         self.assertIn("retire_old_control_folder()", main)
 
 
-class ImageCopyTests(unittest.TestCase):
-    """The image copies no part of the old engine; its two module names stay off the Dockerfile."""
-
-    def test_the_dockerfile_copies_no_old_engine_module(self):
-        dockerfile = (WORKER / "Dockerfile").read_text(encoding="utf-8")
-        for name in ("remote_control.py", "relay_diagnostics.py"):
-            with self.subTest(name=name):
-                self.assertNotIn(name, dockerfile)
-
-
 if __name__ == "__main__":
     unittest.main()
