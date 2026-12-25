@@ -297,11 +297,6 @@ class RouteTests(RemoteCase):
         self.assertEqual(server.remote_control_summary(),
                          {"enabled": True, "state": "error", "down_reason": "signed_out"})
 
-    def test_the_old_relay_sockets_answer_for_nobody(self) -> None:
-        self.new_host(True)
-        self.assertFalse(server.relay_running())
-        self.assertIsNone(server.relay_call.task_for({"arguments": {}}))
-
 
 if __name__ == "__main__":
     unittest.main()

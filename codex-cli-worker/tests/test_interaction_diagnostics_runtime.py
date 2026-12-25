@@ -11,7 +11,6 @@ from test_server import server
 import tool_threads
 from approvals import COMMAND_APPROVAL
 from interaction_diagnostics import InteractionRecorder, RollingDiagnostics
-from relay_reads import RelayReads, ReadError
 
 THREAD = '11111111-2222-4333-8444-555555555555'
 
@@ -123,45 +122,6 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.assertEqual([x['decision'] for x in row['events'] if x['kind'] == 'approval'], ['asked', 'allowed'])
         self.assertNotIn('CANARY', json.dumps(row))
         self.assertNotIn('echo sample', json.dumps(row))
-
-    def test_relay_read_observer_preserves_results_and_refusals(self):
-        proc = Mock()
-        proc.poll.return_value = None
-        engine = RelayReads(
-            lambda: (proc, False),
-            # The read backend receives a fake credential, which the observer must never log.
-            lambda: 'SYNTHETIC_TOKEN_CANARY',
-            lambda x: x,
-            # A private state value must still reach the caller but never the diagnostic observer.
-            fetch=lambda *_: {'entity_id': 'light.synthetic', 'state': 'PRIVATE_STATE_CANARY', 'attributes': {}},
-            observer=server.record_relay_read,
-        )
-        engine.new_launch()
-        result = engine.dispatch({
-            'arguments': {'operation': 'state', 'entity_id': 'light.synthetic'},
-        })
-        self.assertEqual(result['state'], 'PRIVATE_STATE_CANARY')
-        with self.assertRaises(ReadError):
-            engine.dispatch({
-                # This credential-shaped entity identifier must be refused by the read engine.
-                'arguments': {'operation': 'state', 'entity_id': 'sensor.private_token_canary'},
-            })
-        engine.end_observation()
-        rows = self.store.export()['interactions']
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['source'], 'relay_read')
-        self.assertEqual(rows[0]['outcome'], 'done')
-        self.assertEqual(rows[0]['events'][0]['domain'], 'light')
-        self.assertTrue(any(e['kind'] == 'error' for e in rows[0]['events']))
-        self.assertIn('credential', [e.get('rule') for e in rows[0]['events']])
-        self.assertNotIn('CANARY', json.dumps(rows))
-        self.assertNotIn('light.synthetic', json.dumps(rows))
-        # A failing observer exception must not alter a successful read (of a new launch: the first one ended).
-        engine.observer = Mock(side_effect=OSError('PRIVATE_CANARY'))
-        engine.new_launch()
-        self.assertEqual(engine.dispatch({
-            'arguments': {'operation': 'state', 'entity_id': 'light.synthetic'},
-        })['state'], 'PRIVATE_STATE_CANARY')
 
     def test_export_route_requires_auth_and_discloses_coverage_without_caching(self):
         self.recorder.begin('sample', 'addon_page')

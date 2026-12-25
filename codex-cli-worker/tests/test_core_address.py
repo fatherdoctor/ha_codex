@@ -1,11 +1,9 @@
-"""Core discovery, first-run relay read boundaries and launch integration."""
+"""Core discovery, the paths a state read may take, and launch integration."""
 import io
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -16,7 +14,6 @@ from unittest.mock import Mock, patch
 from test_server import server
 import core_address
 import relay_reads
-import relay_reads_mcp
 import remote_control
 
 
@@ -214,132 +211,21 @@ class AddressTests(unittest.TestCase):
             self.assertNotIn('HA_TOKEN', kwargs['env']); self.assertNotIn('SUPERVISOR_TOKEN', kwargs['env'])
             self.assertNotIn('HA_RELAY_CAPABILITY', kwargs['env']); self.assertGreaterEqual(metadata.call_count, 1)
 
-    def test_redaction_uses_the_effective_trimmed_core_credential(self):
-        with patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
-             patch.object(server, 'api_token', return_value='synthetic-worker'), \
-             patch.object(server, 'read_options', return_value={'HA_TOKEN': ' synthetic-core '}):
-            self.assertEqual(server.relay_read_redact('synthetic-core synthetic-worker synthetic-supervisor'),
-                             '[redacted] [redacted] [redacted]')
 
+class StateReadTests(unittest.TestCase):
+    """fetch_states, the read that the worker's own tools share."""
 
-class RelayReadTests(unittest.TestCase):
-    def setUp(self):
-        self.proc = types.SimpleNamespace(poll=lambda: None); self.stopping = False
-        self.fetch = Mock(return_value=[{'entity_id': 'light.sample', 'state': 'off', 'attributes': {'friendly_name': 'Sample light'}}])
-        self.broker = relay_reads.RelayReads(lambda: (self.proc, self.stopping), lambda: 'synthetic-supervisor',
-            lambda value: value.replace('synthetic-supervisor', '[redacted]'), self.fetch)
-        self.broker.new_launch()
-
-    def call(self, **args):
-        return self.broker.dispatch({'arguments': args})
-
-    def test_first_run_lists_entities_without_a_user_core_token(self):
-        result = self.call(operation='states', domain='light')
-        self.assertEqual(result['entities'][0]['entity_id'], 'light.sample')
-        self.fetch.assert_called_once_with('/states', 'synthetic-supervisor')
-        self.assertNotIn('synthetic-supervisor', json.dumps(result))
-
-    def test_state_only_returns_selected_observational_attributes(self):
-        self.fetch.return_value = {'entity_id': 'light.sample', 'state': 'off',
-            'attributes': {'friendly_name': 'Sample light', 'password': 'must never leave the worker'}}
-        result = self.call(operation='state', entity_id='light.sample', attributes=['friendly_name'])
-        self.assertEqual(result['attributes'], {'friendly_name': 'Sample light'})
-        self.assertNotIn('password', json.dumps(result))
-
-    def test_mutations_arbitrary_urls_and_credential_fields_fail_before_http(self):
-        cases = ({'operation': 'call_service'}, {'operation': 'config_check'}, {'operation': 'states', 'url': 'arbitrary'},
-                 {'operation': 'state', 'entity_id': 'light.sample', 'attributes': ['access_token']},
-                 {'operation': 'state', 'entity_id': 'sensor.api_token'},
-                 {'operation': 'state', 'entity_id': '../auth'}, {'operation': 'states', 'limit': True})
-        for args in cases:
-            with self.subTest(operation=args['operation']), self.assertRaises(ValueError):
-                self.broker.dispatch({'arguments': args})
-        self.fetch.assert_not_called()
-
-    def test_paging_excludes_credential_like_ids_and_marks_truncation(self):
-        self.fetch.return_value = [{'entity_id': 'sensor.api_token', 'state': 'hidden'},
-                                  {'entity_id': 'light.b', 'state': 'x' * 600}, {'entity_id': 'light.a', 'state': 'on'}]
-        result = self.call(operation='states', domain='light', limit=1)
-        self.assertEqual(result['total'], 2); self.assertEqual(result['next_offset'], 1)
-        self.assertEqual(result['entities'][0]['entity_id'], 'light.a')
-        result = self.call(operation='states', domain='light', offset=1, limit=1)
-        self.assertTrue(result['entities'][0]['state_truncated']); self.assertIsNone(result['next_offset'])
-
-    def test_no_launch_a_key_stop_and_exit_are_refused(self):
-        # The socket takes no key; a request with one, or before any launch, is refused.
-        for request in ({'capability': 'invented', 'arguments': {'operation': 'states'}}, {'operation': 'states'}):
-            with self.assertRaises(ValueError):
-                self.broker.dispatch(request)
-        unlaunched = relay_reads.RelayReads(lambda: (self.proc, False), lambda: 'synthetic-supervisor', str, self.fetch)
-        with self.assertRaises(ValueError):
-            unlaunched.dispatch({'arguments': {'operation': 'states'}})
-        self.stopping = True
-        with self.assertRaises(ValueError):
-            self.call(operation='states')
-        self.stopping = False; self.proc = types.SimpleNamespace(poll=lambda: 0)
-        with self.assertRaises(ValueError):
-            self.call(operation='states')
-        self.fetch.assert_not_called()
-
-    def test_a_diagnostics_export_in_the_launch_window_keeps_the_launch(self):
-        # Review case C2: the export ends the diagnostics session while no process runs yet, after relay_env.
-        self.proc = None
-        self.broker.finish_observation_if_stopped()
-        self.proc = types.SimpleNamespace(poll=lambda: None)
-        self.assertEqual(self.call(operation='states', domain='light')['entities'][0]['entity_id'], 'light.sample')
-
-    def test_inflight_result_is_discarded_after_a_new_launch(self):
-        def expire(*args):
-            self.broker.new_launch(); return []
-        self.fetch.side_effect = expire
-        with self.assertRaises(ValueError):
-            self.call(operation='states')
-
-    def test_concurrent_read_is_refused_without_another_backend_call(self):
-        self.broker.inflight.acquire()
-        try:
-            with self.assertRaises(ValueError):
-                self.call(operation='states')
-        finally:
-            self.broker.inflight.release()
-        self.fetch.assert_not_called()
-
-    def test_known_credentials_are_redacted_and_oversized_data_refused(self):
-        self.fetch.return_value = {'entity_id': 'light.sample', 'state': 'synthetic-supervisor', 'attributes': {}}
-        self.assertEqual(self.call(operation='state', entity_id='light.sample')['state'], '[redacted]')
-        self.fetch.return_value = {'entity_id': 'light.sample', 'state': 'off', 'attributes': {'friendly_name': 'x' * 70000}}
-        with self.assertRaises(ValueError):
-            self.call(operation='state', entity_id='light.sample', attributes=['friendly_name'])
-
-    def test_missing_worker_credential_and_invalid_core_response_fail_closed(self):
-        with patch.object(self.broker, 'token', return_value=''), self.assertRaises(ValueError):
-            self.call(operation='states')
-        self.fetch.assert_not_called()
-        self.fetch.return_value = {'not': 'a list'}
-        with self.assertRaises(ValueError):
-            self.call(operation='states')
-
-    def test_native_unix_bridge_and_a_stopping_relay(self):
-        if os.environ.get('PYTEST_CURRENT_TEST'):
-            import pytest_socket
-            pytest_socket.socket_allow_hosts([], allow_unix_socket=True)
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'read.sock'; listener = self.broker.serve(path)
-            try:
-                with patch.dict(os.environ, {'HA_RELAY_SOCKET': str(path)}):
-                    self.assertTrue(relay_reads_mcp.read({'operation': 'states'})['ok'])
-                    self.stopping = True
-                    self.assertFalse(relay_reads_mcp.read({'operation': 'states'})['ok'])
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            finally:
-                listener.shutdown(); listener.server_close()
-
-    def test_stdio_tool_registration_has_no_action_or_approval_tool(self):
-        script = Path(relay_reads_mcp.__file__)
-        messages = [{'id': 1, 'method': 'initialize'}, {'id': 2, 'method': 'tools/list'}]
-        result = subprocess.run([sys.executable, '-I', str(script)], input=''.join(json.dumps(m)+'\n' for m in messages),
-                                text=True, capture_output=True, timeout=5, check=True)
-        rows = [json.loads(line) for line in result.stdout.splitlines()]
-        tools = rows[1]['result']['tools']; self.assertEqual([tool['name'] for tool in tools], ['read'])
-        self.assertTrue(tools[0]['annotations']['readOnlyHint'])
-        self.assertEqual(tools[0]['inputSchema']['properties']['operation']['enum'], ['states', 'state'])
+    def test_only_a_state_path_reaches_core(self):
+        cases = (('/states', True), ('/states/light.sample', True), ('/states/', False), ('/states/../auth', False),
+                 ('/states/light.sample?x=1', False), ('/services/light/turn_on', False), ('/config', False),
+                 ('http://elsewhere.example.test/states', False))
+        for path, allowed in cases:
+            with self.subTest(path=path), patch.object(relay_reads, 'get_json', return_value=[]) as get:
+                if allowed:
+                    self.assertEqual(relay_reads.fetch_states(path, 'synthetic-supervisor'), [])
+                    self.assertEqual(get.call_args.args[:3], ('http://supervisor/core/api' + path, 'synthetic-supervisor',
+                                                              16 * 1024 * 1024))
+                else:
+                    with self.assertRaises(relay_reads.ReadError):
+                        relay_reads.fetch_states(path, 'synthetic-supervisor')
+                    get.assert_not_called()

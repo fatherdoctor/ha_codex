@@ -22,7 +22,7 @@ from chat_stores import chat_store
 import ha_call
 import ha_call_mcp
 import tool_threads
-from ha_call import HomeAssistantCall, RelayCall
+from ha_call import HomeAssistantCall
 
 # The worker's own access, invented and made at run time.
 ACCESS = "x" * 40
@@ -210,32 +210,6 @@ class NothingSentTests(AppTestCase):
         for tool, arguments in (("app", {"action": "install", "slug": SLUG}), ("app_read", {"action": "list"})):
             with self.subTest(tool=tool):
                 self.assert_nothing_sent(self.ask(tool, **arguments), "failed")
-
-
-class RelayTests(AppTestCase):
-    """On the app's socket a request holds while the relay runs, whatever thread id it has."""
-
-    def setUp(self):
-        super().setUp()
-        self.running = True
-        # No page chat runs: the relay's requests must not depend on one.
-        self.calls = RelayCall(chat_store({"t1": {"task_id": "t1", "status": "completed"}}), lambda: ACCESS,
-                               relay_running=lambda: self.running)
-
-    def test_a_running_relay_sends_the_request(self):
-        result = self.dispatch({"tool": "app", "thread_id": "relay-thread",
-                                "arguments": {"action": "restart", "slug": SLUG}})
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual([(item["method"], item["url"]) for item in self.fake.requests],
-                         [("POST", f"http://supervisor/addons/{SLUG}/restart"),
-                          ("GET", f"http://supervisor/addons/{SLUG}/info")])
-
-    def test_a_stopped_relay_sends_nothing(self):
-        self.running = False
-        for tool, arguments in (("app", {"action": "install", "slug": SLUG}), ("app_read", {"action": "list"}),
-                                ("app_read", {"action": "logs", "slug": SLUG})):
-            with self.subTest(tool=tool, arguments=arguments):
-                self.assert_nothing_sent(self.ask(tool, **arguments), "unavailable")
 
 
 class AnswerTests(AppTestCase):

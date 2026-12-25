@@ -1,9 +1,8 @@
-"""The Home Assistant URL change, after review: manifest, transport, attribution, privacy and relay locking."""
+"""The Home Assistant URL change, after review: manifest, transport, attribution, privacy, and the call's own checks."""
 import io
-import os
 import hashlib
-import threading
 import json
+import os
 from pathlib import Path
 import tempfile
 import types
@@ -12,9 +11,10 @@ from unittest.mock import Mock, patch
 import yaml
 from test_server import server
 import core_address
+import ha_call
 import relay_reads
-import relay_reads_mcp
 import remote_control
+from chat_stores import chat_store
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -45,15 +45,6 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(value['url'],'http://homeassistant:80')
         self.assertEqual([c.args for c in probe.call_args_list],[(8123,),(80,)])
 
-    def test_f2_three_megabyte_state_listing_stays_bounded_at_output(self):
-        raw=json.dumps([{'entity_id':'light.sample','state':'off','attributes':{'unselected':'x'*(3*1024*1024)}}]).encode()
-        _,_,session=response(raw)
-        broker=relay_reads.RelayReads(lambda:(types.SimpleNamespace(poll=lambda:None),False),lambda:'synthetic',lambda s:s)
-        broker.new_launch()
-        with patch.object(core_address.requests,'Session',return_value=session):
-            result=broker.dispatch({'arguments':{'operation':'states','domain':'light'}})
-        self.assertEqual(result['total'],1);self.assertLess(len(json.dumps(result)),65536)
-
     def test_f3_upstream_history_and_option_label_are_preserved(self):
         docs=(ROOT.parent/'docs/app-reference.md').read_text()
         self.assertIn('From **0.1.68**, a task that has `HA_TOKEN` also gets `HA_URL`,',docs)
@@ -66,20 +57,38 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(yaml.safe_load((ROOT/'translations/en.yaml').read_text())['configuration']['ha_url']['name'],'Home Assistant API URL')
 
     def test_f4_credential_substrings_and_password_mode_are_never_returned(self):
+        # Every caller asks PRIVATE about the part of the entity id after the domain (ha_call.py, name_match.py and
+        # verification.py each split on the first dot), so the test asks it the same way.
         for suffix in ('alarm_passcode','garage_codes','door_pincode','router_apikey','router_api_key','entry_otp','wifi_pw','secret_value','token_value'):
-            with self.subTest(suffix=suffix),self.assertRaises(ValueError):relay_reads.RelayReads.entity_id('input_text.'+suffix)
+            with self.subTest(suffix=suffix):
+                self.assertTrue(relay_reads.PRIVATE.search(('input_text.'+suffix).split('.', 1)[1]))
+        self.assertIsNone(relay_reads.PRIVATE.search('safe_label'))
         row={'entity_id':'input_text.sample','state':'synthetic-private-value','attributes':{'mode':'password'}}
-        fetch=Mock(return_value=[row]);broker=relay_reads.RelayReads(lambda:(types.SimpleNamespace(poll=lambda:None),False),lambda:'synthetic',lambda s:s,fetch)
-        broker.new_launch()
-        result=broker.dispatch({'arguments':{'operation':'states'}})
-        self.assertEqual(result['entities'],[])
-        fetch.return_value=row
-        with self.assertRaises(ValueError):broker.dispatch({'arguments':{'operation':'state','entity_id':row['entity_id']}})
+        self.assertTrue(relay_reads.password_state(row))
+        # A text entity with no attributes at all may be a password one, and its state is never returned.
+        self.assertTrue(relay_reads.password_state({'entity_id':'text.sample','state':'synthetic'}))
+        self.assertFalse(relay_reads.password_state({'entity_id':'input_text.sample','state':'synthetic','attributes':{'mode':'text'}}))
+        self.assertFalse(relay_reads.password_state({'entity_id':'light.sample','state':'synthetic'}))
 
     def test_f5_transient_discovery_is_retried_for_this_launch(self):
         fetch=Mock(side_effect=[OSError('synthetic timeout'),{'result':'ok','data':{'port':80,'ssl':False}}])
         value=core_address.CoreAddress().refresh({},'synthetic',fetch)
         self.assertEqual(value['url'],'http://homeassistant:80');self.assertEqual(fetch.call_count,2)
+
+    def test_f5_each_relay_launch_reads_the_address_again(self):
+        # A launch that found no address does not settle for it: the next launch reads Supervisor again.
+        address=core_address.CoreAddress();probe=Mock(return_value=False)
+        reads=Mock(side_effect=[ValueError('synthetic'),ValueError('synthetic'),{'result':'ok','data':{'port':8123,'ssl':False}}])
+        with patch.object(server,'core_address',address),patch.object(server,'read_options',return_value={**server.DEFAULT_OPTIONS,'HA_TOKEN':''}), \
+             patch.object(server,'ha_token',return_value='synthetic'),patch.object(core_address,'get_json',reads), \
+             patch.object(server,'probe_core',probe,create=True),patch.object(server,'check_core_access'), \
+             patch.object(server.time,'sleep'):
+            server.relay_env()
+            self.assertIsNone(address.value['url'],'An unavailable reading is not replaced by a default port.')
+            self.assertEqual([c.args for c in probe.call_args_list],[(8123,),(80,)])
+            server.relay_env()
+        self.assertEqual(reads.call_count,3)
+        self.assertEqual(address.value['url'],'http://homeassistant:8123')
 
     def test_f6_relay_environment_and_namespace_probe_run_outside_supervisor_lock(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(remote_control.threading,'Thread'):
@@ -91,6 +100,20 @@ class ReviewTests(unittest.TestCase):
             supervisor=remote_control.Supervisor('/synthetic/codex',Path(tmp)/'state',env,lambda:'Sample',popen=Mock(return_value=proc),run=Mock(return_value=types.SimpleNamespace(returncode=0)))
             supervisor.enabled=lambda:True;supervisor.wake=Mock();supervisor.wake.is_set.return_value=False;supervisor.wake.wait.return_value=True
             supervisor._loop()
+
+    def test_f6_a_relay_launch_gets_the_workers_own_environment_and_no_tool_socket(self):
+        # The relay runs Codex as the chats do, out of the worker's own environment. The call socket of the old
+        # Remote Control is gone, so no launch carries one, whatever a parent process set.
+        with patch.object(server,'read_options',return_value={**server.DEFAULT_OPTIONS,'HA_TOKEN':''}), \
+             patch.object(server,'ha_token',return_value='synthetic-supervisor'), \
+             patch.object(core_address,'get_json',return_value={'result':'ok','data':{'port':80,'ssl':False}}), \
+             patch.object(server,'check_core_access'), \
+             patch.dict(os.environ,{'CODEX_MARK':'invented','HA_CALL_SOCKET':'inherited','HA_RELAY_SOCKET':'inherited','SUPERVISOR_TOKEN':'inherited'}):
+            env=server.relay_env()
+        self.assertEqual((env['CODEX_HOME'],env['HOME']),(str(server.CODEX_HOME),str(server.DATA_ROOT)))
+        self.assertEqual(env['CODEX_MARK'],'invented')  # the worker's own environment, not a bare dict
+        for name in ('HA_CALL_SOCKET','HA_RELAY_SOCKET','SUPERVISOR_TOKEN'):
+            self.assertNotIn(name,env)
 
     def test_f7_ssl_override_preserves_certificate_verification_guidance(self):
         docs=(ROOT.parent/'docs/app-reference.md').read_text()
@@ -148,27 +171,23 @@ class TransportEdges(unittest.TestCase):
         result=core_address.CoreAddress().refresh({},'synthetic',Mock(side_effect=ValueError()),probe=probe)
         self.assertEqual(result['url'],'http://homeassistant:8123');probe.assert_called_once_with(8123)
 
+    def test_f2_a_listing_under_the_cap_comes_back_whole(self):
+        # A listing of about three megabytes fits under the cap, so every row of it comes back.
+        row='{"entity_id":"light.sample","state":"on"}'
+        listing=('['+','.join([row]*75000)+']').encode()
+        self.assertGreater(len(listing),3*1024*1024)
+        _,_,session=response(listing)
+        with patch.object(core_address.requests,'Session',return_value=session):
+            self.assertEqual(len(relay_reads.fetch_states('/states','synthetic')),75000)
+
     def test_f2_above_sixteen_megabytes_has_clear_error(self):
-        raw,_,session=response(b'x'*(16*1024*1024+1))
-        with patch.object(core_address.requests,'Session',return_value=session),self.assertRaisesRegex(relay_reads.StateResponseTooLarge,'16 MiB'):
+        # The reply is past the cap; the error names the cap only and carries none of Core's bytes.
+        body=b'invented-state-bytes'
+        _,_,session=response(body*((16*1024*1024)//len(body)+1))
+        with patch.object(core_address.requests,'Session',return_value=session),self.assertRaises(relay_reads.StateResponseTooLarge) as raised:
             relay_reads.fetch_states('/states','synthetic')
-
-    def test_f4_password_mode_and_compound_names_are_filtered_in_listings(self):
-        rows=[{'entity_id':'input_text.'+name,'state':'synthetic','attributes':{'mode':mode}} for name,mode in (('entry_passcode','text'),('sample','PASSWORD'),('safe_label','text'))]
-        broker=relay_reads.RelayReads(lambda:(types.SimpleNamespace(poll=lambda:None),False),lambda:'synthetic',lambda s:s,Mock(return_value=rows))
-        broker.new_launch()
-        result=broker.dispatch({'arguments':{'operation':'states'}})
-        self.assertEqual([r['entity_id'] for r in result['entities']],['input_text.safe_label'])
-
-    def test_f5_each_relay_launch_retries_after_an_unavailable_launch(self):
-        metadata=Mock(side_effect=[ValueError(),ValueError(),{'result':'ok','data':{'port':80,'ssl':False}}])
-        with patch.object(server,'core_address',core_address.CoreAddress()),patch.object(server,'ha_token',return_value='synthetic'), \
-             patch.object(server,'read_options',return_value={**server.DEFAULT_OPTIONS,'HA_TOKEN':'synthetic-core'}), \
-             patch.object(core_address,'get_json',metadata),patch.object(server,'probe_core',return_value=False), \
-             patch.object(server,'check_core_access'),patch.object(server.time,'sleep'):
-            first=server.relay_env();second=server.relay_env()
-        self.assertNotIn('HA_URL',first);self.assertEqual(second['HA_URL'],'http://homeassistant:80')
-        self.assertEqual(metadata.call_count,3)
+        self.assertEqual(str(raised.exception),'Core state response exceeds 16 MiB. Request a single entity instead.')
+        self.assertNotIn('invented-state-bytes',str(raised.exception))
 
     def test_f6_stop_during_refresh_never_starts_a_relay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,18 +202,24 @@ class TransportEdges(unittest.TestCase):
             self.assertEqual(list((Path(tmp)/'remote_control_control').glob('rc-*')),[])
 
 
-class NativeErrorTests(unittest.TestCase):
-    def test_f2_limit_error_reaches_native_tool_without_raw_backend_data(self):
-        if os.environ.get('PYTEST_CURRENT_TEST'):
-            import pytest_socket
-            pytest_socket.socket_allow_hosts([],allow_unix_socket=True)
-        broker=relay_reads.RelayReads(lambda:(types.SimpleNamespace(poll=lambda:None),False),lambda:'synthetic',lambda s:s,
-            Mock(side_effect=relay_reads.StateResponseTooLarge('Core state response exceeds 16 MiB. Request a single entity instead.')))
-        broker.new_launch()
-        with tempfile.TemporaryDirectory() as tmp:
-            path=Path(tmp)/'read.sock';listener=broker.serve(path)
-            try:
-                with patch.dict(os.environ,{'HA_RELAY_SOCKET':str(path)}):
-                    result=relay_reads_mcp.read({'operation':'states'})
-                self.assertFalse(result['ok']);self.assertIn('16 MiB',result['error'])
-            finally:listener.shutdown();listener.server_close()
+class CallCheckTests(unittest.TestCase):
+    """The chat call's own cancellation check, which is the only one it holds now.
+
+    The app's socket and RelayCall are gone (0.6). tests/test_readback_truth.py holds the readback wait itself, and
+    this card does not name it, so the check that ends that wait is characterized here.
+    """
+
+    def test_only_the_exchanges_own_cancellation_ends_the_wait(self):
+        store=chat_store({'canceled':{'status':'running','cancellation_requested':True},'open':{'status':'running'},
+                          'remote-control':{'status':'running','cancellation_requested':True}})
+        calls=ha_call.HomeAssistantCall(store,lambda:'synthetic')
+        self.assertTrue(calls.canceled('canceled'))
+        # Another chat's cancellation says nothing about this exchange, and neither does an id the store does not hold.
+        self.assertFalse(calls.canceled('open'));self.assertFalse(calls.canceled('a chat that never ran'))
+        # The name the app's calls used to hold under is an ordinary chat id now, checked like any other.
+        self.assertTrue(calls.canceled('remote-control'))
+        # No exchange of its own, so the store is not asked at all; it would answer False for such an id anyway.
+        asked=Mock()
+        with patch.object(store,'cancellation_requested',asked):
+            self.assertFalse(calls.canceled(None))
+        asked.assert_not_called()

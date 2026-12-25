@@ -75,7 +75,7 @@ OTHER_STEPS = (
     "retire_public_sign_in_images", "ensure_runtime_files", "link_agents_file", "write_full_access_requirements_at_start",
     "apply_interaction_limit", "interaction_logs", "refresh_core_address", "load_task_index", "load_message_queue",
     "schedule_service", "old_path_scan", "verification", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
-    "migrate_attachments", "attachment_cleanup_loop", "ha_call", "relay_call", "relay_reads", "github_service",
+    "migrate_attachments", "attachment_cleanup_loop", "ha_call", "github_service",
     "prepare_ha_docs", "ha_docs_refresh_loop", "auto_start_login_if_needed", "account_access_loop",
     "remote_control_supervisor", "stdin_reader", "live_codex", "start_next_queued",
 )
@@ -250,6 +250,22 @@ def test_ttyd_gets_codex_and_no_supervisor_token(running, monkeypatch):
     assert start["args"][start["args"].index("-c") + 1] == server.codex_workdir()
     assert server.CODEX_BINARY in start["args"][-1]
     assert f"mcp_servers.{server.hass_mcp.SERVER_NAME}." in start["args"][-1]
+
+
+def test_the_start_removes_the_old_remote_control_sockets_and_serves_the_others(running):
+    old = [server.DATA_ROOT / name for name in ("ha-call-relay.sock", "relay-read.sock")]
+    for path in old:
+        path.write_text("invented", encoding="utf-8")
+    steps = {name: MagicMock() for name in OTHER_STEPS}
+    with patch.multiple(server, codex_version_status=lambda: {"version": "invented", "error": ""},
+                        sandbox_readiness=lambda: {"message": "invented"}, **steps), \
+            patch.object(server.app, "run"), patch.object(server.atexit, "register"):
+        server.main()
+    assert not [path.name for path in old if path.exists()]
+    served = {"verification": "verification.sock", "ha_data": "ha-data.sock", "ha_call": "ha-call.sock",
+              "schedule_service": "schedules.sock", "github_service": "github.sock"}
+    for name, socket_name in served.items():
+        assert steps[name].serve.call_args_list == [call(server.DATA_ROOT / socket_name)], name
 
 
 @pytest.mark.parametrize("usable", [True, False])
