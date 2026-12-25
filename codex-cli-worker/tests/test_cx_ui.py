@@ -1,6 +1,7 @@
 """Quiet Studio keeps native boundaries while adding files and conversation controls."""
 import base64
 import json
+import secrets
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ import test_attachments as attachments
 from test_server import server
 import test_cx_pair_f as admin
 import test_queue as queue
+from test_remote_host import House, TUESDAY
 
 
 class StudioTests(unittest.TestCase):
@@ -144,6 +146,21 @@ class StudioTests(unittest.TestCase):
 class PairingURLPrivacyTests(unittest.TestCase):
     setUp = admin.AdministratorPairingTests.setUp
     ingress = admin.AdministratorPairingTests.ingress
+
+    def test_native_host_keeps_both_pairing_codes_out_of_its_log(self):
+        house = House(self)
+        house.started()
+        value, opaque = secrets.token_hex(4), secrets.token_hex(16)
+        house.answers["pair"] = [(0, {"manualPairingCode": value, "pairingCode": opaque, "expiresAt": TUESDAY + 600})]
+
+        ok, state = house.host.pair()
+
+        self.assertTrue(ok)
+        self.assertEqual(state["pairing_code"], value)
+        self.assertTrue(state["pairing_url"].endswith(opaque))
+        log = "\n".join(state["log"])
+        self.assertNotIn(value, log)
+        self.assertNotIn(opaque, log)
 
     def test_pairing_url_is_only_returned_to_a_verified_ingress_administrator(self):
         self.state['pairing_url'] = 'https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID'
