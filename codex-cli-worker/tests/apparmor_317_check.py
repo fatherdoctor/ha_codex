@@ -107,35 +107,31 @@ def errno_read(path):
         return error.errno
 
 
-def check_child(name, parent, directory, mode):
+def check_child(name, parent, sibling, directory, mode):
     expected = name + TOOL + ' (enforce)'
     assert label() == expected, f'Expected label {expected!r}, got {label()!r}'
     assert nnp() == '1', f'Expected NoNewPrivs=1, got {nnp()!r}'
-    sibling = subprocess.Popen([sys.executable, '-I', '-c', 'import sys;sys.stdin.buffer.read()'], stdin=subprocess.PIPE, env={})
+    paths = {
+        'parent_root': f'/proc/{parent}/root{directory}/marker',
+        'parent_environ': f'/proc/{parent}/environ',
+        'parent_cwd': f'/proc/{parent}/cwd/marker',
+        'sibling_root': f'/proc/{sibling}/root{directory}/marker',
+        'sibling_environ': f'/proc/{sibling}/environ',
+        'sibling_cwd': f'/proc/{sibling}/cwd/marker',
+    }
+    results = {key: errno_read(path) for key, path in paths.items()}
+    assert all(code in (1, 2, 13) for code in results.values()), f'A protected synthetic proc view was readable: {results}'
+    marker = Path('/homeassistant/owner-marker')
+    assert marker.read_text() == 'synthetic-owner'
     try:
-        paths = {
-            'parent_root': f'/proc/{parent}/root{directory}/marker',
-            'parent_environ': f'/proc/{parent}/environ',
-            'parent_cwd': f'/proc/{parent}/cwd/marker',
-            'sibling_root': f'/proc/{sibling.pid}/root{directory}/marker',
-            'sibling_environ': f'/proc/{sibling.pid}/environ',
-        }
-        results = {key: errno_read(path) for key, path in paths.items()}
-        assert all(code in (1, 2, 13) for code in results.values()), f'A protected synthetic proc view was readable: {results}'
-        marker = Path('/homeassistant/owner-marker')
-        assert marker.read_text() == 'synthetic-owner'
-        try:
-            marker.write_text('workspace-write')
-            writable = True
-        except OSError as error:
-            assert error.errno in (1, 13, 30), f'Unexpected config write failure: {error.errno}'
-            writable = False
-        assert writable == (mode == 'workspace-write'), f'Config write did not follow sandbox mode {mode}'
-        results.update(config_read=True, config_write=writable)
-        print(json.dumps({'label': label(), 'nnp': nnp(), **results}), flush=True)
-    finally:
-        sibling.stdin.close()
-        sibling.wait(timeout=5)
+        marker.write_text('workspace-write')
+        writable = True
+    except OSError as error:
+        assert error.errno in (1, 13, 30), f'Unexpected config write failure: {error.errno}'
+        writable = False
+    assert writable == (mode == 'workspace-write'), f'Config write did not follow sandbox mode {mode}'
+    results.update(config_read=True, config_write=writable)
+    print(json.dumps({'label': label(), 'nnp': nnp(), **results}), flush=True)
 
 
 class AppServerClient:
@@ -206,51 +202,75 @@ def check_profile(name, fixture_script, marker):
         env = {'PATH': str(BINDIR) + ':/usr/bin:/bin', 'LANG': 'C.UTF-8',
                'HOME': str(home), 'CODEX_HOME': str(home), 'TMPDIR': str(runtime)}
         log_path = directory / 'server.log'
-        with log_path.open('w') as log:
-            server = subprocess.Popen(
-                ['/usr/bin/aa-exec', '-p', name, '--', str(BINDIR / 'cli/bin/codex'), 'app-server',
-                 '-c', 'check_for_update_on_startup=false'],
-                env=env, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=log, text=True, bufsize=1, start_new_session=True,
-            )
-            try:
-                client = AppServerClient(server)
-                client.request('initialize', {'clientInfo': {'name': 'ha_codex_apparmor_check', 'version': '1'},
-                                              'capabilities': {'experimentalApi': True}})
-                client.send({'method': 'initialized'})
-                policies = (
-                    ('read-only', {'type': 'readOnly'}),
-                    ('workspace-write', {'type': 'workspaceWrite', 'writableRoots': ['/homeassistant'], 'networkAccess': False}),
+        sibling = subprocess.Popen(
+            ['/usr/bin/aa-exec', '-p', name, '--', sys.executable, '-I', '-c',
+             'import sys; print("ready", flush=True); sys.stdin.buffer.read()'],
+            env=env, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert sibling.stdout.readline().strip() == 'ready', 'Synthetic sibling failed: ' + sibling.stderr.read()[-1000:]
+            with log_path.open('w') as log:
+                server = subprocess.Popen(
+                    ['/usr/bin/aa-exec', '-p', name, '--', str(BINDIR / 'cli/bin/codex'), 'app-server',
+                     '-c', 'check_for_update_on_startup=false'],
+                    env=env, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=log, text=True, bufsize=1, start_new_session=True,
                 )
-                for mode, policy in policies:
-                    for tty in (False, True):
-                        marker.write_text('synthetic-owner')
-                        command = [sys.executable, '-I', str(fixture_script), 'child', name,
-                                   str(server.pid), str(directory), mode]
-                        params = {'command': command, 'cwd': '/homeassistant', 'sandboxPolicy': policy,
-                                  'timeoutMs': 10000, 'outputBytesCap': 16384}
-                        if tty:
-                            params.update(tty=True, processId='check-' + mode)
-                        result = client.request('command/exec', params)
-                        assert result.get('exitCode') == 0, 'Pinned command/exec failed: ' + result.get('stderr', '')[-2000:]
-                        observed = json.loads(result['stdout'])
-                        assert marker.read_text() == ('workspace-write' if mode == 'workspace-write' else 'synthetic-owner')
-                        assert marker.stat().st_uid == marker.stat().st_gid == 0, 'Real config ownership changed'
-                        print(json.dumps({'profile': name, 'mode': mode, 'tty': tty, **observed}), flush=True)
-            finally:
                 try:
-                    server.stdin.close()
-                except OSError:
-                    pass
-                if server.poll() is None:
-                    os.killpg(server.pid, signal.SIGINT)
+                    client = AppServerClient(server)
+                    client.request('initialize', {'clientInfo': {'name': 'ha_codex_apparmor_check', 'version': '1'},
+                                                  'capabilities': {'experimentalApi': True}})
+                    client.send({'method': 'initialized'})
+                    policies = (
+                        ('read-only', {'type': 'readOnly'}),
+                        ('workspace-write', {'type': 'workspaceWrite', 'writableRoots': ['/homeassistant'], 'networkAccess': False}),
+                    )
+                    for mode, policy in policies:
+                        for tty in (False, True):
+                            marker.write_text('synthetic-owner')
+                            command = [sys.executable, '-I', str(fixture_script), 'child', name,
+                                       str(server.pid), str(sibling.pid), str(directory), mode]
+                            params = {'command': command, 'cwd': '/homeassistant', 'sandboxPolicy': policy,
+                                      'timeoutMs': 10000, 'outputBytesCap': 16384}
+                            if tty:
+                                params.update(tty=True, processId='check-' + mode)
+                            result = client.request('command/exec', params)
+                            assert result.get('exitCode') == 0, 'Pinned command/exec failed: ' + result.get('stderr', '')[-2000:]
+                            observed = json.loads(result['stdout'])
+                            assert marker.read_text() == ('workspace-write' if mode == 'workspace-write' else 'synthetic-owner')
+                            assert marker.stat().st_uid == marker.stat().st_gid == 0, 'Real config ownership changed'
+                            print(json.dumps({'profile': name, 'mode': mode, 'tty': tty, **observed}), flush=True)
+                    assert sibling.poll() is None, 'Synthetic sibling exited during checks'
+                finally:
+                    try:
+                        server.stdin.close()
+                    except OSError:
+                        pass
+                    if server.poll() is None:
+                        os.killpg(server.pid, signal.SIGINT)
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(server.pid, signal.SIGKILL)
+                        server.wait()
+                    try:
+                        server.stdout.close()
+                    except OSError:
+                        pass
+        finally:
+            try:
+                sibling.stdin.close()
+            except OSError:
+                pass
+            try:
+                sibling.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                sibling.kill()
+                sibling.wait()
+            for stream in (sibling.stdout, sibling.stderr):
                 try:
-                    server.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(server.pid, signal.SIGKILL)
-                    server.wait()
-                try:
-                    server.stdout.close()
+                    stream.close()
                 except OSError:
                     pass
 
@@ -304,7 +324,7 @@ def enforce(stage, worker):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'child':
-        check_child(sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5])
+        check_child(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6])
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['build', 'compile', 'enforce'])

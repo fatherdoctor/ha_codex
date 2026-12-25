@@ -705,7 +705,7 @@ class RemoteControlCommands(unittest.TestCase):
                         programs.add(os.readlink(f"/proc/{pid}/exe"))
                 time.sleep(0.1)
             self.assertEqual(command.result()["exitCode"], 0, command.result())
-        self.assertEqual({name for name in programs if "bwrap" in name}, {"/opt/codex-sandbox/bwrap.exec"})
+        self.assertEqual({name for name in programs if "bwrap" in name}, {"/opt/codex-sandbox/bwrap.real"})
 
 
 if __name__ == "__main__":
