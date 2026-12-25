@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
-from approvals import AppServerSession, COMMAND_APPROVAL, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT
+from approvals import AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT
 
 
 ADMIN_ID = "a" * 32
@@ -46,6 +48,9 @@ class ApprovalTests(unittest.TestCase):
 
     def setUp(self):
         """Start a live, initialized turn with captured audit records and events."""
+        self.start_session()
+
+    def start_session(self, command=None):
         self.writer = Transport()
         self.records = []
         self.events = []
@@ -59,12 +64,18 @@ class ApprovalTests(unittest.TestCase):
             on_approvals=lambda records: setattr(self, "records", records),
             on_final=self.finals.append, is_active=lambda: self.active,
             redact=lambda text: text.replace("secret-value", "[redacted]"),
+            command=command,
         )
         self.session.start()
         self.session.receive({"id": "worker-1", "result": {}})
         self.session.receive({"id": "worker-2", "result": {
             "thread": {"id": "thread"}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}})
-        self.session.receive({"id": "worker-3", "result": {"turn": {"id": "turn"}}})
+        if command == "compact":
+            self.session.receive({"id": "worker-3", "result": {}})
+            self.session.receive({"method": "turn/started", "params": {
+                "threadId": "thread", "turn": {"id": "turn"}}})
+        else:
+            self.session.receive({"id": "worker-3", "result": {"turn": {"id": "turn"}}})
 
     def request(self, *, method=COMMAND_APPROVAL, request_id=0, **fields):
         """Publish a server request using its real protocol field names."""
@@ -368,6 +379,66 @@ class ApprovalTests(unittest.TestCase):
         self.assertNotIn("image-bytes", recorded)
         self.assertNotIn("private-content", recorded)
         self.assertIn("Checking the configuration", recorded)
+
+    def test_compaction_notices(self):
+        """Compaction updates the same notice during an answer and survives saving."""
+        task_id = "compaction-test"
+        cases = (
+            (None, "started", "first", "thread", "turn", ("running",)),
+            (None, "completed", "first", "other", "turn", ("running",)),
+            (None, "completed", "first", "thread", "other", ("running",)),
+            (None, "completed", "first", "thread", "turn", ("done",)),
+            (None, "completed", "second", "thread", "turn", ("done", "done")),
+            (None, "started", "third", "thread", "turn", ("done", "done", "running")),
+            ("compact", "started", "first", "thread", "turn", ()),
+            ("compact", "completed", "first", "thread", "turn", ()),
+            ("review", "completed", "first", "thread", "turn", ("done",)),
+        )
+        for command in (None, "compact", "review"):
+            self.start_session(command)
+            server.start_activity(task_id, "turn")
+            self.addCleanup(server.task_activity.pop, task_id, None)
+
+            def record(event):
+                self.events.append(event)
+                server.record_activity_event(task_id, event)
+
+            self.session.on_event = record
+            for mode, method, item_id, thread_id, turn_id, statuses in cases:
+                if mode != command:
+                    continue
+                with self.subTest(command=command, method=method, item=item_id, thread=thread_id, turn=turn_id):
+                    before = len(self.events)
+                    self.session.receive({"method": f"item/{method}", "params": {
+                        "threadId": thread_id, "turnId": turn_id, "item": {
+                            "id": item_id, "type": "contextCompaction",
+                            "status": "failed", "text": "Invented discarded context",
+                        }}})
+                    if command == "compact" or (thread_id, turn_id) != ("thread", "turn"):
+                        self.assertEqual(len(self.events), before)
+                    with server.lock:
+                        live = server.activity_payload_locked(server.task_activity[task_id])
+                    self.assertEqual(
+                        [(step["id"], step["kind"], step["status"]) for step in live["steps"]],
+                        [(name, "notice", status) for name, status in zip(("first", "second", "third"), statuses)],
+                    )
+                    for step in live["steps"]:
+                        self.assertIn("shortening" if step["status"] == "running" else "shortened", step["text"])
+                    self.assertNotIn("Invented discarded context", json.dumps([self.events, live]))
+            if command != "compact":
+                item = ({"type": "exitedReviewMode", "review": "Review result"} if command == "review"
+                        else {"type": "agentMessage", "phase": "final_answer", "text": "Answer"})
+                self.session.receive({"method": "item/completed", "params": {
+                    "threadId": "thread", "turnId": "turn", "item": {"id": "answer", **item}}})
+            self.session.receive({"method": "turn/completed", "params": {
+                "threadId": "thread", "turn": {"id": "turn", "status": "completed"}}})
+            self.assertEqual(self.finals, [{None: "Answer", "compact": COMPACT_ANSWER, "review": "Review result"}[command]])
+            with tempfile.TemporaryDirectory(dir=".") as directory:
+                with patch.object(server, "activity_file", return_value=Path(directory) / "activity.json"), \
+                        patch.object(server, "write_task_log"):
+                    server.finish_activity(task_id)
+                    stored = server.load_stored_activity(task_id, "turn")
+            self.assertEqual(stored["steps"], live["steps"])
 
     def test_reasoning_summary_stream_updates_one_activity_step_until_completion(self):
         """Summary deltas reach the live activity, while other turns and raw content do not."""

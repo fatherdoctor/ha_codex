@@ -2331,6 +2331,12 @@ def activity_step_from_item(item: dict[str, Any]) -> dict[str, Any] | None:
             return None
         step["kind"] = "plan"
         step["text"], _ = clip_activity_text("\n".join(lines), ACTIVITY_TEXT_MAX)
+    elif kind == "context_compaction":
+        step["kind"] = "notice"
+        step["text"] = (
+            "Codex is shortening this chat to make room" if raw_status == "in_progress" else
+            "Codex shortened this chat to make room. It works on with a summary of what came before."
+        )
     else:
         step["kind"] = "other"
         step["text"] = (kind.replace("_", " ").replace(".", " ").strip() or "step").capitalize()

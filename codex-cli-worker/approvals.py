@@ -928,10 +928,16 @@ class AppServerSession:
             if kind == self._answer_item and method == "item/completed":
                 self._final_text = COMPACT_ANSWER if kind == "contextCompaction" else str(item.get("review") or "")
             return
+        if kind == "contextCompaction":
+            notice = {"id": item["id"], "type": "context_compaction"}
+            if method == "item/started":
+                notice["status"] = "in_progress"
+            self.on_event({"type": method.replace("/", "."), "item": notice})
+            return
         mapped = {"agentMessage": "agent_message", "commandExecution": "command_execution",
                   "fileChange": "file_change", "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
         if kind not in mapped and kind != "reasoning":
-            # No event, no image bytes in the log: a picture comes from the session file, its place from this report.
+            # Reasoning and compaction pass through; pictures only record placement. Other unmapped items stay out.
             if kind == "imageGeneration" and method == "item/completed" and not self._answer_item:
                 self._image_ids[str(item.get("id"))] = None
                 self.image_count = len(self._image_ids)
