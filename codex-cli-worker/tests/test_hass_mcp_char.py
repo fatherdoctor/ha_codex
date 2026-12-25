@@ -33,12 +33,6 @@ class HassMcpConfigurationTests(unittest.TestCase):
         self.assertEqual(settings["tool_timeout_sec"], 90)
         self.assertNotIn("env_vars", settings)
 
-    def test_relay_settings_add_only_the_capability_variable_name(self):
-        python = "/sample/bin/python3"
-        chat = hass_mcp.settings(python)
-        relay = hass_mcp.settings(python, relay=True)
-        self.assertEqual(relay, {**chat, "env_vars": ["HA_MCP_CAPABILITY"]})
-
     def test_tool_settings_list_each_tool_with_its_approval_mode(self):
         settings = hass_mcp.settings("/sample/bin/python3")
         expected_modes = {
@@ -60,33 +54,25 @@ class HassMcpConfigurationTests(unittest.TestCase):
         self.assertEqual(modes["set_dashboard_config"], "prompt")
 
     def test_disabled_option_omits_all_config_arguments(self):
-        for relay in (False, True):
-            with self.subTest(relay=relay):
-                args = hass_mcp.mcp_args(
-                    {"home_assistant_mcp": False}, "/sample/bin/python3", relay=relay
-                )
-                self.assertEqual(args, [])
+        args = hass_mcp.mcp_args({"home_assistant_mcp": False}, "/sample/bin/python3")
+        self.assertEqual(args, [])
 
-    def test_enabled_option_emits_json_config_pairs_for_chat_and_relay(self):
+    def test_enabled_option_emits_json_config_pairs(self):
         python = '/sample with spaces/bin/python="example"'
         prefix = "mcp_servers.home_assistant_mcp."
-        for relay in (False, True):
-            with self.subTest(relay=relay):
-                args = hass_mcp.mcp_args({}, python, relay=relay)
-                explicit = hass_mcp.mcp_args(
-                    {"home_assistant_mcp": True}, python, relay=relay
-                )
-                self.assertEqual(args, explicit)
-                decoded = {}
-                for flag, argument in zip(args[::2], args[1::2], strict=True):
-                    key, separator, value = argument.partition("=")
-                    self.assertEqual(flag, "--config")
-                    self.assertEqual(separator, "=")
-                    self.assertTrue(key.startswith(prefix), key)
-                    setting = key.removeprefix(prefix)
-                    self.assertNotIn(setting, decoded)
-                    decoded[setting] = json.loads(value)
-                self.assertEqual(decoded, hass_mcp.settings(python, relay=relay))
+        args = hass_mcp.mcp_args({}, python)
+        explicit = hass_mcp.mcp_args({"home_assistant_mcp": True}, python)
+        self.assertEqual(args, explicit)
+        decoded = {}
+        for flag, argument in zip(args[::2], args[1::2], strict=True):
+            key, separator, value = argument.partition("=")
+            self.assertEqual(flag, "--config")
+            self.assertEqual(separator, "=")
+            self.assertTrue(key.startswith(prefix), key)
+            setting = key.removeprefix(prefix)
+            self.assertNotIn(setting, decoded)
+            decoded[setting] = json.loads(value)
+        self.assertEqual(decoded, hass_mcp.settings(python))
 
 
 class ToolStartWaitTests(unittest.TestCase):
@@ -102,7 +88,6 @@ class ToolStartWaitTests(unittest.TestCase):
                 "call": server.call_mcp_args(),
                 "scheduling": server.scheduling_mcp_args(),
                 "github": server.github_mcp_args(),
-                "relay read": server.relay_read_mcp_args(),
                 "Home Assistant MCP": hass_mcp.mcp_args({}, sys.executable),
             }
         for program, args in programs.items():

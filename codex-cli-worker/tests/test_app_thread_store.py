@@ -153,15 +153,13 @@ class FixedTextTests(unittest.TestCase):
                       description)
         self.assertIn("A message you can answer from what you know and from the chat needs no call.", description)
 
-    def test_the_tool_needs_no_approval_and_the_app_thread_rules_point_to_it(self):
-        """exchange_info is approved like history; the remote-control rules tell an app thread to call it on the page."""
+    def test_the_tool_needs_no_approval(self):
+        """exchange_info is approved like history."""
         args = server.data_mcp_args()
         self.assertIn('mcp_servers.home_assistant_data.tools.exchange_info.approval_mode="approve"', args)
         tool = next(tool for tool in ha_data_mcp.TOOLS if tool["name"] == "exchange_info")
         self.assertTrue(tool["annotations"]["readOnlyHint"])
         self.assertEqual(tool["inputSchema"]["properties"], {})
-        with patch.object(server, "read_options", return_value={}):
-            self.assertIn("call the home_assistant_data exchange_info tool first", server.remote_control_instructions({}))
 
 
 class ExchangeRecordTests(unittest.TestCase):

@@ -27,7 +27,6 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 import approvals
 import hass_mcp
 import hass_mcp_launch
-import remote_control as rc
 
 WORKER = Path(__file__).resolve().parents[1]
 PREFIX = f"mcp_servers.{hass_mcp.SERVER_NAME}."
@@ -88,8 +87,7 @@ class ToolListTests(unittest.TestCase):
     def test_every_write_tool_is_on_prompt_on_every_launch(self):
         # A write tool with no mode would be "auto", whose question offers "Allow for this session".
         with patch.object(server, "read_options", return_value={}):
-            launches = {"page": server.build_app_server_args(),
-                        "relay": server.relay_tool_args()}
+            launches = {"page": server.build_app_server_args()}
         for name, args in launches.items():
             settings = server_settings(args)
             for tool in hass_mcp.WRITE_TOOLS:
@@ -107,10 +105,9 @@ class LaunchTests(unittest.TestCase):
 
     def launches(self, options):
         with patch.object(server, "read_options", return_value=options):
-            return {"page": server.build_app_server_args(),
-                    "relay": server.relay_tool_args()}
+            return {"page": server.build_app_server_args()}
 
-    def test_on_by_default_for_a_page_chat_and_the_relay(self):
+    def test_on_by_default_for_a_page_chat(self):
         for options in ({}, {"home_assistant_mcp": True}):
             launches = self.launches(options)
             with self.subTest(options=options):
@@ -119,9 +116,6 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(page["args"], [hass_mcp.LAUNCHER])
                 self.assertFalse(page["required"])
                 self.assertNotIn("env_vars", page)
-                relay = server_settings(launches["relay"])
-                self.assertEqual(relay["env_vars"], [hass_mcp.KEY_ENV])
-                self.assertEqual(relay["enabled_tools"], [*hass_mcp.READ_TOOLS, *hass_mcp.WRITE_TOOLS])
 
     def test_off_removes_the_server_everywhere(self):
         for name, args in self.launches({"home_assistant_mcp": False}).items():
@@ -140,17 +134,11 @@ class LaunchTests(unittest.TestCase):
 class TokenTests(unittest.TestCase):
     """The token reaches hass-mcp, and no launch line, chat environment or shell command holds it."""
 
-    def relay_env(self, options):
-        with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN}), \
-                patch.object(server, "refresh_core_address"), \
-                patch.object(server, "read_options", return_value=options):
-            return rc.remote_env(server.relay_env())
-
     def test_no_launch_line_holds_the_token(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN}), \
                 patch.object(server, "read_options", return_value={}):
-            for args in (server.build_app_server_args(), server.relay_tool_args()):
-                self.assertFalse([value for value in args if FAKE_TOKEN in value])
+            args = server.build_app_server_args()
+            self.assertFalse([value for value in args if FAKE_TOKEN in value])
 
     def test_a_chat_environment_holds_no_token(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN, hass_mcp.KEY_ENV: FAKE_TOKEN}), \
@@ -159,17 +147,10 @@ class TokenTests(unittest.TestCase):
         self.assertNotIn(hass_mcp.KEY_ENV, env)
         self.assertFalse([name for name, value in env.items() if FAKE_TOKEN in value])
 
-    def test_the_relay_gets_the_token_under_the_excluded_name_only_when_on(self):
-        self.assertEqual(self.relay_env({})[hass_mcp.KEY_ENV], FAKE_TOKEN)
-        self.assertNotIn(hass_mcp.KEY_ENV, self.relay_env({"home_assistant_mcp": False}))
-        with patch.object(server, "refresh_core_address"), patch.object(server, "read_options", return_value={}):
-            self.assertNotIn(hass_mcp.KEY_ENV, rc.remote_env(server.relay_probe_env()))
-
     def test_every_shell_exclude_covers_the_key_name(self):
         managed = tomllib.loads((WORKER / "gate" / "managed_config.toml").read_text(encoding="utf-8"))
-        for patterns in (managed["shell_environment_policy"]["exclude"], list(server.SHELL_EXCLUDED_ENV)):
-            self.assertTrue(any(fnmatch.fnmatchcase(hass_mcp.KEY_ENV, pattern) for pattern in patterns))
-        self.assertIn('shell_environment_policy.exclude=["HA_*_CAPABILITY"]', configured(server.relay_tool_args()))
+        patterns = managed["shell_environment_policy"]["exclude"]
+        self.assertTrue(any(fnmatch.fnmatchcase(hass_mcp.KEY_ENV, pattern) for pattern in patterns))
 
     def test_the_token_file_is_hidden_from_every_sandboxed_command(self):
         bwrap = (WORKER / "codex-bwrap").read_text(encoding="utf-8")

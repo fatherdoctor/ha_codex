@@ -608,11 +608,8 @@ class ReplayOfficeLightTests(unittest.TestCase):
 class ReadbackInstructionTests(unittest.TestCase):
     """The instructions say the call waits for the readback and the answer must match it."""
 
-    def test_page_and_remote_instructions_state_readback_honesty(self):
+    def test_page_instructions_state_readback_honesty(self):
         page_text = server.build_page_instructions()
-        remote_text = server.remote_control_instructions({})
         self.assertIn("3 s", page_text)
         self.assertIn("must match the readback", page_text)
         self.assertIn("adds the last readback", page_text)
-        self.assertIn("3 s", remote_text)
-        self.assertIn("did not change", remote_text)
