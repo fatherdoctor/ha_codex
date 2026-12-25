@@ -244,7 +244,7 @@ def save(access, args, path, record, redact):
     if args["operation"] == "restore" and entry["made_here"]:
         result["message"] = TURN_OFF
     if entity is None:
-        note = "The automation's state is unknown, so it cannot be triggered from this chat."
+        note = "Home Assistant does not list it yet. Read its state before you trigger it."
         result["message"] = " ".join(filter(None, (result.get("message"), note)))
     return result
 

@@ -19,8 +19,7 @@ TOOLS = {
         "description": (
             "Save an automation in Home Assistant's editor, or restore its previous configuration. "
             "For save, give title, sentence, the person's request, and config (triggers, conditions, actions, mode). "
-            "Include id to change an existing automation. For restore, give id and the title from automation_read made. "
-            "An unknown state means the automation cannot be triggered from chat."
+            "Include id to change an existing automation. For restore, give id and the title from automation_read made."
         ),
         "inputSchema": {
             "type": "object", "additionalProperties": False, "required": ["operation", "title"],

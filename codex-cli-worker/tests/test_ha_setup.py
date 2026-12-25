@@ -126,6 +126,8 @@ class EditorTests(unittest.TestCase):
                     self.assertEqual(self.events.count(("states",)), 2)
                 if state == "unknown":
                     self.assertIsNone(result["entity_id"])
+                    self.assertEqual(result["message"],
+                                     "Home Assistant does not list it yet. Read its state before you trigger it.")
 
     def test_record_survives_fresh_worker(self):
         cases = (
