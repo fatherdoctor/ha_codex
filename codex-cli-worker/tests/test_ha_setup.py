@@ -2,6 +2,7 @@
 import json
 import secrets
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -176,6 +177,38 @@ class EditorTests(unittest.TestCase):
         relay = ha_call.RelayCall(self.calls.store, lambda: ACCESS, lambda: True)
         self.assertEqual(self.ask(worker=relay)["status"], "refused")
         self.assertFalse(any(event[0] == "POST" for event in self.events))
+
+    def test_ended_chat_stops_before_post_and_record(self):
+        real_rest = self.rest
+        def end_on_get(method, url, **options):
+            response = real_rest(method, url, **options)
+            self.calls.end("chat")
+            return response
+
+        with patch.object(ha_client.requests, "request", side_effect=end_on_get):
+            self.assertEqual(self.ask()["status"], "unavailable")
+        self.assertEqual(self.events, [("GET", AUTOMATION_ID, None)])
+        self.assertEqual(self.made(), [])
+
+        self.calls.begin("chat")
+        self.events.clear()
+        entered = threading.Event()
+        real_validate = ha_setup.validate
+        def mark_entered(*args):
+            real_validate(*args)
+            entered.set()
+
+        outcome = []
+        with patch.object(ha_setup, "validate", side_effect=mark_entered):
+            with ha_setup.RECORD_LOCK:
+                worker_thread = threading.Thread(target=lambda: outcome.append(self.ask()))
+                worker_thread.start()
+                self.assertTrue(entered.wait(5))
+                self.calls.end("chat")
+            worker_thread.join(5)
+        self.assertEqual(outcome[0]["status"], "unavailable")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.made(), [])
 
     def test_device_id_and_all_are_accepted_and_rejection_rolls_back(self):
         self.remote[AUTOMATION_ID] = OLDER

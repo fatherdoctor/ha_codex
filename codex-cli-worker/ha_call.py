@@ -526,7 +526,8 @@ class HomeAssistantCall:
         arguments = payload.get("arguments")
         tool = payload.get("tool", "call")  # A request with no tool name is "call".
         if tool in (*PROMPT_TOOLS, *READ_TOOLS):
-            return ha_setup.answer(tool, arguments, self.store, task_id, self.ha_token, self.redact)
+            return ha_setup.answer(tool, arguments, self.store, task_id, self.ha_token, self.redact,
+                                   is_active=lambda: self.task_for(payload) == task_id)
         if tool in ("app", "app_read"):
             return self.app_request(tool, arguments)
         if tool != "call":

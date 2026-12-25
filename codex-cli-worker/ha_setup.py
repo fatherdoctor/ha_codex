@@ -29,6 +29,15 @@ class TooLarge(Refused):
     status = "too_large"
 
 
+class Unavailable(Refused):
+    status = "unavailable"
+
+
+def ensure_active(is_active):
+    if not is_active():
+        raise Unavailable("No running exchange: nothing was sent")
+
+
 def check_size(config):
     if len(json.dumps(config, allow_nan=False).encode()) > CONFIG_LIMIT:
         raise TooLarge("The automation configuration exceeds 20,000 bytes. Open the Home Assistant editor.")
@@ -142,7 +151,7 @@ def trim_versions(record):
         entry["versions"].remove(version)
 
 
-def prepare(access, args, record):
+def prepare(access, args, record, is_active=lambda: True):
     """Choose the id and editor body, and stage an unconfirmed record entry."""
     operation = args["operation"]
     automation_id = args.get("id")
@@ -159,22 +168,28 @@ def prepare(access, args, record):
         config = entry["versions"][-1]["config"]
         check_size(config)
         verify_entities(access, config)
+        ensure_active(is_active)
         if get_config(access, automation_id) is None:
             raise Refused("Home Assistant has no automation with that id.")
+        ensure_active(is_active)
         entry["confirmed"] = False
         return automation_id, config, entry
 
     config = {**args["config"], "alias": args["title"],
               "description": args["sentence"] + "\nMade with Codex. Request: " + args["request"][:300]}
     verify_entities(access, config)
+    ensure_active(is_active)
     new = automation_id is None
     if new:
         candidate = now // 1_000_000
         while get_config(access, str(candidate)) is not None:
+            ensure_active(is_active)
             candidate += 1
+        ensure_active(is_active)
         automation_id = str(candidate)
     else:
         previous = get_config(access, automation_id)
+        ensure_active(is_active)
         if previous is None:
             raise Refused("Home Assistant has no automation with that id.")
         check_size(previous)
@@ -187,10 +202,12 @@ def prepare(access, args, record):
     return automation_id, config, entry
 
 
-def entity_state(access, automation_id):
+def entity_state(access, automation_id, is_active=lambda: True):
     """Bound the wait for the asynchronous reload that publishes a new automation entity."""
     deadline = time.monotonic() + 5
     for _ in range(11):
+        if not is_active():
+            break
         left = deadline - time.monotonic()
         if left <= 0:
             break
@@ -203,15 +220,18 @@ def entity_state(access, automation_id):
                     return entity, row.get("state") or "unknown"
         except (requests.RequestException, ValueError):
             pass
+        if not is_active():
+            break
         left = deadline - time.monotonic()
         if left > 0:
             time.sleep(min(0.5, left))
     return None, "unknown"
 
 
-def save(access, args, path, record, redact):
+def save(access, args, path, record, redact, is_active=lambda: True):
     original = copy.deepcopy(record)
-    automation_id, config, entry = prepare(access, args, record)
+    automation_id, config, entry = prepare(access, args, record, is_active)
+    ensure_active(is_active)
     body = {key: value for key, value in config.items() if key != "id"}
     atomic_json_write(path, record)
     uncertain = {"status": "unconfirmed", "id": automation_id,
@@ -238,7 +258,7 @@ def save(access, args, path, record, redact):
         atomic_json_write(path, record)
     except (OSError, ValueError, requests.RequestException):
         return uncertain
-    entity, state = entity_state(access, automation_id)
+    entity, state = entity_state(access, automation_id, is_active)
     result = {"status": "saved", "id": automation_id, "entity_id": entity, "state": state,
               "edit_path": f"/config/automation/edit/{automation_id}"}
     if args["operation"] == "restore" and entry["made_here"]:
@@ -256,11 +276,12 @@ def read_record(path):
         return {}
 
 
-def answer(tool, args, store, task_id, get_access, redact):
+def answer(tool, args, store, task_id, get_access, redact, is_active=lambda: True):
     try:
         validate(tool, args)
         path = store.task_dir(task_id) / "automation-record.json"
         with RECORD_LOCK:
+            ensure_active(is_active)
             if args["operation"] == "made":
                 return made(read_record(path))
             access = get_access()
@@ -272,7 +293,7 @@ def answer(tool, args, store, task_id, get_access, redact):
                     raise Refused("Home Assistant has no automation with that id.")
                 check_size(config)
                 return {"status": "ok", "config": config}
-            result = save(access, args, path, read_record(path), redact)
+            result = save(access, args, path, read_record(path), redact, is_active)
     except Refused as exc:
         result = {"status": exc.status, "message": str(exc)}
     except (OSError, ValueError, RecursionError, requests.RequestException):
