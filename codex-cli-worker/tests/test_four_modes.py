@@ -22,7 +22,6 @@ import full_access
 import ha_call
 import tool_threads
 import policy
-import remote_control as rc
 import test_approvals as approval_tests
 import test_attachments as attachments
 import test_cx_pair_f as admin
@@ -79,7 +78,6 @@ class ModeTableTests(unittest.TestCase):
     def test_the_removed_checks_are_gone(self):
         """No add-on check of its own on the mode settings is left (plan section 3)."""
         self.assertFalse(hasattr(approvals, "require_supported_policy"))
-        self.assertFalse(hasattr(rc, "requirements_problem"))
         self.assertFalse(hasattr(policy, "effective_policy"))
         source = (ROOT / "policy.py").read_text(encoding="utf-8")
         self.assertNotIn('must keep approvals_reviewer', source)

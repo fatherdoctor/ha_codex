@@ -1,26 +1,17 @@
-"""Remote-control start review regressions in disposable configuration only."""
-import json
-from pathlib import Path
-import tempfile
-import sys
+"""Card 9 deleted the old Remote Control engine, and the start-review checks this file held went with it.
+
+The file cannot be removed with the tools this card has, so it stays as a tombstone: one check that the engine it
+exercised holds no code. That holds now, and keeps holding if a later card takes this file and the emptied engine
+whole.
+"""
 import unittest
+from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import remote_control as rc
-
-
-class DowngradeReviewTests(unittest.TestCase):
-    def test_real_pinned_cli_wording_names_each_downgraded_setting(self):
-        for setting,value in [('approval_policy','OnRequest'),('permission_profile','Managed { file_system: Restricted, network: Restricted }')]:
-            for as_json in (False,True):
-                with tempfile.TemporaryDirectory() as folder,self.subTest(setting=setting,as_json=as_json):
-                    sup=rc.Supervisor('codex',Path(folder)/'state',dict,lambda:'')
-                    message=f'Configured value for `{setting}` is disallowed by requirements; falling back to required value {value}. Details: set by /etc/codex/requirements.toml'
-                    sup._parse(json.dumps({'type':'item.completed','item':{'type':'error','message':message}}) if as_json else message.upper())
-                    snapshot=sup.snapshot()
-                    self.assertIn(setting,snapshot['policy_warning'])
-                    self.assertIn('downgraded',snapshot['policy_warning'])
-                    self.assertTrue(any(setting in line and 'downgraded' in line for line in snapshot['log']))
-                    self.assertNotEqual(snapshot['state'],'error','A policy warning is not a failed connection')
+WORKER = Path(__file__).resolve().parents[1]
 
 
+class EngineGoneTests(unittest.TestCase):
+    def test_the_engine_module_holds_no_code(self):
+        """remote_control.py was emptied with the engine; a file that is gone counts as gone too."""
+        engine = WORKER / "remote_control.py"
+        self.assertFalse(engine.exists() and engine.read_text(encoding="utf-8").strip())

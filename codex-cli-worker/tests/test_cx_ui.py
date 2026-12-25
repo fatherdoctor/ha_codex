@@ -2,16 +2,12 @@
 import base64
 import json
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_attachments as attachments
 from test_server import server
-import remote_control as rc
-import test_remote_control as remote
 import test_cx_pair_f as admin
 import test_queue as queue
-from remote_unpaused import setUpModule, tearDownModule  # noqa: F401  (Remote Control is paused)
 
 
 class StudioTests(unittest.TestCase):
@@ -143,24 +139,6 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(json.loads((server.get_task_dir(task_id)/'task.json').read_text())['archived'])
         self.assertEqual(self.client.post(f'/tasks/{task_id}/archive', json={'archived': False}, headers=self.headers).status_code, 200)
         self.assertEqual(len(self.client.get('/tasks?archived=false', headers=self.headers).json['tasks']), 1)
-
-    def test_pairing_keeps_opaque_url_separate_and_never_logs_it(self):
-        control = rc.ControlClient(Path(self.root/'control.sock'))
-        reply = {'manualPairingCode': 'DEMO-ONLY', 'pairingCode': 'SAMPLE-NOT-VALID'}
-        with patch.object(control, '_request', return_value=reply):
-            self.assertEqual(control.pair(), reply)
-        proc = remote.FakeProc()
-        supervisor = rc.Supervisor('codex', self.root/'remote.json', dict, lambda: 'Sample workspace', control_factory=lambda _path: control)
-        supervisor.proc, supervisor.control_socket = proc, self.root/'control.sock'
-        with patch.object(supervisor, 'enabled', return_value=True), patch.object(control, '_request', return_value=reply):
-            ok, state = supervisor.pair()
-            self.assertTrue(ok)
-            self.assertEqual(state['pairing_url'], 'https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID')
-            self.assertNotIn('DEMO-ONLY', state['pairing_url'])
-            self.assertFalse(any('SAMPLE-NOT-VALID' in line or 'DEMO-ONLY' in line for line in state['log']))
-            with patch.object(rc, 'qr_data_url', return_value='synthetic-qr') as encode:
-                supervisor.snapshot()
-                encode.assert_called_with(state['pairing_url'])
 
 
 class PairingURLPrivacyTests(unittest.TestCase):
