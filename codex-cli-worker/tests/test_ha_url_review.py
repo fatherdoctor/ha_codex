@@ -1,11 +1,10 @@
 """The Home Assistant URL change, after review: manifest, transport, attribution, privacy, and the call's own checks."""
-import io
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
-import types
+import threading
 import unittest
 from unittest.mock import Mock, patch
 import yaml
@@ -13,10 +12,19 @@ from test_server import server
 import core_address
 import ha_call
 import relay_reads
-import remote_control
+import remote_host
 from chat_stores import chat_store
 
 ROOT=Path(__file__).resolve().parents[1]
+# What a Codex that works answers to each command of the Remote Control host; this pairing answer holds no code.
+STATUS={remote_host.START:'connected',remote_host.VERSION:'running',remote_host.STOP:'stopped',remote_host.PAIR:'none'}
+
+
+def sample_host(folder,run):
+    """Return a Remote Control host on this folder that runs its commands with run."""
+    root=Path(folder)
+    return remote_host.RemoteHost(run=run,codex_home=root/'codex-home',state_path=root/'state.json',name_factory=lambda:'Sample',
+        signed_in=lambda:True,workdir_factory=lambda:folder,private_socket_folder=root/'socket')
 
 
 def response(data):
@@ -90,16 +98,18 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(reads.call_count,3)
         self.assertEqual(address.value['url'],'http://homeassistant:8123')
 
-    def test_f6_relay_environment_and_namespace_probe_run_outside_supervisor_lock(self):
-        with tempfile.TemporaryDirectory() as tmp,patch.object(remote_control.threading,'Thread'):
-            proc=types.SimpleNamespace(stdout=io.StringIO(''),wait=lambda:0,poll=lambda:None)
-            supervisor=None
-            def env():
-                self.assertFalse(supervisor.lock._is_owned(),'Supervisor I/O holds relay lock')
-                return {}
-            supervisor=remote_control.Supervisor('/synthetic/codex',Path(tmp)/'state',env,lambda:'Sample',popen=Mock(return_value=proc),run=Mock(return_value=types.SimpleNamespace(returncode=0)))
-            supervisor.enabled=lambda:True;supervisor.wake=Mock();supervisor.wake.is_set.return_value=False;supervisor.wake.wait.return_value=True
-            supervisor._loop()
+    def test_f6_no_command_of_the_remote_host_runs_under_its_lock(self):
+        # The page reads the state under this lock, so a slow command must never hold it.
+        ran={}
+        def run(arguments,**_options):
+            ran[tuple(arguments)]=host.lock._is_owned()
+            return 0,json.dumps({'status':STATUS[tuple(arguments)]})
+        with tempfile.TemporaryDirectory() as tmp,patch.object(remote_host.threading,'Thread'):
+            host=sample_host(tmp,run)
+            host.start();host._start(host.starting)  # The start's own thread is replaced, so its work runs here.
+            self.assertEqual(host.snapshot()['state'],'ready')
+            self.assertTrue(host.check());host.pair();host.stop()
+        self.assertEqual(ran,dict.fromkeys(STATUS,False))
 
     def test_f6_a_relay_launch_gets_the_workers_own_environment_and_no_tool_socket(self):
         # The relay runs Codex as the chats do, out of the worker's own environment. The call socket of the old
@@ -189,17 +199,20 @@ class TransportEdges(unittest.TestCase):
         self.assertEqual(str(raised.exception),'Core state response exceeds 16 MiB. Request a single entity instead.')
         self.assertNotIn('invented-state-bytes',str(raised.exception))
 
-    def test_f6_stop_during_refresh_never_starts_a_relay(self):
+    def test_f6_a_stop_during_the_first_step_of_a_start_never_starts_the_remote_host(self):
+        ran=[];asked=threading.Event()
+        def run(arguments,*,cancelled,**_options):
+            ran.append(tuple(arguments))
+            if len(ran)==1:  # The start is still at its first step, before the host's own start command.
+                stopper.start();asked.set();cancelled.wait(10)
+            return 0,json.dumps({'status':STATUS[tuple(arguments)]})
         with tempfile.TemporaryDirectory() as tmp:
-            supervisor=None
-            def env():
-                self.assertFalse(supervisor.lock._is_owned())
-                supervisor.wake.set()
-                return {}
-            popen=Mock();supervisor=remote_control.Supervisor('/synthetic/codex',Path(tmp)/'state',env,lambda:'Sample',popen=popen,run=Mock(return_value=types.SimpleNamespace(returncode=0)))
-            supervisor.enabled=lambda:True
-            supervisor._loop();popen.assert_not_called()
-            self.assertEqual(list((Path(tmp)/'remote_control_control').glob('rc-*')),[])
+            host=sample_host(tmp,run);stopper=threading.Thread(target=host.stop,daemon=True)
+            host.start()
+            self.assertTrue(asked.wait(10));stopper.join(20)
+            self.assertFalse(stopper.is_alive())
+            self.assertEqual(ran,[remote_host.STOP,remote_host.STOP])
+            self.assertEqual((host.snapshot()['state'],host.enabled()),('off',False))
 
 
 class CallCheckTests(unittest.TestCase):

@@ -57,7 +57,6 @@ from ha_call import HomeAssistantCall
 import ha_data_mcp
 import ha_setup_mcp
 import hass_mcp
-import remote_control
 import remote_host
 import task_store
 import terminal_door
@@ -663,6 +662,27 @@ def retire_public_sign_in_images() -> int:
     except OSError:
         print(f"Left {folder}: it holds files this app did not write.", flush=True)
     return deleted
+
+
+# The folder the old Remote Control engine made under /data for its control sockets (its prepare_control_parent,
+# gone with the engine). Nothing uses it since, so the first start of this version removes it. A folder that is
+# not empty, or a link, may hold something of the owner's: it stays, and one line says so.
+OLD_CONTROL_FOLDER_NAME = "remote_control_control"
+
+
+def retire_old_control_folder() -> None:
+    """Remove the old engine's empty control folder at the start; only an empty plain folder goes, and one line
+    says why anything else stayed."""
+    folder = DATA_ROOT / OLD_CONTROL_FOLDER_NAME
+    if folder.is_symlink():
+        print(f"Left {folder}: it is a link, not the old Remote Control's folder.", flush=True)
+        return
+    if not folder.is_dir():
+        return  # Missing, or never made here: nothing to remove and nothing to say.
+    try:
+        folder.rmdir()  # rmdir removes only an empty folder; anything it cannot remove stays.
+    except OSError as exc:
+        print(f"Left {folder}: it stays ({exc.strerror or exc}).", flush=True)
 
 
 def model_reasoning_effort(options: dict[str, Any]) -> str:
@@ -8407,7 +8427,7 @@ def require_ingress(func):
 def relay_env() -> dict[str, str]:
     """Return the environment of one relay launch; no tool gets a key.
 
-    Only Supervisor._loop calls it, just before the process starts (launch_env_factory).
+    The old Remote Control engine called it; the host that replaced it uses remote_host_env. Only tests call it now.
     """
     refresh_core_address()
     env = dict(codex_env())
@@ -9136,6 +9156,7 @@ def main() -> None:
             old.unlink(missing_ok=True)
         except OSError as exc:
             print(f"Could not remove the old socket {old.name}: {exc}", flush=True)
+    retire_old_control_folder()  # The empty control folder of the old engine goes; a full one or a link stays.
     schedule_service.serve(DATA_ROOT / "schedules.sock")
     github_service.serve(DATA_ROOT / "github.sock")
     # Nothing else is running yet, so interrupted work from the last run can go.

@@ -1,9 +1,10 @@
 """The control socket is masked from commands and pairing belongs to administrators."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -12,10 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import remote_control as rc
-import test_remote_control as base
-from remote_unpaused import setUpModule, tearDownModule  # noqa: F401  (Remote Control is paused)
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # This folder holds test_server, the worker's copy.
+from test_server import server
 
 WORKER = Path(__file__).resolve().parents[1]
 FIXTURE_CODE = "TEST-0000"
@@ -23,35 +22,6 @@ CONTROL_NAME = "remote_control_control"
 
 
 class PrivateControlTests(unittest.TestCase):
-    def test_socket_has_one_fixed_private_parent(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            commands = []
-            def popen(command, **kwargs):
-                commands.append(command)
-                return base.FakeProc()
-            sup = rc.Supervisor("codex", Path(tmp) / "state", dict, lambda: "", popen=popen, control_factory=base.FakeControl)
-            self.addCleanup(sup.stop)
-            sup.start()
-            self.assertTrue(base.wait_for(lambda: sup.snapshot()["state"] == "ready"))
-            parent = Path(tmp) / CONTROL_NAME
-            self.assertEqual(sup.control_socket.parent.parent, parent)
-            self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(sup.control_socket.parent.stat().st_mode & 0o777, 0o700)
-
-    def test_pair_reports_starting_instead_of_telling_enabled_owner_to_turn_on(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            sup = rc.Supervisor("codex", Path(tmp) / "state", dict, lambda: "")
-            sup.save_enabled(True)
-            ok, result = sup.pair()
-            self.assertFalse(ok)
-            self.assertIn("starting", result["error"].lower())
-
-    def test_enable_readiness_timeout_is_shorter_than_pair_generation(self):
-        client = rc.ControlClient(Path("/fixture"))
-        with patch.object(client, "_request", return_value={}) as request:
-            client.enable()
-        self.assertLessEqual(request.call_args.args[2], 5.0)
-
     def test_wrapper_masks_control_parent_after_every_caller_bind(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -111,7 +81,7 @@ class PrivateControlTests(unittest.TestCase):
 
 class AdministratorPairingTests(unittest.TestCase):
     def setUp(self):
-        self.server = base.server
+        self.server = server
         self.client = self.server.app.test_client()
         self.state = {"state": "ready", "pairing_code": FIXTURE_CODE, "pairing_qr": "data:image/svg+xml;base64,fixture"}
         self.patches = [
@@ -174,3 +144,105 @@ class AdministratorPairingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("pairing_code", response.get_json()["remote_control"])
         lookup.assert_not_called()
+
+
+class RouteTests(unittest.TestCase):
+    """Only the app page changes remote control; the integration's token can read it.
+
+    These four route tests stood in tests/test_remote_control.py, the old engine's test file, which this version
+    removed; the routes are the worker's own, so they moved here.
+    """
+
+    def setUp(self) -> None:
+        self.client = server.app.test_client()
+        self.ingress = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
+                        "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}
+        patcher = patch.object(server, "api_token", return_value="tok")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        admin = patch.object(server, "ingress_admin", return_value=({"user_id": "fixture-admin"}, ""))
+        admin.start()
+        self.addCleanup(admin.stop)
+
+    def test_token_reads_state(self) -> None:
+        with patch.object(server.remote_control_supervisor, "snapshot", return_value={"state": "off"}), patch.object(server, "core_address", server.CoreAddress()):
+            response = self.client.get("/remote-control", headers={"Authorization": "Bearer tok"})
+        self.assertEqual(response.status_code, 200)
+        state = response.get_json()['remote_control']
+        self.assertEqual(state['state'], 'off')
+        self.assertIsNone(state['core_address']['url'])
+        self.assertEqual(state['core_address']['source'], 'unavailable')
+        # The sentence the page shows stays true; it does not need the old engine's words.
+        self.assertIn('no Core API token is needed', state['read_tools'])
+        self.assertNotIn('capability', json.dumps(state))
+
+    def test_token_cannot_turn_it_on(self) -> None:
+        with patch.object(server.remote_control_supervisor, "start") as start:
+            response = self.client.post("/remote-control/start", headers={"Authorization": "Bearer tok"}, json={})
+        self.assertEqual(response.status_code, 403)
+        start.assert_not_called()
+
+    def test_page_start_returns_the_state(self) -> None:
+        with patch.object(server.remote_control_supervisor, "start", return_value={"state": "starting"}):
+            response = self.client.post("/remote-control/start", json={}, **self.ingress)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["remote_control"]["state"], "starting")
+
+    def test_page_stop_and_unknown_action(self) -> None:
+        with patch.object(server.remote_control_supervisor, "stop", return_value={"state": "off"}):
+            self.assertEqual(self.client.post("/remote-control/stop", json={}, **self.ingress).status_code, 200)
+        self.assertEqual(self.client.post("/remote-control/reboot", json={}, **self.ingress).status_code, 404)
+        # The config watch and its review action are gone (0.3.6).
+        self.assertEqual(self.client.post("/remote-control/review", json={}, **self.ingress).status_code, 404)
+
+
+class OldControlFolderTests(unittest.TestCase):
+    """The first start of this version removes the empty control folder the old engine made under /data."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def retire(self):
+        """Run the start's cleanup on the temporary DATA_ROOT; return (folder, the lines the start printed)."""
+        folder = self.root / server.OLD_CONTROL_FOLDER_NAME
+        printed = io.StringIO()
+        with patch.object(server, "DATA_ROOT", self.root), redirect_stdout(printed):
+            server.retire_old_control_folder()
+        return folder, printed.getvalue()
+
+    def test_an_empty_folder_goes(self):
+        (self.root / server.OLD_CONTROL_FOLDER_NAME).mkdir()
+        folder, printed = self.retire()
+        self.assertFalse(folder.exists())
+        self.assertEqual(printed, "")
+
+    def test_a_folder_with_files_stays_and_one_line_says_so(self):
+        (self.root / server.OLD_CONTROL_FOLDER_NAME).mkdir()
+        (self.root / server.OLD_CONTROL_FOLDER_NAME / "invented").write_text("invented", encoding="utf-8")
+        folder, printed = self.retire()
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(len(printed.splitlines()), 1)
+
+    def test_a_link_stays_and_one_line_says_so(self):
+        self.root.joinpath("elsewhere").mkdir()
+        (self.root / server.OLD_CONTROL_FOLDER_NAME).symlink_to(self.root / "elsewhere", target_is_directory=True)
+        folder, printed = self.retire()
+        self.assertTrue(folder.is_symlink())
+        self.assertEqual(len(printed.splitlines()), 1)
+
+    def test_a_missing_folder_is_not_mentioned(self):
+        folder, printed = self.retire()
+        self.assertFalse(folder.exists())
+        self.assertEqual(printed, "")
+
+    def test_the_start_runs_the_cleanup(self):
+        """The call stands in main(), next to the removal of the old engine's two sockets."""
+        source = (WORKER / "server.py").read_text(encoding="utf-8")
+        main = source[source.index("\ndef main() -> None:"):]
+        self.assertIn("retire_old_control_folder()", main)
+
+
+if __name__ == "__main__":
+    unittest.main()

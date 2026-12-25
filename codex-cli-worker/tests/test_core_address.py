@@ -1,20 +1,17 @@
 """Core discovery, the paths a state read may take, and launch integration."""
-import io
 import json
 import os
 from pathlib import Path
-import subprocess
+import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from unittest.mock import Mock, patch
 
 from test_server import server
 import core_address
 import relay_reads
-import remote_control
 
 
 def info(port=8123, ssl=False):
@@ -190,26 +187,32 @@ class AddressTests(unittest.TestCase):
                 server.run_task('sample-task', 'Inspect the sample configuration.')
             refresh.assert_called_once()
 
-    def test_native_relay_launch_refreshes_core_address(self):
-        with tempfile.TemporaryDirectory() as temp, patch.object(server, 'core_address', core_address.CoreAddress()), \
-             patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'HA_TOKEN': ''}), \
-             patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
-             patch.object(core_address, 'get_json', return_value=info(80)) as metadata, \
-             patch.object(server, 'check_core_access'), \
-             patch.object(remote_control.threading, 'Thread'):
-            proc = types.SimpleNamespace(stdout=io.StringIO(''), wait=lambda: 0, poll=lambda: None)
-            popen = Mock(return_value=proc)
-            supervisor = remote_control.Supervisor('/synthetic/codex', Path(temp)/'state.json', server.relay_env,
-                lambda: 'Sample relay', popen=popen,
-                run=Mock(return_value=subprocess.CompletedProcess([], 0)))
-            supervisor.enabled = lambda: True
-            supervisor.wake = Mock(); supervisor.wake.is_set.return_value = False; supervisor.wake.wait.return_value = True
-            supervisor._loop()
-            _args, kwargs = popen.call_args
-            # Without the HA_TOKEN option the relay gets no address to call by hand either.
-            self.assertNotIn('HA_URL', kwargs['env'])
-            self.assertNotIn('HA_TOKEN', kwargs['env']); self.assertNotIn('SUPERVISOR_TOKEN', kwargs['env'])
-            self.assertNotIn('HA_RELAY_CAPABILITY', kwargs['env']); self.assertGreaterEqual(metadata.call_count, 1)
+    def test_a_remote_host_command_gets_no_address_and_no_credential(self):
+        """Run a real command as the Remote Control host does, with Python in the place of Codex.
+
+        The host needs no fresh address: it never gets one, also when the option gives the chats both values.
+        """
+        option = 'HA_TOKEN'
+        private = ('SUPERVISOR_TOKEN', option, 'HA_URL', 'HA_RELAY_CAPABILITY')
+        program = 'import json, os; print(json.dumps(dict(os.environ)))'
+        for value in ('', 'value'):
+            with self.subTest(option_set=bool(value)), tempfile.TemporaryDirectory() as temp, \
+                 patch.object(server, 'core_address', core_address.CoreAddress()), \
+                 patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, option: value}), \
+                 patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
+                 patch.object(core_address, 'get_json', return_value=info(80)), \
+                 patch.object(server, 'check_core_access'), \
+                 patch.object(server, 'CODEX_BINARY', sys.executable), \
+                 patch.dict(os.environ, dict.fromkeys(private, 'inherited')):
+                server.refresh_core_address()
+                self.assertEqual('HA_URL' in server.codex_env(), bool(value))
+                code, text = server.make_remote_host().run(['-c', program], cwd=temp, timeout=30,
+                                                           cancelled=threading.Event())
+                self.assertEqual(code, 0)
+                environment = json.loads(text)
+                self.assertEqual(environment['CODEX_HOME'], str(server.CODEX_HOME))
+                for name in private:
+                    self.assertNotIn(name, environment)
 
 
 class StateReadTests(unittest.TestCase):
