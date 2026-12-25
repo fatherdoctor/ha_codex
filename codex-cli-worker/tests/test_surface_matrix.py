@@ -74,12 +74,21 @@ WAYS_IN["Propose a schedule"] = {
     PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
     SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
 
+PENDING_WAYS_IN = {
+    "Save or change an automation": {
+        PAGE: ("home_assistant_setup.automation",), SERVICE: ("home_assistant_setup.automation",), "ChatGPT app": ()},
+    "Read an automation or what a chat saved": {
+        PAGE: ("home_assistant_setup.automation_read",), SERVICE: ("home_assistant_setup.automation_read",),
+        "ChatGPT app": ()},
+}
+
+
 # The app's own tool that changes the house: Codex asks for it each time, so only a launch that can ask gets it.
 CALL_TOOL = "home_assistant_call.call"
 # The tool of the same server that changes an app; app_read beside it only reads and is approved ahead.
 APP_TOOL = "home_assistant_call.app"
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
-ASKING_TOOLS = {CALL_TOOL, APP_TOOL, *MCP_CONTROL, *MCP_DASHBOARD}
+ASKING_TOOLS = {CALL_TOOL, APP_TOOL, "home_assistant_setup.automation", *MCP_CONTROL, *MCP_DASHBOARD}
 
 CONFIG = re.compile(r"mcp_servers\.([a-z_]+)\.(.+?)=(.*)", re.S)
 
@@ -132,7 +141,7 @@ def tools_of(args: list[str]) -> set[str]:
 
 
 def table_tools(way: str) -> set[str]:
-    return {tool for row in WAYS_IN.values() for tool in row[way]}
+    return {tool for row in (WAYS_IN | PENDING_WAYS_IN).values() for tool in row[way]}
 
 
 def page_args() -> list[str]:
@@ -226,7 +235,7 @@ class WaysInTests(unittest.TestCase):
         asyncio.run(api.CodexCliApiClient(session, "http://worker", "token").start_task("Turn on a light"))
         self.assertEqual(session.request.call_args.args, ("POST", "http://worker/tasks"))
         self.assertRegex(chat_source(), r':\s*"tasks"')
-        for request, row in WAYS_IN.items():
+        for request, row in (WAYS_IN | PENDING_WAYS_IN).items():
             with self.subTest(request=request):
                 self.assertEqual(row[SERVICE], row[PAGE])
 

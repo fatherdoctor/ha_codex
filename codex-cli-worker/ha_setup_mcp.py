@@ -1,0 +1,109 @@
+"""Forward page chat setup requests to the worker's Home Assistant call socket."""
+import json
+import os
+import socket
+import sys
+
+import ha_call_mcp
+import tool_threads
+
+SERVER_NAME = "home_assistant_setup"
+PROMPT_TOOLS = ("automation",)
+READ_TOOLS = ("automation_read",)
+
+TEXT = {"type": "string"}
+ID = {"type": "string", "pattern": "^[A-Za-z0-9_]+$"}
+TOOLS = {
+    "automation": {
+        "name": "automation",
+        "description": (
+            "Save an automation in Home Assistant's editor, or restore its previous configuration. "
+            "For save, give title, sentence, the person's request, and config (triggers, conditions, actions, mode). "
+            "Include id to change an existing automation. For restore, give id and the title from automation_read made. "
+            "An unknown state means the automation cannot be triggered from chat."
+        ),
+        "inputSchema": {
+            "type": "object", "additionalProperties": False, "required": ["operation", "title"],
+            "properties": {"operation": {"enum": ["save", "restore"]}, "title": TEXT, "sentence": TEXT,
+                           "request": TEXT, "config": {"type": "object"}, "id": ID},
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False},
+    },
+    "automation_read": {
+        "name": "automation_read",
+        "description": "Use get with an id to read the editor configuration, or made to list this chat's saves.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False, "required": ["operation"],
+            "properties": {"operation": {"enum": ["get", "made"]}, "id": ID},
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+}
+WAIT_SECONDS = 90
+RESPONSE_LIMIT = 64 * 1024
+
+
+def forward(tool, arguments, thread_id):
+    encoded = json.dumps({"tool": tool, "thread_id": thread_id, "arguments": arguments}).encode() + b"\n"
+    limit = ha_call_mcp.MAX_REQUEST_BYTES
+    if len(encoded) > limit:
+        raise ValueError("Setup request is too large")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(WAIT_SECONDS)
+        client.connect(os.environ.get("HA_CALL_SOCKET", "/data/ha-call.sock"))
+        client.sendall(encoded)
+        with client.makefile("rb") as response:
+            raw = response.readline(RESPONSE_LIMIT + 1)
+    if not raw or len(raw) > RESPONSE_LIMIT:
+        raise ValueError("Invalid setup response")
+    result = json.loads(raw)
+    if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+        raise ValueError("Invalid setup status")
+    return result
+
+
+def respond(request):
+    method = request.get("method")
+    if method == "initialize":
+        return {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": "1.0"}}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": [TOOLS[name] for name in (*PROMPT_TOOLS, *READ_TOOLS)]}
+    if method != "tools/call":
+        raise ValueError("Method not found")
+    params = request.get("params", {})
+    result = {"status": "refused", "message": "Invalid setup tool request."}
+    if isinstance(params, dict) and params.get("name") in (*PROMPT_TOOLS, *READ_TOOLS):
+        try:
+            result = forward(params["name"], params.get("arguments", {}), tool_threads.thread_id_from_call(params))
+        except (OSError, ValueError, TypeError):
+            result = {"status": "unconfirmed", "message": "No answer from the worker. Read the automation before retrying."}
+    return {"content": [{"type": "text", "text": json.dumps(result)}],
+            "isError": result.get("status") not in ("ok", "saved")}
+
+
+def main():
+    for raw in iter(lambda: sys.stdin.buffer.readline(ha_call_mcp.MAX_REQUEST_BYTES + 1), b""):
+        if len(raw) > ha_call_mcp.MAX_REQUEST_BYTES:
+            return 1
+        try:
+            request = json.loads(raw)
+        except ValueError:
+            print(json.dumps({"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32700, "message": "Invalid JSON"}}), flush=True)
+            continue
+        if not isinstance(request, dict) or "id" not in request:
+            continue
+        response = {"jsonrpc": "2.0", "id": request["id"]}
+        try:
+            response["result"] = respond(request)
+        except ValueError:
+            response["error"] = {"code": -32601, "message": "Unsupported request"}
+        print(json.dumps(response), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

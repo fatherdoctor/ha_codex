@@ -176,8 +176,8 @@ class LiveProofs(unittest.TestCase):
         return app.request("thread/start", params)["thread"]["id"]
 
     def required_names(self) -> list[str]:
-        """Return the tool programs the worker marks required (all but GitHub)."""
-        return [name for name in self.names if name != "codex_github"]
+        """Return the tool programs the worker marks required."""
+        return [name for name in self.names if name not in {"codex_github", "home_assistant_setup"}]
 
     # P1 -------------------------------------------------------------------------------------------------------
     def test_p1_tool_programs_start_and_report_ready(self) -> None:
@@ -373,6 +373,7 @@ class LiveProofs(unittest.TestCase):
             {"tool": ("home_assistant_data", "exchange_info"), "arguments": {}},
             {"tool": ("home_assistant_call", "call"), "arguments": {"domain": "light", "service": "turn_on"}},
             {"tool": ("codex_github", "github_git"), "arguments": {}},
+            {"tool": ("home_assistant_setup", "automation_read"), "arguments": {"operation": "made"}},
         ]
         if "codex_scheduling" in self.names:
             steps.append({"tool": ("codex_scheduling", "list_schedules"), "arguments": {}})
@@ -391,13 +392,13 @@ class LiveProofs(unittest.TestCase):
               f"of thread/start ({servers}); scheduled runs are off by default, so the scheduling tool is not offered.")
 
     def test_p9_with_scheduled_runs_on_the_scheduling_tool_names_its_thread_too(self) -> None:
-        """Review N2: with SCHEDULED_RUNS on, the worker starts a fifth tool program; it gets the thread id too."""
+        """Review N2: with SCHEDULED_RUNS on, the worker starts a sixth tool program; it gets the thread id too."""
         import server
 
         with patch.object(server.scheduling, "SCHEDULED_RUNS", True):
             self.tool_args, self.names = worker_app_server_args(self.root)
         self.assertIn("codex_scheduling", self.names)
-        self.assertEqual(len(self.names), 5, self.names)
+        self.assertEqual(len(self.names), 6, self.names)
         servers = self.every_tool_call_names_its_thread()
         print(f"\nP9 holds with scheduled runs on: each of the {len(servers)} tool programs received "
               f"_meta.threadId ({servers}).")
@@ -462,11 +463,11 @@ class LiveProofs(unittest.TestCase):
                    and (m.get("params") or {}).get("threadId") not in {first, second}]
         self.assertFalse(unnamed, unnamed)
         programs = tool_processes(self.root, self.names)
-        expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1}
+        expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1, "home_assistant_setup": 1}
         self.assertEqual({name: len(pids) for name, pids in programs.items()}, expected, programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
               "notice names its thread; each thread has its own required tool programs (2 of each) and both share "
-              "one codex_github; turn/interrupt of one left the other to complete.")
+              "one codex_github and one home_assistant_setup; turn/interrupt of one left the other to complete.")
 
     # P11 ------------------------------------------------------------------------------------------------------
     def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:
