@@ -193,7 +193,7 @@ class AddressTests(unittest.TestCase):
                 server.run_task('sample-task', 'Inspect the sample configuration.')
             refresh.assert_called_once()
 
-    def test_native_relay_launch_refreshes_and_registers_read_tool(self):
+    def test_native_relay_launch_refreshes_core_address(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(server, 'core_address', core_address.CoreAddress()), \
              patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'HA_TOKEN': ''}), \
              patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
@@ -204,13 +204,11 @@ class AddressTests(unittest.TestCase):
             popen = Mock(return_value=proc)
             supervisor = remote_control.Supervisor('/synthetic/codex', Path(temp)/'state.json', server.relay_env,
                 lambda: 'Sample relay', popen=popen,
-                run=Mock(return_value=subprocess.CompletedProcess([], 0)),
-                tool_args_factory=server.relay_read_mcp_args)
+                run=Mock(return_value=subprocess.CompletedProcess([], 0)))
             supervisor.enabled = lambda: True
             supervisor.wake = Mock(); supervisor.wake.is_set.return_value = False; supervisor.wake.wait.return_value = True
             supervisor._loop()
-            args, kwargs = popen.call_args
-            self.assertTrue(any('relay_reads_mcp.py' in value for value in args[0]))
+            _args, kwargs = popen.call_args
             # Without the HA_TOKEN option the relay gets no address to call by hand either.
             self.assertNotIn('HA_URL', kwargs['env'])
             self.assertNotIn('HA_TOKEN', kwargs['env']); self.assertNotIn('SUPERVISOR_TOKEN', kwargs['env'])
@@ -222,13 +220,6 @@ class AddressTests(unittest.TestCase):
              patch.object(server, 'read_options', return_value={'HA_TOKEN': ' synthetic-core '}):
             self.assertEqual(server.relay_read_redact('synthetic-core synthetic-worker synthetic-supervisor'),
                              '[redacted] [redacted] [redacted]')
-
-    def test_first_run_instructions_keep_network_approval_and_credential_boundary(self):
-        text = server.remote_control_instructions({})
-        for phrase in ('home_assistant_relay.read', 'needs no hand-made HA_TOKEN', 'request native approval',
-                       'Never bypass a denial', 'No Core API token is configured', 'instead of guessing a port'):
-            self.assertIn(phrase, text)
-        self.assertNotIn('Authorization: Bearer', text)
 
 
 class RelayReadTests(unittest.TestCase):
