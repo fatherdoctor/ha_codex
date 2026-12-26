@@ -16,14 +16,14 @@ notes = importlib.util.module_from_spec(SPEC)
 sys.modules["changelog_notes"] = notes
 SPEC.loader.exec_module(notes)
 
-NEW_ENTRY = "# Changelog\n\n## 0.6.0 (unreleased)\n\n- **Present.** An item that is\n  there already.\n"
+NEW_ENTRY = "# Changelog\n\n## 0.6.0 (unreleased)\n\n- **Present.**\n  An item that is there already.\n"
 OLD_ENTRY = "\n## 0.5.1 - 2026-01-02\n\n- **Older.** Odd  spacing \n\n\n- Last."
-NOTE_9 = "**Nine.** The first line\nand the second.\n"
-NOTE_101 = "**One hundred and one.** Caf\u00e9.\n"
+NOTE_9 = "**Nine has `a.b` in a\nwrapped sentence.** The **plain** text.\n\nA second paragraph.\n"
+NOTE_101 = "**One hundred and one: caf\u00e9.** More.\n"
 JOINED = (
     NEW_ENTRY
-    + "\n- **Nine.** The first line\n  and the second.\n"
-    + "\n- **One hundred and one.** Caf\u00e9.\n"
+    + "\n- **Nine has `a.b` in a wrapped sentence.**\n"
+    + "\n- **One hundred and one: caf\u00e9.**\n"
     + OLD_ENTRY
 )
 
@@ -59,7 +59,7 @@ class ChangelogNotesTests(unittest.TestCase):
     def files(self) -> dict[str, bytes]:
         return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 
-    def test_join_moves_the_notes_and_can_be_repeated(self) -> None:
+    def test_join_writes_the_bold_sentences_and_can_be_repeated(self) -> None:
         # The second round is a run after a stop: the changelog was written and no note was deleted.
         for state in ("first run", "run again after a stop"):
             with self.subTest(state):
@@ -68,11 +68,10 @@ class ChangelogNotesTests(unittest.TestCase):
                 self.assertEqual(self.changelog.read_bytes().decode(), JOINED)
                 self.assertEqual(set(self.files()), {"changelog.d/README.md", "codex-cli-worker/CHANGELOG.md"})
 
-    def test_a_note_that_begins_a_longer_item_is_still_written(self) -> None:
-        self.write("9.md", "**Present.** An item that is\n")
+    def test_a_sentence_that_begins_a_longer_item_is_still_written(self) -> None:
+        self.write("9.md", "**Present.** Another text.\n")
         self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
-        self.assertEqual(self.changelog.read_bytes().decode(),
-                         NEW_ENTRY + "\n- **Present.** An item that is\n" + OLD_ENTRY)
+        self.assertEqual(self.changelog.read_bytes().decode(), NEW_ENTRY + "\n- **Present.**\n" + OLD_ENTRY)
 
     def test_join_that_changes_nothing(self) -> None:
         cases = (
@@ -102,7 +101,8 @@ class ChangelogNotesTests(unittest.TestCase):
 
     def test_check_names_each_bad_note(self) -> None:
         self.write_two_notes()
-        self.write("9-more.md", "x" * 1200 + "\n")
+        bold = "**Bold.** "
+        self.write("9-more.md", bold + "x" * (1200 - len(bold)) + "\n")
         self.assertEqual(self.run_script("check")[0], 0)
 
         target = self.root / "outside.md"
@@ -113,14 +113,19 @@ class ChangelogNotesTests(unittest.TestCase):
             "3.md": " \n",
             "4.md": "**Bold.**\n# Heading\n",
             "5.md": b"\xff\xfe",
-            "6.md": "x" * 1201,
+            "6.md": bold + "x" * (1201 - len(bold)),
+            "10.md": "Plain text.\n",
+            "11.md": "Plain text. **Then bold.**\n",
+            "12.md": "**A name** starts a plain sentence. **Then bold.**\n",
+            "13.md": "**Never closed.\n",
+            "14.md": "**Closed in\n\nanother paragraph.**\n",
         }
         for name, text in bad.items():
             self.write(name, text)
         code, output = self.run_script("check")
         self.assertEqual(code, 1)
         lines = output.splitlines()
-        self.assertEqual(len(lines), 6, output)
+        self.assertEqual(len(lines), len(bad) + 1, output)
         for name in ("1.md", *bad):
             with self.subTest(name):
                 self.assertEqual(sum(f"'{name}'" in line for line in lines), 1, output)
