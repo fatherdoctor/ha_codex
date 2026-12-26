@@ -131,13 +131,15 @@ class ReviewApiTests(unittest.TestCase):
         result=self.service.dispatch({'operation':'list_schedules','arguments':{'offset':110,'limit':10},'thread_id':thread})
         self.assertEqual(len(result['items']),10); self.assertIsNone(result['next_offset'])
 
-    def test_f3_background_outcomes_are_log_only_and_chat_pushes_only_what_needs_the_owner(self):
+    def test_f3_background_and_chat_push_only_what_needs_the_owner(self):
         with patch.object(server,'notify') as notify, patch.object(server,'notify_question') as question:
             for source in ('lead','schedule'):
                 server.tasks['background']={'task_source':source}
-                for status in ('completed','failed','needs_input'):
+                for status, notices in (('completed',0),('failed',0),('needs_input',1)):
+                    notify.reset_mock()
                     server.notify_task_outcome('background',status,'sample','turn','question',['choice'])
-            notify.assert_not_called(); question.assert_not_called()
+                    self.assertEqual(notify.call_count,notices)
+            notify.reset_mock(); question.assert_not_called()
             server.tasks['chat']={}
             server.notify_task_outcome('chat','completed','sample'); notify.assert_not_called()
             server.notify_task_outcome('chat','failed','sample'); notify.assert_not_called()
