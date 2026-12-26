@@ -9178,8 +9178,8 @@ ha_call = HomeAssistantCall(store, ha_token, redact)
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
     app=app, store=store, message_queue=message_queue, ha_data=ha_data,
     CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: DATA_ROOT,
-    full_locked=full_locked, delete_chat=delete_chat, ingress_admin=ingress_admin,
-    new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
+    full_locked=full_locked, message_ready_locked=message_ready_locked, delete_chat=delete_chat,
+    ingress_admin=ingress_admin, new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
     read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
     session_available=session_available, require_auth=require_auth, resolve_chat_settings=resolve_chat_settings,
     schedule_timezone=schedule_timezone, start_background_task=start_background_task,
