@@ -260,6 +260,18 @@ class AnswerTests(AppTestCase):
         self.assertIn("app_read", result["message"])
         self.assertEqual([item["method"] for item in self.fake.requests], ["POST", "GET"])
 
+    def test_only_a_stop_that_ends_in_the_error_state_is_explained(self):
+        """The Supervisor's state stays in the answer; after a start or a restart, error is a real error."""
+        cases = (("stop", "error", True), ("stop", "stopped", False), ("start", "error", False),
+                 ("restart", "error", False))
+        for action, state, explained in cases:
+            with self.subTest(action=action, state=state):
+                self.fake.answers[("GET", f"/addons/{SLUG}/info")] = ok({**INFO, "state": state})
+                result = self.ask("app", action=action, slug=SLUG)
+                self.assertEqual((result["status"], result["info"]["state"]), ("ok", state))
+                self.assertEqual("not running any more" in result.get("message", ""), explained)
+                self.assertEqual("message" in result, explained)
+
     def test_the_log_is_cut_at_the_limit_and_says_so(self):
         route = ("GET", f"/addons/{SLUG}/logs")
         self.fake.answers[route] = (200, b"an old line\n" * 5000 + b"the last line\n")

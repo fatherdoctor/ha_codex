@@ -208,6 +208,23 @@ class SessionIdParsingTests(unittest.TestCase):
                 self.assertEqual(task["status"], status)
                 self.assertEqual(task["error"], error)
 
+    def test_the_answer_schema_explains_its_fields_and_stays_strict(self) -> None:
+        """Codex reads what each text field is for, and the schema keeps the form that strict output needs."""
+        schema = server.FINAL_RESPONSE_SCHEMA
+        for name in ("status", "summary", "question", "details"):
+            with self.subTest(field=name):
+                self.assertTrue(schema["properties"][name].get("description"))
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(set(schema["required"]), set(schema["properties"]))
+
+    def test_a_failure_reason_that_the_answer_holds_is_not_shown_twice(self) -> None:
+        """The page rules ask for the reason word for word in the answer, so details has nothing to add."""
+        reason = "The log could not be read."
+        answer = {"status": "completed", "summary": f"I stopped here. {reason}", "details": ""}
+        final, error = server.apply_status_calls(answer, [{"tool": "report_failure", "reason": reason}])
+        self.assertEqual((final["status"], final["details"], error), ("failed", "", reason))
+
+
 class CodexBinaryTests(unittest.TestCase):
     """The fixed path of the Codex executable, and its place on the command line."""
 

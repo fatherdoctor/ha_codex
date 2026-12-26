@@ -757,6 +757,12 @@ class HomeAssistantCall:
         except AppAnswered as ended:
             result["message"] = (f"The Supervisor accepted the {action}, but the app's info could not be read back "
                                  f"({ended.answer['message']}). Read info with app_read before you report the result.")
+            return result
+        # The Supervisor gives the state "error" to each app that ends with an exit code other than 0, also after a
+        # wanted stop (supervisor/docker/monitor.py).
+        if action == "stop" and result["info"].get("state") == "error":
+            result["message"] = ("The stop worked: the app is not running any more. It ended with an error code, "
+                                 "which some apps do on each stop.")
         return result
 
     def list_apps(self, search):

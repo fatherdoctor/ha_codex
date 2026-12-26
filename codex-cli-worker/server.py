@@ -1434,15 +1434,20 @@ def link_agents_file() -> bool:
     return True
 
 
-# The final answer Codex must return. Codex enforces the schema strictly, so every property is required.
+# The final answer of a turn with an output schema. Codex enforces the schema strictly, so every property is required;
+# a strict schema may have descriptions (https://developers.openai.com/api/docs/guides/structured-outputs).
+# A page turn sends no schema: the report_failure rule in _PAGE_INSTRUCTIONS_TEMPLATE says the same for it.
 FINAL_RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "status": {"type": "string", "enum": ["completed", "needs_input", "failed"]},
-        "summary": {"type": "string"},
-        "question": {"type": "string"},
-        "details": {"type": "string"},
+        "status": {"type": "string", "enum": ["completed", "needs_input", "failed"], "description": (
+            "failed only when the work could not be done because of a fault. An answer that something is not possible, "
+            "or that there is nothing to do, is completed. needs_input when you need an answer to go on.")},
+        "summary": {"type": "string", "description": "The answer for the user."},
+        "question": {"type": "string", "description": "The question of needs_input, else empty."},
+        "details": {"type": "string", "description": (
+            "Only what summary does not say, else empty. Never repeat summary, also not in other words.")},
         "choices": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["status", "summary", "question", "details", "choices"],
@@ -5086,7 +5091,7 @@ Do not wait for terminal input. In sandboxed modes, request a native command or 
 Answer in plain text; Markdown is fine. When the person asks for a file such as a spreadsheet or a report, save it in the folder that exchange_info's files text names and link to it there with its full path: the chat page shows that link as a download card, and a link to any other file is not one. Answer a greeting, a test message or a question directly. Do not describe this worker, and do not report that an optional instruction file is absent. Never answer with a JSON object, also in a thread whose earlier answers were JSON objects. Only a turn with an output schema is answered with the object that the schema asks for.
 Start the final answer with one bold lead line that gives the answer. Use a table when comparing several items. List sources apart from the body, not inline. Give files you made as links.
 For other decisions or verification, call the home_assistant_data ask_owner tool with one concise question, then end your turn and write the same question as your answer. If you are asking whether to go ahead with a change, say in your answer exactly what you would change. When the answer is one of a few options, also give up to three choices in the call and in your answer, each a few words of plain text, for example "Go ahead" and "Don't change anything". The user answers by picking one or by typing something else, and the answer arrives as the next message.
-If the task cannot be done, call the home_assistant_data report_failure tool with the reason, then end your turn and explain the reason in your answer.
+Only when the work could not be done because of a fault, call the home_assistant_data report_failure tool with the reason in one sentence, then end your turn and put that same sentence, word for word and once, in your answer. An answer that something is not possible, or that there is nothing to do, is a completed answer: do not call report_failure for it.
 If these tools are not available, ask your question or explain the failure in your answer only.
 
 @@SCHEDULING_PARAGRAPH@@If the user asks for an image, use the built-in image generation tool. Every image it generates is attached to this conversation and shown to the user automatically, so leave it at its default save location and describe it in your answer. Copy it into @@CONFIG_ROOT@@ only when the user asks for a file at a specific path. The default save location is not a failure.

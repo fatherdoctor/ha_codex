@@ -61,7 +61,9 @@ another tool, the shell, or a direct API call.
 
 Manage the apps (add-ons) of this Home Assistant with `home_assistant_call.app_read` for reads (`list`,
 `info`, `logs`) and `home_assistant_call.app` for changes (`install`, `update`, `start`, `stop`, `restart`).
-- Before you ask for an `app` call, say in plain words which app it is and which repository it comes from.
+- Say in one sentence which app it is and which repository it comes from, and make the `app` call at once. The
+  permission card is the question: never ask in the chat whether to go ahead, also when no card will come (Full
+  access, Approve for me). Ask in the chat only when it is not clear which app the user means.
 - Report success only after the readback shows the version and the state. After a timeout, read `info` first.
 - Start a newly installed app only when the user asked for it.
 - This app cannot update itself this way: the Supervisor refuses it. Say so, and send the user to this app's page
