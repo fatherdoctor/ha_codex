@@ -1,0 +1,1 @@
+**The app's documentation now says how to use Remote Control from the ChatGPT app and how to turn it off.** It also says that this app cannot remove a paired phone, and that **Turn off** keeps the pairing.
