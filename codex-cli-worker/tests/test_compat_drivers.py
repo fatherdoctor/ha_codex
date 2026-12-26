@@ -1,6 +1,7 @@
 """The compatibility drivers in tests/compat: settings, the lab check, exit codes and each step's pass rule.
 
 The drivers run against a lab Home Assistant; these tests use a stand-in lab and recorded answers only.
+The tests of cx-07, cx-08 and the exit codes across the steps are in test_compat_refusals.py.
 """
 
 from contextlib import redirect_stdout
@@ -946,6 +947,8 @@ class DriverFolderTests(unittest.TestCase):
             "cx04_file_edit.py",
             "cx05_relay_read.py",
             "cx06_approval_prompt.py",
+            "cx07_preapproved_action.py",
+            "cx08_refusals.py",
         ):
             with self.subTest(script=script):
                 self.assertTrue((COMPAT / script).is_file())
@@ -961,6 +964,7 @@ class DriverFolderTests(unittest.TestCase):
             "cx04_file_edit.py",
             "cx05_relay_read.py",
             "cx06_approval_prompt.py",
+            "cx08_refusals.py",
         ):
             source = (COMPAT / script).read_text(encoding="utf-8")
             with self.subTest(script=script):
