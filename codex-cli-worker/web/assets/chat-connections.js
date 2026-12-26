@@ -30,6 +30,26 @@ const GITHUB_TOKEN_STATE_TEXT = {
 function githubStateText(state, kind) {
   return (kind === "token" && GITHUB_TOKEN_STATE_TEXT[state]) || GITHUB_STATE_TEXT[state] || state;
 }
+// One map from the codes the worker keeps in its state (a last check's reason, a permission problem) to the
+// sentence the card shows for them under Reason, Access and Last check. A code the map does not know shows on
+// the card as it is, so a worker's own sentences reach the card unchanged.
+const GITHUB_CODE_WORDS = {
+  "read only": "This sign-in is read only and cannot change a repository",
+  "no Contents access": "GitHub gave the sign-in no access to Contents; change it on GitHub",
+  "no Metadata read": "GitHub gave the sign-in no read of Metadata; change it on GitHub",
+  "no repo scope": "The token has no repo scope; add it on GitHub",
+  "the App is not installed on any repository": "The App is not installed on any repository; install it on GitHub",
+  "no repository is reached": "GitHub shared no repository with the sign-in; choose one on GitHub",
+  "repositories removed": "A repository in use is no longer reached by this sign-in",
+  "unreachable": "The last check did not reach GitHub",
+};
+/** The sentence for one code in the worker's state; a code the map does not know shows as it is. */
+function githubCodeWords(code, state) {
+  const text = String(code ?? "");
+  // In a state that still works, "read only" is about one repository in use, not about the whole sign-in.
+  if (text === "read only" && state === "ok") return "A repository in use is now read only";
+  return GITHUB_CODE_WORDS[text] || text;
+}
 // The order in which requests were sent, so a late reply never replaces the status of a newer one.
 let githubSent = 0;
 let githubShown = 0;
@@ -138,7 +158,7 @@ function githubStatusText(github, view) {
   else if (view === "failed" && github.last_check.reason === "unreachable")
     parts.push("The last test did not reach GitHub.", GITHUB_BAD_STATES.includes(state) && githubStateText(state, kind));
   else if (view === "failed") {
-    const reason = String(github.last_check.reason || "").replace(/\.$/, "");
+    const reason = githubCodeWords(github.last_check.reason).replace(/\.$/, "");
     parts.push(githubStateText(state, kind), reason && `Reason: ${reason}.`);
   } else if (state !== "ok") parts.push(githubStateText(state, kind));
   parts.push(github.next_step);
@@ -290,11 +310,11 @@ function renderGithub(github, reached = true) {
     if (github.connected_at) rows.push(["Signed in", dateLabel(github.connected_at, true)]);
     rows.push(["Expiry", githubExpiry(github)]);
     rows.push(["Access", github.permission_problem
-      ? String(github.permission_problem)
+      ? githubCodeWords(github.permission_problem)
       : github.permissions ? "At least Contents read and write, Metadata read"
         : kind === "token" ? "Shown for each repository" : "Unknown"]);
     if (github.last_check?.at)
-      rows.push(["Last check", `${dateLabel(github.last_check.at, true)}${github.last_check.reason ? `: ${github.last_check.reason}` : ""}`]);
+      rows.push(["Last check", `${dateLabel(github.last_check.at, true)}${github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason, github.last_check.state)}` : ""}`]);
   }
   showNodesOrHide("github-details", detailNodes(rows));
   showNodesOrHide("github-repositories", connected ? githubRepositoryItems(github) : []);
