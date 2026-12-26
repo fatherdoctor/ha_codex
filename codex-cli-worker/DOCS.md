@@ -254,6 +254,69 @@ before a change to a device, and it tells you the app's version and state afterw
 Supervisor role `manager`. More:
 [Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
 
+## Build an automation or add a device
+
+Codex has a guide for each of these two jobs. Both work in a chat on this page.
+
+**A new automation.** Say what you want, for example "Turn the porch light on at sunset."
+
+1. Codex looks up the devices by their names in your Home Assistant. It asks two questions at most, with short answers
+   as buttons.
+2. It saves the automation in Home Assistant's own editor. In Ask for approval and Read only, a card asks you first.
+3. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
+   test runs the actions and skips the conditions.
+
+Codex can also change an automation from that editor. To undo a save, ask in the chat that made it: Codex puts the
+earlier version back, or turns a new automation off. It does not delete it.
+
+**A new device.** Say what you have, or attach a photo of its label. Codex checks what Home Assistant has found and gives
+you one step at a time, with a link to the right Home Assistant screen. You do the setup on that screen. Then Codex asks
+for the device's name and room, and sets them.
+
+Type a password, a Wi-Fi key or a pairing code only on the Home Assistant screen, never in the chat.
+
+## Chats
+
+- **Two chats at once.** Two chats can work at the same time. **Chats at the same time** on the **Configuration** tab
+  sets 1, 2 or 3. More chats use your plan faster and need more memory. Do not let two chats change the same files.
+- **The next message.** You can send one message to a chat that is still working. It waits, and goes out after the
+  current answer. When no more chats can work, a message to another chat waits too, under **In queue** in the chat list.
+  You can edit or remove it there until it starts.
+- **Select several chats.** Open a chat's **⋯** menu and choose **Select chats**. Tick the chats, then choose **Archive**
+  or **Delete** at the top of the list; under **Archived chats** you can also restore them. A chat that is working or
+  waiting cannot be ticked. **Delete** asks you once for all of them, and it cannot be undone.
+- **Enter** sends the message on a computer. On a phone or a tablet it makes a new line, and the **Send** button sends.
+- **Text you did not send** stays in the message box after a reload of the page, until you close the browser tab.
+  Attached files do not stay.
+
+### When the connection is lost
+
+When the page cannot reach the app, or the app takes more than five seconds to send the page its chats, the chat and the
+chat list say **Connection lost. Reconnecting…**. This is not about how long Codex works on an answer. The buttons on permission and question cards are off for that time, because a card
+may be out of date. When the page reaches the app again, the line goes away and the buttons come back by themselves.
+
+A message that gets no answer from the app within 15 seconds (60 with attached files) stays in the message box, and a
+line says that nobody knows whether it arrived. The page never sends it again by itself. Look at the chat first, then
+send it again if it is not there. Do the same when the page says that your answer to a card could not be confirmed.
+
+## Slash commands
+
+Type `/` in the message box to see the commands that you can use now. Choose one, or type on to make the list shorter.
+
+| Command | What it does |
+|---|---|
+| `/status` | Shows the model, the space left in the chat and your plan. |
+| `/compact` | Shortens a long chat: Codex goes on with a summary of what came before. |
+| `/review` | Codex reviews the changes in its working folder that are not committed to git. Add text to say what to review instead. |
+| `/new` | Starts a new chat. |
+| `/model` | Opens the choice of model and thinking time. |
+| `/fast` | Turns Fast on or off, for a model that has it. |
+| `/stop` | Stops the answer. |
+| `/rename`, `/export`, `/archive`, `/delete` | Rename, download, archive (or restore) or delete this chat. |
+
+`/compact` and `/review` need a saved chat that is not working, and no attached files. `/review` does not run in a **Read
+only** chat. Text with a `/` word that is not a command goes to Codex as a normal message.
+
 ## Remote Control from the ChatGPT app
 
 Remote Control lets the ChatGPT app on your phone work with Codex on this Home Assistant. It is off until a Home
@@ -261,7 +324,9 @@ Assistant administrator turns it on. Sign in to ChatGPT here first.
 
 1. **Turn it on.** In the chat's **Settings**, open **Accounts and connections** > **ChatGPT app pairing** and choose
    **Manage remote connection**. Choose **Turn on** and wait until the window's title says **Ready**. The choice stays
-   on after a restart of the app.
+   on after a restart of the app. The exception is the app option **Sandbox mode** at `read-only`: you then cannot turn
+   Remote Control on or get a pairing code, and one that was on stays down. It comes back when you set the option to
+   `workspace-write` and restart the app.
 2. **Pair.** In the same window, choose **New pairing code**. Scan the QR code with your phone, choose **Continue in
    ChatGPT** if you have this page open on the phone, or type the code in the ChatGPT app.
 3. **Get a new code.** A code works for a short time, and the page removes it when it ends. Choose **New pairing code**
@@ -298,9 +363,13 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
 
 - Inside the app your Home Assistant configuration is at `/homeassistant`, as in the Claude add-on (before 0.6 it was
   `/config`; Home Assistant itself still calls it `/config`), and `/share` is shared with other apps.
-- Codex starts each chat in its working folder, `/media/.agents/codex`, for its notes and drafts. It may write in
-  `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder) without a request. The automatic
-  backup leaves `/media` out unless you include it.
+- Codex starts each chat in its working folder, `/media/.agents/codex`, for its notes and drafts. In Ask for approval
+  and Approve for me, it may write in `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder)
+  without a request. The automatic backup leaves `/media` out unless you include it.
+- To choose another working folder, enter its full path in **Working folder** on the **Configuration** tab and restart
+  the app. It must be in one of those four folders; the app makes it when it is missing. A folder in `/share` or
+  `/homeassistant` is in the backup, so large drafts make the backup bigger. If the app cannot use the folder, a
+  notification says why, and Codex works from the default one.
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
   short starter file once. It is yours to change or delete. **Load starter** in the editor puts the starter text of
   the installed version there. It asks before it replaces other text, and nothing is written until you save.
@@ -313,6 +382,31 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
   instructions tell it to keep secrets out of chat, other files and commits.
 
 More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#backups).
+
+## Skills
+
+A skill is a set of instructions for one kind of job. Codex uses it when its description fits your request, and you can
+also name it in your message.
+
+- **Where:** `/addon_config/skills`, in the app's own folder. It is in the app's backup. Each skill has a folder of its
+  own with a `SKILL.md` file.
+- **Add one:** ask Codex to write a skill for a job you repeat, or put its folder there yourself. A new skill counts from
+  the next chat on.
+- **The first one:** the app adds `deep-research` once. It answers a question from the web, with sources. Change or delete
+  it as you like; the app does not write it again.
+
+Read a skill from somebody else before you add it: Codex follows what it says.
+
+## Pictures
+
+- **Attach a picture** with the button beside the message box, or paste it: PNG, JPEG, GIF or WebP, up to 6 for each
+  message. When the clipboard also holds text, as from a table, the page pastes the text.
+- **Change a picture:** Codex can crop it, resize it or convert it to another format. Ask for the result as a file, and
+  download it from the chat.
+- **Make a picture:** ask for one. It shows in the chat, and above the answer when Codex made it before it wrote the
+  answer. It uses your ChatGPT account and its limits.
+- **Where they stay:** the pictures that Codex makes are in `/media/.agents/codex/files`, also when you chose another
+  working folder. They stay there when you delete the chat. The automatic backup leaves `/media` out unless you include it.
 
 ## Scheduled runs
 
@@ -336,7 +430,8 @@ deleted or archived, or cannot continue, the run starts a new chat. For a new ch
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
   same chat. Pause or delete it in the same place.
 - If the chat is **Read only**, a scheduled run with **Ask for approval** still uses a read-only sandbox.
-  Times follow your Home Assistant time zone. A run waits while another chat is working.
+  Times follow your Home Assistant time zone. A run waits while its own chat is working, while as many chats
+  work as **Chats at the same time** allows, and while a message in the queue is ready to start.
 
 More: [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#scheduled-runs).
 
