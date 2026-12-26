@@ -38,6 +38,8 @@ actions and the notifications. The whole route, from the repository link to a fi
   more access, and only an administrator can answer. In **Approve for me**, Codex's own reviewer answers instead, and
   **Full access** asks nothing.
 - Codex checks changed YAML and saves the earlier copy of a file. Keep your own Home Assistant backups too.
+- Codex can install, update, start, stop, restart and uninstall the apps (add-ons) of your Home Assistant. In
+  **Ask for approval** and **Read only**, a card asks you before each of these; **Full access** asks nothing.
 - The app keeps a local copy of the Home Assistant documentation, and can read state history and statistics.
 - Scheduled runs: ask Codex to repeat a chat on a timetable. Codex can propose a schedule, but it stays off until an
   administrator approves it.

@@ -35,6 +35,8 @@ INFO = {"name": "Example app", "slug": SLUG, "description": "An invented app", "
         "auto_update": False, "options": {"note": "private-option"}, "hostname": "example-host"}
 READ_BACK = {"name": "Example app", "slug": SLUG, "version": "1.2.0", "version_latest": "1.3.0", "state": "started"}
 CHANGES = ("install", "update", "start", "stop", "restart")
+# Every action of the "app" tool: the changes that read the app's info back, then the removal.
+ACTIONS = CHANGES + ("uninstall",)
 
 
 def ok(data):
@@ -163,16 +165,17 @@ class NothingSentTests(AppTestCase):
     def test_a_bad_slug_an_unknown_action_or_an_unknown_field_sends_nothing(self):
         bad_slugs = ("Example_app", "example app", "example/app", "../example", "example.app", "example?x=1",
                      "example#", "example\n", " example", "\u0435xample", "", None, 5, ["example"])
-        cases = [("app", {"action": action, "slug": slug}) for slug in bad_slugs for action in CHANGES]
+        cases = [("app", {"action": action, "slug": slug}) for slug in bad_slugs for action in ACTIONS]
         cases += [("app_read", {"action": action, "slug": slug}) for slug in bad_slugs for action in ("info", "logs")]
         cases += [("app", {"action": action, "slug": SLUG})
-                  for action in ("uninstall", "rebuild", "Install", "", None, ["install"], "list", "info")]
+                  for action in ("rebuild", "Install", "", None, ["install"], "list", "info")]
         cases += [("app_read", {"action": action, "slug": SLUG}) for action in ("install", "restart", "stats", None)]
         cases += [
             ("app", {"slug": SLUG}), ("app", {"action": "install"}),
             ("app", {"action": "install", "slug": SLUG, "backup": True}),
             ("app", {"action": "update", "slug": SLUG, "backup": "yes"}),
             ("app", {"action": "start", "slug": SLUG, "path": "/addons"}),
+            ("app", {"action": "uninstall", "slug": SLUG, "backup": True}),
             ("app_read", {"action": "list", "slug": SLUG}), ("app_read", {"action": "list", "search": 5}),
             ("app_read", {"action": "info", "slug": SLUG, "search": "example"}),
             ("app", "install"), ("app_read", None),
@@ -184,7 +187,7 @@ class NothingSentTests(AppTestCase):
                     self.dispatch({"tool": tool, "thread_id": THREAD, "arguments": arguments}), "refused")
 
     def test_a_chat_with_no_running_exchange_sends_nothing(self):
-        requests = [("app", {"action": action, "slug": SLUG}) for action in CHANGES]
+        requests = [("app", {"action": action, "slug": SLUG}) for action in ACTIONS]
         requests += [("app_read", {"action": "list"}), ("app_read", {"action": "info", "slug": SLUG})]
         endings = {
             "the exchange ended": lambda: self.calls.end("t1"),
@@ -308,6 +311,83 @@ class AnswerTests(AppTestCase):
                      "version": "2.0.0", "version_latest": "2.0.0"}]})
 
 
+class UninstallTests(AppTestCase):
+    """The one action whose readback is the store's own entry, and the one app the worker will not remove."""
+
+    STORE = ("GET", "/store/addons")
+
+    def store(self, *entries):
+        """Answer the store's list with these apps, in this order."""
+        self.fake.answers[self.STORE] = ok({"addons": list(entries)})
+
+    def test_an_uninstall_sends_one_request_and_reports_ok_only_from_the_readback(self):
+        installed = {"slug": SLUG, "name": "Example app", "installed": True}
+        cases = (  # What the store's answer holds after the call, the status, the installed field of the answer
+            ([{**installed, "installed": False}], "ok", False),
+            ([installed], "failed", True),
+            ([{"slug": "other_app", "name": "Other app", "installed": True}], "unknown", None),
+            ([], "unknown", None),
+            # An entry of the app without the field says nothing about it, so it is no success either.
+            ([{"slug": SLUG, "name": "Example app"}], "unknown", None),
+        )
+        for entries, status, shown in cases:
+            with self.subTest(entries=entries):
+                self.fake.requests.clear()
+                self.store(*entries)
+                result = self.ask("app", action="uninstall", slug=SLUG)
+                self.assertEqual(self.fake.requests, [
+                    request("POST", f"/addons/{SLUG}/uninstall", ha_call.APP_SHORT_TIMEOUT_SECONDS, json=None),
+                    request("GET", "/store/addons", ha_call.APP_READBACK_TIMEOUT_SECONDS)])
+                self.assertEqual((result["status"], result["installed"]), (status, shown))
+                self.assertEqual((result["action"], result["slug"]), ("uninstall", SLUG))
+                if status != "ok":
+                    self.assertIn("app_read", result["message"])
+                else:
+                    self.assertNotIn("message", result)
+
+    def test_a_removal_that_gets_no_answer_or_a_refusal_is_sent_once(self):
+        refusal = {"result": "error", "message": "An invented refusal of the Supervisor"}
+        lost = (None, ha_call.requests.Timeout("invented"))
+        cases = ((lost, "timeout", "The uninstall may still go on"),
+                 ((400, {"result": "error", **refusal}), "failed", refusal["message"]))
+        for answer, status, held in cases:
+            with self.subTest(status=status):
+                self.fake.requests.clear()
+                self.store({"slug": SLUG, "installed": False})
+                self.fake.answers[("POST", f"/addons/{SLUG}/uninstall")] = answer
+                result = self.ask("app", action="uninstall", slug=SLUG)
+                self.assertEqual(result["status"], status)
+                self.assertIn(held, result["message"])
+                self.assertEqual(len(self.fake.requests), 1)
+                if status == "timeout":
+                    # The readback of a removal is the store's list, not the app's info: the app is gone from it.
+                    self.assertIn("read the store with app_read", result["message"])
+                    self.assertNotIn("info", result["message"])
+
+    def test_a_readback_that_cannot_be_read_is_no_success(self):
+        self.store({"slug": SLUG, "installed": True})
+        self.fake.answers[self.STORE] = (None, ha_call.requests.Timeout("invented"))
+        result = self.ask("app", action="uninstall", slug=SLUG)
+        self.assertEqual((result["status"], result["installed"]), ("unknown", None))
+        self.assertIn("app_read", result["message"])
+        self.assertEqual([item["method"] for item in self.fake.requests], ["POST", "GET"])
+
+    def test_this_app_itself_is_refused_in_one_sentence_and_nothing_is_sent(self):
+        for slug in ("codex_cli_worker", "local_codex_cli_worker"):
+            with self.subTest(slug=slug):
+                answer = self.ask("app", action="uninstall", slug=slug)
+                self.assert_nothing_sent(answer, "refused")
+                self.assertIn("cannot remove itself", answer["message"])
+                self.assertEqual(answer["message"].count("."), 1)  # One plain sentence, and nothing else.
+        # Only the removal of this app is refused: another app, and any other action on this one, go on as usual.
+        for action, slug in (("stop", "other_app"), ("stop", "codex_cli_worker"),
+                             ("restart", "local_codex_cli_worker")):
+            with self.subTest(action=action, slug=slug):
+                self.fake.requests.clear()
+                self.assertEqual(self.ask("app", action=action, slug=slug)["status"], "ok")
+                self.assertEqual(self.fake.requests[0]["url"], f"http://supervisor/addons/{slug}/{action}")
+
+
 def call_settings(args):
     """Return the settings of the home_assistant_call server on a Codex command line, as {setting: value}."""
     prefix = "mcp_servers.home_assistant_call."
@@ -370,14 +450,29 @@ class BridgeTests(AppTestCase):
         self.assertEqual((tools["app"]["annotations"]["readOnlyHint"], tools["app"]["annotations"]["destructiveHint"]),
                          (False, True))
         self.assertTrue(tools["app_read"]["annotations"]["readOnlyHint"])
-        self.assertEqual(tools["app"]["inputSchema"]["properties"]["action"]["enum"], list(CHANGES))
+        self.assertEqual(tools["app"]["inputSchema"]["properties"]["action"]["enum"], list(ACTIONS))
+        # The description says what to read after a timeout of any action, including a removal's.
+        self.assertIn("the store's list after a removal", tools["app"]["description"])
         self.assertEqual(tools["app_read"]["inputSchema"]["properties"]["action"]["enum"], ["list", "info", "logs"])
+
+    def test_the_bridge_names_both_reads_when_the_worker_does_not_answer(self):
+        """When the worker cannot be reached at all, the bridge has no answer to pass on and names both reads."""
+        no_worker = {"HA_CALL_SOCKET": str(Path(tempfile.gettempdir()) / "ha-call-no-worker.sock")}
+        with patch.dict("os.environ", no_worker):
+            error, result = self.tool_call("app", {"action": "uninstall", "slug": SLUG})
+        self.assertTrue(error)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("the app's info", result["message"])
+        self.assertIn("the store's list after a removal", result["message"])
 
     def test_each_tool_through_the_bridge_reaches_its_own_path(self):
         cases = (("app", {"action": "update", "slug": SLUG, "backup": True},
                   [("POST", f"/store/addons/{SLUG}/update"), ("GET", f"/addons/{SLUG}/info")]),
+                 ("app", {"action": "uninstall", "slug": SLUG},
+                  [("POST", f"/addons/{SLUG}/uninstall"), ("GET", "/store/addons")]),
                  ("app_read", {"action": "info", "slug": SLUG}, [("GET", f"/addons/{SLUG}/info")]),
                  ("call", {"service": "automation.reload"}, [("POST", "/core/api/services/automation/reload")]))
+        self.fake.answers[("GET", "/store/addons")] = ok({"addons": [{"slug": SLUG, "installed": False}]})
         for name, arguments, routes in cases:
             with self.subTest(tool=name):
                 self.fake.requests.clear()

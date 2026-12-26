@@ -689,7 +689,8 @@ class InstructionTests(unittest.TestCase):
         self.assertIn("home_assistant_call tools app_read (list, info, logs) and app", text)
         rules = " ".join(text.split("## Apps (Add-ons)", 1)[1].split("\n## ", 1)[0].split())
         for words in ("which repository", "readback shows the version and the state",
-                      "only when the user asked", "cannot update itself"):
+                      "only when the user asked", "cannot update itself",
+                      "or the store's list after a removal"):  # What to read after a timeout of each action.
             self.assertIn(words, rules)
 
     def test_the_token_text_points_changes_to_the_tool(self):

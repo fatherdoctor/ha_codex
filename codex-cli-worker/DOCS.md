@@ -249,9 +249,10 @@ A push to GitHub follows the mode too, and so does a pull request, an issue or a
 
 To list repositories, fetch, pull, clone, link or read on GitHub needs no card.
 
-Codex can also install, update, start, stop and restart apps (add-ons) for you. It asks before each of these, like
-before a change to a device, and it tells you the app's version and state afterwards. For this the app has the
-Supervisor role `manager`. More:
+Codex can also install, update, start, stop, restart and uninstall apps (add-ons) for you. It asks before each of
+these, like before a change to a device, and after a change it tells you the app's version and state. An uninstall
+takes the app and its own data and settings away, and Codex reports it only after the readback shows the app is
+gone: there is no version to tell. For this the app has the Supervisor role `manager`. More:
 [Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
 
 ## Build an automation or add a device

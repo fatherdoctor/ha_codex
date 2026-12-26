@@ -246,6 +246,8 @@ _APP_WORDS = {
     "start": ("Start", "The app starts running."),
     "stop": ("Stop", "The app stops running until it is started again."),
     "restart": ("Restart", "The app stops and starts again; it is unavailable for a moment."),
+    "uninstall": ("Uninstall", "The app is removed, and its own data and settings go away with it; the store keeps "
+                               "its entry, so it can be installed again."),
 }
 def _app_confirmation(parsed: Any) -> dict[str, str] | None:
     """Plain words for one change of an app (the app tool, ha_call.py), or None when the arguments do not fit its form."""

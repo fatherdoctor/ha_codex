@@ -60,7 +60,7 @@ WAYS_IN = {
         PAGE: ("home_assistant_call.call", *MCP_CONTROL), SERVICE: ("home_assistant_call.call", *MCP_CONTROL)},
     "Change a dashboard": {PAGE: MCP_DASHBOARD, SERVICE: MCP_DASHBOARD},
     "Send a notification": {PAGE: ("home_assistant_call.call",), SERVICE: ("home_assistant_call.call",)},
-    "Install, update, start, stop or restart an app (add-on)": {
+    "Install, update, start, stop, restart or uninstall an app (add-on)": {
         PAGE: ("home_assistant_call.app",), SERVICE: ("home_assistant_call.app",)},
     "Read the list of apps, one app's info or its logs": {
         PAGE: ("home_assistant_call.app_read",), SERVICE: ("home_assistant_call.app_read",)},

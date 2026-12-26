@@ -60,14 +60,19 @@ another tool, the shell, or a direct API call.
 ## Apps (Add-ons)
 
 Manage the apps (add-ons) of this Home Assistant with `home_assistant_call.app_read` for reads (`list`,
-`info`, `logs`) and `home_assistant_call.app` for changes (`install`, `update`, `start`, `stop`, `restart`).
+`info`, `logs`) and `home_assistant_call.app` for changes (`install`, `update`, `start`, `stop`, `restart`,
+`uninstall`).
 - Say in one sentence which app it is and which repository it comes from, and make the `app` call at once. The
   permission card is the question: never ask in the chat whether to go ahead, also when no card will come (Full
   access, Approve for me). Ask in the chat only when it is not clear which app the user means.
-- Report success only after the readback shows the version and the state. After a timeout, read `info` first.
+- Report success only after the readback shows the version and the state, or, for an `uninstall`, after the
+  readback shows the app is no longer installed. After a timeout, read `info` first, or the store's list after a
+  removal.
 - Start a newly installed app only when the user asked for it.
-- This app cannot update itself this way: the Supervisor refuses it. Say so, and send the user to this app's page
-  in Home Assistant (Settings, then Apps).
+- Uninstall an app only when the user asked for that app to be removed: it takes the app and its own data and
+  settings away, and the app stays in the store, so it can be installed again.
+- This app cannot update itself this way: the Supervisor refuses it, and this app cannot uninstall itself. Say so,
+  and send the user to this app's page in Home Assistant (Settings, then Apps).
 
 ## Building an Automation
 
