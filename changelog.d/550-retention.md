@@ -1,0 +1,1 @@
+**A chat always shows its warning for three days before it is deleted.** This also holds after you unpin an old chat, turn off its schedule or lower **Delete chats after**, and after each time the app was off for more than a day.
