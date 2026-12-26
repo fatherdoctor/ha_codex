@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from chat_stores import chat_store
+from test_server import server
 
 import approvals
 import ha_call
@@ -270,12 +271,193 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(len(self.made()), 2)
 
 
+DEVICE_LIST = {"type": "config/device_registry/list"}
+AREA_LIST = {"type": "config/area_registry/list"}
+FLOW_LIST = {"type": "config_entries/flow/progress"}
+READ_BOTH = [DEVICE_LIST, AREA_LIST]
+REPLY_TEXT = "y" * 40
+
+
+class DeviceTests(unittest.TestCase):
+    """The device tools against a stand-in for ha_client.ws that keeps each session's messages."""
+
+    def setUp(self):
+        store = chat_store({"chat": {"status": "running"}}, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.calls = ha_call.HomeAssistantCall(store, lambda: ACCESS)
+        self.calls.begin("chat")
+        tool_threads.CHATS.bind("chat", THREAD)
+        self.addCleanup(tool_threads.CHATS.release, "chat")
+        self.sessions = []
+        self.errors = {}  # session number -> the error it ends with
+        self.keep_old = False
+        self.on_update = lambda: None
+        self.flows = []
+        self.areas = [{"area_id": "hall", "name": "Hall"}, {"area_id": "den_1", "name": "Den"},
+                      {"area_id": "den_2", "name": "den"}]
+        self.devices = [{"id": "one", "name": "Plug", "name_by_user": None, "manufacturer": "Example",
+                         "model": "P1", "area_id": None, "created_at": 5.0}]
+        self.enterContext(patch.object(ha_client, "ws", side_effect=self.ws))
+
+    def ws(self, access, messages, limits):
+        self.assertEqual((access, limits.timeout, limits.max_frame_bytes), (ACCESS, 15, 2 * 1024 * 1024))
+        self.sessions.append(messages)
+        if error := self.errors.get(len(self.sessions)):
+            raise error
+        return [self.result(message) for message in messages]
+
+    def result(self, message):
+        if message["type"] == "config/device_registry/update":
+            device = next(device for device in self.devices if device["id"] == message["device_id"])
+            if not self.keep_old:
+                device.update({key: value for key, value in message.items() if key not in ("type", "device_id")})
+            self.on_update()
+            return {"device_entry": device}
+        return {DEVICE_LIST["type"]: self.devices, AREA_LIST["type"]: self.areas,
+                FLOW_LIST["type"]: self.flows}[message["type"]]
+
+    def ask(self, tool="device", **args):
+        self.sessions.clear()
+        args = {"operation": "name_room", "device_id": "one", **args} if tool == "device" else args
+        result = self.calls.dispatch({"tool": tool, "thread_id": THREAD, "arguments": args})
+        self.assertNotIn(REPLY_TEXT, json.dumps(result))
+        return result
+
+    def test_found_keeps_only_found_setups(self):
+        def flow(number, source, **context):
+            return {"flow_id": f"flow{number}", "handler": "example", "context": {"source": source, **context}}
+
+        self.flows = [flow(0, "reauth"), flow(1, "zeroconf", title_placeholders={"name": "n" * 300}),
+                      flow(2, "import"), *(flow(number, "dhcp") for number in range(3, 40))]
+        result = self.ask("device_read", operation="found")
+        self.assertEqual(self.sessions, [[FLOW_LIST]])
+        self.assertEqual(result["found"][:2], [{"flow_id": "flow1", "handler": "example", "name": "n" * 200},
+                                               {"flow_id": "flow3", "handler": "example"}])
+        self.assertEqual((len(result["found"]), result["total"]), (30, 38))
+        self.assertTrue(result["message"].endswith("/config/integrations/dashboard"))
+
+    def test_recent_order_and_areas(self):
+        def device(number, moment):
+            times = {} if moment is None else {"created_at": moment}
+            return {"id": f"d{number}", "name": "Given", "name_by_user": "Shown", "manufacturer": "m" * 300,
+                    "model": None, "area_id": "hall", **times}
+
+        for label, moments, first, noted in (
+            ("with times", [None, *map(float, range(1, 25))], ["d24", "d23", "d22"], False),
+            ("one without a time", [None, 1.0, 2.0], ["d2", "d1", "d0"], False),
+            ("without times", [None] * 25, ["d0", "d1", "d2"], True),
+        ):
+            with self.subTest(label=label):
+                self.devices = [device(number, moment) for number, moment in enumerate(moments)]
+                result = self.ask("device_read", operation="recent")
+                self.assertEqual(self.sessions, [READ_BOTH])
+                self.assertEqual([row["id"] for row in result["devices"]][:3], first)
+                self.assertEqual(len(result["devices"]), min(20, len(moments)))
+                self.assertEqual("message" in result, noted)
+                self.assertEqual(result["devices"][0], {"id": first[0], "name": "Shown", "manufacturer": "m" * 200,
+                                                        "model": None, "area_id": "hall", "area": "Hall"})
+        result = self.ask("device_read", operation="areas")
+        self.assertEqual(self.sessions, [[AREA_LIST]])
+        self.assertEqual(result["areas"][0], {"id": "hall", "name": "Hall"})
+
+    def test_a_long_answer_fits_the_bridge(self):
+        self.areas = [{"area_id": f"room{number}", "name": "\u05d0" * 200} for number in range(100)]
+        result = self.ask("device_read", operation="areas")
+        self.assertTrue(result["areas"] and result["truncated"])
+        self.assertLess(len(json.dumps(result)), ha_setup_mcp.RESPONSE_LIMIT)
+
+    def test_name_room_sends_only_the_given_fields(self):
+        for args, sent, shown in (
+            ({"name": "Desk plug"}, {"name_by_user": "Desk plug"}, ("Desk plug", None)),
+            ({"area": "HALL"}, {"area_id": "hall"}, ("Plug", "Hall")),
+            ({"name": "Desk plug", "area": "hall"}, {"name_by_user": "Desk plug", "area_id": "hall"},
+             ("Desk plug", "Hall")),
+        ):
+            with self.subTest(args=args):
+                self.devices[0].update(name_by_user=None, area_id=None)
+                result = self.ask(**args)
+                update = {"type": "config/device_registry/update", "device_id": "one", **sent}
+                self.assertEqual(self.sessions, [READ_BOTH, [update], READ_BOTH])
+                self.assertEqual((result["status"], result["device"]["name"], result["device"]["area"]),
+                                 ("saved", *shown))
+
+    def test_name_room_sends_nothing_without_one_match(self):
+        for args, status, candidates, sessions in (
+            ({"area": "DEN"}, "not_sent", ["den_1", "den_2"], [READ_BOTH]),
+            ({"name": "Desk plug", "area": "Attic"}, "not_sent", ["hall", "den_1", "den_2"], [READ_BOTH]),
+            ({"device_id": "two", "name": "Desk plug"}, "refused", [], [READ_BOTH]),
+            ({}, "refused", [], []),
+            ({"name": " "}, "refused", [], []),
+            ({"name": "x" * 201}, "refused", [], []),
+            ({"name": "Desk plug", "disabled_by": "user"}, "refused", [], []),
+        ):
+            with self.subTest(args=args):
+                result = self.ask(**args)
+                self.assertEqual((result["status"], [row["id"] for row in result.get("candidates", [])]),
+                                 (status, candidates))
+                self.assertEqual(self.sessions, sessions)
+
+    def test_a_different_readback_is_reported(self):
+        self.keep_old = True
+        result = self.ask(name="Desk plug", area="Hall")
+        self.assertEqual((result["status"], result["device"]["name"], result["device"]["area"]),
+                         ("unconfirmed", "Plug", None))
+        self.assertIn("differs", result["message"])
+
+    def test_a_failed_session_gives_its_kind_only(self):
+        reply = {"error": {"message": REPLY_TEXT}}
+        errors = [(kind, ha_client.WsError(kind, reply))
+                  for kind in ("auth", "timeout", "too_large", "invalid", "failed", "no_result")]
+        errors.append(("connection", ha_client.websocket.WebSocketException(REPLY_TEXT)))
+        for kind, error in errors:
+            for number in (1, 2, 3):
+                with self.subTest(kind=kind, session=number):
+                    self.errors = {number: error}
+                    result = self.ask(name="Desk plug")
+                    self.assertEqual((result["status"], result["kind"], len(self.sessions)), ("failed", kind, number))
+                    # Only a change that cannot have arrived is reported as no change.
+                    unchanged = number == 1 or (number == 2 and kind in ("auth", "failed"))
+                    self.assertEqual("Nothing was changed" in result["message"], unchanged)
+
+    def test_an_ended_chat_sends_no_update(self):
+        real_result = self.result
+
+        def end_on_read(message):
+            self.calls.end("chat")
+            return real_result(message)
+
+        with patch.object(self, "result", side_effect=end_on_read):
+            self.assertEqual(self.ask(name="Desk plug")["status"], "unavailable")
+        self.assertEqual(self.sessions, [READ_BOTH])
+
+    def test_the_launch_and_the_cards_follow_the_tool_lists(self):
+        args = server.build_app_server_args()
+        for tool, mode in (("device", "prompt"), ("device_read", "approve")):
+            with self.subTest(tool=tool):
+                self.assertIn(f'mcp_servers.home_assistant_setup.tools.{tool}.approval_mode="{mode}"', args)
+                self.assertEqual(("home_assistant_setup", tool) in approvals.TOOL_CARDS, mode == "prompt")
+
+
 class BridgeAndCardTests(unittest.TestCase):
+    def test_device_card_names_what_changes(self):
+        for args, what in (
+            ({"name": "Desk plug"}, 'Name the device "Desk plug".'),
+            ({"area": "Hall"}, 'Put the device in the room "Hall".'),
+            ({"name": "Desk plug", "area": "Hall"}, 'Name the device "Desk plug" and put it in the room "Hall".'),
+        ):
+            with self.subTest(args=args):
+                arguments = json.dumps({"operation": "name_room", "device_id": "one", **args})
+                words = approvals._tool_confirmation({"kind": "tool", "tool": "home_assistant_setup.device",
+                                                      "arguments": arguments, "can_allow": True})
+                self.assertEqual(words, {"what": what, "where": "Settings > Devices & services, this one device.",
+                                         "effect": "Its entities keep their ids. Nothing else changes."})
+
     def test_bridge_discovery_and_forwarding(self):
         listing = ha_setup_mcp.respond({"method": "tools/list"})
-        self.assertEqual([tool["name"] for tool in listing["tools"]], ["automation", "automation_read"])
+        self.assertEqual([tool["name"] for tool in listing["tools"]],
+                         ["automation", "device", "automation_read", "device_read"])
         for tool, status, is_error in (("automation", "saved", False), ("automation", "unconfirmed", True),
-                                       ("automation_read", "ok", False)):
+                                       ("automation_read", "ok", False), ("device", "saved", False),
+                                       ("device", "not_sent", True), ("device_read", "ok", False)):
             with self.subTest(tool=tool, status=status):
                 request = {"method": "tools/call", "params": {
                     "name": tool, "arguments": SAVE, "_meta": {"threadId": THREAD}}}

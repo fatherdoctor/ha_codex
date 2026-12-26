@@ -80,6 +80,10 @@ PENDING_WAYS_IN = {
     "Read an automation or what a chat saved": {
         PAGE: ("home_assistant_setup.automation_read",), SERVICE: ("home_assistant_setup.automation_read",),
         "ChatGPT app": ()},
+    "Read found and new devices and the rooms": {
+        PAGE: ("home_assistant_setup.device_read",), SERVICE: ("home_assistant_setup.device_read",), "ChatGPT app": ()},
+    "Name a device and set its room": {
+        PAGE: ("home_assistant_setup.device",), SERVICE: ("home_assistant_setup.device",), "ChatGPT app": ()},
 }
 
 
@@ -88,7 +92,8 @@ CALL_TOOL = "home_assistant_call.call"
 # The tool of the same server that changes an app; app_read beside it only reads and is approved ahead.
 APP_TOOL = "home_assistant_call.app"
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
-ASKING_TOOLS = {CALL_TOOL, APP_TOOL, "home_assistant_setup.automation", *MCP_CONTROL, *MCP_DASHBOARD}
+ASKING_TOOLS = {CALL_TOOL, APP_TOOL, "home_assistant_setup.automation", "home_assistant_setup.device", *MCP_CONTROL,
+                *MCP_DASHBOARD}
 
 CONFIG = re.compile(r"mcp_servers\.([a-z_]+)\.(.+?)=(.*)", re.S)
 

@@ -79,15 +79,24 @@ _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
 _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
-    """Describe an editor change using the same redacted arguments the page displays."""
+    """Describe an editor or device change using the same redacted arguments the page displays."""
+    server, _, tool = str(record.get("tool") or "").partition(".")
     if (record.get("kind") != "tool" or not record["can_allow"]
-            or record.get("tool") != f"{ha_setup_mcp.SERVER_NAME}.automation"):
+            or server != ha_setup_mcp.SERVER_NAME or tool not in ha_setup_mcp.PROMPT_TOOLS):
         return confirmation(record)
     try:
         args = json.loads(record["arguments"])
-        ha_setup.validate("automation", args)
+        ha_setup.validate(tool, args)
     except (ValueError, RecursionError):
         return confirmation(record)
+    if tool == "device":
+        name, room = (_one_line(args.get(field, "")) for field in ("name", "area"))
+        if "name" not in args:
+            what = f'Put the device in the room "{room}".'
+        else:
+            what = f'Name the device "{name}"' + (f' and put it in the room "{room}".' if "area" in args else ".")
+        return {"what": what, "where": "Settings > Devices & services, this one device.",
+                "effect": "Its entities keep their ids. Nothing else changes."}
     title = _one_line(args["title"])
     if args["operation"] == "restore":
         verb = "Put back the earlier version of"

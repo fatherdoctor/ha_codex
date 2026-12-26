@@ -29,7 +29,8 @@ SCREEN_DECLARATIONS = {
 }
 FRONTEND_LINES = {
     "web/assets/markdown.js": SCREEN_DECLARATIONS,
-    "ha_setup.py": {'"edit_path": f"/config/automation/edit/{automation_id}"}'},
+    "ha_setup.py": {'"edit_path": f"/config/automation/edit/{automation_id}"}',
+                    'SETUP_SCREEN = "/config/integrations/dashboard"'},
 }
 SCRIPTS = ("codex-bwrap", "apparmor.txt", "Dockerfile", "config.yaml")
 

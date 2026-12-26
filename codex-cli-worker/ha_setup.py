@@ -1,4 +1,4 @@
-"""Save and read editor automations using the worker's Home Assistant access."""
+"""Save and read editor automations, and read and name devices, using the worker's Home Assistant access."""
 import copy
 import json
 import re
@@ -6,9 +6,10 @@ import threading
 import time
 
 import requests
+import websocket
 
 import ha_client
-from ha_setup_mcp import PROMPT_TOOLS, RESPONSE_LIMIT
+from ha_setup_mcp import RESPONSE_LIMIT
 from relay_reads import fetch_states
 from task_store import atomic_json_write
 
@@ -18,6 +19,22 @@ LAST_ID = 0  # the newest id that `prepare` gave out; its caller holds RECORD_LO
 TURN_OFF = "To turn it off, use automation.turn_off through home_assistant_call.call."
 ID = re.compile(r"[A-Za-z0-9_]+")
 ENTITY = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+
+DEVICE_TOOLS = ("device", "device_read")
+# A change uses three sessions; together they end before the bridge stops waiting (ha_setup_mcp.WAIT_SECONDS).
+DEVICE_LIMITS = ha_client.WsLimits(timeout=15, deadline=25, max_frame_bytes=2 * 1024 * 1024)
+DEVICES = {"type": "config/device_registry/list"}
+AREAS = {"type": "config/area_registry/list"}
+# The sources that Home Assistant's own page counts as found. A new sign-in (reauth) is no new device.
+FOUND_SOURCES = (
+    "bluetooth", "dhcp", "discovery", "esphome", "hardware", "hassio", "homekit", "integration_discovery", "mqtt",
+    "ssdp", "unignore", "usb", "zeroconf",
+)
+MAX_FOUND = 30
+MAX_RECENT = 20
+TEXT_LIMIT = 200
+SETUP_SCREEN = "/config/integrations/dashboard"
+FINISH_SETUP = f"A setup is finished in Home Assistant's own screen: {SETUP_SCREEN}"
 
 
 class Refused(ValueError):
@@ -34,6 +51,16 @@ class Unavailable(Refused):
     status = "unavailable"
 
 
+class SessionFailed(Refused):
+    """A WebSocket session without every result; only its kind is kept, never the text of a reply."""
+
+    status = "failed"
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
 def ensure_active(is_active):
     if not is_active():
         raise Unavailable("No running exchange: nothing was sent")
@@ -48,8 +75,11 @@ def validate(tool, args):
     """Check the tool's operation and fields before accessing Home Assistant."""
     if not isinstance(args, dict):
         raise Refused("Give an argument object.")
+    if tool in DEVICE_TOOLS:
+        validate_device(tool, args)
+        return
     operation = args.get("operation")
-    if tool in PROMPT_TOOLS and operation == "save":
+    if tool == "automation" and operation == "save":
         required = {"operation", "title", "sentence", "request", "config"}
         optional = {"id"}
         if not isinstance(args.get("config"), dict):
@@ -57,9 +87,9 @@ def validate(tool, args):
         if set(args["config"]) - {"triggers", "conditions", "actions", "mode"}:
             raise Refused("The configuration has an unknown field.")
         check_size(args["config"])
-    elif tool in PROMPT_TOOLS and operation == "restore":
+    elif tool == "automation" and operation == "restore":
         required, optional = {"operation", "id", "title"}, set()
-    elif tool not in PROMPT_TOOLS and operation in ("get", "made"):
+    elif tool == "automation_read" and operation in ("get", "made"):
         required = {"operation", "id"} if operation == "get" else {"operation"}
         optional = set()
     else:
@@ -73,6 +103,24 @@ def validate(tool, args):
         raise Refused("Describe the automation in one plain sentence.")
     if "id" in args and (not isinstance(args["id"], str) or not ID.fullmatch(args["id"])):
         raise Refused("Use only letters, digits and underscores in the automation id.")
+
+
+def validate_device(tool, args):
+    """Check the operation and the fields of the tool device or device_read."""
+    if args.get("operation") not in (("name_room",) if tool == "device" else ("found", "recent", "areas")):
+        raise Refused("Unknown device operation.")
+    fields = args.keys() - {"operation"}
+    if tool == "device_read":
+        if fields:
+            raise Refused("The operation has unknown fields.")
+        return
+    if "device_id" not in fields or fields - {"device_id", "name", "area"} or not fields & {"name", "area"}:
+        raise Refused("Give device_id, and name, area or both.")
+    for field in fields:
+        value = args[field]
+        if (not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMIT
+                or len(value.splitlines()) != 1):
+            raise Refused(f"Give {field} as one line of 1 to {TEXT_LIMIT} characters.")
 
 
 def entity_ids(value, field=None):
@@ -133,16 +181,20 @@ def normalization(config):
     return json.dumps(result, sort_keys=True)
 
 
-def made(record):
-    entries = sorted(record.values(), key=lambda entry: entry["saved_at"], reverse=True)
-    result = {"status": "ok", "automations": [
-        {**{key: entry[key] for key in ("id", "title", "saved_at", "made_here", "confirmed")},
-         "has_earlier_version": bool(entry["versions"])} for entry in entries[:50]
-    ]}
+def fit(result, key):
+    """Drop rows from the end of result[key] until the answer fits the bridge's line."""
     while len(json.dumps(result).encode()) + 1 > RESPONSE_LIMIT:
-        result["automations"].pop()
+        result[key].pop()
         result["truncated"] = True
     return result
+
+
+def made(record):
+    entries = sorted(record.values(), key=lambda entry: entry["saved_at"], reverse=True)
+    return fit({"status": "ok", "automations": [
+        {**{key: entry[key] for key in ("id", "title", "saved_at", "made_here", "confirmed")},
+         "has_earlier_version": bool(entry["versions"])} for entry in entries[:50]
+    ]}, "automations")
 
 
 def trim_versions(record):
@@ -282,7 +334,127 @@ def read_record(path):
         return {}
 
 
+def registry(access, *messages, failure="Nothing was changed."):
+    """Send the messages in one WebSocket session and return their results; failure says what a failed one leaves."""
+    try:
+        return ha_client.ws(access, list(messages), DEVICE_LIMITS)
+    except ha_client.WsError as exc:
+        kind = exc.kind
+    except (OSError, websocket.WebSocketException):
+        kind = "connection"
+    raise SessionFailed(kind, failure)
+
+
+def read_lists(access, *messages, failure="Nothing was changed."):
+    """Return the rows of each list that the messages ask for."""
+    results = registry(access, *messages, failure=failure)
+    if not all(isinstance(result, list) for result in results):
+        raise SessionFailed("invalid", failure)
+    return [[row for row in result if isinstance(row, dict)] for result in results]
+
+
+def short(value):
+    """Return a text of Home Assistant cut at TEXT_LIMIT, or None when it is no text."""
+    return value[:TEXT_LIMIT] if isinstance(value, str) else None
+
+
+def device_row(device, areas):
+    area = next((area for area in areas if area.get("area_id") == device.get("area_id")), {})
+    return {"id": short(device.get("id")), "name": short(device.get("name_by_user") or device.get("name")),
+            "manufacturer": short(device.get("manufacturer")), "model": short(device.get("model")),
+            "area_id": short(device.get("area_id")), "area": short(area.get("name"))}
+
+
+def area_rows(areas):
+    return [{"id": short(area.get("area_id")), "name": short(area.get("name"))} for area in areas]
+
+
+def created(device):
+    """Return when the device was made; 0, which Home Assistant gives an old device, also stands for not known."""
+    moment = device.get("created_at")
+    return moment if type(moment) in (int, float) else 0
+
+
+def found_row(flow):
+    names = flow["context"].get("title_placeholders")
+    name = short(names.get("name")) if isinstance(names, dict) else None
+    return {"flow_id": short(flow.get("flow_id")), "handler": short(flow.get("handler")),
+            **({"name": name} if name else {})}
+
+
+def device_read(access, operation):
+    if operation == "found":
+        [flows] = read_lists(access, {"type": "config_entries/flow/progress"})
+        found = [flow for flow in flows if isinstance(flow.get("context"), dict)
+                 and flow["context"].get("source") in FOUND_SOURCES]
+        return fit({"status": "ok", "total": len(found), "found": [found_row(flow) for flow in found[:MAX_FOUND]],
+                    "message": FINISH_SETUP}, "found")
+    if operation == "areas":
+        [areas] = read_lists(access, AREAS)
+        return fit({"status": "ok", "areas": area_rows(areas)}, "areas")
+    devices, areas = read_lists(access, DEVICES, AREAS)
+    newest = sorted(devices, key=created, reverse=True)[:MAX_RECENT]  # The sort keeps the order of equal devices.
+    result = {"status": "ok", "devices": [device_row(device, areas) for device in newest]}
+    if not any(map(created, devices)):
+        result["message"] = "Home Assistant gives no creation time, so this is the order of its list, not the newest."
+    return fit(result, "devices")
+
+
+def name_room(access, args, is_active):
+    """Set one device's name, room or both, and answer with what Home Assistant then shows."""
+    devices, areas = read_lists(access, DEVICES, AREAS)
+    if not any(device.get("id") == args["device_id"] for device in devices):
+        raise Refused("Home Assistant has no device with that id. Nothing was sent.")
+    wanted = {}
+    if "name" in args:
+        wanted["name_by_user"] = args["name"].strip()
+    if "area" in args:
+        room = args["area"].strip().casefold()
+        areas = [area for area in areas if isinstance(area.get("area_id"), str) and isinstance(area.get("name"), str)]
+        fitting = [area for area in areas if area["name"].strip().casefold() == room]
+        if len(fitting) != 1:
+            message = (f"{len(fitting)} rooms fit this name." if fitting else "No room fits this name.")
+            return fit({"status": "not_sent", "message": message + " Nothing was sent: ask the person which room.",
+                        "candidates": area_rows(fitting or areas), "total_matches": len(fitting)}, "candidates")
+        wanted["area_id"] = fitting[0]["area_id"]
+    ensure_active(is_active)
+    try:
+        registry(access, {"type": "config/device_registry/update", "device_id": args["device_id"], **wanted})
+    except SessionFailed as exc:
+        if exc.kind not in ("auth", "failed"):  # The change may have arrived before the session ended.
+            raise SessionFailed(exc.kind, "Could not confirm the change. Read the device before retrying.") from None
+        raise
+    devices, areas = read_lists(
+        access, DEVICES, AREAS, failure="The change was accepted, but it could not be read back. Read the device.")
+    device = next((device for device in devices if device.get("id") == args["device_id"]), None)
+    if device is None:
+        return {"status": "unconfirmed", "message": "The change was accepted, but the device is no longer listed."}
+    result = {"status": "saved", "device": device_row(device, areas)}
+    if any(device.get(field) != value for field, value in wanted.items()):
+        result.update(status="unconfirmed",
+                      message="The name or room read back differs from the request. Tell the person what was read back.")
+    return result
+
+
+def device_answer(tool, args, get_access, is_active):
+    try:
+        validate(tool, args)
+        ensure_active(is_active)
+        access = get_access()
+        if not access:
+            raise Refused("Home Assistant access is unavailable.")
+        if tool == "device":
+            return name_room(access, args, is_active)
+        return device_read(access, args["operation"])
+    except SessionFailed as exc:
+        return {"status": exc.status, "kind": exc.kind, "message": str(exc)}
+    except Refused as exc:
+        return {"status": exc.status, "message": str(exc)}
+
+
 def answer(tool, args, store, task_id, get_access, redact, is_active=lambda: True):
+    if tool in DEVICE_TOOLS:
+        return device_answer(tool, args, get_access, is_active)
     try:
         validate(tool, args)
         path = store.task_dir(task_id) / "automation-record.json"
