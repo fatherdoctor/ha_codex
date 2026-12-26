@@ -108,8 +108,13 @@ def respond(request):
             subject = params["name"].removesuffix("_read")
             result = {"status": "unconfirmed",
                       "message": f"No answer from the worker. Read the {subject} before retrying."}
+        # A failed change says "Nothing was changed" (ha_setup.py) unless Home Assistant may have taken it.
+        if (params["name"] in PROMPT_TOOLS and result["status"] == "failed"
+                and "Nothing was changed" not in str(result.get("message"))):
+            result = {**result, "status": "unconfirmed"}
+    # An unconfirmed save is a result of its own: the worker reads its status from the text (server.py: save_result).
     return {"content": [{"type": "text", "text": json.dumps(result)}],
-            "isError": result.get("status") not in ("ok", "saved")}
+            "isError": result.get("status") not in ("ok", "saved", "unconfirmed")}
 
 
 def main():

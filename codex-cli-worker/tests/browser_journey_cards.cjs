@@ -48,6 +48,10 @@ const DRAWN = [
     args: { operation: "name_room", device_id: "plug", name: "Plug", more: "x" } },
 ];
 
+// How an allowed save ended, whether its message still runs, and the word on its closed line.
+const ENDED = [["done", false, "Saved"], ["failed", false, "Not saved"], ["running", true, "Saving"],
+  ["unconfirmed", true, "Not confirmed"], ["unconfirmed", false, "Not confirmed"], ["running", false, "Not confirmed"]];
+
 /** The page is not wider than the screen, and the card ends inside it with nothing cut off. */
 async function checkWidth(page, label) {
   const fits = await page.evaluate(() => {
@@ -157,6 +161,13 @@ async function checkDrawn(page) {
       return card.matches(".save-card") ? [...card.querySelectorAll(":scope > p")].map(node => node.textContent) : null;
     }, { tool, args, now });
     assert.deepEqual(drawn, lines, name);
+  }
+  for (const [result, active, word] of ENDED) {
+    const shown = await page.evaluate(({ result, active }) => renderApproval({
+      approval_id: "invented", status: "allowed", can_allow: true, tool: "home_assistant_setup.automation",
+      arguments: JSON.stringify({ operation: "restore", title: "Porch", id: "1" }), tool_result: result,
+    }, "chat", "turn", active).querySelector("summary > strong").textContent, { result, active });
+    assert.equal(shown, word, `${result}, ${active ? "running" : "ended"}`);
   }
 }
 
