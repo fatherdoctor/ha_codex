@@ -52,7 +52,7 @@ async function openSavedChat(page) {
     const items = await page.locator("#chat-menu [role=menuitem]").evaluateAll((nodes) =>
       nodes.filter((node) => node.offsetParent !== null).map((node) => node.textContent.trim()),
     );
-    assert.deepEqual(items, ["Rename", "Pin chat", "Share", "Schedule", "Archive", "Delete"]);
+    assert.deepEqual(items, ["Rename", "Pin chat", "Share", "Schedule", "Select chats", "Archive", "Delete"]);
     for (const gone of ["New chat", "Conversations", "Copy thread ID", "Status"])
       assert.equal(await page.locator("#chat-menu").getByRole("menuitem", { name: gone, exact: true }).count(), 0, gone);
 

@@ -7,7 +7,8 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "web" / "assets"
 CHAT_SCRIPTS = ("chat-core.js", "chat-thread.js", "chat-activity.js", "chat-settings.js",
-                "chat-connections.js", "chat-compose.js", "chat-commands.js", "chat-shell.js")
+                "chat-connections.js", "chat-compose.js", "chat-commands.js", "chat-select.js",
+                "chat-shell.js")
 
 
 def chat_source() -> str:

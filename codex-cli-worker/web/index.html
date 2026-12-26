@@ -43,6 +43,7 @@
     <script src="assets/chat-connections.js" defer></script>
     <script src="assets/chat-compose.js" defer></script>
     <script src="assets/chat-commands.js" defer></script>
+    <script src="assets/chat-select.js" defer></script>
     <script src="assets/chat-shell.js" defer></script>
     <script src="assets/studio.js" defer></script>
     <script src="assets/schedules.js" defer></script>
@@ -76,11 +77,21 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" /></svg> New chat
         </button>
         <section class="chats-card" aria-label="Your chats">
-        <div class="list-heading">
+        <div id="list-heading" class="list-heading">
           <span>Your chats</span
           ><button id="refresh" class="icon" aria-label="Refresh conversations">
             ↻
           </button>
+        </div>
+        <!-- In place of the heading while several chats are selected (chat-select.js). -->
+        <div id="select-bar" class="select-bar" role="group" aria-label="Selected chats" hidden>
+          <button id="select-close" type="button" class="icon icon-close" aria-label="Stop selecting" title="Stop selecting"></button>
+          <span id="select-count" class="select-count" role="status"></span>
+          <span class="select-actions"
+            ><button id="select-all" type="button" class="icon select-icon" aria-label="Select all" title="Select all" aria-pressed="false"></button
+            ><button id="select-archive" type="button" class="icon select-icon" aria-label="Archive" title="Archive"></button
+            ><button id="select-delete" type="button" class="icon select-icon" aria-label="Delete" title="Delete"></button
+          ></span>
         </div>
         <p id="sidebar-error" class="sidebar-error" role="alert" hidden></p>
         <nav id="chat-list" aria-label="Saved chats"></nav>
@@ -392,6 +403,7 @@
       <!-- scheduling:begin -->
       <button type="button" role="menuitem" data-action="schedule">Schedule</button>
       <!-- scheduling:end -->
+      <button type="button" role="menuitem" data-action="select">Select chats</button>
       <button type="button" role="menuitem" data-action="archive">Archive</button>
       <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
       <button type="button" role="menuitem" data-action="close">Cancel</button>
@@ -437,6 +449,7 @@
     <dialog id="delete-dialog" class="small-dialog" aria-labelledby="delete-title">
       <h2 id="delete-title">Delete chat?</h2>
       <p id="delete-text"></p>
+      <p id="delete-progress" role="status" hidden></p>
       <p id="delete-error" class="dialog-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" id="delete-cancel" class="subtle">Cancel</button>
