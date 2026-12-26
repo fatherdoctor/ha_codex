@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -82,6 +83,70 @@ class AgentsHome(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.legacy))
         self.assertEqual(self.link.read_text(encoding="utf-8") if self.link.exists() else "Edited in the editor\n",
                          "Edited in the editor\n")
+
+    # Only a regular file is read, and a save puts a regular file there
+
+    def without_waiting(self, function):
+        """Return function()'s result or the exception it raised; fail when it does not end."""
+        result = []
+
+        def call():
+            try:
+                result.append(function())
+            except Exception as error:  # noqa: BLE001 - the test checks the type.
+                result.append(error)
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        thread.join(3)
+        self.assertTrue(result, "the call did not end")
+        return result[0]
+
+    def fingerprint_rules(self):
+        with patch.multiple(server, codex_env=lambda: {}, build_app_server_args=lambda: [],
+                            build_page_instructions=lambda: "", codex_workdir=lambda: str(self.root)):
+            return server.live_fingerprint_rows()["rules"]
+
+    def test_only_a_regular_file_is_read_and_a_save_replaces_the_rest(self):
+        other = self.data / "other.md"
+        cases = (
+            ("link", lambda: self.agents.symlink_to(other)),
+            ("named pipe", lambda: os.mkfifo(self.agents)),
+        )
+        self.link.symlink_to(self.agents)
+        for name, make in cases:
+            with self.subTest(name):
+                other.write_text("Another file\n", encoding="utf-8")
+                self.agents.unlink(missing_ok=True)
+                make()
+                self.assertIsInstance(self.without_waiting(server.read_agents_file), OSError)
+                self.assertIsNone(self.without_waiting(server.owner_instructions_revision))
+                rules = self.without_waiting(self.fingerprint_rules)
+                self.assertIsInstance(rules, list)
+                self.assertEqual([text for text in rules if text and "Another file" in text], [])
+
+                saved = self.without_waiting(lambda: server.write_agents_file("Saved rules"))
+                self.assertNotIsInstance(saved, Exception)
+                self.assertEqual(other.read_text(encoding="utf-8"), "Another file\n")
+                self.assertFalse(self.agents.is_symlink())
+                self.assertTrue(self.agents.is_file())
+                self.assertEqual(server.read_agents_file(), "Saved rules\n")
+                self.assertEqual(list(self.addon.iterdir()), [self.agents], "no unfinished file stays")
+
+    def test_an_edit_changes_the_fingerprint_and_the_revision(self):
+        self.link.symlink_to(self.agents)
+        seen = []
+        for text in ("First rules", "Other rules"):
+            server.write_agents_file(text)
+            seen.append((self.fingerprint_rules(), server.owner_instructions_revision()))
+        self.assertNotEqual(seen[0][0], seen[1][0])
+        self.assertNotEqual(seen[0][1], seen[1][1])
+
+    def test_a_save_keeps_the_permissions_of_the_file(self):
+        self.agents.write_text("Owner rules\n", encoding="utf-8")
+        self.agents.chmod(0o640)
+        server.write_agents_file("Edited rules")
+        self.assertEqual(self.agents.stat().st_mode & 0o777, 0o640)
 
 
 class AgentsFileWritableWithoutCard(unittest.TestCase):

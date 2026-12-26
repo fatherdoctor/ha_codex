@@ -1195,21 +1195,68 @@ def set_api_token(token: str) -> bool:
     return True
 
 
+def open_plain_file(path: Path) -> BinaryIO:
+    """Open a regular file for reading; raises OSError for a link, a named pipe, a folder or a missing file.
+
+    Codex can write in the folder of the instructions file, so the type is checked on the opened file, not on the path.
+    """
+    try:
+        # O_NONBLOCK: a named pipe would otherwise block this thread until a writer appears; fstat refuses it below.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+        raise OSError(errno.ELOOP, "A link is not read here; put a regular file in its place", str(path)) from error
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", str(path))
+        return os.fdopen(descriptor, "rb")
+    except OSError:
+        os.close(descriptor)
+        raise
+
+
 def read_agents_file() -> str:
-    """Return the text of the workspace instructions file (AGENTS_PATH), empty when there is none; raises ValueError when it is too large."""
-    if not AGENTS_PATH.exists():
+    """Return the text of the workspace instructions file (AGENTS_PATH), empty when there is none.
+
+    Raises ValueError when it is too large and OSError when it is not a regular file.
+    """
+    try:
+        with open_plain_file(AGENTS_PATH) as stream:
+            data = stream.read(AGENTS_MAX_BYTES + 1)
+    except FileNotFoundError:
         return ""
-    if AGENTS_PATH.stat().st_size > AGENTS_MAX_BYTES:
+    if len(data) > AGENTS_MAX_BYTES:
         raise ValueError(f"{AGENTS_PATH} is larger than {AGENTS_MAX_BYTES} bytes")
-    return AGENTS_PATH.read_text(encoding="utf-8")
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def write_agents_file(content: str) -> None:
-    """Write the workspace instructions file (AGENTS_PATH) with a single trailing newline; raises ValueError when the content is too large."""
-    encoded = content.encode("utf-8")
-    if len(encoded) > AGENTS_MAX_BYTES:
+def write_agents_file(content: str) -> int:
+    """Replace the workspace instructions file (AGENTS_PATH), with a single trailing newline; return its size in bytes.
+
+    The text goes to a new file in the same folder, which then takes the name in one step. So a link with that name is
+    replaced, never followed. Raises ValueError when the content is too large.
+    """
+    if len(content.encode("utf-8")) > AGENTS_MAX_BYTES:
         raise ValueError(f"{AGENTS_PATH} is larger than {AGENTS_MAX_BYTES} bytes")
-    AGENTS_PATH.write_text(content.rstrip() + "\n", encoding="utf-8")
+    encoded = (content.rstrip() + "\n").encode("utf-8")
+    mode = 0o644
+    try:
+        current = AGENTS_PATH.lstat()
+        if stat.S_ISREG(current.st_mode):
+            mode = current.st_mode & 0o777
+    except FileNotFoundError:
+        pass
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{AGENTS_PATH.name}-", dir=AGENTS_PATH.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(encoded)
+        os.replace(temporary, AGENTS_PATH)
+    except OSError:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return len(encoded)
 
 
 def write_starter_agents_file() -> bool:
@@ -5056,13 +5103,14 @@ RULES_POINTER = ("[Home Assistant page] Call the home_assistant_data exchange_in
 
 
 def owner_instructions_revision() -> str | None:
-    """A short hash of the workspace instructions file's content, or None when there is no readable file.
+    """A short hash of the workspace instructions file's content, or None when there is no readable regular file.
 
     The content, not the file's time: an edit within the same second, or a copy that keeps the old time, is still a
     new revision, and a restart of the worker computes the same revision for the same text.
     """
     try:
-        return file_hash(AGENTS_PATH)[:16]
+        with open_plain_file(AGENTS_PATH) as stream:
+            return hashlib.sha256(stream.read()).hexdigest()[:16]
     except OSError:
         return None
 
@@ -6115,9 +6163,10 @@ def live_tool_programs() -> list[str]:
 
 
 def _rule_file_text(path: Path) -> str | None:
-    """Return a rule file's text for the fingerprint, or None when it cannot be read."""
+    """Return a rule file's text for the fingerprint, or None when it is not a regular file or cannot be read."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        with open_plain_file(path) as stream:
+            return stream.read().decode("utf-8", errors="replace")
     except OSError:
         return None
 
@@ -6133,8 +6182,10 @@ def live_fingerprint_rows() -> dict[str, Any]:
         "arguments": build_app_server_args(),
         "sign_in": _auth_signature(),
         "versions": [os.environ.get("ADDON_VERSION", ""), os.environ.get("CODEX_VERSION", "")],
-        "rules": [_rule_file_text(path)
-                  for path in (full_access.REQUIREMENTS_PATH, CODEX_AGENTS_LINK, LEGACY_AGENTS_PATH)],
+        # CODEX_AGENTS_LINK is normally a link to AGENTS_PATH and then gives None. It counts only when the owner keeps a
+        # regular file there, which link_agents_file() leaves alone and Codex loads instead.
+        "rules": [_rule_file_text(path) for path in (
+            full_access.REQUIREMENTS_PATH, AGENTS_PATH, CODEX_AGENTS_LINK, LEGACY_AGENTS_PATH)],
         "page_instructions": build_page_instructions(),
         # A loaded thread keeps the folder it started in, so a folder that is gone (or back) needs a new process.
         "working_folder": codex_workdir(),
@@ -7586,12 +7637,12 @@ def save_agents() -> Response:
     if "content" not in payload:
         return jsonify({"ok": False, "error": "content is required"}), 400
     try:
-        write_agents_file(str(payload.get("content") or ""))
+        size = write_agents_file(str(payload.get("content") or ""))
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc), "path": str(AGENTS_PATH)}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc), "path": str(AGENTS_PATH)}), 500
-    return jsonify({"ok": True, "path": str(AGENTS_PATH), "bytes": AGENTS_PATH.stat().st_size})
+    return jsonify({"ok": True, "path": str(AGENTS_PATH), "bytes": size})
 
 
 @app.post("/auth/start")
