@@ -226,6 +226,10 @@
   gap: 14px;
   margin-top: 14px;
 }
+/* Pictures above the answer's text have their space below them. */
+.attachments-first {
+  margin: 0 0 14px;
+}
 .attachment {
   margin: 0;
   flex: 1 1 240px;
