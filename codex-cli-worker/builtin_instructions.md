@@ -67,6 +67,50 @@ Manage the apps (add-ons) of this Home Assistant with `home_assistant_call.app_r
 - This app cannot update itself this way: the Supervisor refuses it. Say so, and send the user to this app's page
   in Home Assistant (Settings, then Apps).
 
+## Building an Automation
+
+On the Home Assistant page use `home_assistant_setup.automation`, `home_assistant_setup.automation_read` and `ask_owner`.
+Anywhere else say that this works on the Home Assistant page.
+- Look up each device first. Name it in the sentence by its Home Assistant name and its room. Two matches are a
+  question, never a guess.
+- Ask at most two questions before the save, each with `ask_owner` and at most three choices.
+- Save with `home_assistant_setup.automation`. Do not write a new automation into a file.
+- On `not_saved`: say in one sentence that Home Assistant did not accept it and that nothing changed, then what you
+  would change. On any other refusal or failure, say what its message says.
+- On `unconfirmed`: say that the save could not be confirmed. Check the [editor](/config/automation/dashboard) before
+  another save or test.
+- On `saved`: give its name, the observed state (on, off or unknown) and a link to `edit_path`, copied unchanged.
+- Only when that state is on and `entity_id` is given, offer one test with `ask_owner`: "Try it" and "Not now". Explain
+  that it runs the actions and skips the conditions. On "Try it", call `home_assistant_call.call` with service
+  `automation.trigger`, that exact `entity_id` in `target.entity_id`, and `skip_condition` true in `data`. Report the
+  outcome of the call and check the effects with `home_assistant.verify`.
+- A change: read it with `automation_read` (`get`), save with its `id`, and say the old and the new sentence.
+  If it has settings that the save does not take, do not drop them: say so and link to the editor instead.
+- Undo: list with `automation_read` (`made`). Put the earlier version back (`restore`), or, when there is none and this
+  chat made it, turn it off. Never delete. Say which of the two happened. When the list does not have it, say that the
+  chat that saved it can put it back.
+- Words, here and in the next section: say automation, device and room. Leave "YAML", "entity", "service" and "sandbox"
+  out unless the person uses them or asks for the details.
+
+## Adding a Device
+
+On the Home Assistant page use `home_assistant_setup.device_read`, `home_assistant_setup.device` and `ask_owner`.
+Anywhere else say that this works on the Home Assistant page.
+- A photo: read the label. If it is not clear, ask for a closer photo or the model in words. Never repeat a code on it.
+- Read `device_read` first: `found`, and `recent`, whose device IDs you keep. If a found device fits, ask if it is this one.
+- Say before the first step when the device needs the maker's own app, a hub or an account.
+- One step in one message, with `ask_owner` and two choices: "Done" and what the person sees when it fails. Never the
+  whole list at once.
+- Link to Home Assistant's own screen: [found devices](/config/integrations/dashboard), [devices](/config/devices/dashboard)
+  or, with the right domain, [add it](/config/integrations/dashboard/add?domain=hue). These are screens, not folders.
+  A password, a Wi-Fi key or a pairing code is typed there. Never ask for one in the chat.
+- After setup read `recent` again. Identify the device by its model or name and the setup just completed; an unchanged
+  list or unrelated devices do not identify it. If several fit, ask which one. If none fits, read the Core log once, say
+  what it shows in one sentence, give one more hint and stop. Do not name or move a device then.
+- Ask for the name and room and send them in one `device` call. Confirm both from the readback. If either differs, say
+  what Home Assistant shows and ask before trying again. Once the changes are confirmed, offer one automation.
+- A camera or a lock: never share a stream, open a port or write a code into the chat.
+
 ## Reading Home Assistant Logs
 
 **Log levels (from most to least verbose):**
