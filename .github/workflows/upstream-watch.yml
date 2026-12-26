@@ -41,7 +41,7 @@ env:
   TAG_PREFIX: "v"                                                # upstream tags look like v0.1.81
   PATCHES_BRANCH: main                                           # a full fork: main carries our changes
   VERSION_FILE: custom_components/codex_cli/manifest.json        # JSON file with a "version" field on PATCHES_BRANCH (shown in the report only)
-  UPSTREAM_BASE: "0.1.81"                                        # the upstream release this fork started from (README); raise it when upstream's changes are taken
+  UPSTREAM_BASE: "0.1.89"                                        # the newest upstream release we have read; raise it after its changes are read and picked
   PATCH_BRANCHES: ""                                             # no separate patch branches: only the merge of the tag into main is tried
   TEST_CMD: "uv run --no-project --python 3.12 --with pytest --with pytest-socket --with aiohttp --with flask --with pyyaml --with requests --with websocket-client python -m pytest -q codex-cli-worker/tests --ignore=codex-cli-worker/tests/ha --ignore=codex-cli-worker/tests/test_sensor.py"
   LABEL: upstream-release
@@ -128,7 +128,7 @@ jobs:
               exit 1
             fi
           fi
-          title="Upstream $tag released - rebase patches"
+          title="Upstream $tag released - read and pick"
 
           # 3. One issue per release: an existing issue with this exact title (open or closed) ends the run.
           if [ "${INPUT_DRY:-false}" != "true" ]; then
@@ -196,7 +196,7 @@ jobs:
 
           # 6. The report.
           {
-            echo "Upstream [$UPSTREAM_REPO]($rel_url) released **$tag**. Our patches (\`$PATCHES_BRANCH\`, version \`$ours\`) are built on \`$base\`."
+            echo "Upstream [$UPSTREAM_REPO]($rel_url) released **$tag**. Our code (\`$PATCHES_BRANCH\`, version \`$ours\`) has its own line; the last upstream release read is \`$base\`."
             echo
             echo "Compare: https://github.com/$UPSTREAM_REPO/compare/$TAG_PREFIX$base...$tag"
             echo
@@ -215,7 +215,7 @@ jobs:
             echo "</details>"
             echo
             echo "---"
-            echo "Opened by the upstream-watch workflow ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). It pushed nothing, tagged nothing and opened no PR. Next: take the fixes you want from \`$tag\` by hand, re-run the tests, review, then raise UPSTREAM_BASE in this workflow."
+            echo "Opened by the upstream-watch workflow ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). It pushed nothing, tagged nothing and opened no PR. Next: read what changed, pick the fixes to take by hand, then raise UPSTREAM_BASE in this workflow."
           } > "$out"
           cat "$out" >> "$GITHUB_STEP_SUMMARY"
           # The report also goes to the log (readable through the API: `gh run view --log`) and is uploaded as the
