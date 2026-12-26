@@ -177,6 +177,31 @@ class MemoryHomeTests(unittest.TestCase):
             home.symlink_to(media)
             self.assertEqual(relay_roots(), list(server.TASK_WRITABLE_ROOTS))
 
+    def test_the_chosen_folder_comes_back_while_the_app_runs(self):
+        """A look at remote control's process makes both folders again; nothing is made behind a link."""
+        for name, gone, link, back in (
+            ("the folder is gone", "a/project", False, True),
+            ("the folder above it is gone too", "a", False, True),
+            ("a link is in its path", "a", True, False),
+        ):
+            with self.subTest(name):
+                config, share, home = self.layout(name)
+                elsewhere = self.base / name / "elsewhere"
+                elsewhere.mkdir()
+                chosen = share / "a" / "project"
+                with (patch.object(server, "CONFIG_ROOT", config), patch.object(server, "SHARE_ROOT", share),
+                      patch.dict(server.working_folder_choice, {"folder": chosen})):
+                    server.make_chosen_folder(str(chosen))
+                    shutil.rmtree(share / gone)
+                    if link:
+                        (share / gone).symlink_to(elsewhere, target_is_directory=True)
+                    with contextlib.nullcontext() if back else self.assertRaises(ValueError):
+                        server.remote_control_supervisor.keep_folders()
+                    self.assertEqual(server.codex_workdir() == str(chosen), back)
+                self.assertEqual(chosen.is_dir(), back)
+                self.assertTrue(home.is_dir())
+                self.assertEqual(list(elsewhere.iterdir()), [])
+
     def test_the_start_moves_the_notes_and_tells_the_owner(self):
         config, media, home = self.layout("start", {INDEX: "one"}, {INDEX: "two"})
         with (patch.object(server, "CONFIG_ROOT", config), patch.object(server, "CODEX_WORKDIR", media),
