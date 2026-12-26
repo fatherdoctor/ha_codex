@@ -78,6 +78,50 @@ class SandboxWorkbook(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), expected, mode)
 
 
+@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
+class SandboxPicture(unittest.TestCase):
+    """The image ships picture support for the Python that Codex commands run."""
+
+    def test_pictures_are_cropped_resized_and_converted(self) -> None:
+        # The left half is red and the right half is blue; the crop keeps the right half.
+        make = textwrap.dedent("""
+            import sys
+            from PIL import Image
+
+            picture = Image.new("RGB", (128, 64), "red")
+            picture.paste("blue", (64, 0, 128, 64))
+            picture.save("photo", format=sys.argv[1])
+        """)
+        shrink = textwrap.dedent("""
+            import sys
+            from PIL import Image
+
+            with Image.open("photo") as picture:
+                assert picture.format == sys.argv[1], picture.format
+                picture.crop((64, 0, 128, 64)).resize((32, 32)).save("small", format=sys.argv[2])
+        """)
+        read = textwrap.dedent("""
+            from PIL import Image
+
+            with Image.open("small") as picture:
+                red, _green, blue = picture.convert("RGB").getpixel((16, 16))
+                print(picture.format, *picture.size, "blue" if blue > 200 and red < 50 else (red, blue))
+        """)
+        # Each format is made once, made smaller once and read back once.
+        for source, target in (("PNG", "JPEG"), ("JPEG", "WEBP"), ("WEBP", "PNG")):
+            with self.subTest(source=source, target=target), tempfile.TemporaryDirectory() as work:
+                for mode, script, expected in (("workspace-write", make, ""), ("workspace-write", shrink, ""),
+                                               ("read-only", read, f"{target} 32 32 blue")):
+                    result = subprocess.run(
+                        [CODEX, "sandbox", "--config", f'sandbox_mode="{mode}"',
+                         "--config", "check_for_update_on_startup=false", "--", "python3", "-I", "-c", script,
+                         source, target],
+                        cwd=work, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, f"{mode}: {result.stderr}")
+                    self.assertEqual(result.stdout.strip(), expected, mode)
+
+
 @needs_cli
 @needs_network_namespace
 class MemoryFolder(unittest.TestCase):

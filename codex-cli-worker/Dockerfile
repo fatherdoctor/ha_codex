@@ -29,6 +29,7 @@ RUN apk add --no-cache \
     npm \
     openssh-client-default \
     python3 \
+    py3-pillow \
     py3-pip \
     rsync \
     tar \
