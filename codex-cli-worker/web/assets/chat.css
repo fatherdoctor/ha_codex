@@ -677,9 +677,11 @@ h1 {
   font-size: calc(12px * var(--text-scale));
   color: var(--muted);
 }
-/* A save request: its Save is filled, and "Show details" is a small pill. chat-dialogs.css, with the shape of the
-   buttons, loads later, so each rule here names two classes or more and wins over it. */
-.save-card .permission-action:not(.subtle) {
+/* The Save of a save request, the Send answer of a tool's question and the "Write instructions" of the note above the
+   message box are filled, and "Show details" is a small pill. chat-dialogs.css, with the shape of the buttons, loads
+   later, so each rule here names two classes or more, or an id, and wins over it. */
+#agents-hint-open,
+:is(.save-card, .question-card) .permission-action:not(.subtle) {
   background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, var(--on-accent));
 }
@@ -688,8 +690,84 @@ h1 {
   margin-top: 8px;
   padding: 0 12px;
 }
-details.permission-card.save-card.is-answered > summary .permission-headline {
+details.permission-card:is(.save-card, .question-card).is-answered > summary .permission-headline {
   font-family: inherit;
+}
+/* A tool's own question: its text keeps its line ends, and each field has its label above the control. */
+.question-text {
+  white-space: pre-wrap;
+}
+.question-field {
+  display: block;
+  margin: 16px 0;
+}
+.question-label {
+  font-weight: 500;
+}
+.question-description {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.question-input {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.question-input:focus-visible,
+.question-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* A yes or no: the box stands before its label, and the whole row takes the tap. */
+.question-tick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 44px;
+}
+.question-tick .question-input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.question-tick .question-label {
+  flex: 1;
+  min-width: 0;
+}
+.question-tick .question-description {
+  flex-basis: 100%;
+}
+/* The link that opens a tool's address has the shape of the plain buttons beside it (chat-dialogs.css). */
+.question-card .question-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-height);
+  padding: 4px 16px;
+  border: solid transparent;
+  border-width: var(--tap-edge) 0;
+  border-radius: 9999px;
+  background-clip: padding-box;
+  color: var(--accent);
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+  text-decoration: none;
+}
+.question-card .question-link[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 @media (pointer: coarse), (max-width: 700px) {
   /* The pills stay 40 and 32 px high; the area that takes a tap is 44 px. */
@@ -700,6 +778,10 @@ details.permission-card.save-card.is-answered > summary .permission-headline {
   .save-card .save-toggle {
     min-height: 44px;
     border-width: 6px 0;
+  }
+  /* As the message box: a phone zooms the page into a field with smaller text. */
+  .question-input {
+    font-size: calc(16px * var(--text-scale));
   }
 }
 .choices {

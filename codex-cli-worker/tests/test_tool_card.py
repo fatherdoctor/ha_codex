@@ -179,7 +179,6 @@ class ToolCardTests(unittest.TestCase):
                                "message": 'Allow the codex_scheduling MCP server to run tool "list_schedules"?'},
             "message names another server": {"message": 'Allow the github MCP server to run tool "call"?'},
             "another tool of the server": {"message": 'Allow the home_assistant_call MCP server to run tool "read"?'},
-            "the server's own question": {"_meta": None, "message": "Pick a light"},
             "not a form": {"mode": "url"},
             "a different sentence": {"message": QUESTION + " Also allow everything"},
         }
@@ -189,6 +188,14 @@ class ToolCardTests(unittest.TestCase):
                 self.assertEqual(reply, [{"id": number, "result": {"action": "decline"}}])
                 self.assertEqual(self.events[-1]["type"], "error")
         self.assertEqual(self.saved, [])
+
+    def test_the_servers_own_question_waits_and_sends_nothing(self):
+        """A form that the server asks itself, here with no field, waits as a question and not as a tool call."""
+        self.assertEqual(self.ask(_meta=None, message="Pick a light"), [])
+        record = self.record()
+        self.assertEqual((record["kind"], record["status"], record["question"], record["fields"]),
+                         ("question", "pending", "Pick a light", []))
+        self.assertTrue(self.session.waiting_for_user())
 
     def test_question_without_the_approval_kind_is_declined(self):
         """The exact sentence, form mode and the arguments, but no codex_approval_kind: no card (review F4)."""

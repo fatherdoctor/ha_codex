@@ -58,6 +58,25 @@ def preview_save(message):
                    "mode": "single"}}}
 
 
+def preview_question(message):
+    """Return the invented question of a tool server that a message asks for, or None.
+
+    "Request permission to ask a question" sends a form of a text, a choice and a yes or no, with markup in its text.
+    "Request permission to open a link" sends an address. Neither is Codex's own form, so neither has an approval kind.
+    """
+    if message.startswith("Request permission to ask a question"):
+        return {"mode": "form", "message": "Which lamp do you mean?\n<img src=x onerror=alert(1)> **not bold**",
+                "requestedSchema": {"type": "object", "required": ["room"], "properties": {
+                    "room": {"type": "string", "title": "Room", "description": "Where the lamp stands"},
+                    "color": {"type": "string", "title": "Color", "oneOf": [
+                        {"const": "warm", "title": "Warm white"}, {"const": "cold", "title": "Cold white"}]},
+                    "quiet": {"type": "boolean", "title": "Only at night", "default": False}}}}
+    if message.startswith("Request permission to open a link"):
+        return {"mode": "url", "message": "Open this page to connect the lamp.", "elicitationId": "preview-link",
+                "url": "https://lamps.example.test/connect/start?step=1&lamp=kitchen%20ceiling#begin"}
+    return None
+
+
 class TerminalStandIn:
     """Answers for terminal/ and terminal/status in place of the app's own routes, which need ttyd and tmux.
 
@@ -275,6 +294,7 @@ def main():
                     session.thread_id, session.turn_id = session_id, "preview-native"
                     file_permission = (reply or prompt).startswith("Request permission to rename")
                     save_call = preview_save(reply or prompt)
+                    question = preview_question(reply or prompt)
                     hidden_permission = (reply or prompt).startswith("Request permission with hidden")
                     if hidden_permission:
                         command = "tool --password 'private password'"
@@ -283,7 +303,11 @@ def main():
                         command = 'curl "$HA_URL/api/history/period?filter_entity_id=sensor.energy" -H "Authorization: Bearer $HA_TOKEN"'
                     else:
                         command = "curl '$HA_URL/api/history/period' -H 'Authorization: Bearer $HA_TOKEN'\n# <img src=x onerror=alert(1)>"
-                    if (reply or prompt).startswith("Request permission to use a ChatGPT app"):
+                    if question:
+                        session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "example_lamps",
+                            "_meta": None, **question}})
+                    elif (reply or prompt).startswith("Request permission to use a ChatGPT app"):
                         # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it;
                         # the repository is invented.
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {

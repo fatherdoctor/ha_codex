@@ -39,8 +39,8 @@ COMPACT_ANSWER = "This chat is shorter now. Codex goes on with a summary of what
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
 TOOL_APPROVAL = "mcpServer/elicitation/request"
-# While this is off, each question that a tool server asks itself is declined. The page cannot draw the record yet.
-QUESTION_CARDS = False
+# While this is off, each question that a tool server asks itself is declined; on, the page draws it as a card.
+QUESTION_CARDS = True
 QUESTION_FIELD_LIMIT = 12
 QUESTION_OPTION_LIMIT = 50
 QUESTION_LINK_LIMIT = 2000
