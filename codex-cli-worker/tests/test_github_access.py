@@ -576,6 +576,75 @@ class TokenFallbackTests(ServiceCase):
         self.assertEqual(self.service.check()["state"], "near_expiry")
 
 
+class PlainWordsTests(ServiceCase):
+    """An answer that is not a success gets a plain sentence: never an HTTP code, never the token, never the
+    answer's own text. The state keeps its codes; only what the user reads changes."""
+
+    def test_each_answer_gets_its_sentence(self):
+        answer_text = "synthetic answer text"
+        cases = [
+            ("a 403 that is no rate limit",
+             {**listing(), gh.API + "/user": Response(403, {"message": answer_text}, {"X-RateLimit-Remaining": "4999"})},
+             gh.GitHubError, "GitHub refused the request for the account."),
+            ("a 429", {**listing(), gh.API + "/user": Response(429, {"message": answer_text})},
+             gh.Unreachable, "GitHub cannot answer now for the account."),
+            ("a 503", {**listing(), gh.API + "/user": Response(503, {"message": answer_text})},
+             gh.Unreachable, "GitHub cannot answer now for the account."),
+            ("a repository GitHub does not return",
+             {**listing(), f"{gh.API}/repos/{REPO}": Response(404, {"message": answer_text})},
+             None, f"the token cannot read {REPO}"),
+        ]
+        for name, answers, error, sentence in cases:
+            with self.subTest(name=name):
+                self.http.gets = answers
+                if error is None:
+                    live = gh.inspect_access(self.http, PAT, "token", REPO)
+                    shown = live["permission_problem"]
+                else:
+                    with self.assertRaises(error) as raised:
+                        gh.inspect_access(self.http, PAT, "token", REPO)
+                    self.assertIs(type(raised.exception), error)  # a passing answer stays Unreachable, a refusal a GitHubError
+                    shown = str(raised.exception)
+                self.assertEqual(shown, sentence)
+                self.assertNotIn(PAT, shown)
+                self.assertNotIn(answer_text, shown)
+
+
+class PageWordsTests(unittest.TestCase):
+    """The page's one map from the worker's state codes to sentences, and the places that read it: Reason,
+    Access and Last check, and the fallback that shows an unknown code as it is. Running the page needs a
+    browser (tests/browser_github_words.cjs covers the card there); this reads the script as text, as the
+    other page tests do, so a run without a browser still turns red when the map or one of its uses goes."""
+
+    def setUp(self):
+        self.page = (WORKER / "web" / "assets" / "chat-connections.js").read_text(encoding="utf-8")
+
+    def test_the_map_and_its_uses_stay(self):
+        entries = [
+            ('"read only"', "This sign-in is read only and cannot change a repository"),
+            ('"no Contents access"', "GitHub gave the sign-in no access to Contents; change it on GitHub"),
+            ('"no Metadata read"', "GitHub gave the sign-in no read of Metadata; change it on GitHub"),
+            ('"no repo scope"', "The token has no repo scope; add it on GitHub"),
+            ('"the App is not installed on any repository"', "The App is not installed on any repository; install it on GitHub"),
+            ('"no repository is reached"', "GitHub shared no repository with the sign-in; choose one on GitHub"),
+            ('"repositories removed"', "The repositories this sign-in reached are no longer there"),
+            ('"unreachable"', "The last check did not reach GitHub"),
+        ]
+        for code, sentence in entries:
+            with self.subTest(code=code):
+                self.assertIn(f"{code}: \"{sentence}\"", self.page)
+        uses = [
+            ("the map is declared", "const GITHUB_CODE_WORDS = {"),
+            ("an unknown code falls back to itself", "return GITHUB_CODE_WORDS[text] || text;"),
+            ("Reason shows the mapped sentence", 'const reason = githubCodeWords(github.last_check.reason).replace(/\\.$/, "");'),
+            ("Access shows the mapped sentence", "? githubCodeWords(github.permission_problem)"),
+            ("Last check shows the mapped sentence", "github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason)}`"),
+        ]
+        for what, line in uses:
+            with self.subTest(what=what):
+                self.assertIn(line, self.page)
+
+
 def words(status):
     return {repo["full_name"]: repo["access"] for repo in status["repositories"]}
 

@@ -41,12 +41,17 @@ def _passing(response) -> bool:
 
 
 def _require_ok(response, what: str = "") -> None:
-    """Raise Revoked on a 401, Unreachable on an answer that says nothing about the sign-in, GitHubError on others."""
+    """Raise Revoked on a 401, Unreachable on an answer that says nothing about the sign-in, GitHubError on others.
+
+    The sentences never name the HTTP code or quote the answer; a code of a repository GitHub gave no verdict on
+    stays a code in the inspection's unread map.
+    """
     if response.status_code == 401:
         raise Revoked("GitHub refused the stored sign-in.")
     if response.status_code != 200:
-        error = Unreachable if _passing(response) else GitHubError
-        raise error(f"GitHub answered HTTP {response.status_code}{what}.")
+        if _passing(response):
+            raise Unreachable(f"GitHub cannot answer now{what}.")
+        raise GitHubError(f"GitHub refused the request{what}.")
 
 
 def _paged(http, url, token, key=None, pages=REPOSITORY_LIMIT // 100) -> list[dict[str, Any]]:
@@ -171,7 +176,7 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
         if entry:
             found[entry["full_name"].lower()] = entry
         else:
-            problem = f"the token cannot read {repository} (HTTP {response.status_code})"
+            problem = f"the token cannot read {repository}"
     items = _paged(http, API + "/user/repos", token)
     for item in items:
         entry = _token_entry(item, scopes)
