@@ -54,7 +54,7 @@ def open_exchange(test, task_id):
 class FakeWorker:
     def __init__(self):
         self.tasks = {}; self.sent = []; self.blocked = False
-    def busy(self):
+    def busy(self, chat_id=''):
         return self.blocked
     def snapshot(self, task_id):
         return self.tasks.get(task_id)
@@ -406,6 +406,38 @@ class SchedulingApiTests(unittest.TestCase):
                 if not starts:
                     with self.assertRaises(scheduling.Busy):
                         self.service.runner.submit('new-chat', 'Sample prompt', 'default', 'Sample', schedule['id'])
+
+    def test_a_working_chat_holds_back_only_its_own_schedule(self):
+        """Two schedules are due and one place is free; a schedule whose chat works stays due without a log line."""
+        server.read_options.return_value['simultaneous_chats'] = 2
+        available = patch.object(self.service.worker, 'session_available', return_value=True)
+        available.start(); self.addCleanup(available.stop)
+        store = self.service.engine().store
+        for what, first_status, second_status, first_unfinished, second_runs in (
+            ('the chat of the first works', 'running', 'completed', False, 1),
+            ('the first has an unfinished run and the chat of the second works', 'waiting_for_input', 'running', True, 0),
+        ):
+            with self.subTest(what):
+                server.tasks.clear(); server.active_task_runners.clear()
+                for chat, state in (('first-chat', first_status), ('second-chat', second_status)):
+                    server.tasks[chat] = {
+                        'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
+                        'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
+                        'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
+                now = time.time()
+                first = store.save(proposal(chat_id='first-chat'), owner=True, now=now - 7400)
+                second = store.save(proposal(chat_id='second-chat'), owner=True, now=now - 3650)
+                if first_unfinished:  # Its next time is then 100 seconds ago, still before the second's.
+                    run = store.reserve(now - 3700, first['id'])
+                    store.started(run['id'], scheduling.Placed('first-chat', 'first'))
+                self.service.engine().tick(now)
+                logged = [run['schedule_id'] for run in store.runs()]
+                self.assertEqual(logged.count(first['id']), int(first_unfinished))
+                self.assertEqual(logged.count(second['id']), second_runs)
+                due = {row['id'] for row in store.schedules() if row['next_due'] <= now}
+                self.assertEqual(due, {first['id']} if second_runs else {first['id'], second['id']})
+                for schedule in (first, second):
+                    store.action(schedule['id'], 'delete', now)
 
     def test_agent_cannot_answer_native_approval_or_create_bypass_fields(self):
         call = self.agent()

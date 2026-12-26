@@ -85,24 +85,22 @@ class ScheduleWorker:
 class Worker:
     """The scheduling.TaskRunner that starts a scheduled run as an ordinary task of the worker."""
 
-    def __init__(self, worker: ScheduleWorker, due_chat: Callable[[], str] = lambda: '') -> None:
-        """due_chat gives the chat that the next due run continues, or '' (Service.due_chat)."""
+    def __init__(self, worker: ScheduleWorker) -> None:
         self.worker = worker
-        self.due_chat = due_chat
 
     def dispatch_slot(self) -> AbstractContextManager[Any]:
         """Return the worker lock, which the Engine holds while it picks and starts a due run."""
         return self.worker.store.lock
 
-    def busy(self) -> bool:
-        """Say whether a due run must wait: every place is taken, a message is ready to start, or its own chat works.
+    def busy(self, chat_id: str = '') -> bool:
+        """Say whether a run must wait: every place is taken, a message is ready to start, or the named chat works.
 
-        A message that a question holds is not ready, so it does not stop the schedules.
-        Without the last check the Engine would reserve the run, meet Busy in submit and write a deferred run at
-        each pass, for as long as that chat works.
+        Without a chat only the first two count. A message that a question holds is not ready, so it does not stop
+        the schedules. The Engine asks for a schedule's own chat before it reserves the run: submit would refuse
+        the run, and each pass would write a deferred run for as long as that chat works.
         """
         with self.worker.store.lock:
-            return self.worker.full_locked(self.due_chat()) or self.worker.message_ready_locked()
+            return self.worker.full_locked(chat_id) or self.worker.message_ready_locked()
 
     def snapshot(self, task_id: str) -> dict[str, Any] | None:
         """Return a copy of the task's record, or None when there is no such task."""
@@ -254,7 +252,7 @@ class Service:
 
     def __init__(self, worker: ScheduleWorker) -> None:
         self.worker = worker
-        self.runner = Worker(worker, self.due_chat)
+        self.runner = Worker(worker)
         self._engine: scheduling.Engine | None = None
         self._path: Path | None = None
         self._lock = threading.Lock()
@@ -275,16 +273,6 @@ class Service:
                 else:
                     self._engine.store.timezone = None
             return self._engine
-
-    def due_chat(self) -> str:
-        """Return the chat that the run due first continues, or '' when none is due or it opens a new chat."""
-        if self._engine is None:
-            return ''
-        now = time.time()
-        due = [row for row in self._engine.store.schedules()
-               if row['enabled'] and row['approved'] and row['next_due'] is not None and row['next_due'] <= now]
-        # Of two due at the same time the first listed, as in Engine.dispatch_due.
-        return str(min(due, key=lambda row: row['next_due'])['chat_id']) if due else ''
 
     def log_held_schedules(self) -> None:
         """Say once, at start, that scheduled runs are off and how many saved schedules wait."""

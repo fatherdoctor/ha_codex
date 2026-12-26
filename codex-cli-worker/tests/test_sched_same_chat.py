@@ -109,6 +109,22 @@ class EngineTests(unittest.TestCase):
         engine.tick(NOW + 3700)
         self.assertEqual([run['task_id'] for run in self.store.runs()], [CHAT])
 
+    def test_deferred_runs_do_not_push_results_out_of_the_run_log(self):
+        schedule = self.store.save(proposal(chat_id=CHAT), owner=True, now=NOW)
+        results = set()
+        for hour in range(1, 13):
+            run = self.store.reserve(NOW + hour * 3600, schedule['id'])
+            if hour <= scheduling.RUNS_PER_SCHEDULE:
+                self.store.finish(run['id'], 'completed'); results.add(run['id'])
+            else:
+                self.store.defer(run)
+        # The second limit has room for the results only.
+        for limit, deferred in ((scheduling.MAX_RUNS, scheduling.RUNS_PER_SCHEDULE), (len(results), 0)):
+            with self.subTest(limit=limit), patch.object(scheduling, 'MAX_RUNS', limit):
+                runs = self.store.runs()
+                self.assertEqual({run['id'] for run in runs if run['status'] != 'deferred'}, results)
+                self.assertEqual(sum(run['status'] == 'deferred' for run in runs), deferred)
+
     def test_a_run_followed_by_later_messages_keeps_its_own_outcome(self):
         task = {'status': 'running', 'current_turn_id': 'owner-turn', 'approvals': [{'status': 'pending'}],
                 'turns': [{'turn_id': 'scheduled', 'status': 'failed'}, {'turn_id': 'owner-turn', 'status': 'running'}]}
