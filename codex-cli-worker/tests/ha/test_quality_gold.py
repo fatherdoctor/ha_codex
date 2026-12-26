@@ -22,7 +22,7 @@ spec.loader.exec_module(integration)
 coordinator_module = sys.modules["gold_ha_test.coordinator"]
 core_logs = sys.modules["gold_ha_test.core_logs"]
 
-ISSUES = ("codex_not_signed_in", "remote_control_config_change", "github_access_lost")
+ISSUES = ("codex_not_signed_in", "github_access_lost")
 
 
 def add_entry(hass, state=ConfigEntryState.LOADED):
@@ -83,6 +83,15 @@ async def test_removal_deletes_every_repair_issue(hass):
     await integration.async_remove_entry(hass, entry)
     registry = ir.async_get(hass)
     assert not any(registry.async_get_issue("codex_cli", i) for i in ISSUES)
+
+
+async def test_setup_clears_the_repair_that_no_version_raises_any_more(hass):
+    """An installed box can still hold the old remote control repair; the coordinator that setup makes deletes it."""
+    old = "remote_control_config_change"
+    ir.async_create_issue(hass, "codex_cli", old, is_fixable=False, severity=ir.IssueSeverity.ERROR,
+                          translation_key=old)
+    coordinator_module.CodexCliCoordinator(hass, AsyncMock())
+    assert ir.async_get(hass).async_get_issue("codex_cli", old) is None
 
 
 def test_the_list_names_every_issue_the_coordinator_raises():
