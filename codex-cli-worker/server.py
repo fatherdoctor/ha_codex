@@ -43,8 +43,8 @@ from flask import Flask, Response, jsonify, request, send_file
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verification import DashboardFiles, Verification, public_check
-from approvals import APPROVAL_GONE, DECISIONS
-from safety_block import SafetyBlockSession as AppServerSession
+from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
+from safety_block import SafetyBlockSession
 import codex_host
 import full_access
 import ha_client
@@ -398,6 +398,40 @@ SENSITIVE_REPLACEMENTS = [
     # GitHub tokens: classic and App user tokens, and fine-grained personal access tokens.
     (github_access.GITHUB_TOKEN_RE, "[redacted]"),
 ]
+# The labelled-password rule of a chat's steps, log and permission cards (create_approval_session). A value is a quoted
+# text or one word; a !secret reference names an entry of secrets.yaml and holds no value, so it stays readable.
+PASSWORD_LABELS = r"(?:password|passwd|passphrase|client[_-]secret)"
+LABELLED_VALUE = (r'''(?!!secret[ \t]+[\w.-]+|"!secret[ \t]+[\w.-]+"|'!secret[ \t]+[\w.-]+')'''
+                  r'''("[^"\r\n]*"|'[^'\r\n]*'|[^\s,\r\n]+)''')
+# In a command: after a colon, an equals sign, or an option such as --password or --mqtt-password. The word alone is
+# often a search, and a masked word there would turn "Allow once" off.
+COMMAND_PASSWORD_RE = re.compile(
+    rf'''(\b{PASSWORD_LABELS}\b["']?\s*[:=]\s*|(?<![\w-])--?(?:[\w.]+-)*{PASSWORD_LABELS}\b["']?\s+(?![:=]))'''
+    + LABELLED_VALUE, re.IGNORECASE)
+# In all other text, such as the changed lines on a card or a command's output: also after a space.
+TEXT_PASSWORD_RE = re.compile(
+    rf'''(\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+(?![:=])))''' + LABELLED_VALUE, re.IGNORECASE)
+
+
+class AppServerSession(SafetyBlockSession):
+    """The worker's exchange: the command on a permission card is masked by command_redact, all other text by redact."""
+
+    def __init__(self, *args: Any, command_redact: Callable[[str], str] | None = None, **kwargs: Any) -> None:
+        """Keep the rule for commands; without one, redact masks them too."""
+        super().__init__(*args, **kwargs)
+        self.command_redact = command_redact or self.redact
+
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Mask a new command by its own rule while its card is made; receive holds the lock."""
+        if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
+            super()._publish_approval(request_id, method, params)
+            return
+        command, text_redact = str(params.get("command") or ""), self.redact
+        self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
+        try:
+            super()._publish_approval(request_id, method, params)
+        finally:
+            self.redact = text_redact
 
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -1589,6 +1623,8 @@ def ensure_runtime_files() -> None:
     ensure_codex_memory()
     # The GitHub sign-in's private folder: 0700, masked in every sandbox (codex-bwrap).
     github_service.store.ensure()
+    # Earlier versions wrote new options to this name first; write_local_option now uses the private folder above.
+    OPTIONS_PATH.with_suffix(".tmp").unlink(missing_ok=True)
     if not api_token():
         set_api_token(secrets.token_urlsafe(32))
     # Default's settings; each chat turn passes its own mode's settings (mode_settings).
@@ -1680,17 +1716,26 @@ def expire_saved_approvals(task: dict[str, Any]) -> None:
                 approval["status"] = "expired"
 
 
-def redact(text: str) -> str:
-    """Replace Supervisor tokens, tool capabilities, and values that look like keys or tokens with [redacted]."""
+def known_secret_values(options: dict[str, Any]) -> list[str]:
+    """Return the credentials the app itself holds, the longest first, so one that contains another is hidden whole."""
+    values = {str(options.get("HA_TOKEN") or "").strip(), api_token().strip(),
+              *(str(os.environ.get(name) or "").strip() for name in ("HA_TOKEN", "SUPERVISOR_TOKEN", "HASSIO_TOKEN"))}
+    return sorted(values - {""}, key=len, reverse=True)
+
+
+def redact(text: str, options: dict[str, Any] | None = None) -> str:
+    """Replace the app's own credentials, tool capabilities, and values that look like keys or tokens with [redacted].
+
+    options are the app options that a chat started with; without them the saved options are read.
+    """
     # No code makes a remote control key (harc_) since 0.4.0, but chat history and logs saved by an earlier version
     # can hold one. Such a key no longer works; it is still hidden, because a shared file should not show key shapes.
     redacted = re.sub(r"harc_[A-Za-z0-9_-]{43}", "[redacted]", text)
     # 0.4.0 removed the lead channel, but its token hash stays in the settings table so that a rollback to 0.3 works,
     # and a rollback makes an old lead token valid again. Keep hiding it until a later version deletes the hash.
     redacted = re.sub(r"cxlead_[A-Za-z0-9_-]{64}", "[redacted]", redacted)
-    for value in (os.environ.get("SUPERVISOR_TOKEN"), os.environ.get("HASSIO_TOKEN")):
-        if value:
-            redacted = redacted.replace(value, "[redacted]")
+    for value in known_secret_values(read_options() if options is None else options):
+        redacted = redacted.replace(value, "[redacted]")
     for engine in (verification, ha_data):
         with engine.lock:
             for value in engine.capabilities.values():
@@ -5631,27 +5676,20 @@ def create_approval_session(
         latest_turn = copy.deepcopy((task.get("turns") or [{}])[-1])
         execution = latest_turn.get("execution_settings") or resolve_chat_settings(
             task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
-    secret_values = [str(options.get("HA_TOKEN") or ""), api_token(), str(os.environ.get("HA_TOKEN") or "")]
 
-    def approval_redact(text: str) -> str:
-        """Hide configured credentials even when a command embeds them without a label."""
-        for value in secret_values:
-            if value:
-                text = text.replace(value, "[redacted]")
-        text = re.sub(
-            r'''(?i)(\b(?:password|passwd|passphrase|client_secret)\b["']?\s*(?:[:=]\s*|\s+))("[^"\r\n]*"|'[^'\r\n]*'|[^\s,\r\n]+)''',
-            r"\1[redacted]", text,
-        )
-        return redact(text)
+    def approval_redact(text: str, passwords: re.Pattern[str] = TEXT_PASSWORD_RE) -> str:
+        """Hide what redact() hides, then the value after a password label."""
+        return passwords.sub(r"\1[redacted]", redact(text, options))
 
-    def redact_event(value: Any) -> Any:
-        """Redact string values without changing protocol keys or JSON syntax."""
+    def redact_event(value: Any, passwords: re.Pattern[str] = TEXT_PASSWORD_RE) -> Any:
+        """Redact string values without changing protocol keys or JSON syntax; a command reads as on its card."""
         if isinstance(value, str):
-            return approval_redact(value)
+            return approval_redact(value, passwords)
         if isinstance(value, dict):
-            return {key: redact_event(item) for key, item in value.items()}
+            return {key: redact_event(item, COMMAND_PASSWORD_RE if key == "command" else passwords)
+                    for key, item in value.items()}
         if isinstance(value, list):
-            return [redact_event(item) for item in value]
+            return [redact_event(item, passwords) for item in value]
         return value
 
     def active() -> bool:
@@ -5805,7 +5843,7 @@ def create_approval_session(
         on_event=event, on_approvals=save_approvals,
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
         is_active=active, redact=approval_redact, owns_connection=open_thread is None,
-        unattended=unattended,
+        unattended=unattended, command_redact=lambda text: approval_redact(text, COMMAND_PASSWORD_RE),
     )
 
 
@@ -8716,14 +8754,22 @@ def save_remote_control_name(value: Any) -> bool:
 
 
 def write_local_option(key: str, value: Any) -> None:
-    """Change one value in the worker's options.json, keeping the file's permissions; it can hold a token."""
+    """Change one value in the worker's options.json, which only the worker's user can read; it can hold a token.
+
+    The new text is written in the private GitHub folder, which codex-bwrap hides (HIDDEN_DIRS) and which is on the
+    same file system, and then takes the name in one step. A write that fails leaves no file there.
+    """
     current = json.loads(OPTIONS_PATH.read_text(encoding="utf-8")) if OPTIONS_PATH.exists() else {}
     current[key] = value
-    temporary = OPTIONS_PATH.with_suffix(".tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(current, handle)
-    temporary.replace(OPTIONS_PATH)
+    private = github_access.Store(OPTIONS_PATH.parent / "github")
+    private.ensure()
+    descriptor, temporary = tempfile.mkstemp(prefix="options-", suffix=".tmp", dir=private.root)  # Mode 0600.
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(current, handle)
+        os.replace(temporary, OPTIONS_PATH)
+    finally:
+        Path(temporary).unlink(missing_ok=True)  # Already gone after the replace.
 
 
 def rename_remote_control() -> Response | tuple[Response, int]:
