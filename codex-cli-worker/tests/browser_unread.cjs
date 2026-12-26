@@ -175,10 +175,30 @@ async function checkMissedAnswer(browser, errors, next) {
   await context.close();
 }
 
+/** The oldest unseen answer keeps its mark when a seen record can make room. */
+async function checkStorageLimit(browser, errors) {
+  const { context, page, worker } = await openPage(browser, errors);
+  worker.answer(OTHER);
+  const oldest = Date.parse(worker.task(OTHER).updated_at);
+  await page.evaluate(({ id, oldest }) => {
+    const chats = [[id, { at: oldest, unread: true }]];
+    for (let index = 0; index < 499; index += 1) {
+      chats.push([`stored-${index}`, { at: oldest + index + 1, unread: index !== 0 }]);
+    }
+    localStorage.setItem("codex-unread-answers", JSON.stringify({ since: oldest - 1, chats }));
+    document.getElementById("messages").scrollTop = 0;
+  }, { id: OTHER, oldest });
+  worker.answer(OPEN);
+  await readNow(page);
+  assert.deepEqual((await marked(page)).sort(), [OPEN, OTHER].sort());
+  await context.close();
+}
+
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
   for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
   await checkOtherChat(browser, output, errors);
+  await checkStorageLimit(browser, errors);
   console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
 }
 
