@@ -50,6 +50,14 @@ The app's **Info** tab (`codex-cli-worker/README.md`) shows the light desktop ve
 <p><img src="sign-in-light-desktop.png" alt="Sign-in, light, desktop" width="360"> <img src="sign-in-dark-desktop.png" alt="Sign-in, dark, desktop" width="360"></p>
 <p><img src="sign-in-light-phone.png" alt="Sign-in, light, phone" width="180"> <img src="sign-in-dark-phone.png" alt="Sign-in, dark, phone" width="180"></p>
 
+### Question card
+
+One version only: light, on a phone. A question from a tool that waits for an answer: the tool, the question, the host
+and the whole address of its link, and **Open link** and **Decline**. It is taken by hand from a fresh fixture, after
+the message "Request permission to open a link".
+
+<p><img src="question-card-phone.png" alt="Question card with a link, light, phone" width="180"></p>
+
 ## Not taken yet
 
 These screens belong to Home Assistant, not to the add-on page, so the test fixture cannot show them. They are taken
