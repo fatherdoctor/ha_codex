@@ -503,11 +503,33 @@ async function loadChatOptions(quiet = false) {
   }
   controls();
 }
+/**
+ * Make the message box tall, or small again so that it fits its text. The
+ * list of messages stays where it was scrolled to.
+ */
+function setTallBox(tall) {
+  const place = $("messages").scrollTop;
+  $("composer").classList.toggle("tall", tall);
+  const name = `Make the message box ${tall ? "smaller" : "taller"}`;
+  $("message-size").setAttribute("aria-label", name);
+  $("message-size").title = name;
+  if (!tall) resizeInput();
+  $("messages").scrollTop = place;
+}
+$("message-size").onclick = () =>
+  setTallBox(!$("composer").classList.contains("tall"));
+// The press leaves the focus in the message box, so a phone keeps its keyboard open.
+$("message-size").addEventListener("mousedown", (event) =>
+  event.preventDefault(),
+);
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
   const typed = state.files.length ? null : slashCommand($("message").value);
-  if (typed && !typed.command.codex) return runSlash(typed.command);
+  if (typed && !typed.command.codex) {
+    setTallBox(false);
+    return runSlash(typed.command);
+  }
   if ($("send").disabled) return;
   closeStatus();
   const message = typed ? typed.message : $("message").value.trim();
@@ -542,6 +564,7 @@ $("composer").addEventListener("submit", async (event) => {
     if (!id) state.permissionModes.delete(id);
     clearUploads();
     $("message").value = "";
+    setTallBox(false);
     renderSlash();
     if (result.status !== "in_queue") noteStarted(result.task_id);
     state.busy = false;

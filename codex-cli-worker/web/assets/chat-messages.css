@@ -525,6 +525,48 @@ textarea {
   padding: 0 3px;
   display: block;
 }
+/* When the page is short, as above an open keyboard, only the text field gives way, down to one line, so Send stays
+   in view. A banner then scrolls inside itself. */
+main > .compose-area,
+#composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+main > .compose-area {
+  flex-shrink: 1;
+}
+main .page-banner {
+  max-height: clamp(96px, var(--visible-height, 100dvh) - 480px, 60dvh);
+}
+#composer > #message {
+  width: calc(100% - 18px); /* Room for the arrow of #message-size. */
+  min-height: calc(1.65em + 8px);
+}
+#composer.tall > #message {
+  height: max(180px, var(--visible-height, 100dvh) * 0.6) !important; /* resizeInput sets a height on the element. */
+  max-height: none;
+}
+/* A hint above the tall box gives its room to the text until the box is small again. */
+.compose-area:has(> .tall) > .page-banner { display: none; }
+.compose-bottom {
+  position: relative;
+  flex-shrink: 0;
+}
+/* Above Send, beside the last line of the text. */
+#message-size {
+  position: absolute;
+  right: -10px;
+  bottom: calc(100% + 3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 44px;
+  padding: 0;
+}
+#message-size svg { width: 18px; height: 18px; }
+.tall #message-size svg { transform: rotate(180deg); }
 #composer:focus-within {
   border-color: var(--muted);
 }
