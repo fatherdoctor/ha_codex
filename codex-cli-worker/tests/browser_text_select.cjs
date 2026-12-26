@@ -3,6 +3,8 @@
 // Each case, on a phone and wide: a new step comes, then the answer ends. The selection and its place stay, and once
 // the selection ends, is copied or is 30 seconds old, the page is up to date. Without a selection nothing waits.
 // Also: a new permission request shows at once, and a tap that ends the selection still reaches its button.
+// Before the browser runs, one table checks the limit of select() on a stand-in page: a try that gives no
+// selectionchange ends at the limit and is retried, and after the tries the failure names the paragraph.
 const assert = require("node:assert/strict");
 
 const PAGE = "http://127.0.0.1:9137/preview/";
@@ -25,6 +27,10 @@ const CASES = [
 const ANSWER = "The new answer.";
 // The place of a line may differ by less than one line, for example when Stop leaves the line above it.
 const PLACE_TOLERANCE = 24;
+// One try of select() waits this long for the selectionchange, counted on the Node side.
+const SELECT_LIMIT_MS = 5000;
+// How many times select() looks for a paragraph before it fails and names it.
+const SELECT_TRIES = 50;
 
 /** Sixty short paragraphs, so that the chat scrolls. */
 function paragraphs(word) {
@@ -68,12 +74,15 @@ async function openChat(browser, size, errors) {
   return { context, page, worker };
 }
 
-/** Select one paragraph in the middle of the view, and wait until the page knows it. */
-async function select(page, place, index) {
+/** Select one paragraph in the middle of the view, and wait until the page knows it. `limitMs` is the short
+ * limit of the table in checkSelectLimit; a run of the check waits SELECT_LIMIT_MS. */
+async function select(page, place, index, limitMs = SELECT_LIMIT_MS) {
   // A redraw can replace the paragraph between finding and selecting it. A node that left the page gives no
-  // selectionchange, so find it again instead of waiting for an event that cannot come.
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const selected = await page.locator(place).nth(index).evaluate((node) => new Promise((done) => {
+  // selectionchange, so find it again instead of waiting for an event that cannot come. A paragraph that stays
+  // in the page but gives no event would wait forever, and the page clock is the test clock, so a timer in the
+  // page does not help. Each try therefore races against a limit on this side and is then retried as well.
+  for (let attempt = 0; attempt < SELECT_TRIES; attempt++) {
+    const selection = page.locator(place).nth(index).evaluate((node) => new Promise((done) => {
       if (!node.isConnected) return done(false);
       document.getElementById("messages").focus({ preventScroll: true });
       node.scrollIntoView({ block: "center" });
@@ -83,9 +92,71 @@ async function select(page, place, index) {
       getSelection().removeAllRanges();
       getSelection().addRange(range);
     }));
+    // A try that loses the race stays unfinished in the page; nothing waits for its result, and a failure of
+    // it that comes late cannot become an unhandled rejection.
+    selection.catch(() => {});
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(false), limitMs); });
+    let selected;
+    try {
+      selected = await Promise.race([selection, limit]);
+    } finally {
+      // The timer goes even when the try fails, so no try leaves one waiting.
+      clearTimeout(timer);
+    }
     if (selected) return;
   }
-  assert.fail(`no paragraph ${index} of ${place} stayed long enough to select`);
+  assert.fail(`no paragraph ${index} of ${place} stayed long enough to select after ${SELECT_TRIES} tries`);
+}
+
+// The stand-in page of the table below: every try takes its answer from `answers` in order, and "wait" never
+// answers, as a paragraph that stays in the page but gives no selectionchange does.
+function standInPage(answers) {
+  return {
+    locator: () => ({
+      nth: () => ({
+        evaluate: () => {
+          const answer = answers.shift();
+          return answer === "wait" ? new Promise(() => {}) : Promise.resolve(answer);
+        },
+      }),
+    }),
+  };
+}
+
+// One table of like cases for the limit in select(), with the short limit below, so the table is quick and
+// needs no browser. The five seconds of a run are the value checkSelectLimit checks first.
+const SELECT_SELF = [
+  { name: "the first try selects", answers: [true], fails: false },
+  { name: "a detached node, then a select", answers: [false, true], fails: false },
+  { name: "the first try gives no event", answers: ["wait", true], fails: false },
+  { name: "no event ever", answers: Array(SELECT_TRIES).fill("wait"), fails: true },
+];
+
+/** The limit and the retries of select() on the stand-in page: a try that gives no event ends at the limit and
+ * is retried, and after the tries the failure names the paragraph. The watch ends a try that waits past its
+ * limit, so a lost race fails the table instead of hanging it. */
+async function checkSelectLimit() {
+  assert.equal(SELECT_LIMIT_MS, 5000, "one try of select() waits five seconds");
+  const short = 10;
+  for (const { name, answers, fails } of SELECT_SELF) {
+    const run = select(standInPage([...answers]), "#one", 3, short);
+    let watch;
+    const deadline = new Promise((resolve, reject) => {
+      watch = setTimeout(() => reject(new Error(`${name}: select() waits past its limit, the race is gone`)),
+        short * (SELECT_TRIES + 2) + 2000);
+    });
+    try {
+      if (fails) {
+        await assert.rejects(Promise.race([run, deadline]),
+          new RegExp(`no paragraph 3 of #one stayed long enough to select after ${SELECT_TRIES} tries`));
+      } else {
+        assert.equal(await Promise.race([run, deadline]), undefined, `${name}: select() ends without a result`);
+      }
+    } finally {
+      clearTimeout(watch);
+    }
+  }
 }
 
 /** The selected text and how far down the screen it is. */
@@ -204,6 +275,8 @@ async function checkTapAndRequest(page, worker, label) {
 }
 
 module.exports = async function checkTextSelect(browser, output, errors) {
+  // The limit of select(), on the stand-in page, before any browser starts.
+  await checkSelectLimit();
   for (const size of SIZES) {
     const width = `${size.viewport.width}px`;
     for (const item of CASES) {
