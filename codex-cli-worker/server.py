@@ -5668,8 +5668,25 @@ def is_live_summary_update(event: dict[str, Any]) -> bool:
 
 
 # The tools whose requests the page draws as a save card. An allowed request of theirs keeps "tool_result": "running",
-# then "done" or "failed" when its call ends.
+# then "done", "failed" or "unconfirmed" when its call ends (save_result). A call that never reports its end stays
+# "running", which the page shows as not confirmed once the exchange has ended.
 SETUP_SAVE_TOOLS = frozenset(f"{ha_setup_mcp.SERVER_NAME}.{tool}" for tool in ha_setup_mcp.PROMPT_TOOLS)
+
+
+def save_result(item: dict[str, Any]) -> str:
+    """Return how a finished save call ended: "done", "failed", or "unconfirmed" when the change may have been made.
+
+    The tool's own status decides. A call that ended with an error of its own, such as a timeout, or with an answer that
+    names no status does not tell whether Home Assistant took the change.
+    """
+    try:
+        status = json.loads(item["result"]["content"][0]["text"])["status"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        status = "unconfirmed" if item.get("error") or item.get("result") else None
+    if status == "unconfirmed":
+        return "unconfirmed"
+    # Codex ends a call whose answer is an error as "failed" too (mcp_tool_call.rs at rust-v0.166.0).
+    return "done" if item.get("status") == "completed" and status in (None, "saved") else "failed"
 
 
 def create_approval_session(
@@ -5760,7 +5777,7 @@ def create_approval_session(
                 notify_permission_async(task_id, item, alerts[item["approval_id"]])
 
     def note_save_result(item: Any) -> None:
-        """Keep on an allowed save request whether its tool call finished ("done") or failed, for the card's line.
+        """Keep on an allowed save request how its tool call ended (save_result), for the card's line.
 
         The call is found by its tool and arguments: Codex's request names no item. A request that can be allowed
         holds its arguments unchanged (approvals._display), so the same JSON text means the same call.
@@ -5776,9 +5793,7 @@ def create_approval_session(
         for record in records:
             if (record.get("tool_result") == "running" and record.get("tool") == tool
                     and record.get("arguments") == arguments):
-                # Codex ends a call whose answer is an error as "failed" too (mcp_tool_call.rs at rust-v0.166.0).
-                done = item.get("status") == "completed" and not item.get("error")
-                record["tool_result"] = "done" if done else "failed"
+                record["tool_result"] = save_result(item)
                 update_task(task_id, approvals=records)
                 return
 

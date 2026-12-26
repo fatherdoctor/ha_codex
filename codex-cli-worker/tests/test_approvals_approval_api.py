@@ -132,6 +132,31 @@ class ApprovalApiTests(unittest.TestCase):
         self.assertEqual([item.get("tool_result") for item in server.tasks["task"]["approvals"][1:]],
                          [case[-1] for case in cases])
 
+    def test_an_allowed_save_keeps_what_its_tool_answered(self):
+        """A save that Home Assistant may have taken is neither done nor failed, however Codex ends the call."""
+        def answer(text):
+            return {"result": {"content": [{"type": "text", "text": text}]}, "error": None}
+
+        cases = [("completed", answer('{"status": "saved"}'), "done"),
+                 ("completed", answer('{"status": "unconfirmed"}'), "unconfirmed"),
+                 ("failed", answer('{"status": "unconfirmed"}'), "unconfirmed"),
+                 ("failed", answer('{"status": "not_saved"}'), "failed"),
+                 ("completed", answer("no status"), "unconfirmed"),
+                 ("failed", {"result": None, "error": {"message": "timed out"}}, "unconfirmed")]
+        for number, (status, ending, expected) in enumerate(cases, start=20):
+            with self.subTest(status=status, ending=ending):
+                fields = {"operation": "restore", "title": f"Porch {number}", "id": "123"}
+                self.session.receive({"id": number, "method": TOOL_APPROVAL, "params": {
+                    "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_setup", "mode": "form",
+                    "message": 'Allow the home_assistant_setup MCP server to run tool "automation"?',
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": fields}}})
+                self.session.decide(server.tasks["task"]["approvals"][-1]["approval_id"], "allow")
+                self.session.receive({"method": "item/completed", "params": {
+                    "threadId": "thread", "turnId": "turn", "item": {
+                        "id": f"call-{number}", "type": "mcpToolCall", "server": "home_assistant_setup",
+                        "tool": "automation", "arguments": fields, "status": status, **ending}}})
+                self.assertEqual(server.tasks["task"]["approvals"][-1]["tool_result"], expected)
+
     def test_each_new_request_is_announced_once(self):
         """A request that starts waiting sends one notification; its decision and its expiry send none."""
         self.assertEqual(self.notified.call_count, 1)

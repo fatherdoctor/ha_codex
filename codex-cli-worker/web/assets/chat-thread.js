@@ -596,6 +596,8 @@ function saveStatus(approval, active) {
   if (approval.status === "needs_yes") return "";
   if (approval.status === "allowed" && approval.tool_result === "done") return "Saved";
   if (approval.status === "allowed" && approval.tool_result === "running" && active) return "Saving";
+  // Home Assistant may have the change: the tool could not confirm it, or the message ended before the call did.
+  if (approval.status === "allowed" && ["unconfirmed", "running"].includes(approval.tool_result)) return "Not confirmed";
   return changedRequests.has(approval.approval_id) ? "Changing" : "Not saved";
 }
 /** Build the small button that shows or hides the details of a waiting save card. */

@@ -100,16 +100,23 @@ def respond(request):
     if method != "tools/call":
         raise ValueError("Method not found")
     params = request.get("params", {})
+    tool = params.get("name") if isinstance(params, dict) else None
     result = {"status": "refused", "message": "Invalid setup tool request."}
-    if isinstance(params, dict) and params.get("name") in (*PROMPT_TOOLS, *READ_TOOLS):
+    if tool in (*PROMPT_TOOLS, *READ_TOOLS):
         try:
-            result = forward(params["name"], params.get("arguments", {}), tool_threads.thread_id_from_call(params))
+            result = forward(tool, params.get("arguments", {}), tool_threads.thread_id_from_call(params))
         except (OSError, ValueError, TypeError):
-            subject = params["name"].removesuffix("_read")
+            subject = tool.removesuffix("_read")
             result = {"status": "unconfirmed",
                       "message": f"No answer from the worker. Read the {subject} before retrying."}
-    return {"content": [{"type": "text", "text": json.dumps(result)}],
-            "isError": result.get("status") not in ("ok", "saved")}
+        # A failed change says "Nothing was changed" (ha_setup.py) unless Home Assistant may have taken it.
+        if (tool in PROMPT_TOOLS and result["status"] == "failed"
+                and "Nothing was changed" not in str(result.get("message"))):
+            result = {**result, "status": "unconfirmed"}
+    # An unconfirmed save is a result of its own: the worker reads its status from the text (server.py: save_result).
+    status = result["status"]
+    answered = status in ("ok", "saved") or (tool in PROMPT_TOOLS and status == "unconfirmed")
+    return {"content": [{"type": "text", "text": json.dumps(result)}], "isError": not answered}
 
 
 def main():

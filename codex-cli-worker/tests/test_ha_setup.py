@@ -419,6 +419,10 @@ class DeviceTests(unittest.TestCase):
                     # Only a change that cannot have arrived is reported as no change.
                     unchanged = number == 1 or (number == 2 and kind in ("auth", "failed"))
                     self.assertEqual("Nothing was changed" in result["message"], unchanged)
+                    with patch.object(ha_setup_mcp, "forward", return_value=result):
+                        answer = ha_setup_mcp.respond({"method": "tools/call", "params": {"name": "device"}})
+                    self.assertEqual((json.loads(answer["content"][0]["text"])["status"], answer["isError"]),
+                                     ("failed", True) if unchanged else ("unconfirmed", False))
 
     def test_an_ended_chat_sends_no_update(self):
         real_result = self.result
@@ -563,7 +567,8 @@ class BridgeAndCardTests(unittest.TestCase):
         listing = ha_setup_mcp.respond({"method": "tools/list"})
         self.assertEqual([tool["name"] for tool in listing["tools"]],
                          ["automation", "device", "automation_read", "device_read"])
-        for tool, status, is_error in (("automation", "saved", False), ("automation", "unconfirmed", True),
+        for tool, status, is_error in (("automation", "saved", False), ("automation", "unconfirmed", False),
+                                       ("automation", "not_saved", True),
                                        ("automation_read", "ok", False), ("device", "saved", False),
                                        ("device", "not_sent", True), ("device_read", "ok", False)):
             with self.subTest(tool=tool, status=status):
@@ -574,6 +579,14 @@ class BridgeAndCardTests(unittest.TestCase):
                 forward.assert_called_once_with(tool, SAVE, THREAD)
                 self.assertEqual(response["isError"], is_error)
                 self.assertEqual(json.loads(response["content"][0]["text"])["status"], status)
+
+    def test_bridge_distinguishes_a_read_timeout_from_an_unconfirmed_save(self):
+        for tool, is_error in (("automation", False), ("device", False),
+                               ("automation_read", True), ("device_read", True)):
+            with self.subTest(tool=tool):
+                with patch.object(ha_setup_mcp, "forward", side_effect=TimeoutError):
+                    response = ha_setup_mcp.respond({"method": "tools/call", "params": {"name": tool}})
+                self.assertEqual(response["isError"], is_error)
 
     def test_approval_card_describes_the_editor_action(self):
         for args, verb, detail in (
