@@ -367,6 +367,8 @@ function renderTask(force = false) {
     return;
   }
   state.signature = signature;
+  // This draws all that waited, so the end of the selection does not draw it a second time.
+  textHold.waiting = false;
   const area = $("messages");
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
