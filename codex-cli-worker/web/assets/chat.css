@@ -672,7 +672,8 @@ h1 {
   margin: 2px 0;
 }
 .permission-folder,
-.permission-note {
+.permission-note,
+.permission-scroll {
   font-size: calc(12px * var(--text-scale));
   color: var(--muted);
 }
