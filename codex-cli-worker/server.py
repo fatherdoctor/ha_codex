@@ -422,15 +422,15 @@ class AppServerSession(SafetyBlockSession):
         super().__init__(*args, **kwargs)
         self.command_redact = command_redact or self.redact
 
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
-        """Mask a new command by its own rule while its card is made; receive holds the lock."""
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
+        """Mask a new command by its own rule while its card is made; the caller holds the lock."""
         if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
-            super()._publish_approval(request_id, method, params)
+            super()._publish_approval(request_id, method, params, present_name)
             return
         command, text_redact = str(params.get("command") or ""), self.redact
         self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
         try:
-            super()._publish_approval(request_id, method, params)
+            super()._publish_approval(request_id, method, params, present_name)
         finally:
             self.redact = text_redact
 
