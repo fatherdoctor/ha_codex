@@ -1,5 +1,6 @@
 "use strict";
-// Follow the open chat's work: the live steps, the saved work log, the Stop button and the reads of the chat.
+// Follow the open chat's work: the live steps, the saved work log, the Stop button and the reads of the chat. Its last
+// part is the card of a question of Codex with choices, which renderTask puts under the answer.
 // Loads right after chat-thread.js, whose functions use the names below only once every script has loaded.
 
 // Steps Codex reports while it works on the latest message: reasoning
@@ -558,4 +559,77 @@ async function fetchSelected(force = false) {
     );
   state.loading = false;
   renderTask(force);
+}
+/** Whether an exchange ended with a question that offers choices; a question without them stays plain text. */
+function offersChoices(turn) {
+  return Boolean(turn?.question && turn.choices?.length);
+}
+/**
+ * Whether the exchange after a question is its answer. A command such as /compact and a scheduled run are not, and a
+ * question whose exchange ended in another way did not wait for one.
+ */
+function answersQuestion(turn, next) {
+  return Boolean(next) && !next.command && !next.task_source && (turn.status || "waiting_for_input") === "waiting_for_input";
+}
+/** Return the offered choice that the next message sent, or undefined. A button sends its exact text and no files. */
+function chosenChoice(turn, next) {
+  if (!offersChoices(turn) || !answersQuestion(turn, next) || next.prompt_attachments?.length) return undefined;
+  return turn.choices.find(choice => choice === next.message);
+}
+/** Build a pattern for a text of Codex as it can stand in its answer: any space or line end between the words. */
+function loosePattern(text) {
+  return text.trim().split(/\s+/)
+    .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]")).join("\\s+");
+}
+/** Whether a text holds only these choices, as a list or as "A, or B", with at most a short heading such as "Options:". */
+function onlyChoices(text, choices) {
+  const sign = "[^\\p{L}\\p{N}]";
+  // Before each choice: signs, and a number or a short word such as "or".
+  const list = choices.map(choice => `${sign}*(?:[\\p{L}\\p{N}]{1,4}${sign}+)?${loosePattern(choice)}`).join("");
+  return new RegExp(`^(?:${sign}*\\p{L}[^\\n:.!?]{0,40}:)?${list}${sign}*$`, "iu").test(text);
+}
+const LIST_LINE = /^\s*(?:[-*+•]|\d+[.)])\s/;
+// A last line with nothing but Markdown signs and one word, such as "**Question:", is what stood before the question.
+const QUESTION_HEADING = /(?:^|\n)[ \t#>*_+-]{0,12}(?:\p{L}{1,40}:)?[ \t*_]{0,6}$/u;
+/**
+ * Return the answer's text without the question and the list of its choices, which the card shows: Codex writes both
+ * in its answer too (ask_owner). A line that says more than the choice itself stays.
+ */
+function textWithoutQuestion({summary, question, choices}) {
+  const text = summary || "";
+  const words = loosePattern(question);
+  const found = [...text.matchAll(new RegExp(`([*_]{1,3})${words}\\1|${words}`, "giu"))].at(-1);
+  // Without the question in the text, only its last paragraph can be the list of choices.
+  const start = found ? found.index : Math.max(text.lastIndexOf("\n\n"), 0);
+  const before = text.slice(0, start);
+  const after = text.slice(start + (found ? found[0].length : 0));
+  const isChoice = line => LIST_LINE.test(line) && choices.some(choice => onlyChoices(line, [choice]));
+  const rest = onlyChoices(after, choices) ? "" : after.split("\n").filter(line => !isChoice(line)).join("\n");
+  if (!found) return before + rest;
+  return [before.trimEnd().replace(QUESTION_HEADING, "").trimEnd(), rest.trim()].filter(Boolean).join("\n\n");
+}
+/** Build a button for each answer Codex offers. A click sends it as the next message; the message box stays free. */
+function renderChoices(turn) {
+  const group = textNode("div", "", "choices");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Answers Codex offers");
+  turn.choices.forEach((choice, index) => {
+    group.append(pushButton(markdownPlain(choice) || choice, "subtle choice", () => sendChoice(turn.turn_id, index)));
+  });
+  return group;
+}
+/**
+ * Show a question of Codex with choices: a card with the question and its buttons while it waits, else one closed line
+ * that says how it ended and opens to the question. `next` is the exchange after it, `open` whether it takes an answer.
+ */
+function renderChoiceCard(turn, next, waits, open) {
+  const chosen = chosenChoice(turn, next);
+  const answered = answersQuestion(turn, next) ? "You answered" : "Not answered";
+  const card = approvalCard({approval_id: `${state.id}/${turn.turn_id}`}, waits, chosen ? "You chose" : answered,
+    chosen && (markdownPlain(chosen) || chosen));
+  card.classList.add("choice-card");
+  card.setAttribute("aria-label", "Question from Codex");
+  card.append(renderMarkdown(turn.question, "message question"));
+  if (open) card.append(renderChoices(turn));
+  return card;
 }

@@ -328,8 +328,8 @@ function renderTask(force = false) {
   let newCard = null;
   let waitsAboveAnswer = false;
   state.latestChecks = null;
-  for (const turn of turns) {
-    const latest = turn === turns[turns.length - 1];
+  for (const [index, turn] of turns.entries()) {
+    const latest = index === turns.length - 1;
     const exchange = textNode("section", "", "exchange");
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
@@ -337,7 +337,8 @@ function renderTask(force = false) {
     const sent = messageAttachments(turn.prompt_attachments);
     if (sent.length) exchange.append(
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
-    if (turn.message) exchange.append(renderMarkdown(turn.message, "message user"));
+    // The closed line of the question above already says which choice was taken.
+    if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
     const hasAnswer = turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length;
@@ -383,13 +384,16 @@ function renderTask(force = false) {
       const later = attachments.filter(item => item.place !== "before_answer");
       if (first.length) answer.append(renderAttachments(task.task_id, first, undefined, "attachments attachments-first"));
       const fileLinks = chatFileLinks(task);
-      if (turn.summary) answer.append(renderMarkdown(turn.summary, "message", fileLinks));
+      const offered = offersChoices(turn);
+      const text = offered ? textWithoutQuestion(turn) : turn.summary;
+      if (text) answer.append(renderMarkdown(text, "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
-      if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
-      // Only the question still waiting can be answered with a choice.
-      if (latest && (!queued || heldByQuestion(task)) && task.status === "waiting_for_input" && turn.choices?.length)
-        answer.append(renderChoices(turn));
+      if (offered) {
+        const waits = latest && task.status === "waiting_for_input";
+        // While an answer waits in the queue, the question is still open but takes no second answer.
+        answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
+      } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
       const check = renderConfigCheck(turn.config_check);
       if (check) answer.append(check);
       const counts = checkCounts(turn.verification || []);
@@ -767,16 +771,6 @@ async function sendApproval(taskId, turnId, approvalId, decision, content) {
     controls();
   }
   return sent;
-}
-/** Build a button for each answer Codex offers. A click sends it as the next message; the message box stays free. */
-function renderChoices(turn) {
-  const group = textNode("div", "", "choices");
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", "Answers Codex offers");
-  turn.choices.forEach((choice, index) => {
-    group.append(pushButton(markdownPlain(choice) || choice, "subtle choice", () => sendChoice(turn.turn_id, index)));
-  });
-  return group;
 }
 /** Answer Codex's question with a choice; the turn id lets the worker refuse it when it was answered somewhere else. */
 function sendChoice(turnId, index) {
