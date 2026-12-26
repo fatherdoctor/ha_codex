@@ -803,6 +803,9 @@ $("file-input").addEventListener("change", async () => {
   input.value = "";
 });
 $("message").addEventListener("paste", (event) => {
+  // With text on the clipboard the browser pastes the text; files are taken only when it holds no text.
+  // Empty text pastes nothing, so it counts as no text and the picture is taken.
+  if (event.clipboardData?.getData("text/plain")) return;
   const files = [...(event.clipboardData?.files || [])].filter(
     (file) => !file.type || file.type.startsWith("image/"),
   );

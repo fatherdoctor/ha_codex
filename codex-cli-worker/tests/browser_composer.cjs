@@ -5,12 +5,13 @@
 // 3. The send button's arrow is an icon centered in its circle, not a text glyph on the font's baseline.
 // 4. On a phone at the middle text size, the row under the box and the hint in it cut no text.
 // 5. While a chat works, its next message can be written and sent, and Stop stands beside the running answer.
+// 6. A paste with text is left to the browser; a paste without text attaches its picture.
 // Screenshots go to COMPOSER_SHOTS (default: a folder in the system temporary directory).
-const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {chromium} = require('playwright');
 
 const base = 'http://127.0.0.1:9137/preview/';
 const SHOTS = process.env.COMPOSER_SHOTS || path.join(os.tmpdir(), 'codex-composer-qa');
@@ -224,6 +225,59 @@ const WORKING_CASES = [
   },
 ];
 
+/**
+ * Paste one clipboard into the message box with a synthetic paste event, and return whether the page left the
+ * paste to the browser (true) or took it itself (false). The picture is a few bytes with a PNG signature; the
+ * page need not decode it to attach it.
+ */
+async function pasteClipboard(page, {text, picture}) {
+  return page.evaluate(({text, picture}) => {
+    const data = new DataTransfer();
+    if (text !== undefined) data.setData('text/plain', text);
+    if (picture) data.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
+      'invented-shot.png', {type: 'image/png'}));
+    return document.getElementById('message')
+      .dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+  }, {text, picture});
+}
+
+// What the message box does with a paste, one table for the like cases: "takesFiles" says whether the page
+// attaches the picture itself; a paste the browser keeps pastes its text and takes nothing.
+const PASTE_CASES = [
+  {name: 'text and a picture', text: 'An invented note.', picture: true, takesFiles: false},
+  {name: 'a picture only', text: undefined, picture: true, takesFiles: true},
+];
+
+/** Check the paste cases on one page: text on the clipboard wins, a picture without text is attached. */
+async function checkPaste(browser) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 900}});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base);
+  await page.waitForFunction(() => !document.getElementById('picker-button').disabled);
+  for (const item of PASTE_CASES) {
+    const leftToBrowser = await pasteClipboard(page, item);
+    assert.equal(leftToBrowser, !item.takesFiles,
+      `${item.name}: the paste is ${item.takesFiles ? 'taken by the page' : 'left to the browser'}`);
+    if (item.takesFiles) {
+      await page.locator('#pending-files .pending-file:not(.preparing)').waitFor();
+      assert.equal(await page.locator('#pending-files .pending-file').count(), 1,
+        `${item.name}: the picture is attached`);
+      await page.locator('#pending-files .pending-remove').click();
+      assert.equal(await page.locator('#pending-files .pending-file').count(), 0,
+        `${item.name}: the attached picture can be removed again`);
+    } else {
+      // Had the page taken the paste, its attachment would show within this wait.
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('#pending-files .pending-file').count(), 0,
+        `${item.name}: the picture is left out`);
+    }
+  }
+  assert.deepEqual(errors, [], 'paste: no page errors');
+  await context.close();
+}
+
 /** Let the next new chat start in Ask for approval, whatever mode was picked before. */
 async function askForApproval(page) {
   const response = await page.request.post(`${base}chat-options/new-chat`, {data: {permission_mode: 'default'}});
@@ -296,6 +350,7 @@ async function checkModeOfChoice(browser) {
     for (const phone of [true, false])
       for (const item of WORKING_CASES) await checkWorkingChat(browser, phone, item);
     await checkModeOfChoice(browser);
+    await checkPaste(browser);
     for (const [width, height] of [[390, 844], [1280, 900]]) for (const theme of ['light', 'dark']) {
       const context = await browser.newContext({viewport: {width, height}, colorScheme: theme});
       const page = await context.newPage();
