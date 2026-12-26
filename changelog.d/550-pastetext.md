@@ -1,0 +1,1 @@
+**Pasting from a table or a document gives the text.** Some programs put a picture of the copied part on the clipboard beside its text. The message box now takes a picture from the clipboard only when the clipboard holds no text; otherwise the text is pasted and the picture is left out. A copied picture without text is attached as before.
