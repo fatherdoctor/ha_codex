@@ -36,6 +36,28 @@ def preview_png(width=320, height=200):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
 
 
+def preview_save(message):
+    """Return the invented setup tool call that a message asks for, or None.
+
+    "Request permission to call the automation editor" saves a porch light automation; with "clipped" its config is
+    longer than the page shows, and with "which fails" the allowed call fails. "Request permission to call the device
+    editor" names a plug and puts it in a room.
+    """
+    if message.startswith("Request permission to call the device editor"):
+        return {"tool": "device", "arguments": {
+            "operation": "name_room", "device_id": "invented_plug", "name": "Reading lamp plug", "area": "Living room"}}
+    if not message.startswith("Request permission to call the automation editor"):
+        return None
+    action = {"action": "light.turn_on", "target": {"entity_id": "light.porch"}}
+    if "clipped" in message:
+        action["alias"] = "x" * 40000
+    return {"tool": "automation", "arguments": {
+        "operation": "save", "title": "Porch light at sunset", "sentence": "Turns on the porch light when the sun sets.",
+        "request": "Turn on the porch light at sunset",
+        "config": {"triggers": [{"trigger": "sun", "event": "sunset"}], "conditions": [], "actions": [action],
+                   "mode": "single"}}}
+
+
 class TerminalStandIn:
     """Answers for terminal/ and terminal/status in place of the app's own routes, which need ttyd and tmux.
 
@@ -252,6 +274,7 @@ def main():
                     server.approval_sessions[task_id] = session
                     session.thread_id, session.turn_id = session_id, "preview-native"
                     file_permission = (reply or prompt).startswith("Request permission to rename")
+                    save_call = preview_save(reply or prompt)
                     hidden_permission = (reply or prompt).startswith("Request permission with hidden")
                     if hidden_permission:
                         command = "tool --password 'private password'"
@@ -271,6 +294,15 @@ def main():
                                       "connector_name": "GitHub", "tool_title": "Create pull request",
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
+                    elif save_call:
+                        # A save of the chat's setup tools: it runs after POST fixture/release, once it is allowed.
+                        release.clear()
+                        session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_setup",
+                            "mode": "form",
+                            "message": f'Allow the home_assistant_setup MCP server to run tool "{save_call["tool"]}"?',
+                            "requestedSchema": {"type": "object", "properties": {}},
+                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": save_call["arguments"]}}})
                     elif (reply or prompt).startswith("Request permission to call"):
                         # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
@@ -296,6 +328,16 @@ def main():
                             **({} if file_permission else {"availableDecisions": ["accept", "cancel"]}),
                         }})
                     answered.wait(120)
+                    if save_call:
+                        allowed = server.tasks[task_id]["approvals"][-1]["status"] == "allowed"
+                        if allowed:
+                            release.wait(120)
+                            release.clear()
+                        done = allowed and "which fails" not in (reply or prompt)
+                        session.receive({"method": "item/completed", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "item": {
+                                "id": "preview-save", "type": "mcpToolCall", "server": "home_assistant_setup",
+                                **save_call, "status": "completed" if done else "failed", "error": None}}})
                     session.close()
                     with server.lock:
                         server.approval_sessions.pop(task_id, None)

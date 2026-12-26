@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_approvals import ADMIN_ID, HA_USERS, Transport, ingress_as, server  # first: it sets the import path
-from approvals import COMMAND_APPROVAL
+from approvals import COMMAND_APPROVAL, TOOL_APPROVAL
 
 
 class ApprovalApiTests(unittest.TestCase):
@@ -100,6 +100,32 @@ class ApprovalApiTests(unittest.TestCase):
         task = server.tasks["task"]
         self.assertEqual(task["turns"][-1]["approvals"][0]["status"], "allowed")
         self.assertFalse(server.task_payload(task)["permission_required"])
+
+    def test_an_allowed_save_keeps_the_result_of_its_own_call(self):
+        """The page says "Saved" only for a call that finished without an error, matched by its arguments."""
+        def fields(title):
+            return {"operation": "restore", "title": title, "id": "123"}
+
+        cases = [("Porch", "allow", "Porch", "completed", "done"), ("Hall", "allow", "Hall", "failed", "failed"),
+                 ("Attic", "allow", "Another", "completed", "running"), ("Shed", "deny", "Shed", "failed", None)]
+        for number, (title, decision, finished, status, expected) in enumerate(cases, start=20):
+            with self.subTest(title=title, decision=decision, finished=finished, status=status):
+                self.session.receive({"id": number, "method": TOOL_APPROVAL, "params": {
+                    "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_setup", "mode": "form",
+                    "message": 'Allow the home_assistant_setup MCP server to run tool "automation"?',
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": fields(title)}}})
+                self.session.decide(server.tasks["task"]["approvals"][-1]["approval_id"], decision)
+                self.assertEqual(server.tasks["task"]["approvals"][-1].get("tool_result"),
+                                 "running" if decision == "allow" else None)
+                self.session.receive({"method": "item/completed", "params": {
+                    "threadId": "thread", "turnId": "turn", "item": {
+                        "id": f"call-{number}", "type": "mcpToolCall", "server": "home_assistant_setup",
+                        "tool": "automation", "arguments": fields(finished), "status": status, "error": None}}})
+                self.assertEqual(server.tasks["task"]["turns"][-1]["approvals"][-1].get("tool_result"), expected)
+        # The later requests and the end of the exchange saved the list again; the results stay.
+        self.session.close()
+        self.assertEqual([item.get("tool_result") for item in server.tasks["task"]["approvals"][1:]],
+                         [case[-1] for case in cases])
 
     def test_each_new_request_is_announced_once(self):
         """A request that starts waiting sends one notification; its decision and its expiry send none."""
