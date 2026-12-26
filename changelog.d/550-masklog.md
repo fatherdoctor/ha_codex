@@ -1,0 +1,1 @@
+**The logs hide the optional Home Assistant token, and a search for the word "password" or a `!secret` reference can be allowed once.** New app options are first written in a private folder, and a write that fails leaves no file behind.
