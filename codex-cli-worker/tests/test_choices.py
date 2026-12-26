@@ -94,6 +94,15 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["choices"], {"type": "array", "items": {"type": "string"}})
         self.assertIn("choices", server.PAGE_INSTRUCTIONS)
 
+    def test_the_answer_schema_explains_its_fields_and_stays_strict(self):
+        """Codex reads what each text field is for, and the schema keeps the form that strict output needs."""
+        schema = server.FINAL_RESPONSE_SCHEMA
+        for name in ("status", "summary", "question", "details"):
+            with self.subTest(field=name):
+                self.assertTrue(schema["properties"][name].get("description"))
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(set(schema["required"]), set(schema["properties"]))
+
     def test_question_with_choices_is_stored_and_published_with_its_turn(self):
         """A question's choices are saved on the task and its turn, and go out in the event and the notification."""
         task_id = self.create()
