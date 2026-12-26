@@ -42,9 +42,11 @@ function stopWords() {
 /**
  * Update the controls around the open chat from state: whether Send, Stop,
  * New chat, and Attach can be used, whether sending means queueing, the
- * notice above the composer, and the picker.
+ * notice above the composer, and the picker. Every change of the typed text
+ * ends here, so this also keeps the draft.
  */
 function controls() {
+  state.drafts.set(state.id, $("message").value);
   const task = state.task;
   const working = chatWorking();
   // A message that a question holds back does not stop the answer to that question.
@@ -974,8 +976,11 @@ function renderCoreAccess(access) {
 document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
 poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
+// The new chat's draft from before a reload; selectChat() puts in that of a remembered chat.
+$("message").value = state.drafts.get(null);
+resizeInput();
 controls();
-restore = reopenLastChat();
+restore =reopenLastChat();
 polls.refresh.run();
 polls.usage.run();
 polls.login.run().catch(() => {});
