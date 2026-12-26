@@ -9,9 +9,10 @@ Commands:
       Print one line for each problem in the notes. Changes nothing.
 
   changelog_notes.py join <version>
-      Put each note as a list item at the end of the entry "## <version> (unreleased)", in the order of the issue
-      numbers, then delete the note files. The changelog is replaced in one step before any note is deleted, and a
-      note that is in the entry already is not written again, so a run that was stopped can simply be repeated.
+      Put the bold first sentence of each note as one list line at the end of the entry "## <version> (unreleased)",
+      in the order of the issue numbers, then delete the note files; their full text stays in the Git history. The
+      changelog is replaced in one step before any note is deleted, and a sentence that is in the entry already is not
+      written again, so a run that was stopped can simply be repeated.
 
   changelog_notes.py released <version>
       The last check of a release: print one line when a note file is still there and the changelog has the heading
@@ -30,6 +31,7 @@ import re
 import shutil
 import stat
 import sys
+from itertools import takewhile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +41,8 @@ RULE_FILE = "README.md"
 NOTE_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)(?:-(?P<word>[A-Za-z0-9]+))?\.md")
 MAX_CHARACTERS = 1200
 LIST_MARK = re.compile(r"(?:[-*+]|[0-9]+\.)(?:\s|$)")
+# The end mark stands inside the bold text, so a bold name at the start of a plain sentence does not count.
+BOLD_SENTENCE = re.compile(r"\*\*(?!\s)(?:(?!\*\*).)+[.!?]\*\*(?!\S)")
 
 
 class NotesError(Exception):
@@ -60,6 +64,13 @@ def note_lines(data: bytes) -> list[str]:
     return [line.rstrip() for line in data.decode("utf-8-sig").strip().splitlines()]
 
 
+def bold_sentence(lines: list[str]) -> str | None:
+    """The bold sentence that the note starts with, on one line, or None; it may be wrapped in the note."""
+    paragraph = " ".join(line.strip() for line in takewhile(bool, lines))
+    match = BOLD_SENTENCE.match(paragraph)
+    return match[0] if match else None
+
+
 def note_problems(path: Path) -> list[str]:
     """What is wrong with one note, one text for each problem."""
     problems = []
@@ -75,6 +86,8 @@ def note_problems(path: Path) -> list[str]:
         problems.append("empty")
     elif LIST_MARK.match(lines[0]):
         problems.append("the first line starts with a list mark; join adds its own")
+    elif bold_sentence(lines) is None:
+        problems.append("the note must start with a bold sentence, such as **The page shows the date.**")
     if any(line.startswith("#") for line in lines):
         problems.append("a line starts with #; a note has no heading")
     length = len("\n".join(lines))
@@ -88,22 +101,17 @@ def check(paths: list[Path]) -> list[str]:
     return [f"{NOTES_DIR}: {path.name!a}: {problem}" for path in paths for problem in note_problems(path)]
 
 
-def list_item(lines: list[str]) -> list[str]:
-    """The note as a Markdown list item: "- ", then the next lines two spaces in."""
-    return [f"- {lines[0]}", *(f"  {line}" if line else "" for line in lines[1:])]
-
-
-def has_item(entry: list[str], item: list[str]) -> bool:
-    """True when the entry holds exactly this item, not only a longer item that begins with the same lines."""
-    for start in range(len(entry) - len(item) + 1):
-        if entry[start : start + len(item)] == item:
-            following = next((line for line in entry[start + len(item) :] if line), "")
+def has_item(entry: list[str], item: str) -> bool:
+    """True when the entry holds exactly this item, not only a longer item that begins with the same line."""
+    for index, line in enumerate(entry):
+        if line == item:
+            following = next((later for later in entry[index + 1 :] if later), "")
             if not following.startswith(" "):
                 return True
     return False
 
 
-def add_items(changelog: str, version: str, items: list[list[str]]) -> str:
+def add_items(changelog: str, version: str, items: list[str]) -> str:
     """The changelog with the missing items at the end of the unreleased entry; every other line is untouched."""
     lines = changelog.splitlines(keepends=True)
     heading = f"## {version} (unreleased)"
@@ -116,8 +124,8 @@ def add_items(changelog: str, version: str, items: list[list[str]]) -> str:
     added: list[str] = []
     for item in items:
         if not has_item(entry, item):
-            entry += ["", *item]
-            added += ["", *item]
+            entry += ["", item]
+            added += ["", item]
     if not added:
         return changelog
 
@@ -148,7 +156,7 @@ def replace_file(path: Path, data: bytes) -> None:
 
 
 def join(root: Path, version: str) -> int:
-    """Move the notes into the entry of version; return how many there were."""
+    """Put the bold sentence of each note into the entry of version, delete the notes, return how many there were."""
     paths = note_paths(root)
     problems = check(paths)
     if problems:
@@ -157,7 +165,7 @@ def join(root: Path, version: str) -> int:
         return 0
     changelog = root / CHANGELOG
     old = changelog.read_bytes()
-    items = [list_item(note_lines(path.read_bytes())) for path in paths]
+    items = [f"- {bold_sentence(note_lines(path.read_bytes()))}" for path in paths]
     new = add_items(old.decode("utf-8"), version, items).encode("utf-8")
     if new != old:
         replace_file(changelog, new)
