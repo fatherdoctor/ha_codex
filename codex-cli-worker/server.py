@@ -3943,17 +3943,26 @@ def schedule_name(task_id: str, turn_id: str) -> str:
     return redact(name or str(tasks.get(task_id, {}).get("title") or "A scheduled run"))
 
 
-def notify_stopped_early(task_id: str) -> None:
-    """Send the one notice of a scheduled run that ended with a step that needs a yes; any other run sends none."""
+def notify_stopped_early(task_id: str, question: str = "") -> None:
+    """Send the one notice of a scheduled run that ended with a step that needs a yes, or else with a question.
+
+    Any other run sends none. A person's message in a chat that a schedule opened is not a run: its question waits.
+    """
     with lock:
-        turn = current_turn(tasks.get(task_id, {}))
+        task = tasks.get(task_id, {})
+        turn = current_turn(task)
         turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
-    if not refused:
+        asked = bool(question) and unattended_run(task)
+    if refused:
+        title = "Codex needs permission"
+        text = "stopped early: a step needs your yes. Open the Codex chat to review it."
+    elif asked:
+        title = "Codex needs input"
+        text = f"ended with a question: {redact(question)} Open the Codex chat to answer it."
+    else:
         return
     notice_id = wait_notification_id(task_id)
-    notify("Codex needs permission",
-           f"{schedule_name(task_id, turn_id)} stopped early: a step needs your yes. "
-           f"Open the Codex chat to review it. Task: {task_id}",
+    notify(title, f"{schedule_name(task_id, turn_id)} {text} Task: {task_id}",
            notification_id=notice_id, push_tag=notice_id)
 
 
@@ -3962,13 +3971,14 @@ def notify_task_outcome(task_id, status, summary, turn_id='', question='', choic
 
     A completed answer and a failure send nothing; the owner reads both in the
     chat. Background work reports in its run log; it pushes once, at its end,
-    when a step was refused because it needs a yes.
+    when a step was refused because it needs a yes or when it ended with a question.
     """
+    asked = (question or 'Codex needs your input.') if status == 'needs_input' else ''
     if background_task(task_id):
-        notify_stopped_early(task_id)
+        notify_stopped_early(task_id, asked)
         return
-    if status == 'needs_input':
-        notify_question(task_id, turn_id, question or 'Codex needs your input.', choices or [])
+    if asked:
+        notify_question(task_id, turn_id, asked, choices or [])
 
 
 # A chat that waits on the owner, for an answer or for a permission decision, has one notice, under its own id.
@@ -5849,10 +5859,10 @@ def status_call(item: Any) -> dict[str, Any] | None:
     return {"tool": tool, "question": arguments["question"].strip(), "choices": arguments.get("choices", [])}
 
 
-def exchange_needs_yes(task_id: str) -> bool:
-    """Return whether a step of the chat's current exchange was refused because nobody was there to say yes."""
+def exchange_unattended(task_id: str) -> bool:
+    """Return whether nobody attends the chat's current exchange, so its question must not leave the chat waiting."""
     with lock:
-        return bool(current_turn(tasks.get(task_id, {})).get("needs_yes"))
+        return unattended_run(tasks.get(task_id, {}))
 
 
 def clean_choices(value: Any) -> list[str]:
@@ -6785,8 +6795,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         reason = f"Codex exited with {returncode}."
         final["details"] = f"{reason} {final.get('details', '')}".strip()
 
-    if final.get("status") == "needs_input" and exchange_needs_yes(task_id):
-        final = end_without_question(final)
+    # What the notice tells: a scheduled run ends as completed, and its notice still names the question.
+    asked = final
+    if final.get("status") == "needs_input" and exchange_unattended(task_id):
+        final = end_without_question(final)  # A run that waits would hold back the schedule's next run.
     if final.get("status") == "failed" and task_failed_on_sign_in(
             task_id, reason, final.get("summary"), final.get("details"), lifecycle_error):
         final["summary"] = SIGN_IN_EXPIRED_SUMMARY
@@ -6866,8 +6878,8 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
 
     # A safety block already sent its own notice; one cause gets one notice.
     if not safety_blocked:
-        notify_task_outcome(task_id, status, str(final.get('summary') or ''), turn_id,
-                            str(final.get('question') or ''), choices)
+        notify_task_outcome(task_id, str(asked.get('status') or 'failed'), str(final.get('summary') or ''), turn_id,
+                            str(asked.get('question') or ''), choices)
     refresh_usage_status_async(force=True)
 
 

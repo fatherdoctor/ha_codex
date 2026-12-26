@@ -312,6 +312,8 @@ deleted or archived, or cannot continue, the run starts a new chat. For a new ch
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
   it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
   you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.
+- A run that asks you a question ends too, and the next run starts on time. The question stays as text in the chat,
+  and one notification comes. Answer with a message in that chat.
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
   same chat. Pause or delete it in the same place.

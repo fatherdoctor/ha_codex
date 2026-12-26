@@ -409,7 +409,7 @@ class AskingAppServer(StubAppServer):
 
 
 class StoppedEarlyTests(unittest.TestCase):
-    """A whole scheduled run with refused steps, from the scheduler's pass to the next run."""
+    """A whole scheduled run with refused steps or a question, from the scheduler's pass to the next run."""
 
     def setUp(self):
         whole_runs.RunTests.setUp(self)
@@ -446,6 +446,34 @@ class StoppedEarlyTests(unittest.TestCase):
         server.notify.assert_called_once()
         self.assertIn("Evening check", server.notify.call_args.args[1])
         self.assertIn("stopped early", server.notify.call_args.args[1])
+
+    def test_a_run_with_only_a_question_ends_says_so_once_and_the_next_one_starts(self):
+        """No step is refused here: the ask_owner question alone must not hold back the schedule."""
+        engine = server.schedule_service.engine()
+        engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
+        engine.tick(NOW + 3601)
+        (task_id, task), = server.tasks.items()
+        question = "Which door shall I check?"
+        codex = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
+            "status": "completed", "summary": "Two doors are open.", "question": "", "details": ""}, items=[{
+                "id": "ask", "type": "mcpToolCall", "server": "home_assistant_data", "tool": "ask_owner",
+                "status": "completed", "arguments": {"question": question, "choices": ["Front", "Back"]}}])
+        with patch.object(server.subprocess, "Popen", return_value=codex):
+            server.run_task(task_id, task["prompt"])
+        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        engine.tick(NOW + 7300)
+
+        task = server.tasks[task_id]
+        self.assertEqual((task["status"], task["question"], task["choices"]), ("completed", "", []))
+        self.assertIn(question, task["details"])  # The chat shows it as text.
+        runs = {run["task_id"]: run["status"] for run in engine.store.runs()}
+        self.assertEqual(runs.pop(task_id), "completed")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(server.schedule_service.worker.start_background_task.call_count, 2)
+        server.notify.assert_called_once()
+        for text in ("Evening check", question):
+            self.assertIn(text, server.notify.call_args.args[1])
+        self.assertNotIn("stopped early", server.notify.call_args.args[1])
 
     def test_a_saved_full_access_schedule_follows_the_switch_at_each_run(self):
         engine = server.schedule_service.engine()
@@ -486,13 +514,14 @@ class KeptDifferenceTests(ModeTestCase):
                 self.assertEqual(self.mode_of(page_task(permission_mode=mode)), policy.MODES[mode])
                 self.assertEqual(self.mode_of(scheduled_task(permission_mode=mode)), policy.MODES["default"])
 
-    def test_a_scheduled_runs_question_sends_no_notification(self):
-        """A scheduled run with a refused step notifies when it ends; a question alone does not."""
-        for name, task, notified in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
+    def test_a_scheduled_runs_question_sends_a_notice_that_waits_for_no_answer(self):
+        """A page chat's question waits, with its choices (notify_question). A run has ended: one plain notice."""
+        for name, task, waits in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
             with self.subTest(task=name), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "notify_question") as notify:
-                server.notify_task_outcome("t", "needs_input", "", question="Which door?")
-                self.assertEqual(notify.called, notified)
+                    patch.object(server, "schedule_name", return_value="Evening check"), \
+                    patch.object(server, "notify") as notice, patch.object(server, "notify_question") as question:
+                server.notify_task_outcome("t", "needs_input", "", question="Which door?", choices=["Front", "Back"])
+                self.assertEqual((question.call_count, notice.call_count), (1, 0) if waits else (0, 1))
 
 
 if __name__ == "__main__":
