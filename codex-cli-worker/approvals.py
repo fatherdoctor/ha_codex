@@ -1,9 +1,8 @@
 """Bridge Codex app-server turns to explicit, single-action user approvals.
 
 The worker owns the process and authentication. This adapter owns JSON-RPC correlation and live requests; only redacted
-display records leave it. Approval responses never install command rules. The one wider answer is "Allow for this chat",
-which sends Codex's own session decision for a command, a file change or a GitHub tool (CHAT_TOOLS); Codex keeps it in
-memory for the loaded thread only.
+display records leave it. Approval responses never install command rules. The one wider answer, "Allow for this chat", is
+Codex's own session decision for a command, a file change or a GitHub tool, kept in memory for the loaded thread only.
 """
 
 from __future__ import annotations
@@ -53,31 +52,10 @@ DECISIONS = frozenset({"allow", "allow_chat", "answer", "deny"})
 # stays loaded (core tools/sandboxing.rs, with_cached_approval). The cache is in memory: a new process or a thread
 # that unloads and resumes starts empty.
 SESSION_DECISION = "acceptForSession"
-# The same answer to a tool's form (codex-rs/core/src/mcp_tool_call.rs at rust-v0.179.0,
-# parse_mcp_tool_approval_elicitation_response). Codex then runs that tool with any arguments and without a question
-# while the thread stays loaded, and it takes the answer only for a tool in the approval mode "auto".
-TOOL_SESSION_ANSWER = {"action": "accept", "content": None, "_meta": {"persist": "session"}}
 
-# The tools with the button "Allow for this chat", each with what that answer lets Codex do (server.github_mcp_args).
-CHAT_TOOLS = {
-    f"{github_mcp.SERVER_NAME}.{github_mcp.PUSH_TOOL}":
-        "Codex pushes any branch to any connected GitHub repository without asking again",
-    f"{github_mcp.SERVER_NAME}.{github_mcp.WRITE_TOOL}":
-        "Codex opens and comments on pull requests and issues in any connected GitHub repository without asking again",
-}
-# What each operation of github_write does, in the card's words.
-_GITHUB_WRITES = {
-    "pr_open": "Open a pull request in the GitHub repository {repository}, from the branch {head} into the branch {base}",
-    "pr_comment": "Comment on pull request {number} of the GitHub repository {repository}",
-    "issue_open": "Open an issue in the GitHub repository {repository}",
-    "issue_comment": "Comment on issue {number} of the GitHub repository {repository}",
-}
-
-# The (server, tool) pairs whose action requests get a page card: the two tools of home_assistant_call that change
-# something (call, and app for the apps of this Home Assistant), the write tools of the bundled Home Assistant MCP
-# server (hass_mcp.py), which Codex asks about before each call, and the two GitHub tools that send something. The
-# tools of the ChatGPT apps get a card too (app_tool_request). Codex's question about any other server or tool is
-# still declined (_elicitation_refusal).
+# The (server, tool) pairs whose action requests get a page card: the tools that change something, those of the other
+# modules by the lists there. The tools of the ChatGPT apps get a card too (app_tool_request). Codex's question about
+# any other server or tool is still declined (_elicitation_refusal).
 TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
                         *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
                         *((github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS),
@@ -110,32 +88,12 @@ def show_direction_marks(text: str) -> str:
     """Return the text with each direction mark as a code such as <U+202E>; it has no backslash, so JSON stays valid."""
     return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
 
-def _github_words(tool: str, record: dict[str, Any]) -> dict[str, str] | None:
-    """Plain words for a push or a text for GitHub, or None when the arguments do not fit the tool's form."""
-    try:
-        values = {key: _one_line(str(value)) for key, value in json.loads(record["arguments"]).items()}
-        if tool == github_mcp.PUSH_TOOL:
-            what = "Push the branch {branch} to the GitHub repository {repository}".format_map(values)
-            effect = (f"The commits of that branch in {values['path']} go to GitHub, after the app's check for secrets. "
-                      "Everyone who can read the repository can then read them.")
-        else:
-            what = _GITHUB_WRITES[values["operation"]].format_map(values)
-            effect = "Everyone who can read the repository can read the text."
-            if record["status"] == "needs_yes":  # The page shows a refused step's words with no arguments below them.
-                what += f': "{values.get("title") or values["body"]}"'
-        words = {"what": what + ".", "where": f"{values['repository']} on GitHub.", "effect": effect}
-    except (AttributeError, KeyError, ValueError):
-        return None
-    if not record["can_allow"]:
-        words["effect"] = "This request cannot be allowed here. " + record["note"]
-    return words
-
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe an editor, device or GitHub change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
     words = None
     if record.get("kind") == "tool" and server == github_mcp.SERVER_NAME:
-        words = _github_words(tool, record)
+        words = github_mcp.card_words(tool, record)
     if (record.get("kind") == "tool" and record["can_allow"]
             and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
         words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
@@ -150,7 +108,7 @@ def _elicitation_refusal(params: dict[str, Any]) -> str:
 def decision_result(kind: str, decision: str) -> dict[str, Any]:
     """The reply Codex reads for a request of this kind: a tool's form, or a command's or file change's decision."""
     if kind == "tool":
-        if decision == "allow_chat":  # Only decide sends TOOL_SESSION_ANSWER, for a card that offers it.
+        if decision == "allow_chat":  # Only decide sends the session answer, for a card that offers it.
             raise ValueError("A tool request has no answer for this chat.")
         # Accept with no remember option is one approval; Codex asks again before the next call.
         return {"action": "accept" if decision == "allow" else "decline", "content": None, "_meta": None}
@@ -560,8 +518,7 @@ class AppServerSession:
                 record["question"], clipped = self._display(params.get("message"))
             record["tool"] = f"{server}.{tool}"
             arguments = params["_meta"].get("tool_params")
-            record["arguments"], arguments_clipped = self._display(
-                json.dumps(arguments, indent=2, sort_keys=True, ensure_ascii=False))
+            record["arguments"], arguments_clipped = self._display(json.dumps(arguments, indent=2, sort_keys=True, ensure_ascii=False))
             clipped |= arguments_clipped
             record["scope"] = "Allow this one tool call once. Codex asks again before the next one."
             record["can_allow"] = isinstance(arguments, dict)
@@ -617,37 +574,30 @@ class AppServerSession:
     def _chat_offer(self, record: dict[str, Any], persist: Any = None) -> dict[str, Any]:
         """Say whether the card offers "Allow for this chat", with the button's label and what it means here.
 
-        A command, a file change or a tool of CHAT_TOOLS that can be allowed once gets it. A tool's session answer
-        allows every later call of that tool with any arguments, so the card of a GitHub tool says that, and any other
-        tool question is left out. A tool's offer needs Codex's own: persist, the field of the question's _meta that
-        lists "session". For a command the offer does not follow the request's availableDecisions: Codex
+        A command, a file change or a GitHub tool that can be allowed once gets it, a tool only when Codex offers it too
+        (github_mcp.chat_words). For a command the offer does not follow the request's availableDecisions: Codex
         0.166.0 lists acceptForSession for a network request only, yet takes it for any command and keeps it for
         that exact command, folder and sandbox (app-server does not check the answer against the list; core caches
         by ApprovalAction keys). test_live_proofs.py proves this on the pinned CLI, so a pin that changes it fails.
         On the start path the Codex process ends with the exchange, so the answer lasts for this message only.
         """
         tool = record["kind"] == "tool"
-        if not record["can_allow"] or tool and not (
-                record["tool"] in CHAT_TOOLS and isinstance(persist, (str, list)) and "session" in persist):
+        what = github_mcp.chat_words(record["tool"], persist) if tool else ""
+        if not record["can_allow"] or tool and not what:
             return {"can_allow_chat": False}
-        if tool:
-            what = CHAT_TOOLS[record["tool"]]
-        elif record["kind"] == "file_change":
+        if record["kind"] == "file_change":
             what = "Codex changes these same files without asking again"
         elif record.get("network"):
             what = f"Codex reaches {record['network']} without asking again"
-        else:
+        elif not tool:
             what = "Codex runs this same command in this folder without asking again"
-        if self.owns_connection:
-            span, lasts = "this message", "until this message is done"
-        else:
-            span, lasts = "this chat", "until the chat is paused or the app restarts"
+        span, lasts = (("this message", "until this message is done") if self.owns_connection
+                       else ("this chat", "until the chat is paused or the app restarts"))
         # The default note says the card approves no future request; with this offer only Allow once keeps that.
         return {"can_allow_chat": True, "chat_span": span, "chat_label": f"Allow for {span}",
                 "chat_scope": f"Allow for {span}: {what}, {lasts}. "
                               + ("Everything else still asks." if tool else "Other commands and files still ask."),
-                "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve "
-                        "future requests."}
+                "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve future requests."}
 
     def _app_names(self, tool: str, connector_name: Any) -> tuple[str, str]:
         """The tool and app names that an app card and its log line show; a name that redaction changes is generic."""
@@ -657,9 +607,8 @@ class AppServerSession:
     def _tool_card(self, params: dict[str, Any]) -> tuple[str, str] | None:
         """Return (server, tool) when this tool question gets a page card in this chat, else None.
 
-        A Read only chat promises that nothing changes, and an app tool acts outside the sandbox, in the app's own
-        service, so there an app tool question is declined as before. So is a push or a text for GitHub, which the
-        worker refuses in a Read only chat (github_access.py: READ_ONLY_OPERATIONS).
+        A Read only chat promises that nothing changes, so there a question is declined about an app tool, which acts in
+        the app's own service, and about a GitHub tool, which the worker refuses too (github_access.py: READ_ONLY_OPERATIONS).
         """
         if self.thread_params.get("sandbox") == "read-only":
             return None if params.get("serverName") == github_mcp.SERVER_NAME else tool_request(params)
@@ -730,11 +679,9 @@ class AppServerSession:
         """Decline a tool question that has no card here, say so in the chat, and log the server's name."""
         self._write({"id": request_id, "result": {"action": "decline"}})
         message = _elicitation_refusal(params)
-        # Today only Read only declines an app tool question (see _tool_card); test both, so a later mode that
-        # declines one does not show this Read only sentence.
+        # Test the mode too, so a later mode that declines one of these (_tool_card) does not show a Read only sentence.
         if tool_request(params) and self.thread_params.get("sandbox") == "read-only":
-            message = ('Codex asked to push or write on GitHub. This chat is Read only, or the app option "Sandbox mode" is '
-                       "read-only, so it was declined and nothing was sent.")
+            message = github_mcp.READ_ONLY_DECLINED
         elif app_tool_request(params) and self.thread_params.get("sandbox") == "read-only":
             message = ("A ChatGPT app asked to run one of its tools. A Read only chat changes nothing, so it was "
                        "declined. Switch the chat to Default to approve app tools one call at a time.")
@@ -766,10 +713,8 @@ class AppServerSession:
             question = record["kind"] == "question"
             if decision != "deny" and question != (decision == "answer"):
                 raise ValueError("Answer this question or deny it." if question else "This request takes no answer. Allow it or deny it.")
-            if decision == "allow_chat" and record["kind"] == "tool":
-                result = TOOL_SESSION_ANSWER
-            else:
-                result = decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision)
+            result = (github_mcp.SESSION_ANSWER if decision == "allow_chat" and record["kind"] == "tool" else
+                      decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision))
             if decision == "answer":
                 fields = self._questions[approval_id]
                 if fields is not None:  # A link is accepted with no content.
@@ -797,9 +742,8 @@ class AppServerSession:
                 if question or record["kind"] == "tool":
                     # Logged after delivery, so the line shows the final status: a decision that could not
                     # reach Codex reads expired, not allowed. Names only: the arguments can hold a message's text.
-                    outcome = record["status"] + " by the owner"
-                    if record["status"] == "expired":
-                        outcome = "expired: the owner's decision did not reach Codex"
+                    outcome = ("expired: the owner's decision did not reach Codex" if record["status"] == "expired"
+                               else record["status"] + " by the owner")
                     subject = (f"Question from {record['server'] or 'an unnamed server'}" if question
                                else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}")
                     print(f"{subject} {outcome}.", flush=True)

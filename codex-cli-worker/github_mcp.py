@@ -12,6 +12,7 @@ import socket
 import sys
 
 import tool_threads
+from approval_words import _one_line
 
 SERVER_NAME = 'codex_github'
 GIT_TOOL = 'github_git'
@@ -59,6 +60,58 @@ VALUES = {
 }
 # github_push and github_write change something outside this machine.
 CHANGES = {'readOnlyHint': False, 'destructiveHint': True, 'openWorldHint': True}
+
+# The words of the permission card (approvals.py). First what each operation of github_write does.
+WRITE_WORDS = {
+    'pr_open': 'Open a pull request in the GitHub repository {repository}, from the branch {head} into the branch {base}',
+    'pr_comment': 'Comment on pull request {number} of the GitHub repository {repository}',
+    'issue_open': 'Open an issue in the GitHub repository {repository}',
+    'issue_comment': 'Comment on issue {number} of the GitHub repository {repository}',
+}
+# What "Allow for this chat" on the card of each tool lets Codex do.
+CHAT_WORDS = {
+    PUSH_TOOL: 'Codex pushes any branch to any connected GitHub repository without asking again',
+    WRITE_TOOL: 'Codex opens and comments on pull requests and issues in any connected GitHub repository without asking again',
+}
+# Codex's session answer to a tool's form (codex-rs/core/src/mcp_tool_call.rs at rust-v0.179.0,
+# parse_mcp_tool_approval_elicitation_response). Codex then runs that tool with any arguments and without a question
+# while the thread stays loaded, and it takes the answer only for a tool in the approval mode "auto".
+SESSION_ANSWER = {'action': 'accept', 'content': None, '_meta': {'persist': 'session'}}
+READ_ONLY_DECLINED = ('Codex asked to push or write on GitHub. This chat is Read only, or the app option "Sandbox mode" is '
+                      'read-only, so it was declined and nothing was sent.')
+
+
+def card_words(tool, record):
+    """Plain words for a push or a text for GitHub, or None when the arguments do not fit the tool's form."""
+    try:
+        values = {key: _one_line(str(value)) for key, value in json.loads(record['arguments']).items()}
+        if tool == PUSH_TOOL:
+            what = 'Push the branch {branch} to the GitHub repository {repository}'.format_map(values)
+            effect = (f"The commits of that branch in {values['path']} go to GitHub, after the app's check for secrets. "
+                      'Everyone who can read the repository can then read them.')
+        else:
+            what = WRITE_WORDS[values['operation']].format_map(values)
+            effect = 'Everyone who can read the repository can read the text.'
+            if record['status'] == 'needs_yes':  # The page shows a refused step's words with no arguments below them.
+                text = values.get('title') or values['body']
+                what += f': "{text}"'
+        words = {'what': what + '.', 'where': f"{values['repository']} on GitHub.", 'effect': effect}
+    except (AttributeError, KeyError, ValueError):
+        return None
+    if not record['can_allow']:
+        words['effect'] = 'This request cannot be allowed here. ' + record['note']
+    return words
+
+
+def chat_words(tool, persist):
+    """What the session answer allows for `tool` (server.tool), or '' for a tool that does not offer it.
+
+    That answer covers every later call of the tool with any arguments, so only the GitHub tools have it, and their
+    card says so. Codex must offer it too: persist, a field of the question's _meta, then lists "session".
+    """
+    server, _, name = tool.partition('.')
+    offered = isinstance(persist, (str, list)) and 'session' in persist
+    return CHAT_WORDS.get(name, '') if server == SERVER_NAME and offered else ''
 
 
 def values_for(operations):
