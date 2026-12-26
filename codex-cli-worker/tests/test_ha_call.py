@@ -216,16 +216,21 @@ class FailedCallTests(CallTestCase):
 class NoAnswerTests(CallTestCase):
 
     def test_no_answer_is_reported_and_not_sent_again(self):
-        attempts = []
-
-        def unreachable(url, **options):
-            attempts.append(url)
-            raise ha_call.requests.ConnectionError("invented")
-
-        with patch.object(ha_call.requests, "post", unreachable):
-            result = self.call({"service": "light.turn_off"})
-        self.assertEqual(len(attempts), 1)
-        self.assertEqual(result, {"status": "failed", "message": "No answer from Home Assistant (ConnectionError)"})
+        """Without an answer the action may still run; only a body that was never sent is a failure."""
+        errors = ha_call.requests.exceptions
+        for error, status, may_run in (
+            (errors.ReadTimeout, "timeout", True),
+            (errors.ConnectionError, "unknown", True),
+            (errors.ChunkedEncodingError, "unknown", True),
+            (errors.InvalidJSONError, "failed", False),
+        ):
+            with self.subTest(error=error.__name__), \
+                    patch.object(ha_call.requests, "post", side_effect=error("invented")) as post:
+                result = self.call({"service": "light.turn_off", "target": {"entity_id": "light.kitchen_ceiling"}})
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(result["status"], status)
+                self.assertEqual("may still run" in result["message"], may_run)
+                self.assertEqual("read the state" in result["message"], may_run)
 
 
 class ScriptedHomeAssistant(FakeHomeAssistant):
@@ -338,7 +343,7 @@ class ResponseTests(CallTestCase):
              {"status": "ok", "changed": ["script.bedtime"]}),
             ("script.bedtime", [(400, {"message": f"Invented error in a step: {NO_RESPONSE}"})], [query],
              {"status": "failed", "http_status": 400}),
-            ("script.bedtime", [(None, ha_call.requests.Timeout("invented"))], [query], {"status": "failed"}),
+            ("script.bedtime", [(None, ha_call.requests.Timeout("invented"))], [query], {"status": "timeout"}),
             ("light.turn_on", [(200, [])], [""], {"status": "ok", "changed": []}),
         ):
             with self.subTest(service=service, answers=answers):

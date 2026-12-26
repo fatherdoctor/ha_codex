@@ -381,12 +381,16 @@ class DispatchReadbackTests(unittest.TestCase):
 
 
 class AnswerWithReadbackTests(unittest.TestCase):
-    """The answer and the readback never state two different states: the readback follows or replaces the answer."""
+    """Codex's words are always kept: the readback follows them, or comes first when the two may disagree."""
 
     LINE_ON = f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) is on."
 
     def answer(self, summary, *entries):
         return ha_call.answer_with_readback(summary, list(entries))
+
+    def assert_line_first(self, line, summary, *entries):
+        """Check that the answer is the readback line and then all of Codex's words."""
+        self.assertEqual(self.answer(summary, *entries), f"{line}\n\n{summary}")
 
     def test_an_answer_the_readback_confirms_is_kept_and_the_line_follows(self):
         self.assertEqual(self.answer("The office light is on.", (light_row("on"), "on")),
@@ -397,37 +401,38 @@ class AnswerWithReadbackTests(unittest.TestCase):
         result = self.answer(summary, (light_row("on", "light.kitchen"), "on"), (light_row("on"), "on"))
         self.assertTrue(result.startswith(summary + "\n\nReadback: "))
 
-    def test_an_answer_that_names_another_state_is_replaced_even_when_confirmed(self):
-        for summary in ("The light is still off.", "OFF.", "It went from on to off."):
+    def test_an_answer_that_names_another_state_follows_the_line_even_when_confirmed(self):
+        # The last two are true: the other state belongs to something else, so the words must not be lost.
+        for summary in ("The light is still off.", "OFF.", "It went from on to off.",
+                        "The office light is on. The hallway light is still off.",
+                        "The office light is on; it goes off again at 23:00."):
             with self.subTest(summary=summary):
-                self.assertEqual(self.answer(summary, (light_row("on"), "on")), self.LINE_ON)
+                self.assert_line_first(self.LINE_ON, summary, (light_row("on"), "on"))
 
-    def test_a_state_not_confirmed_replaces_the_answer(self):
+    def test_a_state_not_confirmed_comes_before_the_answer(self):
         mismatch = f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) is off, not on as requested."
         for summary in ("The office overhead light is on.", "I switched the light from off to on.",
                         "The light still read back as off.", "Done."):
             with self.subTest(summary=summary):
-                result = self.answer(summary, (light_row("off"), "on"))
-                self.assertEqual(result, mismatch)
-                self.assertNotIn(" is on", result)
+                self.assert_line_first(mismatch, summary, (light_row("off"), "on"))
 
-    def test_an_unread_or_moving_entity_replaces_the_answer(self):
-        unread = self.answer("The light is on.", ({"entity_id": ENTITY_ID, "error": "read back failed"}, "on"))
-        self.assertEqual(unread, f"Readback: {ENTITY_ID} could not be read back.")
+    def test_an_unread_or_moving_entity_comes_before_the_answer(self):
+        self.assert_line_first(f"Readback: {ENTITY_ID} could not be read back.", "The light is on.",
+                               ({"entity_id": ENTITY_ID, "error": "read back failed"}, "on"))
         door = {"entity_id": "cover.garage", "state": "closing", "attributes": {}}
-        self.assertEqual(self.answer("The garage door is closed.", (door, "closed")),
-                         "Readback: cover.garage is closing, still changing toward closed.")
+        self.assert_line_first("Readback: cover.garage is closing, still changing toward closed.",
+                               "The garage door is closed.", (door, "closed"))
 
-    def test_an_answer_that_denies_the_read_back_state_is_replaced(self):
+    def test_an_answer_that_denies_the_read_back_state_follows_the_line(self):
         denials = ["The lamp is not on.", "The light isn't on yet.", "The light isn\u2019t on.",
                    "The light did not turn on.", "It didn't turn on.", "The light failed to turn on.",
                    "The light is no longer on.", "I could not get it on.", "THE LIGHT IS NOT ON."]
         for summary in denials:
             with self.subTest(summary=summary):
-                self.assertEqual(self.answer(summary, (light_row("on"), "on")), self.LINE_ON)
+                self.assert_line_first(self.LINE_ON, summary, (light_row("on"), "on"))
         panel = {"entity_id": "alarm_control_panel.home", "state": "armed_home", "attributes": {}}
-        self.assertEqual(self.answer("The alarm is not armed home.", (panel, "armed_home")),
-                         "Readback: alarm_control_panel.home is armed_home.")
+        self.assert_line_first("Readback: alarm_control_panel.home is armed_home.", "The alarm is not armed home.",
+                               (panel, "armed_home"))
 
     def test_a_negation_that_does_not_deny_the_state_keeps_the_answer(self):
         kept = ["Nothing went wrong; the light is on.", "The light is on. It did not need a retry.",
@@ -445,8 +450,8 @@ class AnswerWithReadbackTests(unittest.TestCase):
 
     def test_an_underscored_state_matches_its_spoken_form(self):
         panel = {"entity_id": "alarm_control_panel.home", "state": "armed_home", "attributes": {}}
-        self.assertEqual(self.answer("The alarm is armed away.", (panel, "armed_home")),
-                         "Readback: alarm_control_panel.home is armed_home.")
+        self.assert_line_first("Readback: alarm_control_panel.home is armed_home.", "The alarm is armed away.",
+                               (panel, "armed_home"))
         self.assertTrue(self.answer("The alarm is armed home.", (panel, "armed_home")).startswith("The alarm"))
 
     def test_a_domain_without_known_states_keeps_an_answer_with_no_expected_state(self):
@@ -553,7 +558,10 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.assertEqual(task["summary"], "The office overhead light is on." + self.note("is on"))
         self.assertEqual(task["turns"][-1]["summary"], task["summary"])
 
-    def test_never_flips_polls_about_3s_and_the_answer_ends_with_the_real_state(self):
+    def line_first(self, text, summary):
+        return f"{self.line(text)}\n\n{summary}"
+
+    def test_never_flips_polls_about_3s_and_the_answer_starts_with_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
         # The product limit is 3 s (READBACK_TIMEOUT_SECONDS); this run uses 0.3 s and the same
         # bounds in proportion: the wait lasts the whole limit and not much longer.
@@ -566,9 +574,9 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.assertEqual(outcomes["call"]["readback"][0]["state"], "off")
         self.assertIn("did not confirm the requested state", outcomes["call"]["message"])
         self.assertEqual(task["status"], "completed")
-        # The answer said on; the light stayed off, so the readback replaces it: one state, the real one.
-        self.assertEqual(task["summary"], self.line("is off, not on as requested"))
-        self.assertNotIn(" is on", task["summary"])
+        # The answer said on; the light stayed off, so the real state comes first.
+        self.assertEqual(task["summary"],
+                         self.line_first("is off, not on as requested", "The office overhead light is on."))
         self.assertEqual(task["turns"][-1]["summary"], task["summary"])
 
     def test_an_answer_that_names_both_states_still_gets_the_real_one(self):
@@ -577,17 +585,18 @@ class ReplayOfficeLightTests(unittest.TestCase):
         with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
              patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
             _outcomes, task = self._run_turn(mock_ha, "I switched the light from off to on.")
-        self.assertEqual(task["summary"], self.line("is off, not on as requested"))
+        self.assertEqual(task["summary"],
+                         self.line_first("is off, not on as requested", "I switched the light from off to on."))
 
     def test_an_answer_that_says_off_after_the_light_came_on_gets_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
         _outcomes, task = self._run_turn(mock_ha, "The light is still off.")
-        self.assertEqual(task["summary"], self.line("is on"))
+        self.assertEqual(task["summary"], self.line_first("is on", "The light is still off."))
 
     def test_an_answer_that_denies_the_state_the_light_came_on_to_gets_the_real_state(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
         _outcomes, task = self._run_turn(mock_ha, "The lamp is not on.")
-        self.assertEqual(task["summary"], self.line("is on"))
+        self.assertEqual(task["summary"], self.line_first("is on", "The lamp is not on."))
 
     def test_checks_before_and_after_the_call_do_not_change_the_note(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
@@ -600,7 +609,8 @@ class ReplayOfficeLightTests(unittest.TestCase):
         with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
              patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
             _outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.", extra_steps=after_call)
-        self.assertEqual(task["summary"], self.line("is off, not on as requested"))
+        self.assertEqual(task["summary"],
+                         self.line_first("is off, not on as requested", "The office overhead light is on."))
         # The call's readback is not stored among the exchange's checks.
         self.assertFalse(any(check.get("expected_state") for check in task.get("verification") or []))
 
