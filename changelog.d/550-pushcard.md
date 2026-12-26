@@ -1,1 +1,0 @@
-**In Ask for approval, Codex now shows a card before it pushes to GitHub or writes a pull request, an issue or a comment there.** The card names the repository, the branch and the operation, and **Allow for this chat** on it answers for the later pushes of that chat too.
