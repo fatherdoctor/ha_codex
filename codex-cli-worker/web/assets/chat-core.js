@@ -197,41 +197,96 @@ $("session-reload").onclick = () => {
   location.reload();
 };
 let sessionGeneration = 0;
+// Every request to the worker ends after this many milliseconds when it gets no answer. When the limit
+// passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
+// request arrived. The page never sends the request again by itself.
+const REQUEST_TIMEOUT_MS = 15000;
+// Three requests are known to take longer, each named here. Two get this limit: the download of a file for
+// the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
+const LONG_REQUEST_TIMEOUT_MS = 60000;
+// The third is the clone of a repository: the worker answers when git ends, and stops git after 300 seconds.
+const CLONE_PATH = "github/repos/clone";
+const CLONE_TIMEOUT_MS = 310000;
+/** The plain error of a request that reached its limit: nobody knows whether it arrived. */
+function timeoutError(limitMs) {
+  return workerError(
+    `The worker did not answer within ${Math.round(limitMs / 1000)} seconds. ` +
+      "Nobody knows whether it arrived. Nothing was sent again.",
+  );
+}
 /**
  * fetch() for the worker: on HTTP 401 renew the ingress session and send the
  * request once more. Requests that fail together share one renewal, and a
  * request sent before a renewal finished is sent again without a new one.
+ * Every request carries a limit (options.limitMs, REQUEST_TIMEOUT_MS by
+ * default) for all of it, a session renewal and the whole body included: when
+ * it passes the request ends and throws a plain error that says nobody knows
+ * whether the request arrived. A signal of the caller ends the request too;
+ * that is not a timeout.
  */
-async function pageFetch(url, options) {
+async function pageFetch(url, options = {}) {
+  const { limitMs = url === CLONE_PATH ? CLONE_TIMEOUT_MS : REQUEST_TIMEOUT_MS, signal, ...rest } = options;
   const generation = sessionGeneration;
-  const response = await fetch(url, options);
-  if (response.status !== 401) {
-    showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
-    return response;
-  }
-  let renewed = generation !== sessionGeneration;
-  if (!renewed) {
-    ingressRenewal ||= renewIngressSession()
-      .then((ok) => {
-        if (ok) sessionGeneration += 1;
-        return ok;
-      })
-      .finally(() => {
-        ingressRenewal = null;
+  const controller = new AbortController();
+  const relayCallerSignal = () => controller.abort();
+  signal?.addEventListener("abort", relayCallerSignal, { once: true });
+  if (signal?.aborted) controller.abort(); // An already-ended request ends at once, as before.
+  const timer = setTimeout(() => controller.abort(), limitMs);
+  try {
+    const send = async () => {
+      const answer = await fetch(url, { ...rest, signal: controller.signal });
+      // Wait for the whole body while the limit runs; the caller then reads the kept copy at once.
+      await answer.clone().arrayBuffer();
+      return answer;
+    };
+    const response = await send();
+    if (response.status !== 401) {
+      showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
+      return response;
+    }
+    let renewed = generation !== sessionGeneration;
+    if (!renewed) {
+      ingressRenewal ||= renewIngressSession()
+        .then((ok) => {
+          if (ok) sessionGeneration += 1;
+          return ok;
+        })
+        .finally(() => {
+          ingressRenewal = null;
+        });
+      // Home Assistant's answer to the renewal has no limit of its own, so this request's end stops the wait.
+      const ended = new Promise((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
       });
-    renewed = await ingressRenewal;
+      renewed = await Promise.race([ingressRenewal, ended]);
+    }
+    const retry = renewed ? await send() : response;
+    showSessionExpired(retry.status === 401);
+    if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
+    return retry;
+  } catch (error) {
+    // The limit passed and the caller did not end the request: say nobody knows whether it arrived.
+    if (controller.signal.aborted && !signal?.aborted) {
+      ingressRenewal = null; // A renewal that never answers must not hold the next request too.
+      throw timeoutError(limitMs);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", relayCallerSignal);
   }
-  const retry = renewed ? await fetch(url, options) : response;
-  showSessionExpired(retry.status === 401);
-  if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
-  return retry;
 }
-/** Send a JSON request to the worker API and return the parsed response. */
-async function api(path, body, method) {
+/**
+ * Send a JSON request to the worker API and return the parsed response. An
+ * options object with limitMs sets the request's limit; without it the
+ * request carries the default REQUEST_TIMEOUT_MS.
+ */
+async function api(path, body, method, { limitMs } = {}) {
   const response = await pageFetch(path.replace(/^\//, ""), {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(limitMs === undefined ? {} : { limitMs }),
   });
   const data = await response.json().catch(() => null);
   if (!data)
@@ -277,7 +332,8 @@ const SHARE_TYPES = {
 };
 /** Return the file at url, fetched for the share sheet, typed by its name where the server gives no useful type. */
 async function fileForShare(url, name) {
-  const response = await pageFetch(url, { cache: "no-store" });
+  // The download of a file for the share sheet: a large file can need more than the short limit.
+  const response = await pageFetch(url, { cache: "no-store", limitMs: LONG_REQUEST_TIMEOUT_MS });
   if (!response.ok) throw new Error("The file could not be loaded. Try again.");
   const blob = await response.blob();
   const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
