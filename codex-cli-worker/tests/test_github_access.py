@@ -444,6 +444,64 @@ class CheckTests(ServiceCase):
         self.assertEqual(self.check_with(broken)["state"], "failed")
         self.assertEqual(len(self.events), 1)
 
+    def test_an_answer_that_github_cannot_give_now_counts_as_one_of_three_tries(self):
+        passing = [
+            ("500", Response(500, {})), ("502 with no JSON", Response(502)), ("429", Response(429, {})),
+            ("403, no requests remain", Response(403, {}, {"X-RateLimit-Remaining": "0"})),
+            ("403, wait first", Response(403, {}, {"Retry-After": "60"})),
+            ("403, the message names the limit", Response(403, {"message": "You have exceeded a secondary rate limit."})),
+        ]
+        for url in (gh.API + "/user", gh.API + "/user/installations"):
+            for name, answer in passing:
+                with self.subTest(url=url, name=name):
+                    self.service.disconnect()
+                    self.http.gets = app_answers()
+                    self.connect_app()
+                    broken = {**app_answers(), url: answer}
+                    for _ in range(2):
+                        self.assertEqual(self.check_with(broken)["state"], "ok")
+                        self.assertEqual(self.service.connected_repositories(), [REPO])
+                    self.assertEqual(self.check_with(broken)["state"], "failed")
+                    self.assertEqual(len(self.events), 1)
+                    self.assertEqual(self.check_with(app_answers())["state"], "ok")
+                    self.assertEqual(self.service.connected_repositories(), [REPO])
+
+    def test_a_403_that_is_no_rate_limit_is_failed_at_once(self):
+        self.connect_app()
+        refused = Response(403, {"message": "Forbidden"}, {"X-RateLimit-Remaining": "4999"})
+        self.assertEqual(self.check_with({gh.API + "/user": refused})["state"], "failed")
+
+    def test_a_rate_limit_on_one_repository_is_no_verdict_about_it(self):
+        self.http.gets = {**listing(repo_item(OTHER)),
+                          f"{gh.API}/repos/{REPO}": Response(403, {}, {"X-RateLimit-Remaining": "0"})}
+        live = gh.inspect_access(self.http, PAT, "token", REPO)
+        self.assertEqual(live["unread"], {REPO: 403})
+
+    def test_codex_is_told_that_a_failed_check_is_not_a_missing_sign_in(self):
+        ask = {"operation": "repos", "arguments": {}, "thread_id": THREAD}
+        missing = self.service.dispatch(ask)
+        self.connect_app()
+        for _ in range(gh.FAILURES_BEFORE_FAILED):
+            self.check_with({gh.API + "/user": OSError("synthetic network error")})
+        failed = self.service.dispatch(ask)
+        self.assertEqual((missing["ok"], failed["ok"]), (False, False))
+        self.assertIn("not connected", missing["text"])
+        self.assertNotIn("not connected", failed["text"])
+        self.assertIn("still stored", failed["text"])
+
+    def test_a_refused_sign_in_is_expired_when_its_stored_date_is_past(self):
+        now = datetime.now(timezone.utc)
+        cases = [("past", now - timedelta(days=1), "expired"), ("later", now + timedelta(days=30), "revoked"),
+                 ("no date", None, "revoked")]
+        for name, expires, state in cases:
+            with self.subTest(name=name):
+                self.service.disconnect()
+                self.http.gets = token_answers()
+                self.service.paste_token(PAT, REPO)
+                self.service.store.write_credential("token", PAT, gh.iso(expires))
+                self.service.store.write_state({**self.service.store.read_state(), "expires_at": gh.iso(expires)})
+                self.assertEqual(self.check_with({gh.API + "/user": Response(401, {})})["state"], state)
+
     def test_accept_takes_the_new_set_only_when_the_minimum_is_there(self):
         """F10."""
         self.connect_app()

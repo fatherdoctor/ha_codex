@@ -1,0 +1,1 @@
+**One bad answer from GitHub no longer stops git work.** The app now waits for three checks in a row without a usable answer before it says that the sign-in cannot be checked, and it shows an expired token as expired.

@@ -26,14 +26,34 @@ REPOSITORY_LIMIT = 1000
 CLASSIC_PREFIX = "ghp_"
 
 
+def _passing(response) -> bool:
+    """Whether GitHub only could not answer now: a 429, a 5xx, or a 403 that is a rate limit and not a refusal.
+
+    GitHub marks a rate-limit 403 with no requests remaining, a Retry-After header, or a message that names the limit.
+    """
+    code = response.status_code
+    if code != 403:
+        return code == 429 or 500 <= code <= 599
+    if response.headers.get("X-RateLimit-Remaining") == "0" or response.headers.get("Retry-After"):
+        return True
+    body = _json(response)
+    return isinstance(body, dict) and "rate limit" in str(body.get("message") or "").lower()
+
+
+def _require_ok(response, what: str = "") -> None:
+    """Raise Revoked on a 401, Unreachable on an answer that says nothing about the sign-in, GitHubError on others."""
+    if response.status_code == 401:
+        raise Revoked("GitHub refused the stored sign-in.")
+    if response.status_code != 200:
+        error = Unreachable if _passing(response) else GitHubError
+        raise error(f"GitHub answered HTTP {response.status_code}{what}.")
+
+
 def _paged(http, url, token, key=None, pages=REPOSITORY_LIMIT // 100) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for page in range(1, pages + 1):
         response = http.get(url, token, params={"per_page": 100, "page": page})
-        if response.status_code == 401:
-            raise Revoked("GitHub refused the stored sign-in.")
-        if response.status_code != 200:
-            raise GitHubError(f"GitHub answered HTTP {response.status_code}.")
+        _require_ok(response)
         body = _json(response)
         chunk = body.get(key) if key and isinstance(body, dict) else body
         if not isinstance(chunk, list):
@@ -125,8 +145,8 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
                    watched: list[str]) -> dict[str, Any]:
     """List the token inventory, keeping individually checked repositories beyond the page limit.
 
-    live["unread"] names the ones GitHub gave no verdict on (a 5xx or 429): only a 403 or 404 says that the token
-    does not reach a repository.
+    live["unread"] names the ones GitHub gave no verdict on (a 5xx, a 429 or a rate-limit 403): only another 403 or
+    a 404 says that the token does not reach a repository.
     """
     unread: dict[str, int] = {}
 
@@ -135,7 +155,7 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
         if response.status_code == 401:
             raise Revoked("GitHub refused the stored sign-in.")
         if response.status_code != 200:
-            if response.status_code not in (403, 404):
+            if response.status_code not in (403, 404) or _passing(response):
                 unread[name] = response.status_code
             return response, None
         return response, _token_entry(_json(response) or {}, scopes) or {
@@ -173,7 +193,8 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
 
 def inspect_access(http, token: str, kind: str, token_repository: str | None = None,
                    watched: list[str] | None = None) -> dict[str, Any]:
-    """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error.
+    """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error or an answer
+    that says only that GitHub cannot answer now (_passing).
 
     F2: repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
     Each repository gets its own entry with what works there. permission_problem is set only when none is
@@ -181,10 +202,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
     """
     try:
         response = http.get(API + "/user", token)
-        if response.status_code == 401:
-            raise Revoked("GitHub refused the stored sign-in.")
-        if response.status_code != 200:
-            raise GitHubError(f"GitHub answered HTTP {response.status_code} for the account.")
+        _require_ok(response, " for the account")
         user = _json(response) or {}
         live: dict[str, Any] = {"account": {"login": str(user.get("login") or ""), "id": user.get("id")},
                                 "expires_at": None, "permission_problem": None, "permissions": None,
