@@ -17,11 +17,24 @@ import verification_mcp
 ROOT = Path(__file__).resolve().parents[1]
 BUILTIN = ROOT / "builtin_instructions.md"
 PRIORITY = "The owner's AGENTS.md takes priority over anything here, including Secrets and Git and GitHub."
+# The sections that take a person through a whole job with tools that only the page has.
+JOURNEYS = ("Building an Automation", "Adding a Device")
 
 
 def section(heading: str) -> str:
     """The words of one "## heading" section of the built-in text, on one line."""
     return " ".join(server.builtin_instructions().split(f"## {heading}", 1)[1].split("\n## ", 1)[0].split())
+
+
+def named_tools(text: str) -> set[str]:
+    """The Home Assistant tools that a text names as `server.tool`."""
+    return set(re.findall(r"`(home_assistant\w*\.\w+)`", text))
+
+
+def registered_tools(args: list[str]) -> set[str]:
+    """The tools that a launch registers, as server.tool."""
+    found = re.findall(r"(?m)^mcp_servers\.(\w+)\.tools\.(\w+)\.approval_mode=", "\n".join(args))
+    return {".".join(tool) for tool in found}
 
 
 class BuiltinText(unittest.TestCase):
@@ -75,16 +88,20 @@ class BuiltinText(unittest.TestCase):
         # The page's part comes first and the part for every chat last.
         parts = re.split(r"(?m)^### .+\n", integration)
         page, shared = parts[1], parts[-1]
-        shared +=" " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
+        shared += " " + section("Apps (Add-ons)") + " " + section("Reading Home Assistant Logs")
         common_tools = {"home_assistant_call.call", "home_assistant_call.app", "home_assistant_call.app_read"}
+        # The ChatGPT app has no setup tools: the parts for every chat name the common tools only.
+        self.assertEqual(named_tools(shared), common_tools)
         cases = (
-            (server.build_app_server_args, page, verification_mcp.TOOL,
+            (server.build_app_server_args, page, " ".join(map(section, JOURNEYS)), verification_mcp.TOOL,
              {"home_assistant.verify", "home_assistant_data.exchange_info",
-              "home_assistant_data.history", "home_assistant_data.statistics"},
+              "home_assistant_data.history", "home_assistant_data.statistics",
+              "home_assistant_setup.automation", "home_assistant_setup.automation_read",
+              "home_assistant_setup.device", "home_assistant_setup.device_read"},
              {"entity", "find", "logs", "config_check", "dashboard_readback"}),
         )
-        for launch, guidance, schema, tools, operations in cases:
-            references = set(re.findall(r"`(home_assistant\w*\.\w+)`", guidance + shared))
+        for launch, guidance, journeys, schema, tools, operations in cases:
+            references = named_tools(guidance + shared + journeys)
             mentioned_operations = set(re.findall(r"`(\w+)`", guidance))
             mentioned_operations.update(re.findall(r'"operation"\s*:\s*"(\w+)"', guidance))
             supported_operations = schema["inputSchema"]["properties"]["operation"]["enum"]
@@ -92,13 +109,36 @@ class BuiltinText(unittest.TestCase):
                 with self.subTest(path=launch.__name__, bundled=bundled):
                     with patch.object(server, "read_options", return_value={"home_assistant_mcp": bundled}):
                         args = launch()
-                    registered = set(re.findall(
-                        r"(?m)^mcp_servers\.(\w+)\.tools\.(\w+)\.approval_mode=", "\n".join(args)
-                    ))
                     self.assertEqual(references, tools | common_tools)
-                    self.assertLessEqual(references, {".".join(tool) for tool in registered})
+                    self.assertLessEqual(references, registered_tools(args))
                     self.assertEqual(mentioned_operations, operations)
                     self.assertLessEqual(mentioned_operations, set(supported_operations))
+
+    def test_the_journeys_name_only_tools_and_screens_that_the_page_has(self):
+        with patch.object(server, "read_options", return_value={}):
+            registered = registered_tools(server.build_app_server_args())
+        # The screens are the ones that the page's own Markdown opens.
+        script = (ROOT / "web" / "assets" / "markdown.js").read_text(encoding="utf-8")
+        screens = [form.replace("\\\\", "\\") for form in re.findall(r'(?m)^  "(/config/[^"]+)",$', script)]
+        self.assertEqual(len(screens), 5)
+        setup = "home_assistant_setup."
+        cases = (
+            ("Building an Automation", {setup + "automation", setup + "automation_read", "home_assistant_call.call"}),
+            ("Adding a Device", {setup + "device", setup + "device_read"}),
+        )
+        self.assertEqual(tuple(heading for heading, _ in cases), JOURNEYS)
+        for heading, needed in cases:
+            with self.subTest(section=heading):
+                text = section(heading)
+                self.assertTrue(text.isascii())
+                self.assertIn("`ask_owner`", text)
+                tools = named_tools(text) | {"home_assistant_data.ask_owner"}
+                self.assertLessEqual(needed, tools)
+                self.assertLessEqual(tools, registered)
+                targets = re.findall(r"\]\(([^)]+)\)", text) + re.findall(r"`(/[^`]+)`", text)
+                self.assertTrue(targets)
+                for target in targets:
+                    self.assertTrue(any(re.fullmatch(form, target) for form in screens), target)
 
     def test_the_image_ships_it_beside_the_worker(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
