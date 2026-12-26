@@ -5,6 +5,7 @@ Every repository is made here with `git init` in a temporary folder; every owner
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -22,7 +23,9 @@ import github_options  # noqa: E402
 import github_runner  # noqa: E402
 import push_guard  # noqa: E402
 from github_local import list_local, parse_origin  # noqa: E402
-from test_github_access import OTHER, REPO, GitRunnerCase  # noqa: E402  (a base class without tests of its own)
+from test_github_access import (  # noqa: E402  (two base classes without tests of their own)
+    OTHER, REPO, THREAD, GitRunnerCase, ServiceCase,
+)
 from test_github_access import git as author_git  # noqa: E402  (with a name for the commits)
 
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -232,6 +235,46 @@ class SlowPushTests(GitRunnerCase):
         stall = int(config.split("task_stall_seconds:", 1)[1].split(None, 1)[0])
         last_look = 30  # the settings are read once more after the push
         self.assertLess(github_runner.PUSH_SECONDS + last_look, stall)
+
+
+class NamedRepositoryTests(GitRunnerCase):
+    """A push goes to the repository that its permission card names, or nowhere."""
+
+    connect_app = ServiceCase.connect_app
+
+    def setUp(self):
+        super().setUp()
+        ServiceCase.setUp(self)
+        self.connect_app()
+        self.service.runner = self.runner
+        self.runner.connected = lambda: [REPO, OTHER]
+
+    def push(self, repository):
+        return self.service.answer(json.dumps({"operation": "push", "thread_id": THREAD, "arguments": {
+            "path": str(self.repo), "repository": repository, "branch": "main"}}).encode())
+
+    def pushed(self):
+        return bool(author_git(self.remote, "for-each-ref", "refs/heads/main").stdout.strip())
+
+    def test_only_the_origin_can_be_named(self):
+        for repository, taken in ((OTHER, False), ("example-owner/unknown", False), (REPO, True)):
+            with self.subTest(repository=repository):
+                answer = self.push(repository)
+                self.assertEqual((answer["ok"], self.pushed()), (taken, taken), answer["text"])
+
+    def test_an_origin_that_changes_after_the_check_gets_no_push(self):
+        origins = [REPO, OTHER]  # at the check, and at the push itself
+
+        def origin_repository(runner, _repo):
+            """As the real one: an origin that the runner may not use is refused."""
+            name = origins.pop(0)
+            if name not in runner.connected():
+                raise github_runner.GitHubError("The origin remote is not one of the connected GitHub repositories.")
+            return name
+
+        with patch.object(type(self.runner), "origin_repository", origin_repository):
+            answer = self.push(REPO)
+        self.assertEqual((answer["ok"], self.pushed(), origins), (False, False, []), answer["text"])
 
 
 class RefusalWordsTests(GitRunnerCase):

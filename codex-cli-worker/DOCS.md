@@ -232,8 +232,18 @@ changes the same files, without a new question. A different command or file stil
 chat is paused or the app restarts; Codex then asks again. The app pauses an idle chat when you use three others. If
 the app runs a message in its own Codex process (warm start off, or the live process could not take it), the button
 reads **Allow for this message** and lasts for that message only. A change of mode does not end the answer: to end
-it, pause the chat or start a new one. A tool request has no such button.
+it, pause the chat or start a new one. Of the tool requests, only the two for GitHub below have this button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
+
+A push to GitHub follows the mode too, and so does a pull request, an issue or a comment that Codex writes there:
+
+- **Ask for approval** shows a card first. It names the repository, the operation, and the branch of a push or a pull
+  request. **Allow for this chat** on a push card covers each later push of that chat, to any branch and any connected
+  repository. On a card for a pull request, an issue or a comment it covers all of those, and no push.
+- **Approve for me** leaves the decision to Codex's own reviewer, and **Full access** does not ask.
+- **Read only** refuses it, with no card.
+
+To list repositories, fetch, pull, clone, link or read on GitHub needs no card.
 
 Codex can also install, update, start, stop and restart apps (add-ons) for you. It asks before each of these, like
 before a change to a device, and it tells you the app's version and state afterwards. For this the app has the
@@ -312,6 +322,9 @@ deleted or archived, or cannot continue, the run starts a new chat. For a new ch
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
   it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
   you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.
+- A push to GitHub in a run with **Ask for approval** is such a step: it is refused at once, nothing is pushed, and
+  the notification says that a push waits for your answer. When you chose **Allow for this chat** for pushes in the
+  same chat and that answer still lasts, the run pushes without asking.
 - A run that asks you a question ends too, and the next run starts on time. The question stays as text in the chat,
   and one notification comes. Answer with a message in that chat.
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under

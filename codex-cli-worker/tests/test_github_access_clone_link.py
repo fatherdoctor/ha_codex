@@ -174,12 +174,15 @@ class DispatchTests(ServiceCase):
                                                        "on the add-on page."})
 
     def test_the_mcp_tool_schema_is_closed_and_bounded(self):
-        (tool,) = github_mcp.TOOLS
-        self.assertEqual(tool["name"], "github_git")
-        schema = tool["inputSchema"]
-        self.assertFalse(schema["additionalProperties"])
-        self.assertEqual(set(schema["properties"]["operation"]["enum"]), set(gh.OPERATIONS))
-        self.assertTrue(all("maxLength" in value for key, value in schema["properties"].items() if key != "operation"))
+        operations = {}
+        for tool in github_mcp.TOOLS:
+            schema = tool["inputSchema"]
+            self.assertFalse(schema["additionalProperties"])
+            self.assertTrue(all("maxLength" in value for key, value in schema["properties"].items() if key != "operation"))
+            operations[tool["name"]] = set(schema["properties"].get("operation", {"enum": ["push"]})["enum"])
+        # Each operation is in one tool: the ones that send something to GitHub are not in github_git.
+        self.assertEqual(operations, {"github_git": set(gh.OPERATIONS) - {"push", *gh.WRITES}, "github_push": {"push"},
+                                      "github_write": set(gh.WRITES)})
 
 
 class OneLostRepositoryTests(GitRunnerCase):

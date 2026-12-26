@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import approvals
 import full_access
+import github_mcp
 import ha_call
 import tool_threads
 import policy
@@ -587,6 +588,10 @@ class StandInCodex:
 
     # The tool of the home_assistant_call server that is asked about and run: "call", or "app" for a change of an app.
     tool = "call"
+    server_name = "home_assistant_call"
+    # A tool in the approval mode "auto": the question offers the session answer, and that answer ends the questions
+    # (session_mcp_tool_approval_key and normalize_approval_decision_for_mode, at rust-v0.179.0).
+    auto = remembered = False
 
     def __init__(self, session, transport, calls, key, thread):
         self.session, self.transport, self.calls, self.key, self.thread = session, transport, calls, key, thread
@@ -599,9 +604,11 @@ class StandInCodex:
         """Ask to run the tool. Return the tool's result when it ran now, else None."""
         if self.thread["approvalPolicy"] == "never" and self.thread["sandbox"] == "danger-full-access":
             return self.run(arguments)
+        if self.remembered:
+            return self.run(arguments)
         if self.thread["approvalsReviewer"] == "auto_review":
             review = {"threadId": "thread", "turnId": "turn", "reviewId": "review-1", "targetItemId": "call-1",
-                      "action": {"type": "mcpToolCall", "server": "home_assistant_call", "toolName": self.tool}}
+                      "action": {"type": "mcpToolCall", "server": self.server_name, "toolName": self.tool}}
             self.session.receive({"method": "item/autoApprovalReview/started",
                                   "params": {**review, "review": {"status": "inProgress"}}})
             self.session.receive({"method": "item/autoApprovalReview/completed",
@@ -609,15 +616,17 @@ class StandInCodex:
             return self.run(arguments) if review_status == "approved" else None
         self.asked = arguments
         self.session.receive({"id": "call-1", "method": "mcpServer/elicitation/request", "params": {
-            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
-            "message": f'Allow the home_assistant_call MCP server to run tool "{self.tool}"?', "requestedSchema": {},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments}}})
+            "threadId": "thread", "turnId": "turn", "serverName": self.server_name, "mode": "form",
+            "message": f'Allow the {self.server_name} MCP server to run tool "{self.tool}"?', "requestedSchema": {},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments,
+                      **({"persist": ["session", "always"]} if self.auto else {})}}})
         return None
 
     def answered(self):
         """Run the asked call when the client's answer to it is accept; return the tool's result, or None."""
         replies = [message for message in self.transport.messages() if message.get("id") == "call-1"]
         if replies and replies[-1].get("result", {}).get("action") == "accept":
+            self.remembered = self.auto and (replies[-1]["result"].get("_meta") or {}).get("persist") == "session"
             return self.run(self.asked)
         return None
 
@@ -800,6 +809,84 @@ class AppChangeContractTests(unittest.TestCase):
         self.assertIsNone(codex.call(self.REQUEST, review_status="denied"))
         self.assertEqual(self.records, [])
         self.assertEqual(self.sent, [])
+
+
+class GitHubPushContractTests(unittest.TestCase):
+    """The same contract for a push and a text for GitHub: what reaches the worker's GitHub service, and when."""
+
+    setUp_base = attachments.AttachmentTests.setUp
+    setUp_launch = LaunchTests.setUp
+    create = attachments.AttachmentTests.create
+    switch = LaunchTests.switch
+    choose = LaunchTests.choose
+    ingress = admin.AdministratorPairingTests.ingress
+    start_codex = DeviceCallContractTests.codex
+    card = DeviceCallContractTests.card
+    # The tool, its arguments, and what its card names.
+    REQUESTS = (
+        ("github_push", {"path": "/share/house", "repository": "example-owner/house", "branch": "porch"},
+         ("Push", "example-owner/house", "porch")),
+        ("github_write", {"operation": "pr_open", "repository": "example-owner/house", "head": "porch", "base": "main",
+                          "title": "Porch", "body": "A lamp."},
+         ("Open a pull request", "example-owner/house", "porch", "main")),
+    )
+
+    def setUp(self):
+        self.setUp_launch()
+        self.calls = self.key = None
+        self.sent = []
+
+        def worker(request, seconds):
+            self.sent.append(request["operation"])
+            return {"ok": True, "text": "done"}
+
+        self.stack.enter_context(patch.object(github_mcp, "ask", worker))
+
+    def codex(self, mode, tool):
+        """The stand-in Codex, asking about a GitHub tool in the launch's own approval mode."""
+        prefix = f"mcp_servers.codex_github.tools.{tool}.approval_mode="
+        modes = [value.removeprefix(prefix) for value in server.build_app_server_args() if value.startswith(prefix)]
+        self.assertEqual(modes, ['"auto"'])
+        self.sent.clear()
+        codex = self.start_codex(mode)
+        codex.server_name, codex.tool, codex.auto = "codex_github", tool, True
+        codex.run = lambda arguments: github_mcp.fetch(tool, arguments, ha_calls.THREAD)
+        return codex
+
+    def test_ask_for_approval_shows_a_card_first_and_one_answer_can_hold_for_the_chat(self):
+        for tool, arguments, named in self.REQUESTS:
+            for decision, asked_again in (("allow", True), ("allow_chat", False), ("deny", True)):
+                with self.subTest(tool=tool, decision=decision):
+                    codex = self.codex("default", tool)
+                    self.assertIsNone(codex.call(arguments))
+                    self.assertEqual((self.card()["status"], self.card()["can_allow_chat"], self.sent), ("pending", True, []))
+                    for text in named:
+                        self.assertIn(text, self.card()["confirmation"]["what"])
+                    self.session.decide(self.card()["approval_id"], decision)
+                    codex.answered()
+                    self.assertEqual(len(self.sent), 0 if decision == "deny" else 1)
+                    self.assertEqual(codex.call(arguments) is None, asked_again)
+
+    def test_the_other_modes_show_no_card(self):
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        cases = (("auto-review", "approved", 1), ("auto-review", "denied", 0), ("full-access", None, 1),
+                 ("read-only", None, 0))
+        for tool, arguments, _ in self.REQUESTS:
+            for mode, review, sent in cases:
+                with self.subTest(tool=tool, mode=mode, review=review):
+                    codex = self.codex(mode, tool)
+                    codex.call(arguments, review_status=review)
+                    self.assertIsNone(codex.answered())
+                    self.assertEqual((self.records, len(self.sent)), ([], sent))
+                    if mode == "read-only":
+                        self.assertEqual(self.transport.messages()[-1]["result"]["action"], "decline")
+
+    def test_the_tool_that_never_asks_takes_no_push_and_no_text(self):
+        for operation in ("push", *github_mcp.WRITING):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                github_mcp.fetch("github_git", {"operation": operation}, ha_calls.THREAD)
+        github_mcp.fetch("github_git", {"operation": "fetch", "path": "/share/house"}, ha_calls.THREAD)
+        self.assertEqual(self.sent, ["fetch"])
 
 
 class ReviewEventTypeTests(unittest.TestCase):

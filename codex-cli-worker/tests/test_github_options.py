@@ -189,9 +189,13 @@ class ListedToolTests(ServiceCase):
         self.addCleanup(replaced.stop)
 
     def assert_offered(self, expected):
-        (tool,) = github_mcp.respond({"method": "tools/list"})["tools"]
-        self.assertEqual(set(tool["inputSchema"]["properties"]["operation"]["enum"]), expected)
-        whole = json.dumps(tool)
+        listed = {tool["name"]: tool for tool in github_mcp.respond({"method": "tools/list"})["tools"]}
+        operations = {name: set(tool["inputSchema"]["properties"].get("operation", {"enum": ["push"]})["enum"])
+                      for name, tool in listed.items()}
+        writing = expected & set(gh.WRITES)
+        self.assertEqual(operations, {"github_git": expected - writing - {"push"}, "github_push": {"push"},
+                                      **({"github_write": writing} if writing else {})})
+        whole = json.dumps(listed)
         named = {name for names in OPENS.values() for name in names if name in whole}
         self.assertEqual(named, expected - ALWAYS)  # also in the description and in each value's own
 

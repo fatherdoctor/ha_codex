@@ -397,6 +397,31 @@ class ApprovalTests(unittest.TestCase):
                     "threadId": "thread", "turn": {"id": "turn", "status": "completed"}}})
                 self.assertEqual((self.finals, self.session.returncode), (["Done"], 0))
 
+    def test_a_scheduled_push_is_refused_at_once_and_the_notice_says_that_it_waits(self):
+        """Nobody attends a scheduled run: a push gets an answer at once, as a device call does."""
+        push = {"path": "/share/house", "repository": "example-owner/house", "branch": "porch"}
+        comment = {"operation": "issue_comment", "repository": "example-owner/house", "number": 4, "body": "Done."}
+        for name, tool, arguments, notice in (
+                ("codex_github", "github_push", push, "a push to GitHub waits for your answer"),
+                ("codex_github", "github_write", comment, "a text for GitHub waits for your answer"),
+                ("home_assistant_call", "call", {"service": "light.turn_on"}, "a step needs your yes")):
+            with self.subTest(tool=tool):
+                self.start_session()
+                self.session.unattended = True
+                self.request(method=TOOL_APPROVAL, serverName=name, mode="form",
+                             message=f'Allow the {name} MCP server to run tool "{tool}"?',
+                             _meta={"codex_approval_kind": "mcp_tool_call", "tool_params": arguments})
+                self.assertEqual(self.writer.messages()[-1]["result"]["action"], "decline")
+                self.assertFalse(self.session.waiting_for_user())
+                records = [{**record, "turn_id": "run"} for record in self.records]
+                task = {"task_source": "schedule", "current_turn_id": "run", "approvals": records,
+                        "turns": [{"turn_id": "run", "needs_yes": server.needs_yes_steps(records)}]}
+                with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "notify") as notify, \
+                        patch.object(server, "schedule_name", return_value="Evening check"):
+                    server.notify_task_outcome("t", "completed", "")
+                notify.assert_called_once()
+                self.assertIn(notice, notify.call_args.args[1])
+
     def test_a_request_from_any_other_thread_still_stops(self):
         """Only a spawn item of this chat makes a thread its helper; a receiver that the model wrote does not."""
         for sender, tool in (("thread", "sendInput"), ("other", "spawnAgent")):
