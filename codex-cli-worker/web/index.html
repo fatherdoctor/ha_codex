@@ -671,7 +671,12 @@
           where and the effect before allowing a request: an allowed command
           runs outside the sandbox. This app adds no check of its own. Codex's
           managed requirements refuse a full-access request while Full access
-          is off in Settings, and the sandbox hides credential files. Put limits
+          is off in Settings. The sandbox hides the app's settings, its API
+          token, the GitHub sign-in, the schedule database, the container's
+          saved environment and the folders of the remote control and terminal
+          sockets. The rest of the app's private storage is not hidden: Codex
+          can read it, also the credential file of the ChatGPT sign-in and the
+          saved state of remote control. Put limits
           specific to your installation in the app's AGENTS.md (Settings > Workspace instructions). Codex may downgrade
           a disallowed full-access relay request to read-only. Not every relay
           thread warning reaches this page; a missing warning does not prove

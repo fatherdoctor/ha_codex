@@ -200,6 +200,43 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(settings, EXPECTED_MODES["read-only"])
         self.assertEqual(sandbox_policy, "readOnly")
 
+    def live_session(self):
+        """The chat's real session in a running turn, on a connection that it shares when a thread is open."""
+        proc = type("Process", (), {"stdin": approval_tests.Transport(), "poll": lambda _: None})()
+        server.tasks[self.task_id]["status"] = "running"
+        self.stack.enter_context(patch.object(server.live_codex, "process", proc))
+        session = server.create_approval_session(self.task_id, None, "Explain", self.root / "final", None, {},
+                                                 server.task_options(self.task_id),
+                                                 open_thread=lambda params: (ha_calls.THREAD, proc))
+        session.thread_id, session.turn_id = ha_calls.THREAD, "turn"
+        return session
+
+    def test_a_declined_app_tool_names_the_setting_that_declined_it(self):
+        cases = (("read-only", "workspace-write", False), ("default", "read-only", True), ("read-only", "read-only", True))
+        for mode, option, option_named in cases:
+            with self.subTest(mode=mode, option=option), \
+                    patch.object(server, "read_options", return_value={"codex_sandbox": option}):
+                server.tasks[self.task_id]["permission_mode"] = mode
+                session, events = self.live_session(), []
+                session.on_event = events.append
+                session.receive({"id": 7, "method": "mcpServer/elicitation/request", "params": {
+                    "threadId": ha_calls.THREAD, "turnId": "turn", "serverName": "codex_apps", "mode": "form",
+                    "message": 'Allow GitHub to run tool "create_issue"?',
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}}}})
+                self.assertEqual(session.writer.messages()[-1], {"id": 7, "result": {"action": "decline"}})
+                message = events[-1]["message"]
+                self.assertEqual("Sandbox mode" in message, option_named)
+                self.assertIn(server.PERMISSION_NAMES["default"], message)
+                self.assertNotIn("Default", message)
+
+    def test_the_card_for_the_chat_says_that_a_change_of_mode_does_not_end_the_answer(self):
+        session, saved = self.live_session(), []
+        session.on_approvals = saved.append
+        session.receive({"id": 8, "method": approvals.COMMAND_APPROVAL, "params": {
+            "threadId": ha_calls.THREAD, "turnId": "turn", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
+        self.assertEqual(saved[-1][-1]["chat_span"], "this chat")
+        self.assertIn("change of mode", saved[-1][-1]["chat_scope"])
+
     def test_auto_review_needs_no_administrator_and_no_confirmation(self):
         response = self.choose("auto-review")
         self.assertEqual(response.status_code, 200)
@@ -393,14 +430,14 @@ class ChatStepTests(unittest.TestCase):
 
     def test_the_steps_read_plainly(self):
         cases = (
-            (self.event("inProgress"), "running", "Auto-review is checking a command."),
-            (self.event("approved", risk_level="low"), "done", "Auto-review allowed a command (low risk)."),
+            (self.event("inProgress"), "running", "Approve for me is checking a command."),
+            (self.event("approved", risk_level="low"), "done", "Approve for me allowed a command (low risk)."),
             (self.event("denied", risk_level="critical", rationale="It deletes the configuration."), "failed",
-             "Auto-review did not allow a command (critical risk). It deletes the configuration."),
-            (self.event("timedOut"), "failed", "Auto-review did not allow a command: it took too long."),
+             "Approve for me did not allow a command (critical risk). It deletes the configuration."),
+            (self.event("timedOut"), "failed", "Approve for me did not allow a command: it took too long."),
             (self.event("aborted", action="mcpToolCall"), "failed",
-             "Auto-review did not allow a tool call: the review stopped."),
-            (self.event("approved", action="somethingNew"), "done", "Auto-review allowed a request."),
+             "Approve for me did not allow a tool call: the review stopped."),
+            (self.event("approved", action="somethingNew"), "done", "Approve for me allowed a request."),
         )
         for event, status, text in cases:
             with self.subTest(event=event):
@@ -514,6 +551,7 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()["error"], server.FULL_ACCESS_STILL_ALLOWED)
         self.assertNotIn("It is off", response.get_json()["error"])
+        self.assertIn(server.PERMISSION_NAMES["default"], response.get_json()["error"])
         # Chats on the page are off at once; the requirements file still allows it, as the answer says.
         self.assertFalse(full_access.is_on())
         self.assertTrue(self.allows_full_access())
@@ -913,6 +951,26 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("Coming", dialog)
         self.assertIn("It does not ask you.", dialog)
         self.assertNotIn("Administrators only", dialog)
+
+    def test_the_guide_and_the_page_say_what_the_sandbox_hides_and_what_not(self):
+        """Each text names the hidden files first, then the ones that codex-bwrap leaves readable."""
+        wrapper = (ROOT / "codex-bwrap").read_text(encoding="utf-8")
+        hidden = [path for name in ("DIRS", "FILES") for path in wrapper.split(f'HIDDEN_{name}="', 1)[1].split('"', 1)[0].split()]
+        for path in ("/data/github", "/data/options.json", "/data/codex-home/app-server-control"):
+            self.assertIn(path, hidden)
+        for path in ("/data", "/data/codex-home", "/data/codex-home/auth.json", "/data/remote_control.json"):
+            self.assertNotIn(path, hidden)
+        guide = (ROOT / "DOCS.md").read_text(encoding="utf-8").split("## What the sandbox still keeps back", 1)[1]
+        page = (ROOT / "web" / "index.html").read_text(encoding="utf-8").split('id="remote-control-note"', 1)[1]
+        for name, text in (("guide", guide.split("\n## ", 1)[0]), ("page", page.split("</p>", 1)[0])):
+            with self.subTest(text=name):
+                before, marker, after = " ".join(text.split()).partition("not hidden")
+                self.assertTrue(marker)
+                for words in ("GitHub sign-in", "API token", "schedule database"):
+                    self.assertIn(words, before)
+                for words in ("ChatGPT sign-in", "saved state of remote control"):
+                    self.assertNotIn(words, before)
+                    self.assertIn(words, after)
 
     def test_the_button_names_each_mode(self):
         script = (ROOT / "web" / "assets" / "studio.js").read_text(encoding="utf-8")

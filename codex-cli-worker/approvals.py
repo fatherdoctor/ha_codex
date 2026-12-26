@@ -22,6 +22,7 @@ import github_mcp
 import ha_setup
 import ha_setup_mcp
 import hass_mcp
+import policy
 from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
 from codex_host import spawned_threads
 
@@ -315,7 +316,7 @@ class AppServerSession:
         self, writer: TextIO, *, lock: Any, thread_params: dict[str, Any], turn_params: dict[str, Any],
         on_event: Callable[[dict[str, Any]], None], on_approvals: Callable[[list[dict[str, Any]]], None],
         on_final: Callable[[str], None], is_active: Callable[[], bool], redact: Callable[[str], str],
-        owns_connection: bool = True, unattended: bool = False, command: str | None = None,
+        owns_connection: bool = True, unattended: bool = False, command: str | None = None, read_only_option: bool = False,
     ) -> None:
         """Bind a live transport to one worker exchange and its persistence callbacks."""
         attached_thread = thread_params.get("threadId")
@@ -324,6 +325,7 @@ class AppServerSession:
         self.writer = writer
         self.owns_connection = owns_connection
         self.unattended = unattended
+        self.read_only_option = read_only_option  # The app option "Sandbox mode" is read-only (policy.app_tool_declined).
         self._turn_method, self._answer_item = COMMANDS[command]
         # The prefix of every request ID that this session sends. On a shared connection a reply has no thread id,
         # so the ID alone says which session sent the request.
@@ -592,11 +594,11 @@ class AppServerSession:
         elif not tool:
             what = "Codex runs this same command in this folder without asking again"
         span, lasts = (("this message", "until this message is done") if self.owns_connection
-                       else ("this chat", "until the chat is paused or the app restarts"))
+                       else ("this chat", "until the chat is paused or the app restarts. This also holds after a change of mode"))
+        rest = "Read only still refuses it. Everything else still asks." if tool else "Other commands and files still ask."
         # The default note says the card approves no future request; with this offer only Allow once keeps that.
         return {"can_allow_chat": True, "chat_span": span, "chat_label": f"Allow for {span}",
-                "chat_scope": f"Allow for {span}: {what}, {lasts}. "
-                              + ("Everything else still asks." if tool else "Other commands and files still ask."),
+                "chat_scope": f"Allow for {span}: {what}, {lasts}. {rest}",
                 "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve future requests."}
 
     def _app_names(self, tool: str, connector_name: Any) -> tuple[str, str]:
@@ -683,8 +685,7 @@ class AppServerSession:
         if tool_request(params) and self.thread_params.get("sandbox") == "read-only":
             message = github_mcp.READ_ONLY_DECLINED
         elif app_tool_request(params) and self.thread_params.get("sandbox") == "read-only":
-            message = ("A ChatGPT app asked to run one of its tools. A Read only chat changes nothing, so it was "
-                       "declined. Switch the chat to Default to approve app tools one call at a time.")
+            message = policy.app_tool_declined(self.read_only_option)
         self.on_event({"type": "error", "message": message})
         name = params.get("serverName")
         server = name if isinstance(name, str) and _SERVER_NAME.fullmatch(name) else "an unnamed server"

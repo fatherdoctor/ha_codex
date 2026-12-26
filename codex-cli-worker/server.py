@@ -2529,12 +2529,12 @@ def auto_review_step(event: dict[str, Any]) -> dict[str, Any] | None:
     status = event.get("status")
     risk = f" ({event['risk_level']} risk)" if event.get("risk_level") else ""
     if status == "inProgress":
-        text, state = f"Auto-review is checking {what}.", "running"
+        text, state = f"Approve for me is checking {what}.", "running"
     elif status == "approved":
-        text, state = f"Auto-review allowed {what}{risk}.", "done"
+        text, state = f"Approve for me allowed {what}{risk}.", "done"
     else:
         reason = {"timedOut": "it took too long", "aborted": "the review stopped"}.get(str(status), "")
-        text = f"Auto-review did not allow {what}{risk}" + (f": {reason}." if reason else ".")
+        text = f"Approve for me did not allow {what}{risk}" + (f": {reason}." if reason else ".")
         state = "failed"
     rationale = str(event.get("rationale") or "").strip()
     if rationale and state != "running":
@@ -5876,6 +5876,8 @@ def create_approval_session(
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
         is_active=active, redact=approval_redact, owns_connection=open_thread is None,
         unattended=unattended, command_redact=lambda text: approval_redact(text, COMMAND_PASSWORD_RE),
+        # Read again: in a Read only chat the turn's own options say read-only too (task_options).
+        read_only_option=read_options().get("codex_sandbox") == "read-only",
     )
 
 
@@ -8932,10 +8934,10 @@ def full_access_payload() -> dict[str, Any]:
 
 
 def return_full_access_chats_to_default() -> None:
-    """Set each chat and each waiting message that asks for Full access back to Default.
+    """Set each chat and each waiting message that asks for Full access back to Ask for approval.
 
     Runs when Full access is turned off, so turning it on again later starts
-    every chat at Default. The turns already run keep the mode they ran with.
+    every chat at Ask for approval. The turns already run keep the mode they ran with.
     """
     changed = False
     with lock:
@@ -8949,7 +8951,7 @@ def return_full_access_chats_to_default() -> None:
                 task_dir.mkdir(parents=True, exist_ok=True)
                 task_store.atomic_json_write(task_dir / "task.json", task)
             except OSError as exc:
-                print(f"Could not save chat {task_id} with Default permissions: {exc}", flush=True)
+                print(f"Could not save chat {task_id} in Ask for approval: {exc}", flush=True)
         for entry in message_queue:
             if entry.get("permission_mode") == protected_policy.FULL_ACCESS_MODE:
                 entry["permission_mode"] = protected_policy.DEFAULT_MODE
@@ -8960,7 +8962,7 @@ def return_full_access_chats_to_default() -> None:
         save_task_index()
         save_message_queue()
     except OSError as exc:
-        print(f"Could not save the chats returned to Default: {exc}", flush=True)
+        print(f"Could not save the chats returned to Ask for approval: {exc}", flush=True)
 
 
 @app.get("/full-access")
@@ -9006,8 +9008,8 @@ def change_full_access() -> Response | tuple[Response, int]:
 
 
 # Said when the switch could not be saved off, or Codex's requirements could not be written back to the shipped copy.
-FULL_ACCESS_STILL_ALLOWED = ("Could not turn Full access off completely. Chats on this page run with Default, but "
-                             "the ChatGPT app can still use Full access. Restart the app to turn it off.")
+FULL_ACCESS_STILL_ALLOWED = ("Could not turn Full access off completely. Chats on this page run in Ask for "
+                             "approval, but the ChatGPT app can still use Full access. Restart the app to turn it off.")
 
 
 def turn_full_access_off_after_failure(changed_by: str) -> bool:

@@ -398,10 +398,13 @@ In Ask for approval and Approve for me, the sandbox keeps only these limits. Rea
 read-only. **Allow once** on a card gets past each of them for that one action.
 The shell of the optional [terminal](#terminal-advanced) has no sandbox, so none of these limits hold for a command you type there.
 
-- **The app's own private files are hidden.** These are `/run/s6` and, in `/data`, the app's settings, its API token,
-  the remote control and GitHub sign-ins and the schedule database. The rest of `/data` is read-only, except the
-  chat's backup and files folders. Why: these tokens can answer the app's own permission cards or call Home
-  Assistant directly, so a task that reads them could get around the cards. They are the app's state, not your files.
+- **Some of the app's own private files are hidden.** These are the container's saved environment (`/run/s6`), the
+  folders of the remote control and terminal sockets, and, in `/data`, the app's settings, its API token, the GitHub
+  sign-in and the schedule database. Why: they are the app's own state and access, not your files, and a task does not
+  need them.
+- **The rest of `/data` is not hidden.** It is read-only, except the chat's backup and files folders. Codex can read it,
+  also the ChatGPT sign-in and the saved state of remote control. In the folder `/data/codex-home`, where Codex keeps
+  its own files, only the subfolder `app-server-control` is hidden.
 - **A `.git`, `.codex` or `.agents` folder directly in `/homeassistant`, `/share` or `/media` is read-only.** For example,
   `/homeassistant/.git` needs a card, but `/share/<repository>/.git` does not. Why: this is Codex's own sandbox rule, not
   the app's. In a project, these folders hold history, settings or skills that Codex loads, so a change there could
