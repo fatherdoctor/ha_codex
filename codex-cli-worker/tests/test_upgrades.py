@@ -4,6 +4,11 @@ fixtures/data_0_6_0.json holds the files that 0.6.0 leaves in /data, one key for
 Its @CREATED@ and @COMPLETED@ become times just before the test runs, and the schedules database is made here with
 the SQL of 0.6.0, so no fixed date can make a test fail later.
 
+The last section covers what this version has and 0.6.0 did not: an option it added, the fields of a chat, the
+skills folder, the working-folder option and a waiting question. Each of those cases shows the old data loads and
+nothing of it is lost, and that the files 0.6.0 left keep their bytes, so a backup taken before the update holds
+the same files and going back by restoring it is not broken by what the update stored.
+
 Not covered: the Supervisor's own check of the option values, and a real 0.6.0 image replaced by a newer one.
 """
 import contextlib
@@ -23,7 +28,11 @@ from app_folders import isolated_app_folders
 from chat_stores import own_runners
 from test_server import server
 
+import app_paths  # the worker's folder is on the path by the imports above
+
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "data_0_6_0.json"
+WORKER = Path(__file__).resolve().parents[1]
+STARTER_SKILLS = WORKER / "starter_skills"
 CHAT = "20261121T120000Z-aaaaaaaa"
 SESSION = "019fc242-910a-7c92-a17d-54c014e19fc4"
 SESSION_FILE = f"codex-home/sessions/rollout-x-{SESSION}.jsonl"
@@ -33,6 +42,17 @@ ANSWER = "The hallway light turns off after five minutes."
 CHAT_SETTINGS = {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": True}
 # The chat that a scheduled run opened. One step of the run needed a yes, so the run stopped early.
 RUN_CHAT = "20261121T130000Z-bbbbbbbb"
+# A chat that ended with a question the owner has not answered; the waiting-question case leaves it in the data.
+WAIT_CHAT = "20261121T140000Z-11111111"
+WAIT_SESSION = "019fc242-910a-7c92-a17d-54c014e19fc6"
+WAIT_TITLE = "Check the porch light"
+WAIT_SUMMARY = "The porch light is on every evening."
+WAIT_QUESTION = "Should the porch light also turn off at midnight?"
+WAIT_CHOICES = ["Yes, turn it off", "No, leave it on"]
+WAIT_SETTINGS = {"model": "gpt-6.2-astra", "reasoning_effort": "low", "fast": None}
+WAIT_TURN = "1" * 32
+# The turn the answer runs in; WAIT_TURN is the turn of the question it answers.
+ANSWER_TURN = "2" * 32
 ZONE = "America/New_York"
 SCHEDULE = "c" * 32
 CREDENTIAL_FIELD = "token"
@@ -101,6 +121,61 @@ class UpdateFrom060(unittest.TestCase):
             db.execute("INSERT INTO settings VALUES('chat_cleanup_from',?)", (str(self.cleanup_from),))
             db.execute("INSERT INTO settings VALUES('ha_timezone',?)", (ZONE,))
             db.commit()
+
+    def leave_a_waiting_chat(self) -> bytes:
+        """Leave a chat that ended with a question in the data folder, as 0.6.0 did; return the bytes of its record.
+
+        The record and its line in the task index are written the way 0.6.0 writes them: the index holds the record
+        without its prompt and its turns.
+        """
+        now = server.utc_now()
+        answer = {"status": "waiting_for_input", "summary": WAIT_SUMMARY, "question": WAIT_QUESTION,
+                  "choices": list(WAIT_CHOICES), "returncode": 0}
+        record = {
+            "task_id": WAIT_CHAT,
+            "cancellation_requested": False,
+            "cancellation_event_emitted": False,
+            "title": WAIT_TITLE,
+            "prompt": WAIT_TITLE,
+            "chat_settings": dict(WAIT_SETTINGS),
+            "permission_mode": "read-only",
+            "turns": [{"turn_id": WAIT_TURN, "message": WAIT_TITLE, "created_at": now, "updated_at": now,
+                       "started_at": now, "permission_mode": "read-only",
+                       "execution_settings": dict(WAIT_SETTINGS), "prompt_attachments": [],
+                       "details": "", "attachments": [], "error": "",
+                       "changes": {"added": [], "changed": [], "deleted": []}, "validation_errors": [],
+                       "config_check": {"result": "skipped", "errors": "", "warnings": ""},
+                       "recovery_files": [], "lovelace_results": [], **answer}],
+            "current_turn_id": WAIT_TURN,
+            "created_at": now,
+            "updated_at": now,
+            "started_at": now,
+            "error": "",
+            "details": "",
+            "attachments": [],
+            "page_instructions": True,
+            "session_id": WAIT_SESSION,
+            "told_permissions": "invented-permissions",
+            "told_rules": "ffffffffffffffff",
+            "changes": {"added": [], "changed": [], "deleted": []},
+            "validation_errors": [],
+            "config_check": {"result": "skipped", "errors": "", "warnings": ""},
+            "recovery_files": [],
+            "lovelace_results": [],
+            **answer,
+        }
+        text = json.dumps(record, indent=2)
+        folder = self.data / "codex_tasks" / WAIT_CHAT
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "task.json").write_text(text, encoding="utf-8")
+        # A chat of 0.6.0 has the rollout file of its session, as the two chats in the fixture have.
+        rollout = server.CODEX_HOME / "sessions" / f"rollout-x-{WAIT_SESSION}.jsonl"
+        rollout.parent.mkdir(parents=True, exist_ok=True)
+        rollout.write_text("{}\n", encoding="utf-8")
+        index = json.loads((self.data / "task_index.json").read_text(encoding="utf-8"))
+        index[WAIT_CHAT] = {key: value for key, value in record.items() if key not in ("prompt", "turns")}
+        (self.data / "task_index.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+        return text.encode("utf-8")
 
     def start(self):
         """Run the worker's start steps that read or write this data, in its order, with nothing in memory yet."""
@@ -274,6 +349,108 @@ class UpdateFrom060(unittest.TestCase):
         self.assertEqual(sorted(again[0]), sorted(files))
         self.assertEqual([name for name in files if again[0][name] != files[name]], [])
         self.assertEqual(again[1:], (schedules, version))
+
+    # What this version has that 0.6.0 did not
+
+    def test_an_option_the_old_install_never_saved_reads_with_the_value_of_the_app(self):
+        """0.6.0 left no value for the options of this version. The update reads each of them with the value the
+        app's defaults hold, and leaves the file 0.6.0 wrote as it is, so a restored backup holds the same file."""
+        path = self.data / "options.json"
+        before = path.read_bytes()
+        saved = json.loads(before)
+        self.start()
+        options = server.read_options()
+        added = sorted(set(server.DEFAULT_OPTIONS) - set(saved))
+        self.assertIn("simultaneous_chats", added)  # how many chats work at the same time
+        for name in added:
+            with self.subTest(option=name):
+                # The value of the app's defaults: tests/test_server.py sets simultaneous_chats to 1 for every test.
+                self.assertEqual(options[name], server.DEFAULT_OPTIONS[name])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_a_chat_of_0_6_0_keeps_its_record_and_the_page_adds_its_own_fields(self):
+        """The record on disk stays the one 0.6.0 wrote, field for field, so a restored backup holds the same chat.
+        Beside it the page gets the fields it adds itself, each with the value an old record must have."""
+        names = (f"codex_tasks/{CHAT}/task.json", "task_index.json")
+        before = {name: (self.data / name).read_bytes() for name in names}
+        self.start()
+        self.assertEqual({name: (self.data / name).read_bytes() for name in names}, before)
+        chat = self.listed_chats()[CHAT]
+        fields = (("history_incomplete", False), ("deletion_warning", None), ("permission_required", False))
+        for name, value in fields:
+            with self.subTest(field=name):
+                self.assertEqual(chat[name], value)
+
+    def test_the_skills_folder_is_made_beside_the_data_of_0_6_0(self):
+        """0.6.0 had no skills folder. run.sh gives the owner's folder before the worker starts, links it into Codex's
+        home and puts the app's first skill there once. The start after it still loads the old data, and the sign-in
+        and the sessions keep their bytes."""
+        home = server.CODEX_HOME
+        names = ("codex-home/auth.json", SESSION_FILE)
+        before = [(self.data / name).read_bytes() for name in names]
+        folder = server.ADDON_CONFIG_ROOT / "skills"
+        with contextlib.redirect_stdout(io.StringIO()):
+            app_paths.link_owner_skills(home, folder)
+            app_paths.add_starter_skills(STARTER_SKILLS, folder, self.data / "starter_skills_added")
+            self.start()
+        link = home / "skills" / "owner"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(str(link.readlink()), str(folder))
+        for skill in sorted(path.name for path in STARTER_SKILLS.iterdir() if path.is_dir()):
+            with self.subTest(skill=skill):
+                self.assertTrue((link / skill / "SKILL.md").is_file())
+        self.assertTrue((self.data / "starter_skills_added").is_file())
+        self.assertEqual([(self.data / name).read_bytes() for name in names], before)
+        self.assertEqual(set(self.listed_chats()), {CHAT, RUN_CHAT})
+
+    def test_the_working_folder_option_is_read_and_the_folder_of_0_6_0_is_still_made(self):
+        """The working_folder option is new; 0.6.0 had no such value and made /media/.agents/codex at start, which
+        this case still checks with no value saved. A folder the option names is made and used by the start, and the
+        chats of 0.6.0 are still there."""
+        chosen = server.CONFIG_ROOT / "lights project"
+        cases = (
+            # the value in options.json, and the folder Codex works in
+            (None, server.CODEX_WORKDIR),
+            (chosen.as_posix(), chosen),
+        )
+        for value, folder in cases:
+            with self.subTest(working_folder=value):
+                options = json.loads((self.data / "options.json").read_text(encoding="utf-8"))
+                if value is None:
+                    options.pop("working_folder", None)  # the value 0.6.0 left: none at all
+                else:
+                    options["working_folder"] = value
+                (self.data / "options.json").write_text(json.dumps(options, indent=2), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    server.ensure_codex_workdir()
+                self.assertEqual(server.working_folder(), folder)
+                self.assertEqual(server.codex_workdir(), str(folder))
+                self.assertTrue(folder.is_dir())
+        self.start()
+        self.assertEqual(set(self.listed_chats()), {CHAT, RUN_CHAT})
+
+    def test_a_waiting_question_keeps_the_message_that_answers_it(self):
+        """A chat that ended with a question still waits, and the message that answers it is still in the queue
+        after the start. The record of the chat keeps its bytes, so a restored backup holds the same chat."""
+        record = self.leave_a_waiting_chat()
+        now = server.utc_now()
+        entry = {
+            "queue_id": "9" * 32, "task_id": WAIT_CHAT, "new_chat": False, "title": WAIT_TITLE,
+            "message": WAIT_CHOICES[0], "chat_settings": dict(WAIT_SETTINGS), "permission_mode": "read-only",
+            "turn_id": ANSWER_TURN, "answers_turn_id": WAIT_TURN, "prompt_attachments": [],
+            "created_at": now, "updated_at": now,
+        }
+        path = self.data / "message_queue.json"
+        path.write_text(json.dumps([entry], indent=2), encoding="utf-8")
+        self.start()
+        chat = self.listed_chats()[WAIT_CHAT]
+        self.assertEqual((chat["status"], chat["question"], chat["choices"]),
+                         ("waiting_for_input", WAIT_QUESTION, WAIT_CHOICES))
+        self.assertEqual(server.message_queue, [entry])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [entry])
+        # The session of the chat is still in the data folder, so its answer can still run in it.
+        self.assertTrue(server.session_available(server.tasks[WAIT_CHAT]["session_id"]))
+        self.assertEqual((self.data / f"codex_tasks/{WAIT_CHAT}/task.json").read_bytes(), record)
 
 
 if __name__ == "__main__":
