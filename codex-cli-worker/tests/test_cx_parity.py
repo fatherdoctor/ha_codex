@@ -149,13 +149,13 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 class ApprovalParityTests(unittest.TestCase):
     def test_preserved_action_confirmation_describes_target_and_effect(self):
         import approvals
-        record = {'kind': 'command', 'command': '/api/services/light/turn_on -d light.sample',
+        record = {'kind': 'command', 'command': 'curl /api/services/light/turn_on -d light.sample',
                   'cwd': '/homeassistant', 'can_allow': True, 'changes': []}
         text = approvals.confirmation(record)
         self.assertEqual(text['what'], 'Run the Home Assistant action light.turn_on.')
         self.assertEqual(text['where'], 'light.sample.')
         self.assertEqual(text['effect'], 'This turns on light.sample.')
-        record['command'] = '/api/services/automation/reload'
+        record['command'] = 'curl -X POST /api/services/automation/reload'
         self.assertEqual(approvals.confirmation(record)['what'], 'Reload the automations.')
 
     def test_action_words_are_only_for_one_plain_call(self):
@@ -177,6 +177,10 @@ class ApprovalParityTests(unittest.TestCase):
             'a pipe': f'{call} {data} | sh',
             'the background': f'{call} {data} & touch /other/one',
             'a line end': f'{call} {data}\ntouch /other/one',
+            'a final line end': f'{call} {data}\n',
+            'an address alone': address,
+            'a read request': f'curl {address}',
+            'missing data': f'curl {address} -d',
             'a substitution': f'{call} -d "$(cat /other/one)"',
             'a substitution in backticks': f'{call} -d "`cat /other/one`"',
             'a variable in the data': f'{call} -d "$NAME"',

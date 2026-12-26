@@ -87,6 +87,8 @@ _CALL_HEADER = re.compile(r"(?:authorization|content-type|accept):.*", re.IGNORE
 def _split_command(command: str) -> list[str] | None:
     """Split a command of plain words, without the shell that Codex may put around it; None for any other command."""
     for _ in range(2):
+        if not command.isprintable():
+            return None
         command = command.strip()
         if not command.isprintable() or not _PLAIN_WORDS.fullmatch(command):
             return None
@@ -103,10 +105,10 @@ def _plain_call(command: str) -> tuple[str, str, str] | None:
     one text of data and the quiet options. Any other word gives None, so the card then uses the general words.
     """
     words = _split_command(command)
-    if not words:
+    if not words or not _CURL.fullmatch(words[0]):
         return None
-    rest = iter(words[1:] if _CURL.fullmatch(words[0]) else words)
-    call, data = None, None
+    rest = iter(words[1:])
+    call, data, post = None, None, False
     for word in rest:
         if word in ("-H", "--header"):
             if not _CALL_HEADER.fullmatch(next(rest, "")):
@@ -114,19 +116,22 @@ def _plain_call(command: str) -> tuple[str, str, str] | None:
         elif word in ("-X", "--request"):
             if next(rest, "") != "POST":
                 return None
+            post = True
         elif word in ("-d", "--data", "--data-raw", "--json"):
-            value = next(rest, "")
+            value = next(rest, None)
             # A value that starts with @ names a file, and the card cannot say what that file holds.
-            if data is not None or value.startswith("@") or "$" in value:
+            if value is None or data is not None or value.startswith("@") or "$" in value:
                 return None
             data = value
         elif address := _SERVICE_ADDRESS.fullmatch(word):
             if call:
                 return None
             call = address
-        elif word != "-XPOST" and not _QUIET_OPTION.fullmatch(word):
+        elif word == "-XPOST":
+            post = True
+        elif not _QUIET_OPTION.fullmatch(word):
             return None
-    return (call.group(1), call.group(2), data or "") if call else None
+    return (call.group(1), call.group(2), data or "") if call and (post or data is not None) else None
 
 def _call_targets(domain: str, data: str) -> list[str]:
     """Name what the data of a call reaches: the target fields of a JSON object, else the entity ids in the text."""
