@@ -78,7 +78,7 @@ class ForkPinTests(unittest.TestCase):
         self.assertEqual(len(lists), 1, "the image has one list of Alpine packages")
         packages = lists[0].split()[4:]
         fetch = re.compile(r"^(ADD|FROM)\b|--from=|://|\b(apk|curl|git|npm|pip3?|wget)\b")
-        for name in ("tmux", "ttyd"):
+        for name in ("tmux", "ttyd", "py3-pillow"):
             with self.subTest(name):
                 self.assertIn(name, packages)
                 elsewhere = [line for line in instructions
