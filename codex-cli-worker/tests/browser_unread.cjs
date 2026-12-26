@@ -28,7 +28,12 @@ class MockWorker {
     const time = new Date(Date.UTC(2026, 11, 1, 12, this.minute)).toISOString();
     Object.assign(chat, { status, updated_at: time });
     chat.turns.push({ turn_id: String(this.minute).padStart(32, "0"), message: "Which lights are off?", status,
-      created_at: time, updated_at: time, summary: LONG_ANSWER });
+      created_at: time, updated_at: time, summary: status === "running" ? "" : LONG_ANSWER });
+  }
+
+  /** The ids of the chats that work. */
+  working() {
+    return [...this.chats.keys()].filter((id) => this.chats.get(id).status === "running");
   }
 
   task(id) {
@@ -45,11 +50,11 @@ class MockWorker {
     if (!id) {
       const tasks = [...this.chats.keys()].map((key) => this.task(key));
       return route.fulfill({ json: { ok: true, tasks, total: tasks.length, next_offset: null, queue: [],
-        active_task_id: null, active_task_ids: [], full: false } });
+        active_task_id: this.working()[0] || null, active_task_ids: this.working(), full: false } });
     }
     if (action === "activity")
       return route.fulfill({ json: { ok: true, steps: [], seq: 0, turn_id: this.task(id).current_turn_id,
-        running: false, elapsed_ms: 1000 } });
+        running: this.working().includes(id), elapsed_ms: 1000 } });
     return route.fulfill({ json: { ok: true, task: this.task(id) } });
   }
 }
@@ -149,8 +154,30 @@ async function checkOtherChat(browser, output, errors) {
   await context.close();
 }
 
+/** An answer that ended between two reads of the list is marked, although the next exchange already has this status. */
+async function checkMissedAnswer(browser, errors, next) {
+  const { context, page, worker } = await openPage(browser, errors);
+  worker.answer(OTHER);
+  worker.answer(OTHER, next);
+  await readNow(page);
+  await page.waitForFunction(() => document.querySelector(".unread-dot"));
+  assert.deepEqual(await marked(page), [OTHER], `an answer before a ${next} exchange`);
+  await page.locator(`[data-task-id="${OTHER}"]`).click();
+  await page.waitForFunction(() => !document.querySelector(".unread-dot"));
+  // Away from that chat, and in a page that has to look for the answer again, it stays seen.
+  await page.evaluate((id) => selectChat(id), OPEN);
+  const looked = page.waitForResponse((response) => response.url().endsWith(`/tasks/${OTHER}`));
+  await page.reload();
+  await looked;
+  await readNow(page);
+  assert.deepEqual(await marked(page), [], `seen before a ${next} exchange`);
+  assert.deepEqual(worker.posts, []);
+  await context.close();
+}
+
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
+  for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
   await checkOtherChat(browser, output, errors);
   console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
 }

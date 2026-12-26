@@ -54,6 +54,35 @@ function chatEndInView() {
   if (!area.clientHeight || getComputedStyle(area).visibility !== "visible") return false;
   return area.scrollHeight - area.scrollTop - area.clientHeight <= END_SLACK_PX;
 }
+/** The time of the newest answer in a full chat record, or 0. A running or stopped exchange can follow that answer. */
+function answerTime(task) {
+  if (ANSWERED.has(task.status)) return Date.parse(task.updated_at) || 0;
+  const ended = (task.turns || []).filter((turn) => ANSWERED.has(turn.status));
+  return Math.max(0, ...ended.map((turn) => Date.parse(turn.updated_at) || 0));
+}
+const searched = new Map(); // By chat id, the updated_at for which findAnswer() read the chat.
+/**
+ * Look in the whole chat for an answer that the list does not show: it ended between two reads of the list, and the
+ * next message already works or was stopped. A failed read is tried again at the next read of the list.
+ */
+async function findAnswer(id, updatedAt) {
+  if (searched.get(id) === updatedAt) return;
+  searched.set(id, updatedAt);
+  try {
+    const at = answerTime((await api(`tasks/${encodeURIComponent(id)}`)).task);
+    if (id === state.id && chatEndInView()) {
+      searched.delete(id); // As in noteAnswers(): the drawing may be older than this read.
+      return;
+    }
+    readAnswers();
+    if (!(at > (answers.chats.get(id)?.at ?? answers.since))) return;
+    answers.chats.set(id, { at, unread: true });
+    saveAnswers();
+    renderList();
+  } catch (_) {
+    searched.delete(id);
+  }
+}
 /** Mark each chat of the list that has a newer answer than this device knows. loadList() calls this. */
 function noteAnswers() {
   readAnswers();
@@ -66,9 +95,14 @@ function noteAnswers() {
   }
   for (const { task_id: id, status, updated_at } of state.chats) {
     // The open chat is drawn a moment after the list; seeChat() then counts its answer as seen.
-    if (!ANSWERED.has(status) || (id === state.id && chatEndInView())) continue;
+    if (id === state.id && chatEndInView()) continue;
     const at = Date.parse(updated_at);
-    if (!(at > (answers.chats.get(id)?.at ?? answers.since))) continue;
+    const known = answers.chats.get(id);
+    if (!(at > (known?.at ?? answers.since))) continue;
+    if (!ANSWERED.has(status)) {
+      if (!known?.unread) findAnswer(id, updated_at);
+      continue;
+    }
     answers.chats.set(id, { at, unread: true });
     changed = true;
   }
@@ -90,11 +124,10 @@ function seeChat() {
     api(`tasks/${encodeURIComponent(id)}/read`, {}).catch(() => {});
   }
   readAnswers();
-  const known = answers.chats.get(id);
-  const at = Date.parse(task.updated_at);
-  // An older drawing does not count for a newer answer. A chat that works again keeps the time of its last answer.
-  if (at >= (known?.at ?? 0) && (known || ANSWERED.has(task.status))) {
-    answers.chats.set(id, { at: ANSWERED.has(task.status) ? at : known.at, unread: false });
+  const at = answerTime(task);
+  // An older drawing does not count for a newer answer.
+  if (at && at >= (answers.chats.get(id)?.at ?? 0)) {
+    answers.chats.set(id, { at, unread: false });
     saveAnswers();
   }
   renderList();
