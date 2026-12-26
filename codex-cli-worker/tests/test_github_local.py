@@ -1,4 +1,5 @@
-"""The git work trees the GitHub Link form offers (github_local.py).
+"""The git work trees the GitHub Link form offers (github_local.py), and the time limit of a push and the fetch rules
+of a repository (github_runner.py).
 
 Every repository is made here with `git init` in a temporary folder; every owner, name and credential is invented.
 """
@@ -8,13 +9,18 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import github_local  # noqa: E402
+import github_runner  # noqa: E402
 from github_local import list_local, parse_origin  # noqa: E402
+from test_github_access import GitRunnerCase  # noqa: E402  (a base class without tests of its own)
 
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
 # Built from parts at run time, so no file holds a value of a token's shape.
@@ -163,6 +169,99 @@ class ListLocalTests(unittest.TestCase):
     def test_a_missing_root_gives_an_empty_list(self):
         roots = [(self.share / "absent", ())]
         self.assertEqual(list_local(roots, (), ENV), {"repositories": [], "more": False})
+
+
+# Stands in for the push guard: its check is clean at once, and its push, a child process as in the real guard, ends
+# only when the file `go` is there. The child then writes `late`; a stopped one never does.
+SLOW_GUARD = """
+import subprocess, sys
+
+FOLDER = {folder!r}
+CHILD = '''
+import pathlib, sys, time
+folder = pathlib.Path(sys.argv[1])
+(folder / "started").touch()
+end = time.monotonic() + 60
+while not (folder / "go").exists() and time.monotonic() < end:
+    time.sleep(0.05)
+(folder / "late").touch()
+'''
+
+
+def hook_lines(repo, remote, refs):
+    return [], refs
+
+
+def pushed_ranges(repo, remote, lines):
+    return [], [], []
+
+
+if __name__ == "__main__":
+    subprocess.run([sys.executable, "-I", "-c", CHILD, FOLDER])
+"""
+
+
+class SlowPushTests(GitRunnerCase):
+    def test_a_push_past_a_limit_is_stopped_whole_and_its_result_is_not_known(self):
+        """Either limit ends it: the one of a single step, and the one the check and the push share."""
+        reported = []
+        self.runner.pushed = lambda name, accepted: reported.append((name, accepted))
+        for limit in ("GIT_TIMEOUT_SECONDS", "PUSH_SECONDS"):
+            with self.subTest(limit=limit):
+                folder = Path(self.temp.name) / limit
+                folder.mkdir()
+                guard = folder / "push_guard.py"
+                guard.write_text(SLOW_GUARD.format(folder=str(folder)))
+                self.runner.guard = str(guard)
+                with patch.object(github_runner, limit, 5):
+                    result = self.runner.push(str(self.repo))
+                (folder / "go").touch()
+                time.sleep(1)  # a child that still runs sees `go` within a twentieth of this
+                self.assertTrue((folder / "started").exists(), "the push did not start")
+                self.assertFalse((folder / "late").exists(), "the push went on after the answer")
+                self.assertFalse(result["ok"])
+                self.assertIn("not known", result["text"])
+                self.assertIn("Fetch", result["text"])
+        self.assertEqual(reported, [])
+
+    def test_the_check_and_the_push_end_before_the_default_stall_limit(self):
+        config = (Path(github_runner.__file__).parent / "config.yaml").read_text(encoding="utf-8")
+        stall = int(config.split("task_stall_seconds:", 1)[1].split(None, 1)[0])
+        last_look = 30  # the settings are read once more after the push
+        self.assertLess(github_runner.PUSH_SECONDS + last_look, stall)
+
+
+class FetchRuleTests(GitRunnerCase):
+    def test_a_fetch_writes_only_below_the_remote_branches_and_keeps_local_ones(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])  # the remote has main, and not the branch `mine`
+        git(self.repo, "branch", "mine")
+        cases = (
+            # fetch rule, taken
+            ("+refs/heads/*:refs/heads/*", False),
+            ("+refs/*:refs/*", False),
+            ("refs/heads/main:mine", False),
+            ("+refs/heads/*:refs/remotes/originals/*", False),
+            ("+refs/tags/*:refs/tags/*", False),
+            ("+refs/heads/*:refs/remotes/origin/*", True),
+            ("+refs/heads/main:refs/remotes/origin/main", True),
+            ("refs/heads/main", True),  # no target: it writes no ref
+        )
+        for rule, taken in cases:
+            with self.subTest(rule=rule):
+                git(self.repo, "config", "--replace-all", "remote.origin.fetch", rule)
+                if taken:
+                    result = self.runner.fetch(str(self.repo))
+                    self.assertTrue(result["ok"], result["text"])
+                else:
+                    with self.assertRaises(github_runner.GitHubError) as refused:
+                        self.runner.fetch(str(self.repo))
+                    self.assertIn("remote.origin.fetch", str(refused.exception))
+                git(self.repo, "show-ref", "--verify", "refs/heads/mine")  # fails when the branch is gone
+
+    def test_a_second_fetch_rule_is_read_too(self):
+        git(self.repo, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+        with self.assertRaises(github_runner.GitHubError):
+            self.runner.fetch(str(self.repo))
 
 
 if __name__ == "__main__":

@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +22,9 @@ from github_signin import GitHubError, valid_repository
 
 GIT_TIMEOUT_SECONDS = 300
 GIT_STALL_SECONDS = 60
+# All of a push, its check included. With the last look at the settings (30 s) it ends before the default stall limit
+# (task_stall_seconds, 600), which counts a quiet tool call as silence, and before the tool's own limit in server.py.
+PUSH_SECONDS = 540
 REPLY_LIMIT = 8000
 GUARD_PATH = "/usr/share/ha_codex/push_guard.py"
 ASKPASS_PATH = "/usr/local/bin/codex-github-askpass"
@@ -40,6 +46,9 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "user.email", "pull.ff", "pull.rebase",
 })
 BRANCH_CONFIG_RE = re.compile(r"^branch\.[^\n]+\.(?:remote|merge)$")
+# The only place a fetch rule may write. `fetch --prune` removes what the remote lacks wherever a rule writes, so a rule
+# that writes into refs/heads/ would remove local branches.
+FETCH_TARGET = "refs/remotes/origin/"
 # Set for every git child through the environment, so the guard's own git calls get them too. They win over the
 # repository's settings, so a setting planted after the check still cannot run a hook, a monitor or a helper.
 CONFIG_OVERRIDES = (
@@ -114,6 +123,25 @@ def redact_token(text: str, token: str | None = None) -> str:
     if token:
         text = text.replace(token, "[redacted]")
     return GITHUB_TOKEN_RE.sub("[redacted]", text)
+
+
+def fetch_target_allowed(rule: str) -> bool:
+    """Whether a fetch rule writes only below FETCH_TARGET. A rule without a target writes no ref."""
+    _, colon, target = rule.strip().rpartition(":")
+    return not colon or not target or target.startswith(FETCH_TARGET)
+
+
+def run_group(args: list[str], env: dict[str, str], timeout: float) -> subprocess.CompletedProcess:
+    """Run a command in its own session. When it does not end in time, everything it started is killed with it."""
+    with subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
 def _plain_env() -> dict[str, str]:
@@ -200,7 +228,8 @@ class GitRunner:
         return resolved
 
     def check_config(self, repo: Path) -> None:
-        """F1: refuse a repository whose settings could run a command, redirect a push or hand out the token."""
+        """F1: refuse a repository whose settings could run a command, redirect a push or hand out the token, or whose
+        fetch rules write outside FETCH_TARGET."""
         env = _plain_env()
         proc = subprocess.run(["git", "-C", str(repo), "config", "--list", "--show-scope", "--includes", "-z"],
                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
@@ -223,6 +252,8 @@ class GitRunner:
                 bad = True
             elif lowered in ALLOWED_CONFIG_KEYS or BRANCH_CONFIG_RE.fullmatch(lowered):
                 if lowered in ("pull.rebase", "core.bare") and value.strip().lower() not in ("false", "0", "no", "off"):
+                    bad = True
+                if lowered == "remote.origin.fetch" and not fetch_target_allowed(value):
                     bad = True
                 if lowered == "remote.origin.url":
                     urls += 1
@@ -362,7 +393,13 @@ class GitRunner:
                      f"work tree; run `git merge --ff-only origin/{name}` in your own shell to fast-forward.")
 
     def push(self, path: Any, branch: Any = None) -> dict[str, Any]:
-        """Guard, then push: the commit is pinned by id, an added allow mark refuses, then the guard's --push route."""
+        """Guard, then push: the commit is pinned by id, an added allow mark refuses, then the guard's --push route.
+        The check and the push share PUSH_SECONDS, counted from here."""
+        deadline = time.monotonic() + PUSH_SECONDS
+
+        def time_left() -> float:
+            return max(1, min(GIT_TIMEOUT_SECONDS, deadline - time.monotonic()))
+
         repo, repository = self.prepare(path)
         name = valid_branch(branch) if branch is not None else self.current_branch(repo)
         proc = self._git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}")
@@ -374,9 +411,8 @@ class GitRunner:
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
         try:
-            scan = subprocess.run([self.python, "-I", "-c", ALLOW_SCAN, os.path.dirname(self.guard), str(repo),
-                                   "origin", spec], env=self.env(True), stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+            scan = run_group([self.python, "-I", "-c", ALLOW_SCAN, os.path.dirname(self.guard), str(repo), "origin",
+                              spec], self.env(True), time_left())
         except subprocess.TimeoutExpired:
             return reply(False, "The push check took too long and was stopped; nothing was pushed.")
         if scan.returncode != 0 or not scan.stdout.strip().isdigit():
@@ -385,11 +421,12 @@ class GitRunner:
         if int(scan.stdout.strip()):
             return reply(False, "An allow mark needs the owner; this push is refused. Nothing was pushed.")
         try:
-            guard = subprocess.run([self.python, "-I", self.guard, "--repo", str(repo), "--push", "origin", spec],
-                                   env=self.env(True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                   timeout=GIT_TIMEOUT_SECONDS)
+            guard = run_group([self.python, "-I", self.guard, "--repo", str(repo), "--push", "origin", spec],
+                              self.env(True), time_left())
         except subprocess.TimeoutExpired:
-            return reply(False, "The push took too long and was stopped.")
+            # The guard and its git push are gone, but GitHub may have taken the commit before that.
+            return reply(False, "The push took too long and was stopped. The result is not known: GitHub may have the "
+                         f"commit or not. Fetch, then see whether origin/{name} is at {sha[:12]} before you push again.")
         text = redact_token((guard.stdout or "") + (guard.stderr or ""), token) + self.recheck(repo)
         text = GUARD_ADVICE_RE.sub("push_guard: push refused. Remove what it found and commit again.", text)
         if guard.returncode == 1:

@@ -1,0 +1,1 @@
+**A GitHub push that takes too long is stopped completely and reported as not known, and a fetch keeps your local branches.** Codex is told to fetch and look before it pushes again, and a repository whose fetch rule writes outside `refs/remotes/origin/` is refused.
