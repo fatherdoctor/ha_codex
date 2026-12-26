@@ -211,6 +211,28 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(self.warning_on_day(day, chat_id), {"deletes_at": date, "days_left": left})
                 self.assertEqual(self.pass_on_day(4), [chat_id])
 
+    def test_warning_time_survives_restart_when_added_and_removed(self):
+        chat_id = self.ids[0]
+        task = self.server.tasks[chat_id]
+        self.server.tasks.clear()
+        self.server.tasks[chat_id] = task
+        task.pop(retention.WARNED_SINCE)
+        self.assertEqual(self.pass_on_day(0), [])
+        self.server.tasks.clear()
+        self.server.load_task_index()
+        self.assertEqual(self.pass_on_day(1), [])
+        self.assertEqual(self.warning_on_day(1, chat_id)["days_left"], 2)
+        self.server.tasks[chat_id]["pinned"] = True
+        self.assertEqual(self.pass_on_day(2), [])
+        self.server.tasks.clear()
+        self.server.load_task_index()
+        self.server.tasks[chat_id]["pinned"] = False
+        self.assertEqual(self.pass_on_day(3), [])
+        self.assertEqual(self.warning_on_day(3, chat_id)["days_left"], 3)
+        for day in (4, 5):
+            self.assertEqual(self.pass_on_day(day), [])
+        self.assertIn(chat_id, self.pass_on_day(6))
+
     def test_each_long_stop_that_outlasts_a_wait_starts_a_new_wait(self):
         self.off_for(21)
         self.scheduled = {self.ids[3]: float("inf")}

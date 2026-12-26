@@ -15,7 +15,7 @@ The rules, all in this one file so a reader can check them without the server:
   first. A stop during such a wait does not move its end; when the wait ended during the stop, a new wait starts.
 
 Nothing here touches the disk or the clock; the server passes in the chats, the time and the schedule facts. The
-time noted on a chat is saved when the server next writes that chat; if it is lost, the days count again.
+time noted on a chat is saved by the server on each pass; if it is lost, the days count again.
 """
 from __future__ import annotations
 
