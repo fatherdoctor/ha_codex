@@ -18,7 +18,6 @@ import ha_call
 import ha_client
 import ha_setup
 import ha_setup_mcp
-import safety_block
 import tool_threads
 
 ACCESS = "x" * 40
@@ -457,7 +456,7 @@ class PresentNameTests(unittest.TestCase):
         self.enterContext(patch.object(ha_client, "read_limited", side_effect=self.read_limited))
         self.during = lambda: None  # What happens while a name is read.
         # The worker's own session class, which holds the lock while it handles a message.
-        self.session = safety_block.SafetyBlockSession(
+        self.session = server.AppServerSession(
             io.StringIO(), lock=threading.RLock(), thread_params={"threadId": "thread"}, turn_params={},
             on_event=lambda event: None, on_approvals=lambda records: setattr(self, "records", records),
             on_final=lambda text: None, is_active=lambda: True,
