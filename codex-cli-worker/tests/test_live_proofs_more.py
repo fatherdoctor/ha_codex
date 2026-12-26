@@ -126,7 +126,7 @@ class SandboxPicture(unittest.TestCase):
 @needs_cli
 @needs_network_namespace
 class MemoryFolder(unittest.TestCase):
-    def test_p12_the_memory_folder_is_writable_and_codex_settings_are_not(self) -> None:
+    def test_the_memory_folder_is_writable_and_codex_settings_are_not(self) -> None:
         import memory_home
 
         cache = Path.home() / ".cache"
@@ -225,7 +225,7 @@ class LiveProofs(unittest.TestCase):
         return [name for name in self.names if name not in {"codex_github", "home_assistant_setup"}]
 
     # P1 -------------------------------------------------------------------------------------------------------
-    def test_p1_tool_programs_start_and_report_ready(self) -> None:
+    def test_tool_programs_start_and_report_ready(self) -> None:
         app = self.start()
         mark = app.mark()
         thread_id = self.thread(app)
@@ -247,7 +247,7 @@ class LiveProofs(unittest.TestCase):
               "after thread/start and after thread/resume.")
 
     # P2 -------------------------------------------------------------------------------------------------------
-    def test_p2_unsubscribe_unloads_and_stops_tool_programs(self) -> None:
+    def test_unsubscribe_unloads_and_stops_tool_programs(self) -> None:
         app = self.start(["-c", "thread_unload_delay_secs=0"])
         mark = app.mark()
         thread_id = self.thread(app)
@@ -267,7 +267,7 @@ class LiveProofs(unittest.TestCase):
               f"all {len(pids)} tool programs.")
 
     # P3 -------------------------------------------------------------------------------------------------------
-    def test_p3_paused_chat_wakes_with_its_history(self) -> None:
+    def test_paused_chat_wakes_with_its_history(self) -> None:
         app = self.start(["-c", "thread_unload_delay_secs=0"])
         thread_id = self.thread(app)
         self.model.scripts["p3a"] = [{"final": "remember the word heron"}]
@@ -294,7 +294,7 @@ class LiveProofs(unittest.TestCase):
 
     # P4 -------------------------------------------------------------------------------------------------------
     @needs_network_namespace
-    def test_p4_turn_with_another_mode_starts_no_tool_program(self) -> None:
+    def test_turn_with_another_mode_starts_no_tool_program(self) -> None:
         app = self.start()
         mark = app.mark()
         thread_id = self.thread(app)  # Default: workspace-write, on-request, the person reviews
@@ -329,7 +329,7 @@ class LiveProofs(unittest.TestCase):
               "cannot write) and start no tool program again: no new starting notice, the same process ids.")
 
     # P5 -------------------------------------------------------------------------------------------------------
-    def test_p5_times(self) -> None:
+    def test_the_times_of_a_cold_start_and_a_warm_resume(self) -> None:
         cold = AppServer(self.root, self.model, None, self.tool_args)
         self.apps.append(cold)
         to_initialize = cold.initialize()
@@ -352,7 +352,7 @@ class LiveProofs(unittest.TestCase):
               f"{start_to_ready:.2f} s; thread/resume of a 20-turn chat to all tools ready {resume_to_ready:.2f} s.")
 
     # P6 -------------------------------------------------------------------------------------------------------
-    def test_p6_interrupt_completes_the_turn_and_the_thread_goes_on(self) -> None:
+    def test_interrupt_completes_the_turn_and_the_thread_goes_on(self) -> None:
         app = self.start()
         thread_id = self.thread(app)
         release = threading.Event()
@@ -375,7 +375,7 @@ class LiveProofs(unittest.TestCase):
               "the thread completes a new turn.")
 
     # P7 -------------------------------------------------------------------------------------------------------
-    def test_p7_a_second_process_adds_a_turn_to_a_live_thread(self) -> None:
+    def test_a_second_process_adds_a_turn_to_a_live_thread(self) -> None:
         here = self.start()
         thread_id = self.thread(here)
         self.model.scripts["p7a"] = [{"final": "one"}]
@@ -432,12 +432,12 @@ class LiveProofs(unittest.TestCase):
             self.assertEqual((params.get("_meta") or {}).get("threadId"), thread_id, (name, params))
         return sorted(by_server)
 
-    def test_p9_every_tool_call_names_its_thread(self) -> None:
+    def test_every_tool_call_names_its_thread(self) -> None:
         servers = self.every_tool_call_names_its_thread()
         print(f"\nP9 holds: each of the {len(servers)} tool programs received _meta.threadId equal to the thread id "
               f"of thread/start ({servers}); scheduled runs are off by default, so the scheduling tool is not offered.")
 
-    def test_p9_with_scheduled_runs_on_the_scheduling_tool_names_its_thread_too(self) -> None:
+    def test_with_scheduled_runs_on_the_scheduling_tool_names_its_thread_too(self) -> None:
         """Review N2: with SCHEDULED_RUNS on, the worker starts a sixth tool program; it gets the thread id too."""
         import server
 
@@ -449,7 +449,7 @@ class LiveProofs(unittest.TestCase):
         print(f"\nP9 holds with scheduled runs on: each of the {len(servers)} tool programs received "
               f"_meta.threadId ({servers}).")
 
-    def test_p9_a_sub_agent_names_its_own_thread(self) -> None:
+    def test_a_sub_agent_names_its_own_thread(self) -> None:
         """Review F2 of the design: a sub-agent is its own thread, so its tool calls carry its own id."""
         app = self.start()
         thread_id = self.thread(app)
@@ -480,7 +480,7 @@ class LiveProofs(unittest.TestCase):
               "parent's turn/completed. Its tool programs start lazily, only the one it used.")
 
     # P10 ------------------------------------------------------------------------------------------------------
-    def test_p10_two_threads_run_at_once_and_interrupt_one(self) -> None:
+    def test_two_threads_run_at_once_and_interrupt_one(self) -> None:
         app = self.start()
         mark = app.mark()
         first = self.thread(app)
@@ -525,7 +525,7 @@ class LiveProofs(unittest.TestCase):
               "started when the first was ready, called no codex_github or home_assistant_setup tool and started "
               "neither (1 of each); turn/interrupt of one left the other to complete.")
 
-    def test_p10_threads_that_start_before_the_tool_lists_are_known_each_start_their_own(self) -> None:
+    def test_threads_that_start_before_the_tool_lists_are_known_each_start_their_own(self) -> None:
         """The other side of the count above: in this window two programs are right, one for each chat."""
         optional = [name for name in self.names if name not in self.required_names()]
         self.assertTrue(optional, self.names)
@@ -561,7 +561,7 @@ class LiveProofs(unittest.TestCase):
               "own, and both stay in use (2 of each).")
 
     # P11 ------------------------------------------------------------------------------------------------------
-    def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:
+    def test_the_session_answer_covers_the_same_command_only(self) -> None:
         """The page's "Allow for this chat" on a plain command (approvals.py, _chat_offer).
 
         Codex lists acceptForSession for a network request only, and the worker sends it for a plain command too.

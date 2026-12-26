@@ -36,6 +36,7 @@ def response(data):
 
 
 class ReviewTests(unittest.TestCase):
+    # This one keeps its number on purpose: AUDITING.md cites this test by name, and that file is not part of this change.
     def test_f1_manifest_grants_the_manager_supervisor_role_and_no_wider_access(self):
         # From 0.6 the app tools install, update and restart apps, which needs the role manager (never admin).
         config=yaml.safe_load((ROOT/'config.yaml').read_text())
@@ -43,7 +44,7 @@ class ReviewTests(unittest.TestCase):
         for key in ('host_network','docker_api','full_access','host_pid','privileged','auth_api'):
             with self.subTest(key=key):self.assertNotIn(key,config)
 
-    def test_f1_failed_supervisor_tries_fixed_core_ports_without_token(self):
+    def test_failed_supervisor_tries_fixed_core_ports_without_token(self):
         address=core_address.CoreAddress();probe=Mock(side_effect=[False,True])
         with patch.object(server,'core_address',address),patch.object(server,'ha_token',return_value='synthetic'), \
              patch.object(core_address,'get_json',side_effect=ValueError('synthetic 403')), \
@@ -53,7 +54,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(value['url'],'http://homeassistant:80')
         self.assertEqual([c.args for c in probe.call_args_list],[(8123,),(80,)])
 
-    def test_f3_upstream_history_and_option_label_are_preserved(self):
+    def test_upstream_history_and_option_label_are_preserved(self):
         docs=(ROOT.parent/'docs/app-reference.md').read_text()
         self.assertIn('From **0.1.68**, a task that has `HA_TOKEN` also gets `HA_URL`,',docs)
         self.assertIn('From **0.1.81.2**',docs)
@@ -64,7 +65,7 @@ class ReviewTests(unittest.TestCase):
         # The long option description moved to DOCS.md above; the label stays as upstream had it.
         self.assertEqual(yaml.safe_load((ROOT/'translations/en.yaml').read_text())['configuration']['ha_url']['name'],'Home Assistant API URL')
 
-    def test_f4_credential_substrings_and_password_mode_are_never_returned(self):
+    def test_credential_substrings_and_password_mode_are_never_returned(self):
         # Every caller asks PRIVATE about the part of the entity id after the domain (ha_call.py, name_match.py and
         # verification.py each split on the first dot), so the test asks it the same way.
         for suffix in ('alarm_passcode','garage_codes','door_pincode','router_apikey','router_api_key','entry_otp','wifi_pw','secret_value','token_value'):
@@ -78,12 +79,12 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(relay_reads.password_state({'entity_id':'input_text.sample','state':'synthetic','attributes':{'mode':'text'}}))
         self.assertFalse(relay_reads.password_state({'entity_id':'light.sample','state':'synthetic'}))
 
-    def test_f5_transient_discovery_is_retried_for_this_launch(self):
+    def test_transient_discovery_is_retried_for_this_launch(self):
         fetch=Mock(side_effect=[OSError('synthetic timeout'),{'result':'ok','data':{'port':80,'ssl':False}}])
         value=core_address.CoreAddress().refresh({},'synthetic',fetch)
         self.assertEqual(value['url'],'http://homeassistant:80');self.assertEqual(fetch.call_count,2)
 
-    def test_f5_each_relay_launch_reads_the_address_again(self):
+    def test_each_relay_launch_reads_the_address_again(self):
         # A launch that found no address does not settle for it: the next launch reads Supervisor again.
         address=core_address.CoreAddress();probe=Mock(return_value=False)
         reads=Mock(side_effect=[ValueError('synthetic'),ValueError('synthetic'),{'result':'ok','data':{'port':8123,'ssl':False}}])
@@ -98,7 +99,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(reads.call_count,3)
         self.assertEqual(address.value['url'],'http://homeassistant:8123')
 
-    def test_f6_no_command_of_the_remote_host_runs_under_its_lock(self):
+    def test_no_command_of_the_remote_host_runs_under_its_lock(self):
         # The page reads the state under this lock, so a slow command must never hold it.
         ran={}
         def run(arguments,**_options):
@@ -111,7 +112,7 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(host.check());host.pair();host.stop()
         self.assertEqual(ran,dict.fromkeys(STATUS,False))
 
-    def test_f6_a_relay_launch_gets_the_workers_own_environment_and_no_tool_socket(self):
+    def test_a_relay_launch_gets_the_workers_own_environment_and_no_tool_socket(self):
         # The relay runs Codex as the chats do, out of the worker's own environment. The call socket of the old
         # Remote Control is gone, so no launch carries one, whatever a parent process set.
         with patch.object(server,'read_options',return_value={**server.DEFAULT_OPTIONS,'HA_TOKEN':''}), \
@@ -125,17 +126,17 @@ class ReviewTests(unittest.TestCase):
         for name in ('HA_CALL_SOCKET','HA_RELAY_SOCKET','SUPERVISOR_TOKEN'):
             self.assertNotIn(name,env)
 
-    def test_f7_ssl_override_preserves_certificate_verification_guidance(self):
+    def test_ssl_override_preserves_certificate_verification_guidance(self):
         docs=(ROOT.parent/'docs/app-reference.md').read_text()
         self.assertIn('certificate hostname',docs);self.assertIn('Never disable TLS verification',docs)
 
-    def test_f8_design_note_has_no_private_mail_filename(self):
+    def test_design_note_has_no_private_mail_filename(self):
         design=(ROOT.parent/'docs/design/core-address.md').read_text()
         self.assertNotRegex(design,r'\b\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9-]+\.md\b')
 
 
 class TransportEdges(unittest.TestCase):
-    def test_f1_probe_is_bounded_fixed_and_never_sends_supervisor_credential(self):
+    def test_probe_is_bounded_fixed_and_never_sends_supervisor_credential(self):
         for port in (8123,80):
             _,client,session=response(b'{"name":"Home Assistant"}')
             with self.subTest(port=port),patch.object(core_address.requests,'Session',return_value=session):
@@ -144,7 +145,7 @@ class TransportEdges(unittest.TestCase):
                 client.get.assert_called_once_with(f'http://homeassistant:{port}/manifest.json',headers={},
                     timeout=(1,2),allow_redirects=False,stream=True)
 
-    def test_f1_probe_accepts_only_the_core_manifest_or_the_ban_answer(self):
+    def test_probe_accepts_only_the_core_manifest_or_the_ban_answer(self):
         manifest=b'{"name":"Home Assistant","short_name":"Home Assistant"}'
         # Valid JSON with the right name, so only the size limit can refuse the longer one.
         at_limit=manifest+b' '*(65536-len(manifest))
@@ -167,12 +168,12 @@ class TransportEdges(unittest.TestCase):
             with self.subTest(label),patch.object(core_address.requests,'Session',return_value=session):
                 self.assertIs(core_address.probe_core(8123),accepted)
 
-    def test_f1_probe_that_cannot_connect_is_refused(self):
+    def test_probe_that_cannot_connect_is_refused(self):
         _,client,session=response(b'');client.get.side_effect=core_address.requests.ConnectionError('synthetic')
         with patch.object(core_address.requests,'Session',return_value=session):
             self.assertIs(core_address.probe_core(8123),False)
 
-    def test_f1_fallback_order_and_both_failed_probes_stay_unavailable(self):
+    def test_fallback_order_and_both_failed_probes_stay_unavailable(self):
         for failure in (ValueError('403'),TimeoutError(),ValueError('JSON')):
             probe=Mock(return_value=False)
             result=core_address.CoreAddress().refresh({},'synthetic',Mock(side_effect=failure),probe=probe)
@@ -181,7 +182,7 @@ class TransportEdges(unittest.TestCase):
         result=core_address.CoreAddress().refresh({},'synthetic',Mock(side_effect=ValueError()),probe=probe)
         self.assertEqual(result['url'],'http://homeassistant:8123');probe.assert_called_once_with(8123)
 
-    def test_f2_a_listing_under_the_cap_comes_back_whole(self):
+    def test_a_listing_under_the_cap_comes_back_whole(self):
         # A listing of about three megabytes fits under the cap, so every row of it comes back.
         row='{"entity_id":"light.sample","state":"on"}'
         listing=('['+','.join([row]*75000)+']').encode()
@@ -190,7 +191,7 @@ class TransportEdges(unittest.TestCase):
         with patch.object(core_address.requests,'Session',return_value=session):
             self.assertEqual(len(relay_reads.fetch_states('/states','synthetic')),75000)
 
-    def test_f2_above_sixteen_megabytes_has_clear_error(self):
+    def test_above_sixteen_megabytes_has_clear_error(self):
         # The reply is past the cap; the error names the cap only and carries none of Core's bytes.
         body=b'invented-state-bytes'
         _,_,session=response(body*((16*1024*1024)//len(body)+1))
@@ -199,7 +200,7 @@ class TransportEdges(unittest.TestCase):
         self.assertEqual(str(raised.exception),'Core state response exceeds 16 MiB. Request a single entity instead.')
         self.assertNotIn('invented-state-bytes',str(raised.exception))
 
-    def test_f6_a_stop_during_the_first_step_of_a_start_never_starts_the_remote_host(self):
+    def test_a_stop_during_the_first_step_of_a_start_never_starts_the_remote_host(self):
         ran=[];asked=threading.Event()
         def run(arguments,*,cancelled,**_options):
             ran.append(tuple(arguments))

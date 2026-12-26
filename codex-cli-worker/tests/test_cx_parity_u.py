@@ -37,7 +37,7 @@ class ParityReviewDocsTests(unittest.TestCase):
         self.assertIn('credential', text)
         self.assertIn('agents.md', text)
 
-    def test_f1_page_note_describes_normal_remote_approval_and_retained_refusals(self):
+    def test_page_note_describes_normal_remote_approval_and_retained_refusals(self):
         parser = _RemoteNote()
         parser.feed((ROOT / 'web/index.html').read_text())
         self.assert_normal_approval_contract(parser.text())

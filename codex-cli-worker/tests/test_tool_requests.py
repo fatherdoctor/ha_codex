@@ -325,12 +325,12 @@ class SubAgentThreads(unittest.TestCase):
         self.session(events)._item("item/completed", collab_item("spawnAgent", [CHILD, 5]))
         self.assertEqual(events, [{"type": "agent.threads", "parent": CHAT, "threads": [CHILD]}])
 
-    def test_r10_another_thread_spawn_is_not_reported(self):
+    def test_another_thread_spawn_is_not_reported(self):
         events = []
         self.session(events)._item("item/completed", collab_item("spawnAgent", [CHILD], sender=OTHER))
         self.assertEqual(events, [])
 
-    def test_r1_r2_a_model_written_receiver_is_not_reported(self):
+    def test_a_model_written_receiver_is_not_reported(self):
         for tool in MODEL_TARGETED_TOOLS:
             for method in ("item/started", "item/completed"):
                 with self.subTest(tool=tool, method=method):
@@ -393,7 +393,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         self.assertEqual(holder["session_id"], CHAT)
         self.assertEqual(tool_threads.CHATS.task_for(CHAT), "a")
 
-    def test_r9_the_chat_binds_its_spawned_sub_agent(self):
+    def test_the_chat_binds_its_spawned_sub_agent(self):
         session, _holder = self.exchange("a", CHAT)
         session._item("item/completed", collab_item("spawnAgent", [CHILD]))
         self.assertEqual(tool_threads.CHATS.task_for(CHILD), "a")
@@ -404,7 +404,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         session.on_event({"type": "agent.threads", "parent": OTHER, "threads": [CHILD]})
         self.assertIsNone(tool_threads.CHATS.task_for(CHILD))
 
-    def test_r3_to_r6_a_model_written_target_cannot_take_another_chat(self):
+    def test_a_model_written_target_cannot_take_another_chat(self):
         for tool in ("sendInput", "wait"):
             with self.subTest(tool=tool):
                 self.setUp()
@@ -419,14 +419,14 @@ class TheWorkerBindsAndReleases(TwoChats):
                 tool_threads.CHATS.release("a")
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")                           # R5
 
-    def test_r7_a_stray_key_field_never_names_a_chat(self):
+    def test_a_stray_key_field_never_names_a_chat(self):
         with self.assertRaises(ValueError):
             self.checks.dispatch({"operation": "unsupported", "capability": self.checks.capabilities["a"]})
         self.checks.dispatch({"operation": "unsupported", "thread_id": CHAT,
                               "capability": self.checks.capabilities["b"]})
         self.assertFalse(server.tasks["b"].get("verification"))
 
-    def test_r8_a_key_field_neither_opens_nor_closes_a_chat(self):
+    def test_a_key_field_neither_opens_nor_closes_a_chat(self):
         # The chat socket reads no key; the thread id alone names the chat.
         self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
         self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))
