@@ -20,6 +20,36 @@ const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const UPLOADS_PER_MESSAGE = 6;
 const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const UPLOAD_MAX_EDGE = 2048;
+const DRAFT_PREFIX = "codex-draft:";
+/**
+ * The typed text of each chat by its id, null for a new chat. A copy in the tab's sessionStorage outlives a
+ * reload; when that storage is full or blocked, the text is kept on this page only, as the files always are.
+ */
+class DraftMap extends Map {
+  get(id) {
+    if (this.has(id)) return super.get(id);
+    try {
+      return sessionStorage.getItem(DRAFT_PREFIX + (id || "")) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+  set(id, text) {
+    if (super.get(id) === text) return this;
+    super.set(id, text);
+    try {
+      if (text) sessionStorage.setItem(DRAFT_PREFIX + (id || ""), text);
+      else sessionStorage.removeItem(DRAFT_PREFIX + (id || ""));
+    } catch (_) {
+      /* Storage may be full or disabled. */
+    }
+    return this;
+  }
+  delete(id) {
+    this.set(id, "");
+    return super.delete(id);
+  }
+}
 const state = {
   id: null,
   task: null,
@@ -33,7 +63,7 @@ const state = {
   busy: false,
   loading: false,
   generation: 0,
-  drafts: new Map(),
+  drafts: new DraftMap(),
   signature: "",
   approvalsShown: new Set(),
   listSignature: "",
