@@ -14,8 +14,11 @@ so Codex needs no second tool call. When the service has one known outcome (ligh
 reads again until that state shows, up to READBACK_TIMEOUT_SECONDS; a state that is still moving ("opening",
 "arming") ends the wait at once. Every read gets only the time left, so slow reads end the wait on time too. The
 last readback of each entity in a chat exchange is kept, and final_answer() gives the exchange's answer: Codex's
-words with the readback line after them when the readback confirms them, or the readback line alone when a state
-was not confirmed or Codex's words name another state, so the answer never states two different ones.
+words with the readback line after them when the readback confirms them, or with the readback line before them when
+a state was not confirmed or Codex's words may name another state. Codex's words are always kept.
+
+When no answer comes within CALL_TIMEOUT_SECONDS, or the connection is lost, Home Assistant may still go on with the
+action. The answer then says so, and that the state must be read first; the call is not sent again.
 
 An action that only answers with data (calendar.get_events, weather.get_forecasts) is refused by Home Assistant
 with HTTP 400 unless the request asks for the answer. Home Assistant refuses it before the action runs, so the
@@ -137,7 +140,7 @@ SERVICE_OUTCOMES = {
 # cannot see the end, so the readback reports the state as still changing instead of as a mismatch.
 MOVING_STATES = frozenset({"opening", "closing", "locking", "unlocking", "arming", "disarming", "pending"})
 # The states each domain can show. An answer that names one of them other than the state read back may say
-# something else than Home Assistant reports, so the readback replaces it. A domain not listed is not checked.
+# something else than Home Assistant reports, so the readback comes first. A domain not listed is not checked.
 DOMAIN_STATES = {
     **{domain: frozenset({"on", "off"}) for domain in ON_OFF_DOMAINS},
     "lock": frozenset({"locked", "unlocked", "locking", "unlocking", "jammed", "open", "opening"}),
@@ -250,7 +253,7 @@ def contradicts_readback(summary, row):
     """Whether the answer names a state of the entity's domain other than the one read back, or denies that one.
 
     The check errs toward a match: "on" as a word in any sentence counts, and so does "not" up to two words before
-    the read-back state. A match only costs Codex's words, never the truth of the answer.
+    the read-back state. A match only puts the readback line before Codex's words; it removes none of them.
     """
     states = DOMAIN_STATES.get(row["entity_id"].partition(".")[0], frozenset()) - {row["state"]}
     if any(re.search(state_words(state), summary, re.IGNORECASE) for state in states):
@@ -261,18 +264,20 @@ def contradicts_readback(summary, row):
 def answer_with_readback(summary, entries):
     """Return the exchange's answer for its readbacks, given as (row, expected state) pairs.
 
-    When every readback confirms the request (or had none to confirm) and the answer neither names another state of
-    the entity nor denies the one read back, the answer is kept and the readback line follows it. Otherwise the
-    readback line replaces the answer, so the answer never states one state and the readback another.
+    Codex's words are always kept. When every readback confirms the request (or had none to confirm) and the words
+    neither name another state of the entity nor deny the one read back, the readback line follows them. Otherwise
+    the two may disagree, and the readback line comes first.
     """
     line = readback_line(entries)
     if not line:
         return summary
     text = (summary or "").strip()
+    if not text:
+        return line
     for row, expected in entries:
         if readback_outcome(row, expected) not in {"confirmed", "read"} or contradicts_readback(text, row):
-            return line
-    return f"{text}\n\n{line}" if text else line
+            return f"{line}\n\n{text}"
+    return f"{text}\n\n{line}"
 
 
 class CallRefused(ValueError):
@@ -642,7 +647,8 @@ class HomeAssistantCall:
 
         The call is sent once, with ?return_response for a domain in RESPONSE_DOMAINS and without it for any other.
         Only when Home Assistant refuses it because the action needs that query, or does not support it (it refuses
-        before the action runs), is the same call sent once more, the other way.
+        before the action runs), is the same call sent once more, the other way. When no answer comes, the status is
+        "timeout" or, for a lost connection, "unknown": the action may still run, so it is not called failed.
         """
         token = self.ha_token()
         if not token:
@@ -662,9 +668,14 @@ class HomeAssistantCall:
             if refuses_response(response) if with_response else needs_response(response):
                 with_response = not with_response
                 response = post()
+        except requests.exceptions.InvalidJSONError:
+            # requests refuses such a body, for example one that holds NaN, before it sends anything.
+            return {"status": "failed", "message": "The data is not valid JSON. Nothing was sent."}
         except requests.RequestException as exc:
-            # The request may have reached Home Assistant; it is not sent again.
-            return {"status": "failed", "message": f"No answer from Home Assistant ({type(exc).__name__})"}
+            # The request may have reached Home Assistant, which then goes on with it; it is not sent again.
+            return {"status": "timeout" if isinstance(exc, requests.Timeout) else "unknown", "message": (
+                f"No answer from Home Assistant ({type(exc).__name__}). The action may still run: read the state "
+                "before you report a result or try again.")}
         if response.status_code != 200:
             return {"status": "failed", "http_status": response.status_code,
                     "message": response.text[:500] or f"Home Assistant returned HTTP {response.status_code}"}

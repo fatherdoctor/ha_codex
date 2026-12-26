@@ -1,0 +1,1 @@
+**A slow Home Assistant action is no longer called failed, and Codex's answer always stays.** When no answer comes in time, Codex is told that the action may still run and to read the state first, and when the state read back may differ from Codex's words, the **Readback:** line comes before them.
