@@ -38,7 +38,47 @@ const {unpauseRemote} = require('./remote_unpaused.cjs');
     assert.equal(await page.locator('#remote-control-name-warning img').count(),0);
     assert.equal(await page.locator('#remote-control-policy-warning').isVisible(),false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+
+    // A stop that fails: the worker answers 409 and keeps the state "error" with the choice off.
+    const stopMessage = 'The host did not stop.';
+    const posts = [];
+    let stops = false;
+    await page.route('**/remote-control/stop', route => {
+      posts.push('stop');
+      state = {...state,enabled:false,state:stops?'off':'error',message:stops?'Remote Control is off.':stopMessage};
+      return route.fulfill(stops ? {json:{ok:true,remote_control:state}}
+        : {status:409,json:{ok:false,error:stopMessage,remote_control:state}});
+    });
+    await page.route('**/remote-control/start', route => {
+      posts.push('start');
+      state = {...state,enabled:true,state:'starting',message:'Starting…'};
+      return route.fulfill({json:{ok:true,remote_control:state}});
+    });
+    const turnOff = page.locator('#remote-control-stop');
+    const status = page.locator('#remote-control-status');
+    await turnOff.click();
+    await status.filter({hasText:stopMessage}).waitFor();
+    assert.equal(await turnOff.isVisible(),true,'Turn off stays after a failed stop');
+    assert.equal(await page.locator('#app-pairing-off').evaluate(button => button.hidden),false);
+    assert.equal(await page.locator('#app-pairing-status').textContent(),stopMessage);
+    assert.equal(await page.evaluate(() => document.body.dataset.connection),'error');
+    for (const place of ['#remote-status-summary','#connection-title','#app-pairing-section .settings-status'])
+      assert.doesNotMatch(await page.locator(place).textContent(),/\boff\b/i,`${place} does not say off`);
+    // A stop that works then shows Off and hides the button.
+    stops = true;
+    await turnOff.click();
+    await status.filter({hasText:/^Off\./}).waitFor();
+    assert.equal(await turnOff.isVisible(),false);
+    assert.deepEqual(posts,['stop','stop']);
+
+    // Retry connection sends only the start.
+    posts.length = 0;
+    state = {...state,enabled:true,state:'error',message:'No connection.'};
+    await page.evaluate(() => pollConnection());
+    await page.getByRole('button',{name:'Retry connection',exact:true}).click();
+    await status.filter({hasText:'Starting…'}).waitFor();
+    assert.deepEqual(posts,['start']);
     assert.deepEqual(errors,[]);
-    console.log('PASS: remote-control name failure, observed downgrade, honest fallback note, no config-watch findings and safe narrow-screen rendering.');
+    console.log('PASS: remote-control name failure, observed downgrade, honest fallback note, no config-watch findings, safe narrow-screen rendering, a failed stop that keeps Turn off, and a retry that only starts.');
   } finally { await browser.close(); }
 })().catch(error => {console.error(error);process.exitCode=1;});

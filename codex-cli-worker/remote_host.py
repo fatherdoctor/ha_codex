@@ -281,7 +281,7 @@ class RemoteHost:
         return False, {**self.snapshot(), "error": NO_PAIRING}
 
     def check(self) -> bool:
-        """Look whether the ChatGPT app can reach the house, and change nothing on the host.
+        """Look whether the ChatGPT app can reach the house; a host that runs stays as it is.
 
         Returns False when it did not look: the choice is off, or another step runs and the next turn is soon enough.
         """
@@ -382,7 +382,7 @@ class RemoteHost:
                 return None
             if answer is not None:
                 status = answer.get("status")
-                if status == "connected" and answer.get("timedOut") is not True:
+                if self._connected(answer):
                     return answer
                 if status not in ("connected", "connecting", "timedOut"):
                     return None
@@ -435,8 +435,13 @@ class RemoteHost:
         code, answer = self._ask(VERSION, limit, cancel)
         return code == 0 and answer is not None and answer.get("status") == "running"
 
+    @staticmethod
+    def _connected(answer: dict[str, Any] | None) -> bool:
+        """Return whether this answer to START says that the host is connected to the ChatGPT service."""
+        return answer is not None and answer.get("status") == "connected" and answer.get("timedOut") is not True
+
     def _why_down(self, cancel: threading.Event) -> str:
-        """Return why the app cannot reach the house, or an empty text when the host runs."""
+        """Return why the app cannot reach the house, or an empty text when the host runs and is connected."""
         try:
             signed_in = bool(self.signed_in())
         except Exception:
@@ -445,9 +450,12 @@ class RemoteHost:
             return "signed_out"
         if self.host == "old":
             return "start_failed"  # A host that would not stop may hold old rules, so it is never called ready.
-        if self._runs(cancel):
-            return ""
-        return "start_failed" if self.down_reason == "start_failed" else "host_down"
+        # VERSION first, so that a check does not start a host that is gone.
+        if not self._runs(cancel):
+            return "start_failed" if self.down_reason == "start_failed" else "host_down"
+        # VERSION asks only the local socket. START leaves a host that runs alone and says how its connection is.
+        _code, answer = self._ask(START, COMMAND_SECONDS, cancel)
+        return "" if self._connected(answer) else "start_failed"
 
     def _new_code(self, cancel: threading.Event) -> tuple[str, str, float] | None:
         """Return a code that a person can type, the address for its QR code, and its end time; or None."""
