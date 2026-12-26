@@ -101,8 +101,8 @@ function seeChat() {
 }
 // controls() sends chat-view after each drawing. The others can bring the end of the chat into view: a scroll, a
 // dialog, the side bar or the terminal that closes, the page that comes to the front. "close" and "scroll" do not
-// bubble, so they are caught on their way down, and seeChat() waits until the page has handled the event.
-document.addEventListener("chat-view", seeChat);
-for (const type of ["scroll", "close", "click", "keyup", "visibilitychange"])
+// bubble, so they are caught on their way down, and seeChat() waits until the page has handled the event: a drawing
+// that waited for selected text puts the scroll position back only after its chat-view (drawHeld).
+for (const type of ["chat-view", "scroll", "close", "click", "keyup", "visibilitychange"])
   document.addEventListener(type, () => setTimeout(seeChat), true);
 window.addEventListener("resize", () => setTimeout(seeChat));

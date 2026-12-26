@@ -59,6 +59,11 @@ const readNow = (page) => page.evaluate(async () => { await loadList(); await fe
 /** The ids of the chats with the mark. */
 const marked = (page) => page.$$eval(".chat-row.unread:has(.unread-dot) .row-main",
   (rows) => rows.map((row) => row.dataset.taskId));
+/** Scroll to the end of the open chat. */
+const toEnd = (page) => page.evaluate(() => {
+  const area = document.getElementById("messages");
+  area.scrollTop = area.scrollHeight;
+});
 
 // What keeps a user from seeing the answer in the open chat, and how that ends. Without `away` it is seen as it comes.
 const CASES = [
@@ -67,10 +72,15 @@ const CASES = [
     away: () => { document.getElementById("messages").scrollTop = 0; } },
   { name: "scrolled up", marks: true,
     away: () => { document.getElementById("messages").scrollTop = 0; },
-    back: (page) => page.evaluate(() => {
-      const area = document.getElementById("messages");
-      area.scrollTop = area.scrollHeight;
-    }) },
+    back: toEnd },
+  { name: "selected text holds the drawing", marks: true,
+    away: () => getSelection().selectAllChildren(document.querySelector("#messages .answer")),
+    back: async (page) => {
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await page.waitForFunction(() => !textHold.waiting);
+      assert.deepEqual(await marked(page), [OPEN], "the answer is drawn now, but below the edge");
+      await toEnd(page);
+    } },
   { name: "the page is behind another one", marks: true,
     away: () => Object.defineProperty(document, "hidden", { configurable: true, get: () => true }),
     back: (page) => page.evaluate(() => {
