@@ -679,11 +679,10 @@ class GitRunnerCase(unittest.TestCase):
             def env(self, credentialed=True):
                 env = super().env(credentialed)
                 count = int(env["GIT_CONFIG_COUNT"])
-                for key, value in ((f"url.{remote.as_uri()}.insteadOf", f"https://github.com/{REPO}.git"),
-                                   ("protocol.file.allow", "always")):
-                    env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, value
-                    count += 1
-                env["GIT_CONFIG_COUNT"] = str(count)
+                env[f"GIT_CONFIG_KEY_{count}"] = f"url.{remote.as_uri()}.insteadOf"
+                env[f"GIT_CONFIG_VALUE_{count}"] = f"https://github.com/{REPO}.git"
+                env["GIT_CONFIG_COUNT"] = str(count + 1)
+                env["GIT_ALLOW_PROTOCOL"] = "file"  # the runner itself allows https only
                 env.update(GIT_ID)
                 return env
 
