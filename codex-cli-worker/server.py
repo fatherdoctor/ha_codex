@@ -4235,9 +4235,7 @@ def account_access_loop():
 
 def record_successful_sign_in(task_id):
     """Clear a remembered rejection only for the sign-in that started this successful task."""
-    with sign_in_check_lock:
-        signature = task_sign_in_signatures.pop(task_id, None)
-    account_access.successful_turn(signature)
+    account_access.successful_turn(take_task_sign_in(task_id))
 
 def auth_status_payload() -> dict[str, Any]:
     """Return the sign-in flow's state for the API, with whether its process is running and the Codex login status."""
@@ -5873,10 +5871,37 @@ def clean_choices(value: Any) -> list[str]:
     return choices
 
 
+def close_stopped_session(task_id: str) -> None:
+    """Close the live session of a stopped chat, which ends Codex's work for it; call with the lock held.
+
+    A closed session stays closed, so a repeated Stop may call this again. The close also saves the expired
+    permission requests; when that fails, the session is closed all the same.
+    """
+    session = approval_sessions.get(task_id)
+    if session is None:
+        return
+    try:
+        session.close()
+    except OSError as exc:
+        print(f"Could not save the permission requests of stopped task {task_id}: {redact(str(exc))}", flush=True)
+
+
+def save_stopped_task(task_id: str, task: dict[str, Any]) -> None:
+    """Save a stopped chat and the task index; a failed save is logged, because Stop must go on without it."""
+    try:
+        store.write_task(task_id, task)
+        save_task_index()
+    except OSError as exc:
+        print(f"Could not save stopped task {task_id}: {redact(str(exc))}", flush=True)
+
+
 def request_task_cancellation(
     task_id: str,
 ) -> tuple[bool, subprocess.Popen[Any] | None, str]:
-    """Atomically make cancellation the task's terminal outcome."""
+    """Atomically make cancellation the task's terminal outcome.
+
+    The live session is closed before anything is saved, so Codex stops also when the disk is full.
+    """
     with lock:
         task = tasks.get(task_id)
         if task is None:
@@ -5884,6 +5909,7 @@ def request_task_cancellation(
 
         status = str(task.get("status") or "")
         if task.get("cancellation_requested"):
+            close_stopped_session(task_id)
             return True, running_processes.get(task_id), ""
         if status not in CANCELLABLE_TASK_STATUSES:
             return False, None, f"task is not active (status={status or 'unknown'})"
@@ -5912,14 +5938,9 @@ def request_task_cancellation(
             },
             task["updated_at"],
         )
-        task_dir = get_task_dir(task_id)
-        task_dir.mkdir(parents=True, exist_ok=True)
-        task_store.atomic_json_write(task_dir / "task.json", task)
         proc = running_processes.get(task_id)
-        approval_session = approval_sessions.get(task_id)
-        if approval_session is not None:
-            approval_session.close()
-    save_task_index()
+        close_stopped_session(task_id)
+        save_stopped_task(task_id, task)
     if waited:
         # A stopped chat no longer waits for a permission decision.
         dismiss_wait_notice_async(task_id)
@@ -5938,11 +5959,8 @@ def publish_cancelled_task_outcome(task_id: str, returncode: int | None = None) 
         task["cancellation_event_emitted"] = True
         task["updated_at"] = utc_now()
         task_store.record_result(task, {} if returncode is None else {"returncode": returncode}, task["updated_at"])
-        task_dir = get_task_dir(task_id)
-        task_dir.mkdir(parents=True, exist_ok=True)
-        task_store.atomic_json_write(task_dir / "task.json", task)
+        save_stopped_task(task_id, task)
         final_task = dict(task)
-    save_task_index()
 
     changes = final_task.get("changes") or {"added": [], "changed": [], "deleted": []}
     validation_errors = final_task.get("validation_errors") or []
@@ -5981,6 +5999,9 @@ def publish_cancelled_task_outcome(task_id: str, returncode: int | None = None) 
 
 # The auth.json signature each task's current exchange started with (see note_task_sign_in).
 task_sign_in_signatures: dict[str, Any] = {}
+# The size of each task's codex.log, in bytes, when its current exchange began. A task without an entry has no exchange
+# under way, so nothing in its log is about the sign-in of now.
+task_log_starts: dict[str, int] = {}
 TASK_LOG_LINE_RE = re.compile(r"^\[[^\]\n]*\] (\w+): ")
 # Streams in codex.log that can say why Codex failed. `stdout` is left out: it carries Codex's
 # events, including the output of the commands it ran, and a command that printed an HTTP 401
@@ -5989,15 +6010,37 @@ SIGN_IN_LOG_STREAMS = frozenset({"stderr", "worker"})
 
 
 def note_task_sign_in(task_id: str) -> None:
-    """Note the sign-in a task's exchange starts with, so a later refusal is tied to that sign-in."""
+    """Note the sign-in and the log length a task's exchange starts with, so a refusal is tied to that sign-in."""
+    try:
+        log_start = (get_task_dir(task_id) / "codex.log").stat().st_size
+    except OSError:
+        log_start = 0  # No log yet.
     with sign_in_check_lock:
         task_sign_in_signatures[task_id] = _auth_signature()
+        task_log_starts[task_id] = log_start
+
+
+def take_task_sign_in(task_id: str, default: Any = None) -> Any:
+    """Forget what note_task_sign_in noted for a task's exchange; return its sign-in signature, or the default."""
+    with sign_in_check_lock:
+        task_log_starts.pop(task_id, None)
+        return task_sign_in_signatures.pop(task_id, default)
 
 
 def task_log_error_text(task_id: str) -> str:
-    """Return the stderr and worker lines from the end of the task's log, without Codex's events."""
+    """Return the stderr and worker lines that the current exchange wrote to the task's log, without Codex's events.
+
+    Lines of earlier exchanges are left out: they can be about another sign-in. Only the end of a long log is read.
+    """
+    with sign_in_check_lock:
+        log_start = task_log_starts.get(task_id)
+    if log_start is None:
+        return ""
     try:
-        log = (get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8", errors="replace")[-20000:]
+        with (get_task_dir(task_id) / "codex.log").open("rb") as handle:
+            # A log shorter than noted is a new file, so all of it is new.
+            handle.seek(log_start if log_start <= os.fstat(handle.fileno()).st_size else 0)
+            log = handle.read().decode("utf-8", errors="replace")[-20000:]
     except (OSError, ValueError):
         return ""
     kept: list[str] = []
@@ -6015,14 +6058,12 @@ def task_log_error_text(task_id: str) -> str:
 def task_failed_on_sign_in(task_id: str, *texts: Any) -> bool:
     """Return True, and mark the sign-in refused, when a task failed because OpenAI refused the sign-in.
 
-    Looks at the failure texts and at Codex's stderr and the worker's own lines at the end of the
-    task's log. The refusal is recorded only for the sign-in the exchange started with.
+    Looks at the failure texts and at Codex's stderr and the worker's own lines that this exchange
+    wrote to the task's log. The refusal is recorded only for the sign-in the exchange started with.
     """
     if not any(sign_in_rejected(text) for text in (*texts, task_log_error_text(task_id))):
         return False
-    with sign_in_check_lock:
-        signature = task_sign_in_signatures.pop(task_id, _SIGNATURE_NOW)
-    record_sign_in_check("rejected", signature)
+    record_sign_in_check("rejected", take_task_sign_in(task_id, _SIGNATURE_NOW))
     return True
 
 
@@ -6332,13 +6373,18 @@ def end_live_turn(task_id: str, session: AppServerSession, outcome: str, stall_s
     """End this chat's turn on the live process, then tidy what a cancelled turn leaves.
 
     A timeout, a stall or a cancel interrupts the turn and waits for its end (codex_host.cancel); the process and
-    the other chats go on. The cancel route does not wait for the turn on the live process, so the copies of secret
-    files of a cancelled exchange are removed here, once the turn has ended.
+    the other chats go on. When the turn does not end in time, this waits on until it completes or the process is
+    gone, so the chat keeps its place and its next message cannot run beside the old turn. The cancel route does not
+    wait for the turn on the live process, so the copies of secret files of a cancelled exchange are removed here,
+    once the turn has ended.
     """
-    if outcome == "stalled":
-        write_task_log(task_id, "worker", f"No activity from Codex for {stall_seconds} seconds; stopping the task.")
-    if outcome != "finished" or session.turn_running:
-        live_codex.cancel(task_id)
+    try:
+        if outcome == "stalled":
+            write_task_log(task_id, "worker", f"No activity from Codex for {stall_seconds} seconds; stopping the task.")
+    finally:
+        # Also when the log cannot be written: the turn must not outlive the exchange.
+        if (outcome != "finished" or session.turn_running) and not live_codex.cancel(task_id):
+            live_codex.wait_ended(task_id)
     session.close()
     if task_cancellation_requested(task_id):
         try:
@@ -7136,6 +7182,7 @@ def _run_background_task(
         verification.end(task_id)
         ha_data.end(task_id)
         ha_call.end(task_id)
+        take_task_sign_in(task_id)
         try:
             with lock:
                 approval_session = approval_sessions.pop(task_id, None)
