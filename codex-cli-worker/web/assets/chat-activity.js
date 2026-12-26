@@ -75,11 +75,11 @@ function placeStop() {
 const SELECTION_HOLD_MS = 30000;
 // over: this selection holds nothing any more. waiting: a redraw was skipped. pressed: a finger or mouse button is down.
 const textHold = { over: false, waiting: false, pressed: false, timer: 0 };
-/** Whether a selection that is not empty touches the chat's messages. */
-function textSelected() {
+/** Whether a selection that is not empty touches the messages or a particular part of them. */
+function textSelected(node = $("messages")) {
   const selection = window.getSelection();
   return Boolean(selection?.rangeCount) && !selection.isCollapsed &&
-    selection.getRangeAt(0).intersectsNode($("messages"));
+    selection.getRangeAt(0).intersectsNode(node);
 }
 /**
  * Whether a redraw must wait for the selected text; a skipped one is noted, so drawHeld() does it later. A chat with
@@ -94,11 +94,17 @@ function holdDrawing() {
 }
 /** Draw once what waited for the selected text: the whole chat when it changed, else only its steps. */
 function drawHeld() {
-  if (!textHold.waiting) return;
+  if (!textHold.waiting) {
+    tickElapsed();
+    return;
+  }
   textHold.waiting = false;
+  const area = $("messages");
+  const scrollTop = area.scrollTop;
   const before = state.signature;
   renderTask();
   if (state.signature === before) renderActivity();
+  area.scrollTop = scrollTop;
 }
 /** Stop waiting for this selection, although it is still there; its next change starts a new wait. */
 function endHold() {

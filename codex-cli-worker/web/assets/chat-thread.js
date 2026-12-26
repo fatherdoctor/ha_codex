@@ -148,10 +148,11 @@ function tickElapsed() {
   const activity = state.activity;
   const running = activity && activity.id === state.id && activity.startedAt !== null &&
     (activity.running || taskActive());
-  for (const node of document.querySelectorAll(".elapsed"))
-    node.textContent = running
-      ? ` · ${elapsedLabel(Date.now() - activity.startedAt)}`
-      : "";
+  const label = running ? ` · ${elapsedLabel(Date.now() - activity.startedAt)}` : "";
+  for (const node of document.querySelectorAll(".elapsed")) {
+    if (node.textContent !== label && (textHold.over || !textSelected(node)))
+      node.textContent = label;
+  }
 }
 /** A check result that proves something did not work. */
 const FAILED_CHECK_STATUSES = new Set(["failed"]);
@@ -357,10 +358,10 @@ function renderTask(force = false) {
     state.catalog?.backup_retention_days,
     chatWorks(task.task_id),
   ]);
-  // Selected text holds an unforced redraw: the signature stays the old one, so a later call draws the change.
+  // Keep the old signature while a selection holds the draw, but refresh controls and polling.
   if (!force && (signature === state.signature || holdDrawing())) {
-    // What it waits for can change without the conversation being redrawn.
-    if (queued && $("queued-note")) $("queued-note").textContent = queueNote();
+    const note = queued && $("queued-note");
+    if (note && note.textContent !== queueNote() && !holdDrawing()) note.textContent = queueNote();
     controls();
     ensureActivity();
     return;

@@ -51,7 +51,7 @@ async function openChat(browser, size, errors) {
     ],
   };
   await page.route(/\/preview\/tasks\/preview-00$/, (route) => route.fulfill({ json: { ok: true, task: {
-    ...saved, status: live.status, turns: [old, live], queued_message: null,
+    ...saved, status: live.status, turns: [old, live], queued_message: worker.queued || null,
     permission_required: Boolean(live.approvals),
   } } }));
   await page.route(/\/preview\/tasks\/preview-00\/activity\?after=\d+$/, (route) => {
@@ -124,33 +124,59 @@ async function checkCase(page, worker, { place, end }, label) {
   const answer = page.locator("#messages").getByText(ANSWER, { exact: true });
   assert.equal(await page.locator("#cancel").isVisible(), true, `${label}: Stop shows while Codex works`);
   const changes = [
-    { name: "a new step", make: addStep, line: 5, done: heading.filter({ hasText: "2 steps" }) },
-    { name: "the end of the answer", make: endAnswer, line: 7, done: answer },
+    { name: "a new step", make: addStep, done: heading.filter({ hasText: "2 steps" }) },
+    { name: "the end of the answer", make: endAnswer, done: answer },
   ];
-  for (const { name, make, line, done } of changes) {
-    if (place) await select(page, place, line);
-    const before = await selected(page);
+  if (place) await select(page, place, 5);
+  const before = await selected(page);
+  if (place) assert.match(before.text, / line 5\.$/, `${label}: the text is selected`);
+  for (const { name, make, done } of changes) {
     await make(page, worker);
     if (place) {
-      assert.match(before.text, new RegExp(` line ${line}\\.$`), `${label}: the text is selected`);
       const after = await selected(page);
       assert.equal(after.text, before.text, `${label}: the selection survives ${name}`);
       assert.ok(Math.abs(after.top - before.top) < PLACE_TOLERANCE, `${label}: the place stays at ${name}`);
-      const checkHeld = async () => assert.equal(await done.count(), 0, `${label}: ${name} waits`);
-      await checkHeld();
-      if (make === endAnswer)
-        assert.equal(await page.locator("#cancel").isHidden(), true, `${label}: Stop is right during the wait`);
-      const lineTop = () => page.locator(place).nth(line).evaluate((node) => node.getBoundingClientRect().top);
-      // The time limit selects another line on its way, and a live text moves into the closed list at the end.
-      const top = place === OLD && end !== passTimeLimit ? await lineTop() : null;
-      await end(page, place, checkHeld);
-      await done.waitFor();
-      if (top !== null)
-        assert.ok(Math.abs(await lineTop() - top) < PLACE_TOLERANCE, `${label}: the place stays once ${name} is drawn`);
-    }
-    await done.waitFor();
+      assert.equal(await done.count(), 0, `${label}: ${name} waits`);
+    } else await done.waitFor();
   }
   assert.equal(await page.locator("#cancel").isHidden(), true, `${label}: no Stop after the end`);
+  if (place) {
+    const checkHeld = async () => assert.equal(await answer.count(), 0, `${label}: the answer waits`);
+    const scroll = () => page.locator("#messages").evaluate((node) => node.scrollTop);
+    const top = await scroll();
+    await end(page, place, checkHeld);
+    await answer.waitFor();
+    if (place === OLD && end !== passTimeLimit)
+      assert.ok(Math.abs(await scroll() - top) < PLACE_TOLERANCE, `${label}: the place stays after drawing`);
+  }
+}
+
+/** Elapsed text stays selectable, and copying near the bottom keeps the same place when more text appears. */
+async function checkElapsedAndScroll(page, worker) {
+  await select(page, "#activity .elapsed", 0);
+  const elapsed = (await selected(page)).text;
+  assert.ok(elapsed);
+  await page.clock.fastForward(2000);
+  assert.equal((await selected(page)).text, elapsed);
+  await clearSelection(page);
+
+  await select(page, LIVE, 58);
+  const messages = page.locator("#messages");
+  const top = await messages.evaluate((node) => node.scrollTop);
+  assert.ok(await messages.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 100));
+  worker.steps.push({ index: 2, kind: "message", status: "done", text: paragraphs("More") });
+  await page.waitForFunction(() => state.activity.steps.size === 3);
+  await copySelection(page);
+  await page.locator(LIVE).filter({ hasText: "More line 0." }).waitFor();
+  assert.equal(await messages.evaluate((node) => node.scrollTop), top);
+
+  worker.queued = { queue_id: "queued-example", message: "Next question" };
+  await page.evaluate(() => fetchSelected());
+  await select(page, "#queued-note", 0);
+  const note = (await selected(page)).text;
+  assert.ok(note);
+  await page.evaluate(() => fetchSelected());
+  assert.equal((await selected(page)).text, note);
 }
 
 /** A tap that ends the selection opens the steps, and a new request does not wait for selected text. */
@@ -181,6 +207,9 @@ module.exports = async function checkTextSelect(browser, output, errors) {
     const { context, page, worker } = await openChat(browser, size, errors);
     await checkTapAndRequest(page, worker, `tap and request at ${width}`);
     await context.close();
+    const scroll = await openChat(browser, size, errors);
+    await checkElapsedAndScroll(scroll.page, scroll.worker);
+    await scroll.context.close();
   }
   assert.deepEqual(errors, [], "no page error");
 };
