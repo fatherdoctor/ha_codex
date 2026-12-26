@@ -1,0 +1,167 @@
+// A chat gets the unread mark when an answer arrives that was not seen, and loses it once the end of the chat is in
+// view, the page is in front and nothing covers it. The mark is kept on the device: the worker hears nothing of it.
+// Run with tests/web_fixture.py serving the page; the chats are answers mocked here. Every text is synthetic.
+// browser_smoke.cjs runs this file; it also runs alone.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
+
+const BASE = "http://127.0.0.1:9137/preview/";
+const [OPEN, OTHER] = ["chat-open", "chat-other"];
+const LONG_ANSWER = Array.from({ length: 60 }, (_, n) => `Invented light ${n + 1} is off.`).join("\n\n");
+
+/** A worker with two finished chats whose answers are longer than the window. */
+class MockWorker {
+  constructor() {
+    this.minute = 0;
+    this.posts = [];
+    this.chats = new Map([[OPEN, "Porch lights"], [OTHER, "Garden lights"]].map(([id, title]) =>
+      [id, { title, status: "completed", turns: [] }]));
+    for (const id of this.chats.keys()) this.answer(id);
+  }
+
+  /** The next exchange of a chat ends, a minute after the one before it. */
+  answer(id, status = "completed") {
+    this.minute += 1;
+    const chat = this.chats.get(id);
+    const time = new Date(Date.UTC(2026, 11, 1, 12, this.minute)).toISOString();
+    Object.assign(chat, { status, updated_at: time });
+    chat.turns.push({ turn_id: String(this.minute).padStart(32, "0"), message: "Which lights are off?", status,
+      created_at: time, updated_at: time, summary: LONG_ANSWER });
+  }
+
+  task(id) {
+    const { title, status, updated_at, turns } = this.chats.get(id);
+    return { task_id: id, title, status, created_at: turns[0].created_at, updated_at, summary: "Every light is off.",
+      question: "", pinned: false, archived: false, unread: false, can_continue: true, permission_required: false,
+      history_incomplete: false, turns, current_turn_id: turns.at(-1).turn_id, queued_message: null };
+  }
+
+  reply(route) {
+    const request = route.request();
+    const [, id, action] = new URL(request.url()).pathname.split("/tasks")[1].split("/");
+    if (request.method() !== "GET") this.posts.push(request.url());
+    if (!id) {
+      const tasks = [...this.chats.keys()].map((key) => this.task(key));
+      return route.fulfill({ json: { ok: true, tasks, total: tasks.length, next_offset: null, queue: [],
+        active_task_id: null, active_task_ids: [], full: false } });
+    }
+    if (action === "activity")
+      return route.fulfill({ json: { ok: true, steps: [], seq: 0, turn_id: this.task(id).current_turn_id,
+        running: false, elapsed_ms: 1000 } });
+    return route.fulfill({ json: { ok: true, task: this.task(id) } });
+  }
+}
+
+/** Read the list and the open chat now; an idle page does so every 12 seconds. */
+const readNow = (page) => page.evaluate(async () => { await loadList(); await fetchSelected(); });
+/** The ids of the chats with the mark. */
+const marked = (page) => page.$$eval(".chat-row.unread:has(.unread-dot) .row-main",
+  (rows) => rows.map((row) => row.dataset.taskId));
+
+// What keeps a user from seeing the answer in the open chat, and how that ends. Without `away` it is seen as it comes.
+const CASES = [
+  { name: "the end of the chat is in view" },
+  { name: "a stopped chat has no answer", status: "cancelled",
+    away: () => { document.getElementById("messages").scrollTop = 0; } },
+  { name: "scrolled up", marks: true,
+    away: () => { document.getElementById("messages").scrollTop = 0; },
+    back: (page) => page.evaluate(() => {
+      const area = document.getElementById("messages");
+      area.scrollTop = area.scrollHeight;
+    }) },
+  { name: "the page is behind another one", marks: true,
+    away: () => Object.defineProperty(document, "hidden", { configurable: true, get: () => true }),
+    back: (page) => page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }) },
+  { name: "a dialog covers it", marks: true,
+    away: () => document.getElementById("share-dialog").showModal(),
+    back: (page) => page.evaluate(() => document.getElementById("share-dialog").close()) },
+  { name: "the side bar of a phone covers it", marks: true, width: 390,
+    away: () => sidebar(true),
+    back: (page) => page.locator("#close-sidebar").click() },
+];
+
+/** Open the page on the chat OPEN, at its end, in a browser that never saw it before. */
+async function openPage(browser, errors, width = 1280) {
+  const context = await browser.newContext({ viewport: { width, height: 844 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  const worker = new MockWorker();
+  await page.route(/\/preview\/tasks(\?|\/)/, (route) => worker.reply(route));
+  await page.goto(BASE);
+  await page.waitForFunction(() => state.catalog && state.chats.length === 2);
+  await page.evaluate((id) => selectChat(id), OPEN);
+  await page.waitForFunction(() => chatEndInView());
+  assert.deepEqual(await marked(page), [], "the answers from before the first visit have no mark");
+  return { context, page, worker };
+}
+
+/** One case of the table: an answer arrives in the open chat. */
+async function checkOpenChat(browser, errors, item) {
+  const { context, page, worker } = await openPage(browser, errors, item.width);
+  if (item.away) await page.evaluate(item.away);
+  worker.answer(OPEN, item.status);
+  await readNow(page);
+  await readNow(page); // The mark, or its absence, also holds at the next read.
+  assert.deepEqual(await marked(page), item.marks ? [OPEN] : [], item.name);
+  if (item.back) {
+    await item.back(page);
+    await page.waitForFunction(() => !document.querySelector(".unread-dot"));
+    await readNow(page);
+    assert.deepEqual(await marked(page), [], `${item.name}: seen after that`);
+  }
+  assert.deepEqual(worker.posts, [], `${item.name}: the mark stays on the device`);
+  await context.close();
+}
+
+/** An answer in another chat is marked, also after a reload, until that chat is opened. */
+async function checkOtherChat(browser, output, errors) {
+  const { context, page, worker } = await openPage(browser, errors);
+  worker.answer(OTHER);
+  await readNow(page);
+  assert.deepEqual(await marked(page), [OTHER]);
+  assert.equal(await page.locator(".unread-dot").getAttribute("aria-label"), "New answer");
+  await page.reload();
+  await page.locator(".unread-dot").waitFor();
+  await page.waitForFunction(() => chatEndInView());
+  assert.deepEqual(await marked(page), [OTHER], "the mark is there after a reload");
+  await page.screenshot({ path: path.join(output, "unread.png"), animations: "disabled" });
+  await page.locator(`[data-task-id="${OTHER}"]`).click();
+  await page.waitForFunction(() => !document.querySelector(".unread-dot"));
+  await page.reload();
+  await page.waitForFunction(() => state.chats.length === 2);
+  assert.deepEqual(await marked(page), [], "an answer that was seen stays seen");
+  assert.deepEqual(worker.posts, []);
+  await context.close();
+}
+
+async function testUnread(browser, output, errors) {
+  for (const item of CASES) await checkOpenChat(browser, errors, item);
+  await checkOtherChat(browser, output, errors);
+  console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
+}
+
+module.exports = testUnread;
+
+if (require.main === module) {
+  const { chromium } = require("playwright");
+  (async () => {
+    const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
+    fs.mkdirSync(output, { recursive: true });
+    const browser = await chromium.launch();
+    const errors = [];
+    try {
+      await testUnread(browser, output, errors);
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

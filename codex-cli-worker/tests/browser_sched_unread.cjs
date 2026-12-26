@@ -39,8 +39,15 @@ const assert = require('node:assert/strict');
       assert.ok(dotBox.width >= 6 && dotBox.x >= rowBox.x && dotBox.x + dotBox.width <= rowBox.x + rowBox.width,
         `width ${width}: the unread mark stays inside its row`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-      // Opening the chat tells the worker and clears the mark at once.
+      // Opening the chat tells the worker and clears the mark at once. On a phone the side bar still covers the chat
+      // after the tap, so the mark stays until the side bar closes.
       await row.locator('.row-main').click();
+      if (width <= 700) {
+        await page.waitForFunction((id) => state.task?.task_id === id && !state.loading, unreadId);
+        assert.equal(await dot.count(), 1, `width ${width}: a chat behind the side bar is not seen`);
+        assert.deepEqual(read, []);
+        await page.locator('#close-sidebar').click();
+      }
       await page.waitForFunction((id) => !document.querySelector(`.chat-row.unread [data-task-id="${id}"]`), unreadId);
       assert.deepEqual(read, [unreadId]);
       assert.equal(await page.locator('.unread-dot').count(), 0);

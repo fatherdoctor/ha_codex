@@ -1,0 +1,1 @@
+**A chat shows a dot when an answer came that a user has not seen.** Before, only a scheduled run left this dot. An answer counts as seen when the end of its chat is in view, the page is in front and no dialog covers it; then the dot goes away. Each device keeps its own marks, so a chat that was read on a phone can still show the dot on a computer.
