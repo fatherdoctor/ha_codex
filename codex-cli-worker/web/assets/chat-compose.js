@@ -834,14 +834,22 @@ $("message").addEventListener("input", () => {
   renderSlash();
   controls();
 });
+/**
+ * Whether a key press sends the text: Ctrl+Enter and Cmd+Enter always, Enter alone only without a touch
+ * pointer. The message box and the editor of a waiting message (chat-thread.js) both ask here.
+ */
+function enterSends(event) {
+  // Safari ends a text composition before this event; only the key code 229 still tells.
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return false;
+  if (event.ctrlKey || event.metaKey) return true;
+  return !event.shiftKey && !matchMedia("(pointer: coarse)").matches;
+}
 $("message").addEventListener("keydown", (event) => {
-  if (slashKeydown(event)) return;
-  if (
-    event.key === "Enter" &&
-    !event.shiftKey &&
-    !event.isComposing &&
-    !matchMedia("(max-width:700px)").matches
-  ) {
+  if (event.isComposing || event.keyCode === 229) return;
+  // The open command list keeps its Enter; Ctrl+Enter and Cmd+Enter send the text as typed.
+  const sendKey = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+  if (!sendKey && slashKeydown(event)) return;
+  if (enterSends(event)) {
     event.preventDefault();
     $("composer").requestSubmit();
   }
