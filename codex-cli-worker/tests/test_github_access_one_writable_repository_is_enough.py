@@ -729,6 +729,28 @@ class PushTests(GitRunnerCase):
         subprocess.run(fetch, env=env, check=True, capture_output=True)
         self.assertTrue(marker.exists())
 
+    def test_a_hook_in_the_settings_planted_after_the_check_never_runs(self):
+        """Git 2.54 and later take a hook from the settings too; the fetched refs are written without them."""
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        marker, tracking = self.markers / "configured", "refs/remotes/origin/main"
+
+        def plant():
+            git(self.repo, "update-ref", "-d", tracking)  # so the fetch has a ref to write
+            git(self.repo, "config", "hook.planted.command", f"cat >/dev/null; touch '{marker}'; true")
+            git(self.repo, "config", "hook.planted.event", "reference-transaction")
+
+        with self.plant_after_check(self.runner, plant):
+            result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertFalse(marker.exists(), "the planted hook ran")
+        head = git(self.repo, "rev-parse", "HEAD").stdout
+        self.assertEqual(git(self.repo, "rev-parse", tracking).stdout, head)
+        version = git(self.repo, "version").stdout.split()[2].split(".")
+        if (int(version[0]), int(version[1])) >= (2, 54):  # the control, in the repository itself
+            subprocess.run(["git", "-C", str(self.repo), "update-ref", "refs/remotes/origin/control", head.strip()],
+                           env=self.runner.env(False), capture_output=True)
+            self.assertTrue(marker.exists())
+
     def test_a_fetch_brings_the_repository_up_to_date_and_leaves_the_rest(self):
         """New, moved and removed remote branches and new tags arrive; origin/HEAD, local work and the folder of the
         worker are as they should be."""

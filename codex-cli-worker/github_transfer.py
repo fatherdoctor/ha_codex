@@ -3,7 +3,8 @@ a transfer.
 
 The folder has its own settings file, a copy of the repository's branches, tags and remote branches, and nothing else.
 Git reads and writes the objects in the repository itself (GIT_OBJECT_DIRECTORY). After the transfer, save() writes the
-changed remote branches and the new tags into the repository with `git update-ref`; it never writes a local branch.
+changed remote branches and the new tags into the repository with `git update-ref`, again with settings of the worker;
+it never writes a local branch.
 github_runner.py decides what is transferred and runs it.
 """
 from __future__ import annotations
@@ -102,6 +103,19 @@ class TransferFolder:
         """The environment that makes git use this folder's settings and refs with the repository's objects."""
         return {**base, "GIT_DIR": str(self.path), "GIT_OBJECT_DIRECTORY": str(self.repo / ".git" / "objects")}
 
+    def save_env(self) -> dict[str, str]:
+        """The environment for writing the repository's own refs, also with the worker's settings: a second folder with
+        links to the refs and their logs. Git follows such links, and the clean-up removes only the links."""
+        folder, source = self.path / "save", self.repo / ".git"
+        folder.mkdir()
+        (folder / "HEAD").write_text("ref: refs/heads/none\n", encoding="ascii")
+        (folder / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
+                                       "\tlogAllRefUpdates = true\n", encoding="ascii")
+        (source / "logs").mkdir(exist_ok=True)  # git makes no folder through a link that leads nowhere
+        for name in ("refs", "logs", "packed-refs"):
+            (folder / name).symlink_to(source / name)
+        return {**self.env(self.local_env), "GIT_DIR": str(folder)}
+
     def save_fetch_head(self) -> None:
         source = self.path / "FETCH_HEAD"
         if not source.exists():
@@ -134,11 +148,14 @@ class TransferFolder:
              if name.startswith(TAGS) and name not in self.before],
         )
         problems = []
+        try:
+            env = self.save_env()
+        except OSError:
+            return "The fetched branches could not be written.\n"
         for commands in steps:
             if commands:
                 # --no-deref: a symbolic ref with that name is replaced, and the branch it names is not written.
-                proc = _git(["-C", str(self.repo), "update-ref", "--no-deref", "-m", "fetch", "--stdin"],
-                            self.local_env, "\n".join(commands) + "\n")
+                proc = _git(["update-ref", "--no-deref", "-m", "fetch", "--stdin"], env, "\n".join(commands) + "\n")
                 if proc.returncode != 0:
                     problems.append(proc.stderr.encode("utf-8", "replace").decode("utf-8").strip())
         if problems:
