@@ -149,14 +149,78 @@ class DeviceCommandSpeedTests(unittest.TestCase):
 class ApprovalParityTests(unittest.TestCase):
     def test_preserved_action_confirmation_describes_target_and_effect(self):
         import approvals
-        record = {'kind': 'command', 'command': '/api/services/light/turn_on -d light.sample',
+        record = {'kind': 'command', 'command': 'curl /api/services/light/turn_on -d light.sample',
                   'cwd': '/homeassistant', 'can_allow': True, 'changes': []}
         text = approvals.confirmation(record)
         self.assertEqual(text['what'], 'Run the Home Assistant action light.turn_on.')
         self.assertEqual(text['where'], 'light.sample.')
         self.assertEqual(text['effect'], 'This turns on light.sample.')
-        record['command'] = '/api/services/automation/reload'
+        record['command'] = 'curl -X POST /api/services/automation/reload'
         self.assertEqual(approvals.confirmation(record)['what'], 'Reload the automations.')
+
+    def test_action_words_are_only_for_one_plain_call(self):
+        import approvals
+        address = 'http://supervisor/core/api/services/light/turn_on'
+        call = f'curl -s -X POST {address}'
+        data = """-d '{"entity_id": "light.sample"}'"""
+        header = '-H "Authorization: Bearer ' + '$NAME"'
+        plain = {
+            'data': f'{call} {data}',
+            'a header with a variable': f'{call} {header} {data}',
+            'a shell around the call': "/bin/bash -lc 'curl -X POST " + address + " -d light.sample'",
+            'marks inside quotes': f"""{call} -d '{{"entity_id": "light.sample", "effect": "a; b & c"}}'""",
+        }
+        more = {
+            'a second command': f'{call} {data}; touch /other/one',
+            'a second command without a space': f'{call} {data}&&touch /other/one',
+            'a command before it': f'touch /other/one && {call} {data}',
+            'a pipe': f'{call} {data} | sh',
+            'the background': f'{call} {data} & touch /other/one',
+            'a line end': f'{call} {data}\ntouch /other/one',
+            'a final line end': f'{call} {data}\n',
+            'an address alone': address,
+            'a read request': f'curl {address}',
+            'missing data': f'curl {address} -d',
+            'a substitution': f'{call} -d "$(cat /other/one)"',
+            'a substitution in backticks': f'{call} -d "`cat /other/one`"',
+            'a variable in the data': f'{call} -d "$NAME"',
+            'a file written': f'{call} {data} > /other/one',
+            'an output option': f'{call} {data} -o /other/one',
+            'data from a file': f'{call} -d @/other/one',
+            'a second address': f'{call} {data} http://supervisor/core/api/services/lock/unlock',
+            'another host': f'curl -X POST https://example.test/api/services/light/turn_on {data}',
+            'the address as a text': f'echo {address}',
+            'a second command in a shell': f'/bin/bash -lc "{call} -d light.sample; touch /other/one"',
+            'a quote without an end': f"{call} -d '" + '"$a' * 200,
+        }
+        for commands, named in ((plain, True), (more, False)):
+            for name, command in commands.items():
+                for status in ('pending', 'needs_yes'):
+                    with self.subTest(command=name, status=status):
+                        text = approvals.confirmation({
+                            'kind': 'command', 'command': command, 'cwd': '/homeassistant', 'can_allow': True,
+                            'changes': [], 'status': status})
+                        self.assertEqual('light.turn_on.' in text['what'], named)
+                        self.assertEqual(text['where'], 'light.sample.' if named else 'In /homeassistant.')
+
+    def test_a_command_with_a_hidden_part_gets_the_general_words(self):
+        import approvals
+        for status in ('pending', 'needs_yes'):
+            with self.subTest(status=status):
+                text = approvals.confirmation({
+                    'kind': 'command', 'cwd': '/homeassistant', 'can_allow': False, 'changes': [], 'status': status,
+                    'note': 'A part is hidden.',
+                    'command': 'curl -X POST http://supervisor/core/api/services/light/turn_on -d "[redacted] one"'})
+                self.assertNotIn('light.turn_on.', text['what'])
+                self.assertEqual(text['where'], 'In /homeassistant.')
+
+    def test_action_words_name_every_target_of_the_call(self):
+        import approvals
+        text = approvals.confirmation({
+            'kind': 'command', 'cwd': '/homeassistant', 'can_allow': True, 'changes': [],
+            'command': 'curl -X POST http://supervisor/core/api/services/light/turn_on '
+                       """-d '{"entity_id": "light.sample", "area_id": "porch"}'"""})
+        self.assertEqual(text['where'], 'light.sample, every light in area porch.')
 
     def test_preserved_file_confirmation_explains_when_changes_apply(self):
         import approvals

@@ -167,6 +167,7 @@ async function testStoppedEarly(page) {
   const steps = [
     {approval_id: "invented-1", what: "Lock the back door.", where: "lock.back_door.", effect: "The door locks."},
     {approval_id: "invented-2", what: "Change 1 file.", where: "<img src=x onerror=alert(1)>", effect: "One file changes."},
+    {approval_id: "invented-3", what: `Run this command outside the sandbox: \`${"x".repeat(300)}…\`.`, where: "In /homeassistant.", effect: "A command runs."},
   ];
   await page.route(`**/preview/tasks/${id}`, async route => {
     try {
@@ -191,9 +192,15 @@ async function testStoppedEarly(page) {
   assert.equal(await card.locator("img").count(), 0);
   // Do it now sends the owner's own message, not a decision, and only that step leaves the card.
   await card.getByRole("button", {name: /^Do it now\s*Lock the back door/}).click();
-  await page.waitForFunction(() => document.querySelectorAll("section.permission-card .choice").length === 1);
+  await page.waitForFunction(() => document.querySelectorAll("section.permission-card .choice").length === 2);
   assert.equal(sent.message, "Do this step now: Lock the back door. lock.back_door.");
   assert.equal("decision" in sent, false);
+  // The message for a step whose words are cut says so, and says where the full step is.
+  await page.waitForFunction(() => !state.busy);
+  await card.getByRole("button", {name: /^Do it now\s*Run this command/}).click();
+  await page.waitForFunction(() => document.querySelectorAll("section.permission-card .choice").length === 1);
+  assert.ok(sent.message.startsWith(`Do this step now: ${steps[2].what} ${steps[2].where}`));
+  assert.match(sent.message, /cut here.*full step is in this chat/);
   await card.getByRole("button", {name: "Leave it", exact: true}).click();
   await card.waitFor({state: "detached"});
   await page.reload();

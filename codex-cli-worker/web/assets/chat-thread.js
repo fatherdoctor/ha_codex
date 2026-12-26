@@ -438,12 +438,7 @@ function renderTask(force = false) {
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
       // Only the question still waiting can be answered with a choice.
-      if (
-        latest &&
-        (!queued || heldByQuestion(task)) &&
-        task.status === "waiting_for_input" &&
-        turn.choices?.length
-      )
+      if (latest && (!queued || heldByQuestion(task)) && task.status === "waiting_for_input" && turn.choices?.length)
         answer.append(renderChoices(turn));
       const check = renderConfigCheck(turn.config_check);
       if (check) answer.append(check);
@@ -818,6 +813,14 @@ function leaveSteps(steps) {
   state.signature = "";
   renderTask();
 }
+// The worker cuts a long command, argument or path after 300 characters (STEP_LIMIT in approval_words.py).
+const CUT_TEXT = /.{300}…/su;
+/** Write the message that asks for a refused step, and say so when the step's words are cut. */
+function stepMessage(step) {
+  const cut = [step.what, step.where].some(text => CUT_TEXT.test(text || ""));
+  return `Do this step now: ${step.what} ${step.where}`
+    + (cut ? "\n\nThe text of this step is cut here. The full step is in this chat, in the request that needed a yes." : "");
+}
 /**
  * Build the card under a scheduled run that ended with steps refused because nobody was there to say yes, or
  * return null. "Do it now" allows nothing: it sends the owner's next message, and that message runs in
@@ -841,7 +844,7 @@ function renderStoppedEarly(turn) {
     button.type = "button";
     button.append(document.createElement("br"), textNode("small", step.what));
     button.onclick = () => sendFromButton(
-      {message: `Do this step now: ${step.what} ${step.where}`, permission_mode: selectedPermissionMode()},
+      {message: stepMessage(step), permission_mode: selectedPermissionMode()},
       () => leaveSteps([step]),
     );
     actions.append(button);
@@ -984,11 +987,7 @@ async function removeQueued(entry) {
   const id = state.id;
   showError(null);
   try {
-    await api(
-      `queue/${encodeURIComponent(entry.queue_id)}`,
-      undefined,
-      "DELETE",
-    );
+    await api(`queue/${encodeURIComponent(entry.queue_id)}`, undefined, "DELETE");
     if (state.id === id && state.task?.status === "in_queue")
       await selectChat(null);
   } catch (error) {
