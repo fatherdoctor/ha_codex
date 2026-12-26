@@ -145,8 +145,14 @@ async function press(it, id, hold) {
   const input = await it.context.newCDPSession(it.page);
   await it.row(id).scrollIntoViewIfNeeded(); // A raw touch does not scroll, and would hit what covers the row.
   const box = await it.row(id).boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // The touch must land on the pressed row itself, not on something that covers it.
+  assert.equal(await it.row(id).evaluate((row, at) => {
+    const node = document.elementFromPoint(at.x, at.y);
+    return Boolean(node) && (node === row || row.contains(node));
+  }, point), true, `the press point of ${id} is inside its row`);
   await input.send("Input.dispatchTouchEvent", {
-    type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    type: "touchStart", touchPoints: [point],
   });
   await it.page.waitForTimeout(hold);
   await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
