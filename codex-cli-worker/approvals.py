@@ -79,6 +79,19 @@ _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
 # cannot add a second sentence to the line.
 _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
+# The Unicode characters that only set the reading direction of the text around them (Unicode's Bidi_Control).
+_DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# What a card shows as the diff of a new file with no content; the page has other words for a diff that is missing.
+EMPTY_FILE = "Empty file"
+
+def show_direction_marks(text: str) -> str:
+    """Return the text with each direction mark as its code, such as <U+202E>, so it reads in the order it has.
+
+    The code has no backslash, so the arguments of a tool stay valid JSON and a reader of that JSON gets the code too.
+    """
+    return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
+
+
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe an editor or device change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
@@ -347,6 +360,8 @@ class AppServerSession:
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
         self._file_changes: dict[str, list[dict[str, Any]]] = {}
+        # The redacted texts of the same changes before a code or "Empty file" is put in, to see any later update.
+        self._file_texts: dict[str, list[str]] = {}
         # Only requested summary text is retained, and only while its item is live.
         self._reasoning_summaries: dict[str, list[str]] = {}
         self._final_text = ""
@@ -465,10 +480,11 @@ class AppServerSession:
                         pass
 
     def _display(self, value: Any) -> tuple[str, bool]:
-        """Redact display text and signal when review would hide part of an action."""
+        """Redact display text, show direction marks as codes, and signal when review would hide part of an action."""
         raw = str(value or "")
         text = self.redact(raw)
-        return text[:DISPLAY_LIMIT], text != raw or len(text) > DISPLAY_LIMIT
+        shown = show_direction_marks(text)
+        return shown[:DISPLAY_LIMIT], text != raw or len(shown) > DISPLAY_LIMIT
 
     def _publish_tool(self, request_id: Any, params: dict[str, Any]) -> None:
         """Publish a tool request; a save that changes an existing thing first gets its name, read without the lock."""
@@ -888,8 +904,12 @@ class AppServerSession:
             self.turn_id = result["turn"]["id"]
 
     def _cache_file_changes(self, item_id: str, raw_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Bound and redact complete file actions, refusing to replace a pending review."""
-        changes = []
+        """Bound and redact complete file actions, refusing to replace a pending review.
+
+        Direction marks are shown as codes. A new file whose diff is an empty text reads "Empty file"; a diff that is
+        missing stays empty, so that change cannot be allowed.
+        """
+        changes, texts = [], []
         remaining = DISPLAY_LIMIT
         for change in raw_changes[:REQUEST_LIMIT]:
             kind = change.get("kind") or {}
@@ -898,15 +918,21 @@ class AppServerSession:
                 raw = str(raw or "")
                 text = self.redact(raw)
                 entry["redacted"] |= text != raw
+                texts.append(text[:DISPLAY_LIMIT])
+                text = show_direction_marks(text)
                 entry["truncated"] |= len(text) > max(remaining, 0)
                 entry[key] = text[:max(remaining, 0)]
                 remaining -= len(text)
+            if entry["kind"] == "add" and change.get("diff") == "":
+                entry["diff"] = EMPTY_FILE
             changes.append(entry)
         if len(raw_changes) > REQUEST_LIMIT and changes:
             changes[-1]["truncated"] = True
-        if item_id in self._pending_files.values() and self._file_changes.get(item_id) != changes:
+        if item_id in self._pending_files.values() and (
+                self._file_changes.get(item_id) != changes or self._file_texts.get(item_id) != texts):
             raise ValueError("File changes were updated while permission was pending. The exchange was stopped.")
         self._file_changes[item_id] = changes
+        self._file_texts[item_id] = texts
         return changes
 
     def _plan(self, plan: Any) -> None:
@@ -985,7 +1011,12 @@ class AppServerSession:
             changes = self._cache_file_changes(str(item["id"]), item.get("changes") or [])
             if method == "item/completed":
                 self._file_changes.pop(str(item["id"]), None)
+                self._file_texts.pop(str(item["id"]), None)
             event_item["changes"] = [{"path": c["path"], "kind": c["kind"], "move_path": c["move_path"]} for c in changes]
+        elif kind == "mcpToolCall" and item.get("server") == ha_setup_mcp.SERVER_NAME:
+            # The worker finds the card of a finished save by its arguments (server.py: note_save_result), so the
+            # event holds them as the card does.
+            event_item["arguments"] = json.loads(show_direction_marks(json.dumps(item.get("arguments"), ensure_ascii=False)))
         elif kind == "reasoning":
             if method == "item/started" and len(self._reasoning_summaries) < REQUEST_LIMIT:
                 self._reasoning_summaries[str(item["id"])] = []

@@ -244,6 +244,80 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.records[-1]["changes"][0]["diff"], "+new")
         self.session.decide(approval_id, "allow")
 
+    def patch_file(self, **change):
+        """Report the one file change of the item that a file request names."""
+        self.session.receive({"method": "item/fileChange/patchUpdated", "params": {
+            "threadId": "thread", "turnId": "turn", "itemId": "item", "changes": [change]}})
+
+    def test_direction_marks_show_as_codes_on_a_card(self):
+        """Every text of an action shows each direction mark as its code, and can be allowed."""
+        marks = [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+        raw = "a" + "".join(f"{chr(mark)}b" for mark in marks)
+        shown = "a" + "".join(f"<U+{mark:04X}>b" for mark in marks)
+        tool = {"method": TOOL_APPROVAL, "serverName": "home_assistant_setup", "mode": "form",
+                "message": 'Allow the home_assistant_setup MCP server to run tool "device"?',
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {"note": raw}}}
+        file = {"path": raw, "diff": raw, "kind": {"type": "update", "move_path": raw}}
+        for name, fields, read in [
+            ("command", {"command": raw}, lambda record: [record["command"]]),
+            ("folder", {"cwd": raw}, lambda record: [record["cwd"]]),
+            ("arguments", tool, lambda record: [json.loads(record["arguments"])["note"]]),
+            ("file", {"method": FILE_APPROVAL}, lambda record: [
+                record["changes"][0][key] for key in ("path", "move_path", "diff")]),
+        ]:
+            with self.subTest(text=name):
+                self.start_session()
+                self.patch_file(**file)
+                approval_id = self.request(**fields)
+                record = self.records[-1]
+                self.assertEqual(set(read(record)), {shown})
+                saved = json.dumps(record, ensure_ascii=False)
+                self.assertFalse([mark for mark in marks if chr(mark) in saved])
+                self.session.decide(approval_id, "allow")
+                self.assertEqual(self.records[-1]["status"], "allowed")
+
+    def test_codes_count_toward_the_display_limit(self):
+        """A text that fits only without its codes is cut on the card, so it cannot be allowed."""
+        marks = chr(0x200F) * (DISPLAY_LIMIT // 2)
+        self.patch_file(path="/other/file", diff=marks, kind={"type": "add"})
+        for index, fields in enumerate([{"command": marks}, {"method": FILE_APPROVAL}]):
+            self.request(request_id=index, **fields)
+            self.assertFalse(self.records[-1]["can_allow"])
+
+    def test_a_finished_save_has_the_arguments_of_its_card(self):
+        """The worker finds the card of a finished save by its arguments, also when they hold a direction mark."""
+        arguments = {"note": f"Porch{chr(0x200F)} lamp"}
+        self.request(method=TOOL_APPROVAL, serverName="home_assistant_setup", mode="form",
+                     message='Allow the home_assistant_setup MCP server to run tool "device"?',
+                     _meta={"codex_approval_kind": "mcp_tool_call", "tool_params": arguments})
+        self.session.receive({"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn", "item": {
+            "id": "save", "type": "mcpToolCall", "server": "home_assistant_setup", "tool": "device",
+            "status": "completed", "arguments": arguments}}})
+        self.assertEqual(self.events[-1]["item"]["arguments"], json.loads(self.records[-1]["arguments"]))
+
+    def test_only_a_new_file_can_be_allowed_with_an_empty_diff(self):
+        """A new file with no content says so; a missing diff, or an empty one of another change, stays denied."""
+        for kind, diff, allowed in [("add", "", True), ("add", None, False), ("update", "", False), ("delete", "", False)]:
+            with self.subTest(kind=kind, diff=diff):
+                self.start_session()
+                self.patch_file(path="/other/file", diff=diff, kind={"type": kind})
+                approval_id = self.request(method=FILE_APPROVAL)
+                self.assertEqual(self.records[-1]["can_allow"], allowed)
+                self.assertEqual(self.records[-1]["changes"][0]["diff"], "Empty file" if allowed else "")
+                if allowed:
+                    self.session.decide(approval_id, "allow")
+                    self.assertEqual(self.writer.messages()[-1]["result"], {"decision": "accept"})
+
+    def test_a_pending_patch_with_the_same_shown_text_still_expires(self):
+        """An update that only looks the same on the card is another change, so it ends the review."""
+        for before, after in [("", "Empty file"), (chr(0x202E), "<U+202E>")]:
+            with self.subTest(after=after):
+                self.start_session()
+                self.patch_file(path="/other/file", diff=before, kind={"type": "add"})
+                self.request(method=FILE_APPROVAL)
+                with self.assertRaises(ValueError):
+                    self.patch_file(path="/other/file", diff=after, kind={"type": "add"})
+
     def test_changing_a_pending_patch_expires_its_review(self):
         """A pending approval cannot silently authorize a different diff or destination."""
         params = {"threadId": "thread", "turnId": "turn", "itemId": "item", "changes": [

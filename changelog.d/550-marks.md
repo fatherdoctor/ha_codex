@@ -1,0 +1,1 @@
+**A permission card shows characters that change the reading direction as codes, and a new empty file can be allowed.** The command, arguments, paths and diff show such a character as a code like `<U+202E>`, and a new file with no content reads "Empty file".
