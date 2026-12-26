@@ -17,7 +17,8 @@ NEEDS_SUPPORT = "needs_support"
 # only the Codex settings below, passed when the worker starts Codex for a chat
 # turn. The worker adds no check of its own to any of them (the
 # owner's decision: "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
-# Default and Auto-review to read-only (mode_settings).
+# "default" and "auto-review" to read-only (mode_settings). The page calls the four, in this order: Ask for approval,
+# Approve for me, Read only and Full access.
 MODES: dict[str, dict[str, str]] = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},
     "auto-review": {"sandbox": "workspace-write", "approval_policy": "on-request",
@@ -30,11 +31,11 @@ FULL_ACCESS_MODE = "full-access"
 
 
 def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, str]:
-    """Return the Codex settings of one permission mode; an unknown mode gets Default's.
+    """Return the Codex settings of one permission mode; an unknown mode gets those of Ask for approval.
 
     The app option codex_sandbox (app_sandbox) stays the limit for every chat:
-    when it is read-only, a Default or Auto-review chat runs in the read-only
-    sandbox too. Full access is the owner's choice for one chat (server.py
+    when it is read-only, a chat in Ask for approval or Approve for me runs in the
+    read-only sandbox too. Full access is the owner's choice for one chat (server.py
     allows it only while the Full access switch is on) and keeps its own
     settings.
     """
@@ -42,3 +43,18 @@ def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, 
     if app_sandbox == "read-only" and settings["sandbox"] == "workspace-write":
         settings["sandbox"] = "read-only"
     return settings
+
+
+def app_tool_declined(read_only_option: bool) -> str:
+    """Say why a tool of a ChatGPT app was declined in the read-only sandbox, and what the person can change.
+
+    read_only_option says that the app option codex_sandbox, "Sandbox mode" on the Configuration tab, is read-only.
+    A change of the chat's mode alone does not help then.
+    """
+    asked = "A ChatGPT app asked to run one of its tools. "
+    if read_only_option:
+        return (asked + 'The app option "Sandbox mode" is read-only, so it was declined. To approve app tools one call at '
+                "a time, set it to workspace-write on the app's Configuration tab and restart the app. A chat that is "
+                "Read only itself must also be switched to Ask for approval.")
+    return (asked + "A Read only chat changes nothing, so it was declined. Switch the chat to Ask for approval to "
+            "approve app tools one call at a time.")

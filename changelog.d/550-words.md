@@ -1,0 +1,1 @@
+**The guide and the page now say exactly which private files the sandbox hides, and messages use the page's own mode names.** A declined app tool names the "Sandbox mode" option when that is the cause, and the **Allow for this chat** card says that the answer also holds after a change of mode.
