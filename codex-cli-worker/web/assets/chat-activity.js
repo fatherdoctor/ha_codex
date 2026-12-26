@@ -591,6 +591,13 @@ function onlyChoices(text, choices) {
 const LIST_LINE = /^\s*(?:[-*+•]|\d+[.)])\s/;
 // A last line with nothing but Markdown signs and one word, such as "**Question:", is what stood before the question.
 const QUESTION_HEADING = /(?:^|\n)[ \t#>*_+-]{0,12}(?:\p{L}{1,40}:)?[ \t*_]{0,6}$/u;
+const SENTENCE_START = /(?:^|[.!?:…\n])[^\p{L}\p{N}]*$/u;
+const SENTENCE_END = /^[ \t*_"'”’)]*(?:[.!?:\n]|$)/;
+/** Whether the question found in an answer is a sentence of its own: a part of a longer one is not cut out. */
+function standsAlone(text, {0: found, index}) {
+  return SENTENCE_START.test(text.slice(Math.max(index - 80, 0), index)) &&
+    (/[.!?:][*_]*$/.test(found) || SENTENCE_END.test(text.slice(index + found.length)));
+}
 /**
  * Return the answer's text without the question and the list of its choices, which the card shows: Codex writes both
  * in its answer too (ask_owner). A line that says more than the choice itself stays.
@@ -598,7 +605,8 @@ const QUESTION_HEADING = /(?:^|\n)[ \t#>*_+-]{0,12}(?:\p{L}{1,40}:)?[ \t*_]{0,6}
 function textWithoutQuestion({summary, question, choices}) {
   const text = summary || "";
   const words = loosePattern(question);
-  const found = [...text.matchAll(new RegExp(`([*_]{1,3})${words}\\1|${words}`, "giu"))].at(-1);
+  const last = [...text.matchAll(new RegExp(`([*_]{1,3})${words}\\1|${words}`, "giu"))].at(-1);
+  const found = last && standsAlone(text, last) ? last : null;
   // Without the question in the text, only its last paragraph can be the list of choices.
   const start = found ? found.index : Math.max(text.lastIndexOf("\n\n"), 0);
   const before = text.slice(0, start);
