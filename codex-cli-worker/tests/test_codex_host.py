@@ -804,8 +804,9 @@ class ExchangeTests(HostTest):
                 self.assertEqual(self.host.cancel(chat_id, timeout=timeout), ends)
                 self.assertIn(reply, session.received)
                 self.assertEqual(self.host.restart_due, not ends)
-                self.assertIsNone(self.host.chat(chat_id).session)
-                self.assertFalse(self.host.chat(chat_id).working)
+                # A turn that did not end keeps its chat at work, with the session that can still interrupt it.
+                self.assertIs(self.host.chat(chat_id).session, None if ends else session)
+                self.assertEqual(self.host.chat(chat_id).working, not ends)
 
     def test_a_sub_agent_turn_does_not_end_its_chat_turn(self) -> None:
         self.start()
