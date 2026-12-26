@@ -18,8 +18,9 @@ it. Before any of that is built, these tests check what the design assumes about
 - P9: each tool program receives `_meta.threadId` in `tools/call`, equal to the chat's thread id, and the id of a
   new thread is known before its first tool call. A sub-agent's call carries the sub-agent's own thread id.
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
-  own required tool programs and shares the one that is not required (GitHub), and `turn/interrupt` of one does
-  not stop the other.
+  own required tool programs, a thread that starts when the first is ready does not start the programs that are
+  not required (GitHub, the Home Assistant editor) until it calls them, and `turn/interrupt` of one does not stop
+  the other.
 - P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
   network request: the same command does not ask again in that thread, and a different command does.
 - P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through

@@ -279,7 +279,8 @@ class LiveProofs(unittest.TestCase):
         mark = app.mark()
         resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": str(self.root / "workspace")})
         self.assertEqual(resumed["thread"]["id"], thread_id)
-        # Codex starts a program that is not required once per process and reports it ready to the first thread only.
+        # Codex may leave a program that is not required unstarted until the chat calls it (see P10), so it may never
+        # report ready here.
         wait_ready(app, self.required_names(), mark)
         turns = resumed["thread"].get("turns") or []
         self.assertGreaterEqual(len(turns), 1, resumed)
@@ -483,8 +484,16 @@ class LiveProofs(unittest.TestCase):
         app = self.start()
         mark = app.mark()
         first = self.thread(app)
-        second = self.thread(app)
+        # Codex shares no program of ours between chats. It keeps each program's tool list for the whole process, and
+        # a new chat does not start a program that is not required while that list is known: it starts its own at its
+        # first call. A chat that starts before the list is known rightly starts its own at once. So wait until the
+        # first chat's programs are ready (Codex keeps the list before it says ready), and only then start the second.
+        # (codex-rs at rust-v0.179.0: can_defer_stdio_startup in config/src/mcp_types.rs, defer_startup in
+        # codex-mcp/src/connection_manager.rs.)
         wait_ready(app, self.names, mark)
+        mark = app.mark()
+        second = self.thread(app)
+        wait_ready(app, self.required_names(), mark)
         release = threading.Event()
         self.model.scripts["p10a"] = [{"hold": release}, {"final": "first done"}]
         self.model.scripts["p10b"] = [{"hold": release}, {"final": "second done"}]
@@ -511,8 +520,9 @@ class LiveProofs(unittest.TestCase):
         expected = {**dict.fromkeys(self.required_names(), 2), "codex_github": 1, "home_assistant_setup": 1}
         self.assertEqual({name: len(pids) for name, pids in programs.items()}, expected, programs)
         print("\nP10 holds: two threads of one process were at the model at the same time; every turn and item "
-              "notice names its thread; each thread has its own required tool programs (2 of each) and both share "
-              "one codex_github and one home_assistant_setup; turn/interrupt of one left the other to complete.")
+              "notice names its thread; each thread has its own required tool programs (2 of each); the second thread, "
+              "started when the first was ready, called no codex_github or home_assistant_setup tool and started "
+              "neither (1 of each); turn/interrupt of one left the other to complete.")
 
     # P11 ------------------------------------------------------------------------------------------------------
     def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:
