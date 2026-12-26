@@ -175,17 +175,18 @@ class ModeParityTests(ModeTestCase):
                     self.assertEqual(settings, policy.MODES[background_mode])
                     self.assertNotEqual(asks, ("on-request", "user"))
 
-    def test_a_persons_message_in_a_chat_a_schedule_opened_is_never_wider_than_ask_for_approval(self):
+    def test_a_persons_message_in_a_chat_a_schedule_opened_runs_in_the_chats_mode(self):
+        """The schedule's mode is for its run only: a wider or a narrower one does not change the person's message."""
         self.full_access.return_value = True
-        for background_mode, expected in (("full-access", "default"), ("auto-review", "default"),
-                                          ("default", "default"), ("read-only", "read-only")):
-            with self.subTest(mode=background_mode):
-                turns = [{"turn_id": "run", "task_source": "schedule", "background_mode": background_mode},
-                         {"turn_id": "own"}]
-                run = scheduled_task(background_mode, turns=turns[:1], current_turn_id="run")
-                self.assertEqual(self.mode_of(run), policy.MODES[background_mode])
-                after = scheduled_task(background_mode, turns=turns, current_turn_id="own")
-                self.assertEqual(self.mode_of(after), policy.MODES[expected])
+        for background_mode in SCHEDULE_MODES.values():
+            turns = [{"turn_id": "run", "task_source": "schedule", "background_mode": background_mode},
+                     {"turn_id": "own"}]
+            run = scheduled_task(background_mode, turns=turns[:1], current_turn_id="run")
+            self.assertEqual(self.mode_of(run), policy.MODES[background_mode])
+            for name, saved in PAGE_CHATS.items():
+                with self.subTest(schedule=background_mode, chat=name):
+                    after = scheduled_task(background_mode, turns=turns, current_turn_id="own", **saved)
+                    self.assertEqual(self.mode_of(after), policy.MODES[saved["permission_mode"]])
 
 
 def codex_requests(thread, turn):

@@ -1,0 +1,1 @@
+**Your message in a chat that a schedule opened now runs in the permission mode that the chat shows.** The schedule's own runs keep the schedule's mode, and a chat that a Read only schedule opens starts in Read only.

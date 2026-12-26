@@ -3894,8 +3894,8 @@ def unattended_mode(task: dict[str, Any]) -> str | None:
     A chat that a schedule started is unattended for good. A scheduled run in a
     chat the owner made marks only its own exchange, so the owner's next message
     runs in the chat's own mode again. The mode an exchange really runs in comes
-    from exchange_mode: a person's later message in a chat that a schedule
-    started never gets a mode wider than Ask for approval.
+    from exchange_mode: a person's later message runs in the chat's saved mode,
+    also in a chat that a schedule started.
     """
     turn = current_turn(task)
     if turn.get('task_source') in BACKGROUND_SOURCES:
@@ -3913,9 +3913,9 @@ def background_task(task_id: str) -> bool:
 def unattended_run(task: dict[str, Any]) -> bool:
     """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
 
-    unattended_mode also holds for a person's later message in a chat that a schedule opened: such a chat keeps the
-    schedule's limits. But a person sent that message and can answer, so its requests wait for the answer. In such a
-    chat only the first exchange, or one that carries the source itself, is the schedule's.
+    unattended_mode also holds for a person's later message in a chat that a schedule opened. But a person sent that
+    message and can answer, so it runs in the chat's own mode (exchange_mode) and its requests wait for the answer. In
+    such a chat only the first exchange, or one that carries the source itself, is the schedule's.
     """
     if unattended_mode(task) is None:
         return False
@@ -5461,20 +5461,17 @@ def github_mcp_args() -> list[str]:
 def exchange_mode(task: dict[str, Any]) -> str:
     """Return the permission mode that the chat's current exchange runs in; call with the lock held.
 
-    A person's exchange runs in the chat's saved mode, and one that a schedule
-    started in the schedule's. A person's later message in a chat that a schedule
-    opened runs in Default, or in Read only when the schedule or the chat has it:
-    the chat does not show the schedule's mode, so a wider one is not carried
-    over. Full access needs the owner's switch to be on now; else it is Default.
+    A person's exchange runs in the chat's saved mode, which the page shows, also
+    in a chat that a schedule opened. An exchange that a schedule started runs in
+    the schedule's mode, whatever the person picked for the chat. Full access
+    needs the owner's switch to be on now; else it is Default.
 
     A Read only chat also narrows scheduled work in Default, because a wakeup
     that Codex set there runs with nobody's yes. It does not narrow a run in
     Auto-review or Full access, which only the owner can save.
     """
     chat_mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-    mode = unattended_mode(task) or chat_mode
-    if unattended_mode(task) is not None and not unattended_run(task) and mode != 'read-only':
-        mode = protected_policy.DEFAULT_MODE
+    mode = (unattended_mode(task) if unattended_run(task) else None) or chat_mode
     if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
         mode = protected_policy.DEFAULT_MODE
     if chat_mode == 'read-only' and mode == protected_policy.DEFAULT_MODE:
@@ -7245,7 +7242,12 @@ def start_background_task(
 
 
 def open_task(task_id: str, title: str, prompt: str, settings: dict[str, Any], turn: dict[str, Any]) -> None:
-    """Record a new chat whose first exchange is about to run."""
+    """Record a new chat whose first exchange is about to run.
+
+    A chat that a Read only schedule opens is saved as Read only, so the page shows it and the person's next message
+    keeps it until the person picks another mode. A wider mode of the schedule is not carried over to the chat.
+    """
+    first_mode = 'read-only' if turn.get('background_mode') == 'read-only' else protected_policy.DEFAULT_MODE
     update_task(
         task_id,
         status="queued",
@@ -7254,7 +7256,7 @@ def open_task(task_id: str, title: str, prompt: str, settings: dict[str, Any], t
         title=title,
         prompt=prompt,
         chat_settings=settings,
-        permission_mode=turn.get('permission_mode', 'default'),
+        permission_mode=turn.get('permission_mode', first_mode),
         turns=[turn],
         current_turn_id=turn["turn_id"],
         created_at=utc_now(),

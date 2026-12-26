@@ -234,6 +234,64 @@ class LaunchTests(unittest.TestCase):
         server.tasks[self.task_id]["permission_mode"] = "auto-review"
         self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
 
+    def run_schedule(self, mode, chat_id=""):
+        """Start a scheduled run in this mode, in a chat of its own or as the next exchange of chat_id."""
+        worker = server.schedule_service.worker
+        with patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)), \
+                patch.object(worker, "start_background_task"), \
+                patch.object(worker, "session_available", return_value=True):
+            placed = server.schedule_service.runner.submit(
+                f"{mode}-run", "Check the porch", mode, "Porch check", "sample-schedule", chat_id=chat_id)
+        self.assertEqual(placed.task_id, chat_id or f"{mode}-run")
+        self.task_id = placed.task_id
+
+    def finish(self):
+        server.update_task(self.task_id, status="completed", session_id=attachments.SESSION_ID)
+        server.active_task_runners.discard(self.task_id)
+
+    def send_in_shown_mode(self):
+        """Send a message as the page does, with the mode the chat shows; return that mode."""
+        shown = self.client.get(f"/tasks/{self.task_id}", headers=self.headers).get_json()["task"]["permission_mode"]
+        with patch.object(server, "session_available", return_value=True):
+            response = self.client.post(f"/tasks/{self.task_id}/continue", headers=self.headers,
+                                        json={"message": "Do this step now", "permission_mode": shown})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return shown
+
+    def test_a_message_in_a_chat_a_schedule_opened_runs_in_the_shown_mode(self):
+        """The person's pick holds for the person's messages, and each scheduled run keeps the schedule's mode."""
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        for schedule_mode in EXPECTED_MODES:
+            for pick in (None, *EXPECTED_MODES):
+                with self.subTest(schedule=schedule_mode, pick=pick):
+                    server.tasks.clear()
+                    server.active_task_runners.clear()
+                    self.run_schedule(schedule_mode)
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES[schedule_mode])
+                    self.finish()
+                    if pick:
+                        self.assertEqual(self.choose(pick).status_code, 200)
+                    shown = self.send_in_shown_mode()
+                    # With no pick, only Read only is carried over from the schedule.
+                    self.assertEqual(shown, pick or ("read-only" if schedule_mode == "read-only" else "default"))
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES[shown])
+                    self.finish()
+                    self.run_schedule(schedule_mode, chat_id=self.task_id)
+                    # A Read only chat narrows a run in Ask for approval; no pick widens a run.
+                    narrowed = schedule_mode == "default" and shown == "read-only"
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES["read-only" if narrowed else schedule_mode])
+
+    def test_full_access_in_a_chat_a_schedule_opened_needs_the_switch(self):
+        self.run_schedule("default")
+        self.finish()
+        self.assertEqual(self.choose("full-access").status_code, 400)
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        self.assertEqual(self.choose("full-access").status_code, 200)
+        self.assertEqual(self.send_in_shown_mode(), "full-access")
+        self.assertEqual(self.launch()[0], EXPECTED_MODES["full-access"])
+        with patch.object(full_access, "is_on", return_value=False):
+            self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
+
     def test_the_switch_needs_an_administrator_and_the_warning(self):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID},
                                      user="member-fixture").status_code, 403)
