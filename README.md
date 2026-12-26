@@ -188,7 +188,8 @@ chat**: Codex then repeats that same command, or changes those same files, witho
 paused or the app restarts.
 
 A question that a tool asks is a card with fields or with a link: only an administrator can answer it, the answer goes
-to the tool and stays in the chat, and a form with a date or a choice of several answers is declined.
+to the tool and stays in the chat, and a form is declined if it asks for a date, an email address,
+a web address or more than one choice from a list.
 
 ## Safety
 

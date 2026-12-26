@@ -240,7 +240,8 @@ it, pause the chat or start a new one. Of the tool requests, only the two for Gi
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
 A question that a tool asks is a card with fields or with a link: only an administrator can answer it, the answer goes
-to the tool and stays in the chat, and a form with a date or a choice of several answers is declined.
+to the tool and stays in the chat, and a form is declined if it asks for a date, an email address,
+a web address or more than one choice from a list.
 
 A push to GitHub follows the mode too, and so does a pull request, an issue or a comment that Codex writes there:
 
