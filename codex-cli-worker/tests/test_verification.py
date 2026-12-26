@@ -278,7 +278,9 @@ class VerificationTests(unittest.TestCase):
         old, new = {"views": []}, {"views": [{"title": "Edited"}]}
         default, kitchen, moved = ".storage/lovelace", ".storage/lovelace.kitchen", ".storage/lovelace.lovelace"
         both = {default: new, kitchen: new}
+        no_views = {"title": "No views"}
         # name, path, files, URL paths in the registry, what Home Assistant has, mode, files saved
+        # A case that saves is "passed", "equal" is "observed", and every other case is "unavailable" with the reason.
         cases = [
             ("differs", "/lovelace/0", {default: new}, [], {None: old}, "write", [default]),
             ("equal", "/lovelace/0", {default: new}, [], {None: new}, "write", []),
@@ -287,6 +289,8 @@ class VerificationTests(unittest.TestCase):
             ("no configuration yet", "/lovelace/0", {default: new}, [], {}, "write", [default]),
             ("default has its own entry", "/lovelace/0", {default: old, moved: new}, ["lovelace"], {None: old}, "write", [moved]),
             ("does not parse", "/lovelace/0", {default: None}, [], {None: old}, "write", []),
+            ("no views list", "/lovelace/0", {default: no_views}, [], {None: old}, "write", []),
+            ("kept in YAML", "/lovelace/0", {}, [], {None: old}, "write", []),
             ("link", "/lovelace/0", {default: "link"}, [], {None: old}, "write", []),
             ("read-only", "/lovelace/0", {default: new}, [], {None: old}, "read-only", []),
             ("read-only after the check", "/lovelace/0", {default: new}, [], {None: old}, "turns read-only", []),
@@ -325,25 +329,48 @@ class VerificationTests(unittest.TestCase):
 
                 with patch.object(self.engine, "ws_read", side_effect=ws_read), \
                         patch.object(self.engine.dashboards, "save", side_effect=save):
-                    if mode == "write":
-                        self.engine.save_pending_dashboard("chat", path)
-                    else:
-                        with self.assertRaisesRegex(ValueError, "read-only"):
-                            self.engine.save_pending_dashboard("chat", path)
+                    result = self.engine.run("chat", {"operation": "dashboard_readback", "path": path,
+                                                      "save_pending": True})
                 self.assertEqual(saved, expected)
+                status = "passed" if expected else "observed" if name == "equal" else "unavailable"
+                self.assertEqual(result["status"], status, result)
+                if status == "passed":
+                    self.assertIn("saved", result["message"])
+                elif status == "unavailable":
+                    self.assertIn("nothing was saved" if mode == "write" else "read-only", result["message"])
+
+    def test_configuration_check_says_why(self):
+        """The recorded check has the errors as its message, or else the warnings; a clean check needs none."""
+        cases = [
+            ("invalid", "Bad trigger", "Old option", "failed", "Bad trigger"),
+            ("invalid", "", "Old option", "failed", "Old option"),
+            ("unavailable", "No answer", "", "unavailable", "No answer"),
+            ("valid", "", "Old option", "passed", "Old option"),
+            ("valid", "", "", "passed", None),
+        ]
+        for outcome, errors, warnings, status, message in cases:
+            with self.subTest(outcome=outcome, errors=errors, warnings=warnings), \
+                    patch.object(self.engine, "check_config",
+                                 return_value={"result": outcome, "errors": errors, "warnings": warnings}):
+                self.engine.run("chat", {"operation": "config_check"})
+                recorded = server.tasks["chat"]["turns"][0]["verification"][-1]
+                self.assertEqual((recorded["status"], recorded.get("message")), (status, message))
 
     def test_expired_screenshot_is_deleted_but_other_images_remain(self):
-        """Delete an expired verification screenshot and keep an image the user attached."""
+        """The clean-up deletes an expired screenshot and keeps the user's image; a new exchange deletes neither."""
         root = server.get_task_dir("chat")
         (root / "expired.png").write_bytes(b"expired")
         (root / "user.png").write_bytes(b"user")
-        server.tasks["chat"]["turns"][0]["verification_attachments"] = [
-            {"origin": "verification", "expires_at": 0, "path": "expired.png"},
-            {"origin": "user", "expires_at": 0, "path": "user.png"},
-        ]
-        self.engine.cleanup()
-        self.assertFalse((root / "expired.png").exists())
-        self.assertTrue((root / "user.png").exists())
+        for step, screenshot_stays in ((lambda: self.engine.begin("chat"), True), (self.engine.cleanup, False)):
+            with self.subTest(screenshot_stays=screenshot_stays):
+                # A new exchange empties this list, so each step gets its own.
+                server.tasks["chat"]["turns"][0]["verification_attachments"] = [
+                    {"origin": "verification", "expires_at": 0, "path": "expired.png"},
+                    {"origin": "user", "expires_at": 0, "path": "user.png"},
+                ]
+                step()
+                self.assertEqual((root / "expired.png").exists(), screenshot_stays)
+                self.assertTrue((root / "user.png").exists())
 
 
 class WiringTests(unittest.TestCase):

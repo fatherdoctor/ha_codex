@@ -140,13 +140,10 @@ class Verification:
         self.execution_lock = threading.Lock()
 
     def begin(self, task_id: str) -> str:
-        """Start the exchange's checks: a new exchange id, no recorded checks, and no expired screenshots.
-
-        The screenshots are those of versions before 0.4.0 (cleanup).
+        """Start the exchange's checks: a new exchange id and no recorded checks.
 
         The exchange id stays in the worker. A request names its chat by thread id (tool_threads).
         """
-        self.cleanup()
         with self.lock:
             capability = secrets.token_urlsafe(32)
             self.capabilities[task_id] = capability
@@ -242,6 +239,10 @@ class Verification:
                 elif operation == "config_check":
                     entry.update(self.check_config())
                     entry["status"] = {"valid": "passed", "invalid": "failed"}.get(entry["result"], "unavailable")
+                    # The chat page shows a check's message.
+                    message = entry.get("errors") or entry.get("warnings")
+                    if message:
+                        entry["message"] = message
                 elif operation == "logs":
                     target = payload.get("target", "core")
                     if target != "core":
@@ -251,9 +252,11 @@ class Verification:
                 elif operation == "dashboard_readback":
                     # Check the path before anything is saved, so a bad path saves nothing.
                     path = dashboard_path(payload)
-                    if payload.get("save_pending") is True:
-                        self.save_pending_dashboard(task_id, path)
-                    entry.update(self.dashboard_readback(path, payload.get("expected_config")))
+                    expected = payload.get("expected_config")
+                    saved = self.save_pending_dashboard(task_id, path) if payload.get("save_pending") is True else None
+                    entry.update(self.dashboard_readback(path, saved if expected is None else expected))
+                    if saved is not None and entry["status"] == "passed":
+                        entry["message"] = "The dashboard was saved to Home Assistant, and a fresh readback matches it."
                 else:
                     raise ValueError("Supported operations: entity, find, config_check, logs, dashboard_readback")
             except Exception as exc:
@@ -345,16 +348,20 @@ class Verification:
         if options.get("codex_sandbox") == "read-only":
             raise ValueError("Dashboard saves are disabled in read-only mode")
 
-    def save_pending_dashboard(self, task_id: str, path: str) -> None:
+    def save_pending_dashboard(self, task_id: str, path: str) -> dict[str, Any] | None:
         """Save the storage file of the dashboard at path when Home Assistant's configuration differs from it.
 
-        The readback that follows then reads the edit. Nothing here can tell who edited the file.
+        Return the saved configuration, or None when Home Assistant already had it. Raise ValueError when the
+        dashboard has no valid storage file or the save fails. Nothing here can tell who edited the file.
         """
         self.require_dashboard_save_permission(task_id)
         dashboard = path.strip("/").split("/")[0]
         refs = [ref for ref in self.dashboards.find_refs()
                 if (ref.get("url_path") or "lovelace") == dashboard]
-        for ref in refs:  # None: no storage file for this dashboard; read the current Core state.
+        if not refs:  # The file is missing, is not a valid dashboard, or the dashboard is kept in YAML.
+            raise ValueError("No valid storage file was found for this dashboard, so nothing was saved")
+        saved = None
+        for ref in refs:
             errors = self.dashboards.validate({"added": [], "changed": [ref["storage_file"]], "deleted": []})
             if errors:
                 raise ValueError("The edited dashboard failed JSON validation")
@@ -371,6 +378,8 @@ class Verification:
                 raise ValueError("Home Assistant did not accept the pending dashboard")
             if self.dashboard_readback(path, config)["status"] != "passed":
                 raise ValueError("The pending dashboard was accepted but API readback differs")
+            saved = config
+        return saved
 
     def cleanup(self) -> None:
         """Delete expired dashboard screenshots that versions before 0.4.0 kept, from known conversation metadata.
