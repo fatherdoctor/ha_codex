@@ -98,7 +98,7 @@ class FileTests(unittest.TestCase):
         with self.path.open("a") as target:
             target.write(text)
 
-    def test_c12_not_a_file_to_edit(self):
+    def test_a_target_or_an_address_that_cannot_be_edited_is_refused_and_nothing_changes(self):
         target = self.root / "target.yaml"
         target.write_text(OWN)
         cases = (
@@ -121,7 +121,7 @@ class FileTests(unittest.TestCase):
                 else:
                     self.path.unlink(missing_ok=True)
 
-    def test_c13_a_change_before_the_replace_is_read_again(self):
+    def test_a_change_before_the_replace_is_read_again(self):
         self.path.write_text(OWN + OTHER)
         changes = [THIRD]
         result = self.remove(hook=lambda: changes and self.append(changes.pop()))
@@ -129,7 +129,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(), "\n" + OTHER + THIRD)
         self.assertEqual(self.copies(), [OWN + OTHER + THIRD])
 
-    def test_c13_a_file_that_keeps_changing_is_refused(self):
+    def test_a_file_that_keeps_changing_is_refused(self):
         self.path.write_text(OWN)
         calls = []
 
