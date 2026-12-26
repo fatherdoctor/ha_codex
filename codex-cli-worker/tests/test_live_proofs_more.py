@@ -488,8 +488,9 @@ class LiveProofs(unittest.TestCase):
         # a new chat does not start a program that is not required while that list is known: it starts its own at its
         # first call. A chat that starts before the list is known rightly starts its own at once. So wait until the
         # first chat's programs are ready (Codex keeps the list before it says ready), and only then start the second.
-        # (codex-rs at rust-v0.179.0: can_defer_stdio_startup in config/src/mcp_types.rs, defer_startup in
-        # codex-mcp/src/connection_manager.rs.)
+        # The next proof holds that window open and counts two. (codex-rs at rust-v0.179.0: the policy
+        # DeferCachedStdio in core/src/session/mcp_runtime.rs, can_defer_stdio_startup in config/src/mcp_types.rs,
+        # defer_startup in codex-mcp/src/connection_manager.rs, publish_if_newest in codex-mcp/src/rmcp_client.rs.)
         wait_ready(app, self.names, mark)
         mark = app.mark()
         second = self.thread(app)
@@ -523,6 +524,38 @@ class LiveProofs(unittest.TestCase):
               "notice names its thread; each thread has its own required tool programs (2 of each); the second thread, "
               "started when the first was ready, called no codex_github or home_assistant_setup tool and started "
               "neither (1 of each); turn/interrupt of one left the other to complete.")
+
+    def test_p10_threads_that_start_before_the_tool_lists_are_known_each_start_their_own(self) -> None:
+        """The other side of the count above: in this window two programs are right, one for each chat."""
+        optional = [name for name in self.names if name not in self.required_names()]
+        self.assertTrue(optional, self.names)
+        holds = [self.root / f"tool-{name}.log.hold" for name in optional]
+        for hold in holds:
+            hold.touch()
+        app = self.start()
+        mark = app.mark()
+        # No program that is not required answers yet, so Codex cannot know its tool list at either start.
+        self.thread(app)
+        self.thread(app)
+        deadline = time.monotonic() + WAIT
+        while (any(len(pids) < 2 for pids in tool_processes(self.root, optional).values())
+               and time.monotonic() < deadline):
+            time.sleep(0.1)
+        for hold in holds:
+            hold.unlink()
+
+        def both_ready(_message: dict[str, Any]) -> bool:
+            """Return True when each of these programs has reported ready twice, once for each chat."""
+            ready = [notice["params"]["name"] for notice in app.notices("mcpServer/startupStatus/updated", mark)
+                     if notice["params"]["status"] == "ready"]
+            return all(ready.count(name) >= 2 for name in optional)
+
+        app.wait_for(both_ready, mark)
+        programs = tool_processes(self.root, optional)
+        self.assertEqual({name: len(pids) for name, pids in programs.items()}, dict.fromkeys(optional, 2), programs)
+        self.assertTrue(all(pid_alive(pid) for pids in programs.values() for pid in pids), programs)
+        print(f"\nP10 (window) holds: two threads that start before {', '.join(optional)} answered each start their "
+              "own, and both stay in use (2 of each).")
 
     # P11 ------------------------------------------------------------------------------------------------------
     def test_p11_the_session_answer_covers_the_same_command_only(self) -> None:

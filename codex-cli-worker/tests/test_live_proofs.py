@@ -20,7 +20,7 @@ it. Before any of that is built, these tests check what the design assumes about
 - P10: two threads of one process run a turn at the same time, each event names its thread, each thread has its
   own required tool programs, a thread that starts when the first is ready does not start the programs that are
   not required (GitHub, the Home Assistant editor) until it calls them, and `turn/interrupt` of one does not stop
-  the other.
+  the other. Two threads that start before those programs have answered each start their own.
 - P11: Codex takes its session answer (acceptForSession) for a plain command, although it lists it only for a
   network request: the same command does not ask again in that thread, and a different command does.
 - P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through
@@ -334,6 +334,8 @@ RELAY = textwrap.dedent('''
         with open(log, "a", encoding="utf-8") as stream:
             stream.write(json.dumps({"kind": kind, "pid": os.getpid(), "time": time.time(), "value": value}) + "\\n")
     write("start", real)
+    while os.path.exists(log + ".hold"):  # a proof makes this file to keep the program from answering Codex
+        time.sleep(0.05)
     for line in sys.stdin.buffer:
         try:
             write("in", json.loads(line))
