@@ -1,5 +1,5 @@
-"""The git work trees the GitHub Link form offers (github_local.py), and the time limit of a push and the fetch rules
-of a repository (github_runner.py).
+"""The git work trees the GitHub Link form offers (github_local.py), and the time limit of a push, the words of a
+refusal and the fetch rules of a repository (github_runner.py).
 
 Every repository is made here with `git init` in a temporary folder; every owner, name and credential is invented.
 """
@@ -18,9 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import github_local  # noqa: E402
+import github_options  # noqa: E402
 import github_runner  # noqa: E402
+import push_guard  # noqa: E402
 from github_local import list_local, parse_origin  # noqa: E402
-from test_github_access import GitRunnerCase  # noqa: E402  (a base class without tests of its own)
+from test_github_access import OTHER, REPO, GitRunnerCase  # noqa: E402  (a base class without tests of its own)
+from test_github_access import git as author_git  # noqa: E402  (with a name for the commits)
 
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
 # Built from parts at run time, so no file holds a value of a token's shape.
@@ -229,6 +232,66 @@ class SlowPushTests(GitRunnerCase):
         stall = int(config.split("task_stall_seconds:", 1)[1].split(None, 1)[0])
         last_look = 30  # the settings are read once more after the push
         self.assertLess(github_runner.PUSH_SECONDS + last_look, stall)
+
+
+class RefusalWordsTests(GitRunnerCase):
+    def test_the_advice_of_a_refused_push_is_the_one_that_helps(self):
+        first = author_git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        (self.repo / "door.pem").write_text("synthetic\n")
+        author_git(self.repo, "add", "door.pem")
+        author_git(self.repo, "commit", "-q", "-m", "add a file")
+        author_git(self.repo, "rm", "-q", "door.pem")
+        author_git(self.repo, "commit", "-q", "-m", "remove it again")
+        refused = self.runner.push(str(self.repo))  # the file is gone, and an earlier commit still holds it
+        self.assertFalse(refused["ok"])
+        self.assertIn("door.pem", refused["text"])
+        self.assertIn("commits that were not pushed yet", refused["text"])
+        author_git(self.repo, "reset", "-q", "--soft", first)  # what the advice says
+        author_git(self.repo, "commit", "-q", "--allow-empty", "-m", "without the file")
+        taken = self.runner.push(str(self.repo))
+        self.assertTrue(taken["ok"], taken["text"])
+
+    def test_the_guide_names_the_files_that_cannot_be_pushed(self):
+        guide = (Path(github_runner.__file__).parent / "DOCS.md").read_text(encoding="utf-8")
+        section = guide.split("## Connect GitHub", 1)[1].split("\n## ", 1)[0]
+        cases = (
+            # the name in the guide, a path with it
+            ("secrets.yaml", "secrets.yaml"), (".storage/", ".storage/example"), (".key", "door.key"),
+            (".pem", "door.pem"), (".p12", "door.p12"), (".pfx", "door.pfx"), ("id_rsa", "id_rsa"),
+            ("id_ed25519", "id_ed25519"), ("id_ecdsa", "id_ecdsa"), (".env", ".env"),
+            (".git-credentials", ".git-credentials"), (".credentials.json", ".credentials.json"),
+            (".claudecode/", ".claudecode/example"), (".tar", "copy.tar"), (".tar.gz", "copy.tar.gz"), (".db", "house.db"),
+        )
+        for name, path in cases:
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", section)
+                self.assertTrue(any(rule.search(path) for rule in push_guard.FORBIDDEN_PATHS))
+        self.assertTrue(any(rule.search("emergency kit.txt") for rule in push_guard.FORBIDDEN_PATHS))
+
+    def test_a_refusal_names_the_card_where_the_page_has_it(self):
+        runner = github_runner.GitRunner(lambda: None, lambda: [REPO], config_root=self.config, share_root=self.share)
+
+        def refusal(call, *args):
+            with self.assertRaises(github_runner.GitHubError) as refused:
+                call(*args)
+            return str(refused.exception)
+
+        texts = {"not connected": refusal(runner.connected_name, OTHER)}
+        git(self.repo, "remote", "set-url", "origin", f"https://github.com/{OTHER}.git")
+        texts["another origin"] = refusal(runner.prepare, str(self.repo))
+        git(self.repo, "remote", "remove", "origin")
+        texts["no origin"] = refusal(runner.prepare, str(self.repo))
+        git(self.repo, "config", "core.pager", "cat")
+        texts["a setting"] = refusal(runner.prepare, str(self.repo))
+        for case, text in texts.items():
+            with self.subTest(case=case):
+                self.assertIn("Settings > Accounts and connections > GitHub", text)
+        # The card has no control for the three options, so their refusal does not send anyone to Settings.
+        for option in github_options.OPTIONS:
+            with self.subTest(option=option):
+                text = github_options.refusal(option, {}, "app", [REPO])
+                self.assertIn("off", text)
+                self.assertNotIn("Settings", text)
 
 
 class FetchRuleTests(GitRunnerCase):

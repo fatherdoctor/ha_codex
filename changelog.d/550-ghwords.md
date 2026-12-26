@@ -1,0 +1,1 @@
+**A refused GitHub push now says what helps: take what was found out of the commits that were not pushed yet.** The guide lists the files that cannot be pushed from the app, and a refusal names the "Sandbox mode" option when that is the cause and the GitHub card by its place in Settings.

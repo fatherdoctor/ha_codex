@@ -159,7 +159,18 @@ What to know:
 - Codex is offered the git operations. Pull requests, issues and Actions results on GitHub are off, and the page has
   no control for them. Only an administrator's request to the app's route `POST /github/options` turns one on. Codex
   reads the list of operations when its GitHub tool starts, so restart the app after a change.
-- If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
+- The app checks every commit that was not pushed yet. It refuses the push when one of them adds or changes one of
+  these files:
+  - `secrets.yaml`, or anything in a `.storage/` folder;
+  - a key file: `.key`, `.pem`, `.p12`, `.pfx`, `id_rsa`, `id_ed25519` or `id_ecdsa`;
+  - a sign-in file: `.env`, `.git-credentials`, `.credentials.json`, or anything in a `.claudecode/` folder;
+  - a backup or a database: `.tar`, `.tar.gz`, `.db`, or a file with "emergency kit" in its name;
+  - a photo that holds its location, or a binary file that the check cannot read.
+
+  It also refuses text that looks like a password, a token, a key, a door code or a phone number.
+- If the app refuses a push, stop and read the reason it gives. Do not look for a way around it. A new commit that
+  removes the file or the text does not help, because the earlier commit still holds it. Take it out of the commits
+  that were not pushed yet, then push again.
 - **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
 - A restore from a Home Assistant backup does not bring the sign-in back. Choose **Connect GitHub** again, or make a
   new token and choose **Use a token instead**. Then check that the card lists your repository.

@@ -262,6 +262,31 @@ class GitHubRouteTests(unittest.TestCase):
                 patch.dict(server.tasks, {"chat": {"permission_mode": "default"}}, clear=True):
             self.assertTrue(ask("push", writing["push"])["ok"])
 
+    def test_a_refused_write_names_what_makes_the_chat_read_only(self):
+        self.service._complete_app(APP_TOKEN)
+        request = json.dumps({"operation": "push", "arguments": {"path": "/share/house"},
+                              "thread_id": "synthetic-thread"}).encode()
+        cases = (
+            # the option, the chat's mode, whether the answer names the option
+            ("read-only", "default", True),
+            ("read-only", "auto-review", True),
+            ("read-only", "read-only", True),
+            ("workspace-write", "read-only", False),
+        )
+        for sandbox, mode, named in cases:
+            options = {**server.DEFAULT_OPTIONS, "codex_sandbox": sandbox}
+            (self.root / "options.json").write_text(json.dumps(options), encoding="utf-8")
+            with self.subTest(sandbox=sandbox, mode=mode), \
+                    patch.object(server, "read_options", return_value=options), \
+                    patch.object(self.service, "find_task", return_value="chat"), \
+                    patch.object(self.service.runner, "push") as push, \
+                    patch.dict(server.tasks, {"chat": {"permission_mode": mode}}, clear=True):
+                answer = self.service.answer(request)
+                self.assertFalse(answer["ok"])
+                self.assertEqual("Sandbox mode" in answer["text"], named, answer["text"])
+                self.assertEqual("This chat is Read only" in answer["text"], not named, answer["text"])
+                push.assert_not_called()
+
     def test_check_stores_an_added_repository_and_accept_makes_it_usable(self):
         self.service._complete_app(APP_TOKEN)
         self.http.gets = app_answers((REPO, OTHER))
