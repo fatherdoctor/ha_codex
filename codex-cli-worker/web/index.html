@@ -37,6 +37,7 @@
     <script src="assets/vendor/katex.min.js" defer></script>
     <script src="assets/markdown.js" defer></script>
     <script src="assets/chat-core.js" defer></script>
+    <script src="assets/chat-connection.js" defer></script>
     <script src="assets/chat-thread.js" defer></script>
     <script src="assets/chat-activity.js" defer></script>
     <script src="assets/chat-settings.js" defer></script>
@@ -93,6 +94,7 @@
             ><button id="select-delete" type="button" class="icon select-icon" aria-label="Delete" title="Delete"></button
           ></span>
         </div>
+        <p id="list-connection" class="sidebar-error" hidden>Connection lost. Reconnecting…</p>
         <p id="sidebar-error" class="sidebar-error" role="alert" hidden></p>
         <nav id="chat-list" aria-label="Saved chats"></nav>
         <p id="list-empty" class="muted">
@@ -225,6 +227,7 @@
             <div class="settings-actions"><button id="agents-notice-open">Open instructions</button
               ><button id="agents-notice-dismiss" class="subtle">Dismiss</button></div>
           </section>
+          <p id="chat-connection" role="status" hidden>Connection lost. Reconnecting…</p>
           <p id="notice" role="status" hidden></p>
           <p id="error" role="alert" hidden></p>
           <section id="signin-line" class="signin-line" role="status" hidden>

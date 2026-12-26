@@ -298,14 +298,16 @@ async function api(path, body, method, { limitMs } = {}) {
     throw workerError(
       data.error || `The worker returned HTTP ${response.status}.`,
       response.status,
+      Boolean(data.error),
     );
   return data;
 }
 
-/** Build an error that keeps the HTTP status so callers can tell 404 apart. */
-function workerError(message, status) {
+/** Build an error that keeps the HTTP status so callers can tell 404 apart; answered: the words are the worker's own. */
+function workerError(message, status, answered = false) {
   const error = new Error(message);
   error.status = status;
+  error.answered = answered;
   return error;
 }
 /** Create an element with the given text and optional class name. */
@@ -315,8 +317,9 @@ function textNode(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-/** Show or clear the error line above the composer. */
+/** Show or clear the error line above the composer. The connection line speaks for a lost read (chat-connection.js). */
 function showError(error) {
+  if (error?.lostRead) return;
   $("error").textContent = error ? String(error.message || error) : "";
   $("error").hidden = !error;
 }
