@@ -8944,6 +8944,15 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
         active_task_runners.add(task_id)
         try:
             turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
+        except Exception as exc:
+            # The new exchange is not open yet, so a failure recorded now would replace the result of the one before it.
+            print(f"Could not save the files attached to a message for {task_id}: {redact(str(exc))}", flush=True)
+            shutil.rmtree(upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
+            active_task_runners.discard(task_id)
+            start_next_queued()
+            return jsonify({"ok": False, "task_id": task_id,
+                            "error": "Could not save the attached files, so the message was not sent. Try again."}), 500
+        try:
             open_turn(task_id, task, turn, settings)
         except Exception as exc:
             record_background_start_failure(task_id, exc)
