@@ -23,6 +23,7 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 )
 
 import github_access as gh  # noqa: E402
+from github_transfer import TransferFolder  # noqa: E402
 
 # The name of the key a planted line carries (PushTests); the value behind it is invented and made at run time.
 PLANTED_NAME = "api_password"
@@ -390,6 +391,7 @@ class GitRunnerTests(GitRunnerCase):
         self.assertEqual(pairs["credential.helper"], "")
         self.assertEqual(pairs["core.fsmonitor"], "false")
         self.assertEqual(pairs["protocol.allow"], "never")
+        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
         calls = []
         real = subprocess.run
 
@@ -650,9 +652,200 @@ class PushTests(GitRunnerCase):
                 self.assertFalse(fsmonitor.exists(), "fsmonitor ran")
                 self.assertFalse(ssh.exists(), "the ssh command ran")
 
-    def test_a_redirect_planted_after_the_check_gets_no_token(self):
-        """A URL rewrite planted in the gap cannot be undone by the environment; the askpass helper answers
-        only github.com, so the redirected request gets no token (see the askpass test), and the run fails."""
+    def closed_runner(self, **options):
+        """The worker's own runner, https only, with github.com rewritten to a closed port of this computer."""
+        class ClosedPort(gh.GitRunner):
+            def env(self, credentialed=True):
+                env = super().env(credentialed)
+                count = int(env["GIT_CONFIG_COUNT"])
+                env[f"GIT_CONFIG_KEY_{count}"] = "url.https://127.0.0.1:9/.insteadOf"
+                env[f"GIT_CONFIG_VALUE_{count}"] = "https://github.com/"
+                env["GIT_CONFIG_COUNT"] = str(count + 1)
+                return env
+
+            def origin_repository(self, repo):
+                return REPO
+
+        return ClosedPort(lambda: APP_TOKEN, lambda: [REPO], config_root=self.config, share_root=self.share,
+                          guard=str(WORKER / "push_guard.py"), **options)
+
+    def test_a_setting_for_one_protocol_planted_after_the_check_has_no_effect(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        settings = ((f"url.{self.remote.as_uri()}.insteadOf", f"https://github.com/{REPO}.git"),
+                    ("protocol.file.allow", "always"))
+        head = git(self.remote, "rev-parse", "refs/heads/main").stdout
+        runner = self.closed_runner(askpass="/bin/false")
+
+        def plant():
+            for key, value in settings:
+                git(self.repo, "config", key, value)
+
+        for operation in ("fetch", "pull", "push"):
+            with self.subTest(operation=operation):
+                for key, _ in settings:
+                    git(self.repo, "config", "--unset-all", key, check=False)
+                git(self.repo, "commit", "-q", "--allow-empty", "-m", operation)
+                with self.plant_after_check(runner, plant):
+                    result = getattr(runner, operation)(str(self.repo))
+                self.assertFalse(result["ok"], result["text"])
+                if operation != "push":  # the push guard's own ls-remote fails first and keeps git's message
+                    self.assertIn("https://127.0.0.1:9/", result["text"])
+                self.assertEqual(git(self.repo, "for-each-ref", "refs/remotes").stdout, "")
+                self.assertEqual(git(self.remote, "rev-parse", "refs/heads/main").stdout, head)
+        # The control, in the repository itself: with the worker's environment, and without its list of protocols.
+        env = runner.env(False)
+        listed = ["git", "-C", str(self.repo), "ls-remote", "origin"]
+        walled = subprocess.run(listed, env=env, capture_output=True, text=True)
+        self.assertNotEqual(walled.returncode, 0)
+        del env["GIT_ALLOW_PROTOCOL"]
+        self.assertIn(head.strip(), subprocess.run(listed, env=env, capture_output=True, text=True).stdout)
+
+    def test_an_alternate_refs_command_planted_after_the_check_never_runs(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        marker = self.markers / "alternate"
+        key = "core.alternateRefsCommand"
+        (self.repo / ".git" / "objects" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "objects" / "info" / "alternates").write_text(f"{self.remote / 'objects'}\n")
+
+        def plant():
+            git(self.repo, "config", key, f"touch '{marker}'; true")
+
+        for operation in ("fetch", "pull", "push"):
+            with self.subTest(operation=operation):
+                git(self.repo, "config", "--unset-all", key, check=False)
+                git(self.repo, "commit", "-q", "--allow-empty", "-m", operation)
+                with self.plant_after_check(self.runner, plant):
+                    result = getattr(self.runner, operation)(str(self.repo))
+                self.assertTrue(result["ok"], result["text"])
+                self.assertFalse(marker.exists(), "the planted command ran")
+        # The control, in the repository itself: with the worker's environment, and without its value for this key.
+        env = self.runner.env(False)
+        fetch = ["git", "-C", str(self.repo), "fetch", "origin"]
+        subprocess.run(fetch, env=env, check=True, capture_output=True)
+        self.assertFalse(marker.exists(), "the override did not win")
+        index = next(i for i in range(int(env["GIT_CONFIG_COUNT"])) if env[f"GIT_CONFIG_KEY_{i}"] == key)
+        env[f"GIT_CONFIG_KEY_{index}"], env[f"GIT_CONFIG_VALUE_{index}"] = "core.pager", "cat"
+        subprocess.run(fetch, env=env, check=True, capture_output=True)
+        self.assertTrue(marker.exists())
+
+    def test_a_hook_in_the_settings_planted_after_the_check_never_runs(self):
+        """Git 2.54 and later take a hook from the settings too; the fetched refs are written without them."""
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        marker, tracking = self.markers / "configured", "refs/remotes/origin/main"
+
+        def plant():
+            git(self.repo, "update-ref", "-d", tracking)  # so the fetch has a ref to write
+            git(self.repo, "config", "hook.planted.command", f"cat >/dev/null; touch '{marker}'; true")
+            git(self.repo, "config", "hook.planted.event", "reference-transaction")
+
+        with self.plant_after_check(self.runner, plant):
+            result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertFalse(marker.exists(), "the planted hook ran")
+        head = git(self.repo, "rev-parse", "HEAD").stdout
+        self.assertEqual(git(self.repo, "rev-parse", tracking).stdout, head)
+        version = git(self.repo, "version").stdout.split()[2].split(".")
+        if (int(version[0]), int(version[1])) >= (2, 54):  # the control, in the repository itself
+            subprocess.run(["git", "-C", str(self.repo), "update-ref", "refs/remotes/origin/control", head.strip()],
+                           env=self.runner.env(False), capture_output=True)
+            self.assertTrue(marker.exists())
+
+    def test_a_fetch_brings_the_repository_up_to_date_and_leaves_the_rest(self):
+        """New, moved and removed remote branches and new tags arrive; origin/HEAD, local work and the folder of the
+        worker are as they should be."""
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        first = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.remote, "update-ref", "refs/heads/old", first)
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.assertTrue(self.runner.fetch(str(self.repo))["ok"])
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git(self.repo, "pack-refs", "--all")
+        git(self.repo, "tag", "mine")
+        other = Path(self.temp.name) / "other"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True, capture_output=True)
+        git(other, "commit", "-q", "--allow-empty", "-m", "second")
+        git(other, "tag", "v1")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/main", "v1", ":refs/heads/old")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/old/next")  # takes the place of the removed branch
+        second = git(other, "rev-parse", "HEAD").stdout.strip()
+        scratch = Path(self.temp.name) / "scratch"
+        (scratch / "transfer-left").mkdir(parents=True)  # by a worker that was stopped
+        self.runner.scratch = lambda: scratch
+        result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        refs = git(self.repo, "for-each-ref", "--format=%(refname) %(objectname) %(symref)").stdout.splitlines()
+        self.assertEqual([line.strip() for line in refs], [
+            f"refs/heads/main {first}", f"refs/remotes/origin/HEAD {second} refs/remotes/origin/main",
+            f"refs/remotes/origin/main {second}", f"refs/remotes/origin/old/next {second}",
+            f"refs/tags/mine {first}", f"refs/tags/v1 {second}"])
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout, "")
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_source_only_fetch_updates_fetch_head(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        git(self.repo, "config", "remote.origin.fetch", "refs/heads/main")
+        result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertEqual(git(self.repo, "rev-parse", "FETCH_HEAD").stdout.strip(), head)
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/remotes").stdout, "")
+
+    def test_fetch_head_marks_the_current_upstream_for_merge(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        git(self.repo, "branch", "--set-upstream-to=origin/main")
+        result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.assertTrue((self.repo / ".git" / "FETCH_HEAD").read_text().startswith(f"{head}\t\t"))
+
+    def test_local_update_timeout_still_records_an_accepted_push(self):
+        recorded = []
+        self.runner.pushed = lambda name, accepted: recorded.append((name, accepted))
+        with patch.object(TransferFolder, "_save", side_effect=subprocess.TimeoutExpired("git", 30)):
+            result = self.runner.push(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertIn("local git updates", result["text"])
+        self.assertEqual(recorded, [(REPO, True)])
+
+    def test_fetch_preserves_a_tracking_ref_changed_during_transfer(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        self.commit("remote.md", "remote\n")
+        git(self.repo, "push", self.remote.as_uri(), "HEAD:refs/heads/main")
+        self.commit("local.md", "local\n")
+        local = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        tracking = "refs/remotes/origin/main"
+        save = TransferFolder.save
+
+        def save_after_local_update(folder):
+            git(self.repo, "update-ref", tracking, local)
+            return save(folder)
+
+        with patch.object(TransferFolder, "save", save_after_local_update):
+            result = self.runner.fetch(str(self.repo))
+        self.assertFalse(result["ok"], result["text"])
+        self.assertEqual(git(self.repo, "rev-parse", tracking).stdout.strip(), local)
+
+    def test_a_shallow_repository_still_fetches_and_pushes(self):
+        self.commit("second.md", "second\n")
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        origin = git(self.repo, "remote", "get-url", "origin").stdout.strip()
+        self.repo = self.config / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", self.remote.as_uri(), str(self.repo)], check=True,
+                       capture_output=True)
+        git(self.repo, "remote", "set-url", "origin", origin)
+        self.commit("third.md", "third\n")
+        for operation in ("fetch", "push"):
+            with self.subTest(operation=operation):
+                result = getattr(self.runner, operation)(str(self.repo))
+                self.assertTrue(result["ok"], result["text"])
+        self.assertEqual(self.remote_heads(), "refs/heads/main " + git(self.repo, "rev-parse", "HEAD").stdout.strip())
+
+    def test_a_redirect_planted_after_the_check_has_no_effect_and_gets_no_token(self):
+        """A URL rewrite planted in the gap is not read, so git goes to the worker's own address. The askpass helper
+        answers only github.com, so any other address would get no token either (see the askpass test)."""
         credential = Path(self.temp.name) / "credential.json"
         credential.write_text(json.dumps({"kind": "app", "token": APP_TOKEN}))
         log = self.markers / "asked"
@@ -661,10 +854,10 @@ class PushTests(GitRunnerCase):
                           .replace('CREDENTIAL = "/data/github/credential.json"', f"CREDENTIAL = {str(credential)!r}")
                           .replace("def main(argv):", f"def main(argv):\n    open({str(log)!r}, 'a').write(repr(argv[1:]) + '\\n')"))
         helper.chmod(0o755)
-        runner = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO], config_root=self.config, share_root=self.share, askpass=str(helper))
+        runner = self.closed_runner(askpass=str(helper))
 
         def plant():
-            git(self.repo, "config", "url.http://127.0.0.1:9/.insteadOf", "https://github.com/")
+            git(self.repo, "config", "url.https://127.0.0.1:9/planted/.insteadOf", f"https://github.com/{REPO}")
 
         real_origin = runner.origin_repository
 
@@ -677,6 +870,8 @@ class PushTests(GitRunnerCase):
             result = runner.fetch(str(self.repo))
         self.assertFalse(result["ok"])
         self.assertNotIn(APP_TOKEN, result["text"])
+        self.assertIn(f"https://127.0.0.1:9/{REPO}", result["text"])
+        self.assertNotIn("planted", result["text"])
         if log.exists():
             self.assertNotIn("github.com", log.read_text())  # never asked as GitHub, so never given the token
 
@@ -734,6 +929,7 @@ class PlantedTransportTests(GitRunnerCase):
             "url sslCAInfo": [resolve, (f"http.{url}.sslCAInfo", ca)],
             "url sslCAPath": [resolve, (f"http.{url}{REPO}.git.sslCAPath", capath)],
             "sslVerify": [resolve, ("http.sslVerify", "false")],
+            "url sslVerify": [(f"http.{url}.sslVerify", "false")],
             "all": [resolve, ("http.sslCAInfo", ca), ("http.sslCAPath", capath), ("http.extraHeader", "X-Planted: 1"),
                     ("http.cookieFile", str(self.server.ca)), ("http.saveCookies", "true")],
         }
@@ -770,11 +966,23 @@ class PlantedTransportTests(GitRunnerCase):
                         self.assertIn("certificate", result["text"].lower())
                     self.assertIn("settings changed while git ran", result["text"])
 
-    def test_without_the_pin_the_planted_folder_is_trusted(self):
-        """The control: the same plant reaches the server on the 0.3.0 settings, so the test above can fail."""
-        result = self.run_planted(self.https_runner(pinned=False), "fetch", self.plants()["sslCAPath"])
-        self.assertFalse(result["ok"])
-        self.assertNotEqual(self.server.requests, [])
+    def test_the_plants_work_where_the_repository_settings_are_read(self):
+        """The control: git in the repository itself reaches the server, so the test above can fail. The runner does
+        not, also without the pin, because its transfer does not read those settings."""
+        for name, pinned in (("sslCAPath", False), ("url sslVerify", True)):
+            with self.subTest(plant=name):
+                runner, settings = self.https_runner(pinned=pinned), self.plants()[name]
+                self.server.clear()
+                self.assertFalse(self.run_planted(runner, "fetch", settings)["ok"])
+                self.assertEqual(self.server.requests, [])
+                for key, value in settings:
+                    git(self.repo, "config", "--add", key, value)
+                read = subprocess.run(["git", "-C", str(self.repo), "ls-remote", "origin"], env=runner.env(),
+                                      capture_output=True)
+                for key, _ in settings:
+                    git(self.repo, "config", "--unset-all", key)
+                self.assertNotEqual(read.returncode, 0)  # the server answers 401, and the helper gives no sign-in
+                self.assertNotEqual(self.server.requests, [])
 
     def test_the_overrides_pin_the_transport(self):
         env = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO]).env()

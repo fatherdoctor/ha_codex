@@ -220,7 +220,8 @@ class GitHubService:
         self.failures = 0
         self.next_check = 0.0
         self.runner = runner or GitRunner(self.store.read_token, self.connected_repositories, used=self.remember_working,
-                                          pushed=self.record_push)
+                                          pushed=self.record_push,
+                                          scratch=lambda: self.store.root)  # no sandbox sees this folder
 
     # -- state ---------------------------------------------------------------------------------------------
     def connected_repositories(self) -> list[str]:
