@@ -494,13 +494,14 @@
           <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
           <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
           <p id="schedule-chat-note" class="muted"></p>
-          <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="read-only">Read only</option></select>
+          <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="auto-review">Approve for me</option><option value="read-only">Read only</option><option value="full-access">Full access</option></select>
+          <p class="muted">While Full access is off in Settings, a run set to it uses Ask for approval.</p>
           <label for="schedule-kind">Other timing</label><select id="schedule-kind"><option value="">None: use the choice under "When?"</option><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron line (Home Assistant time)</option></select>
           <div id="schedule-custom" hidden>
             <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
             <p id="schedule-format-note" class="muted"></p>
           </div>
-          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs per UTC day. The assistant runs one task at a time.</p>
+          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs per UTC day. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
             <div class="settings-actions"><button id="schedule-toggle" type="button" class="subtle">Pause</button><button id="schedule-delete" type="button" class="subtle">Delete schedule</button></div>
