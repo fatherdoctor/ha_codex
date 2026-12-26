@@ -265,18 +265,42 @@ $("app-pairing-new").onclick = () => {
 $("connection-dialog").addEventListener("close", () => polls.remote.stop());
 
 // Workspace rules are loaded only when Workspace instructions in Settings opens their dedicated editor.
+let workspaceSession = 0;
 $("workspace-open").onclick = async () => {
+  workspaceSession++;
   $("settings").close();
   $("workspace-dialog").showModal();
-  $("agents").disabled = $("save-agents").disabled = true;
+  $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = true;
   $("workspace-result").textContent = "Loading…";
   try {
     const data = await api("agents");
     $("builtin-text").textContent = data.builtin || "";
     $("agents").value = data.content || "";
-    $("agents").disabled = $("save-agents").disabled = false;
+    $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = false;
     $("workspace-result").textContent = "";
   } catch (error) { $("workspace-result").textContent = error.message; }
+};
+/** Put the shipped starter text into the editor. Only Save instructions writes it to the file. */
+$("load-starter").onclick = async () => {
+  const editor = $("agents");
+  const session = workspaceSession;
+  $("load-starter").disabled = true;
+  try {
+    const {content} = await api("agents/starter");
+    // Ignore an answer for an editor session that has closed.
+    if (session !== workspaceSession || !$("workspace-dialog").open || editor.disabled) return;
+    // Checked after the answer came, so text typed in the meantime counts too.
+    if (editor.value.trim() && editor.value !== content &&
+        !window.confirm("Replace the text in the editor with the starter text?")) return;
+    editor.value = content;
+    // An outside click must not throw the loaded text away.
+    dirtyDialogs.add($("workspace-dialog"));
+    $("workspace-result").textContent = "Starter text loaded. It is not saved yet.";
+  } catch (error) {
+    if (session === workspaceSession && $("workspace-dialog").open) $("workspace-result").textContent = error.message;
+  } finally {
+    if (session === workspaceSession) $("load-starter").disabled = editor.disabled;
+  }
 };
 $("save-agents").onclick = async () => {
   $("save-agents").disabled = true;

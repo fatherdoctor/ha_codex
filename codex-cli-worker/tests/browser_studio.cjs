@@ -141,6 +141,41 @@ fs.mkdirSync(output,{recursive:true});
    assert.equal(await page.locator('#builtin-text').evaluate(e=>getComputedStyle(e).fontStyle),'italic');
    const above=await page.evaluate(()=>document.getElementById('builtin-text').getBoundingClientRect().bottom<=document.getElementById('agents').getBoundingClientRect().top);
    assert.ok(above);
+   // Load starter fills the editor, asks only before it replaces other text, and saves nothing.
+   const savedBefore=(await (await page.request.get(base+'agents')).json()).content;
+   const starter=(await (await page.request.get(base+'agents/starter')).json()).content;
+   for (const [text,answer,expected] of [['',null,starter],['Other rules.',false,'Other rules.'],['Other rules.',true,starter]]) {
+    let asked=0;
+    const reply=dialog=>{asked++;return answer?dialog.accept():dialog.dismiss();};
+    page.on('dialog',reply);
+    await page.locator('#agents').fill(text);
+    await page.locator('#load-starter').click();
+    await page.waitForFunction(()=>!document.getElementById('load-starter').disabled);
+    page.off('dialog',reply);
+    assert.equal(await page.locator('#agents').inputValue(),expected);
+    assert.equal(asked,answer===null?0:1);
+   }
+   assert.equal((await (await page.request.get(base+'agents')).json()).content,savedBefore);
+   // An answer for a closed editor must not change a later session.
+   let releaseStarter, starterArrived;
+   const heldStarter=new Promise(resolve=>{releaseStarter=resolve;});
+   const starterRequested=new Promise(resolve=>{starterArrived=resolve;});
+   const holdRoute=async route=>{starterArrived();await heldStarter;await route.fulfill({json:{ok:true,content:starter}});};
+   await page.route('**/agents/starter',holdRoute);
+   await page.locator('#agents').fill('');
+   await page.locator('#load-starter').click();
+   await starterRequested;
+   await page.locator('[data-close="workspace-dialog"]').first().click();
+   await footRow('#settings-button');
+   await page.locator('#workspace-open').click();
+   await page.waitForFunction(()=>!document.getElementById('agents').disabled);
+   await page.locator('#agents').fill('');
+   const oldAnswer=page.waitForResponse(r=>r.url().endsWith('/agents/starter'));
+   releaseStarter();
+   await oldAnswer;
+   await page.waitForTimeout(100);
+   assert.equal(await page.locator('#agents').inputValue(),'');
+   await page.unroute('**/agents/starter',holdRoute);
    const saved=page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/agents'));
    await page.locator('#agents').fill('Synthetic workspace rules.');
    await page.locator('#save-agents').click();

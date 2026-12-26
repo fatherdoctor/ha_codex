@@ -302,7 +302,8 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
   `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder) without a request. The automatic
   backup leaves `/media` out unless you include it.
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
-  short starter file once. It is yours to change or delete.
+  short starter file once. It is yours to change or delete. **Load starter** in the editor puts the starter text of
+  the installed version there. It asks before it replaces other text, and nothing is written until you save.
 - The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
   them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
