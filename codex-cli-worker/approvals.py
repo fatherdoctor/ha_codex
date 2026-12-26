@@ -1,9 +1,8 @@
 """Bridge Codex app-server turns to explicit, single-action user approvals.
 
 The worker owns the process and authentication. This adapter owns JSON-RPC correlation and live requests; only redacted
-display records leave it. Approval responses never install command rules. The one wider answer is "Allow for this chat",
-which sends Codex's own session decision (acceptForSession) for a command or file change; Codex keeps it in memory for
-the loaded thread only.
+display records leave it. Approval responses never install command rules. The one wider answer, "Allow for this chat", is
+Codex's own session decision for a command, a file change or a GitHub tool, kept in memory for the loaded thread only.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from contextlib import suppress
 from typing import Any, Callable, TextIO
 from urllib.parse import urlsplit
 
+import github_mcp
 import ha_setup
 import ha_setup_mcp
 import hass_mcp
@@ -44,7 +44,7 @@ QUESTION_FIELD_LIMIT = 12
 QUESTION_OPTION_LIMIT = 50
 QUESTION_LINK_LIMIT = 2000
 # The answers the page can send. "allow_chat" is the page's word, never a protocol value: the worker alone maps it to
-# Codex's acceptForSession (decision_result), and only for a request that offers it (can_allow_chat). "answer" is for
+# Codex's session answer (decide), and only for a request that offers it (can_allow_chat). "answer" is for
 # a tool's question only, which takes no "allow".
 DECISIONS = frozenset({"allow", "allow_chat", "answer", "deny"})
 # Codex's session decision for a command or a file change (app-server-protocol v2/item.rs at rust-v0.166.0). Codex
@@ -53,12 +53,12 @@ DECISIONS = frozenset({"allow", "allow_chat", "answer", "deny"})
 # that unloads and resumes starts empty.
 SESSION_DECISION = "acceptForSession"
 
-# The (server, tool) pairs whose action requests get a page card: the two tools of home_assistant_call that change
-# something (call, and app for the apps of this Home Assistant), and the write tools of the bundled Home Assistant MCP
-# server (hass_mcp.py), which Codex asks about before each call. The tools of the ChatGPT apps get a card too
-# (app_tool_request). Codex's question about any other server or tool is still declined (_elicitation_refusal).
+# The (server, tool) pairs whose action requests get a page card: the tools that change something, those of the other
+# modules by the lists there. The tools of the ChatGPT apps get a card too (app_tool_request). Codex's question about
+# any other server or tool is still declined (_elicitation_refusal).
 TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
                         *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
+                        *((github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS),
                         *((ha_setup_mcp.SERVER_NAME, tool) for tool in ha_setup_mcp.PROMPT_TOOLS)})
 
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
@@ -89,9 +89,11 @@ def show_direction_marks(text: str) -> str:
     return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
 
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
-    """Describe an editor or device change using the same redacted arguments the page displays."""
+    """Describe an editor, device or GitHub change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
     words = None
+    if record.get("kind") == "tool" and server == github_mcp.SERVER_NAME:
+        words = github_mcp.card_words(tool, record)
     if (record.get("kind") == "tool" and record["can_allow"]
             and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
         words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
@@ -106,7 +108,7 @@ def _elicitation_refusal(params: dict[str, Any]) -> str:
 def decision_result(kind: str, decision: str) -> dict[str, Any]:
     """The reply Codex reads for a request of this kind: a tool's form, or a command's or file change's decision."""
     if kind == "tool":
-        if decision == "allow_chat":
+        if decision == "allow_chat":  # Only decide sends the session answer, for a card that offers it.
             raise ValueError("A tool request has no answer for this chat.")
         # Accept with no remember option is one approval; Codex asks again before the next call.
         return {"action": "accept" if decision == "allow" else "decline", "content": None, "_meta": None}
@@ -516,8 +518,7 @@ class AppServerSession:
                 record["question"], clipped = self._display(params.get("message"))
             record["tool"] = f"{server}.{tool}"
             arguments = params["_meta"].get("tool_params")
-            record["arguments"], arguments_clipped = self._display(
-                json.dumps(arguments, indent=2, sort_keys=True, ensure_ascii=False))
+            record["arguments"], arguments_clipped = self._display(json.dumps(arguments, indent=2, sort_keys=True, ensure_ascii=False))
             clipped |= arguments_clipped
             record["scope"] = "Allow this one tool call once. Codex asks again before the next one."
             record["can_allow"] = isinstance(arguments, dict)
@@ -555,7 +556,7 @@ class AppServerSession:
             record["note"] = "The complete action is missing, too large, or redacted. Deny it and request an action without hidden details."
         else:
             record["note"] = "Known credentials are hidden. This does not change your sandbox setting or approve future requests."
-        record.update(self._chat_offer(record))
+        record.update(self._chat_offer(record, (params.get("_meta") or {}).get("persist") if kind == "tool" else None))
         record["confirmation"] = _tool_confirmation(record)
         self._records.append(record)
         if self.unattended:
@@ -570,34 +571,33 @@ class AppServerSession:
         # Persist the reviewable request before it can receive a decision.
         self.on_approvals(copy.deepcopy(self._records))
 
-    def _chat_offer(self, record: dict[str, Any]) -> dict[str, Any]:
+    def _chat_offer(self, record: dict[str, Any], persist: Any = None) -> dict[str, Any]:
         """Say whether the card offers "Allow for this chat", with the button's label and what it means here.
 
-        Only a command or a file change that can be allowed once gets it, because only those have Codex's session
-        decision. A tool question is left out: its session answer would allow every later call of that tool with any
-        arguments, which the card cannot show. The offer does not follow the request's availableDecisions: Codex
+        A command, a file change or a GitHub tool that can be allowed once gets it, a tool only when Codex offers it too
+        (github_mcp.chat_words). For a command the offer does not follow the request's availableDecisions: Codex
         0.166.0 lists acceptForSession for a network request only, yet takes it for any command and keeps it for
         that exact command, folder and sandbox (app-server does not check the answer against the list; core caches
         by ApprovalAction keys). test_live_proofs.py proves this on the pinned CLI, so a pin that changes it fails.
         On the start path the Codex process ends with the exchange, so the answer lasts for this message only.
         """
-        if record["kind"] not in ("command", "file_change") or not record["can_allow"]:
+        tool = record["kind"] == "tool"
+        what = github_mcp.chat_words(record["tool"], persist) if tool else ""
+        if not record["can_allow"] or tool and not what:
             return {"can_allow_chat": False}
         if record["kind"] == "file_change":
             what = "Codex changes these same files without asking again"
         elif record.get("network"):
             what = f"Codex reaches {record['network']} without asking again"
-        else:
+        elif not tool:
             what = "Codex runs this same command in this folder without asking again"
-        if self.owns_connection:
-            span, lasts = "this message", "until this message is done"
-        else:
-            span, lasts = "this chat", "until the chat is paused or the app restarts"
+        span, lasts = (("this message", "until this message is done") if self.owns_connection
+                       else ("this chat", "until the chat is paused or the app restarts"))
         # The default note says the card approves no future request; with this offer only Allow once keeps that.
         return {"can_allow_chat": True, "chat_span": span, "chat_label": f"Allow for {span}",
-                "chat_scope": f"Allow for {span}: {what}, {lasts}. Other commands and files still ask.",
-                "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve "
-                        "future requests."}
+                "chat_scope": f"Allow for {span}: {what}, {lasts}. "
+                              + ("Everything else still asks." if tool else "Other commands and files still ask."),
+                "note": "Known credentials are hidden. Allow once does not change your sandbox setting or approve future requests."}
 
     def _app_names(self, tool: str, connector_name: Any) -> tuple[str, str]:
         """The tool and app names that an app card and its log line show; a name that redaction changes is generic."""
@@ -607,11 +607,11 @@ class AppServerSession:
     def _tool_card(self, params: dict[str, Any]) -> tuple[str, str] | None:
         """Return (server, tool) when this tool question gets a page card in this chat, else None.
 
-        A Read only chat promises that nothing changes, and an app tool acts outside the sandbox, in the app's own
-        service, so there an app tool question is declined as before.
+        A Read only chat promises that nothing changes, so there a question is declined about an app tool, which acts in
+        the app's own service, and about a GitHub tool, which the worker refuses too (github_access.py: READ_ONLY_OPERATIONS).
         """
         if self.thread_params.get("sandbox") == "read-only":
-            return tool_request(params)
+            return None if params.get("serverName") == github_mcp.SERVER_NAME else tool_request(params)
         return tool_request(params) or app_tool_request(params)
 
     def _hold_question(self, request_id: Any, params: dict[str, Any]) -> bool:
@@ -679,9 +679,10 @@ class AppServerSession:
         """Decline a tool question that has no card here, say so in the chat, and log the server's name."""
         self._write({"id": request_id, "result": {"action": "decline"}})
         message = _elicitation_refusal(params)
-        # Today only Read only declines an app tool question (see _tool_card); test both, so a later mode that
-        # declines one does not show this Read only sentence.
-        if app_tool_request(params) and self.thread_params.get("sandbox") == "read-only":
+        # Test the mode too, so a later mode that declines one of these (_tool_card) does not show a Read only sentence.
+        if tool_request(params) and self.thread_params.get("sandbox") == "read-only":
+            message = github_mcp.READ_ONLY_DECLINED
+        elif app_tool_request(params) and self.thread_params.get("sandbox") == "read-only":
             message = ("A ChatGPT app asked to run one of its tools. A Read only chat changes nothing, so it was "
                        "declined. Switch the chat to Default to approve app tools one call at a time.")
         self.on_event({"type": "error", "message": message})
@@ -712,7 +713,8 @@ class AppServerSession:
             question = record["kind"] == "question"
             if decision != "deny" and question != (decision == "answer"):
                 raise ValueError("Answer this question or deny it." if question else "This request takes no answer. Allow it or deny it.")
-            result = decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision)
+            result = (github_mcp.SESSION_ANSWER if decision == "allow_chat" and record["kind"] == "tool" else
+                      decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision))
             if decision == "answer":
                 fields = self._questions[approval_id]
                 if fields is not None:  # A link is accepted with no content.
@@ -740,9 +742,8 @@ class AppServerSession:
                 if question or record["kind"] == "tool":
                     # Logged after delivery, so the line shows the final status: a decision that could not
                     # reach Codex reads expired, not allowed. Names only: the arguments can hold a message's text.
-                    outcome = record["status"] + " by the owner"
-                    if record["status"] == "expired":
-                        outcome = "expired: the owner's decision did not reach Codex"
+                    outcome = ("expired: the owner's decision did not reach Codex" if record["status"] == "expired"
+                               else record["status"] + " by the owner")
                     subject = (f"Question from {record['server'] or 'an unnamed server'}" if question
                                else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}")
                     print(f"{subject} {outcome}.", flush=True)

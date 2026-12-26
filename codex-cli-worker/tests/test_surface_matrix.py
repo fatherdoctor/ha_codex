@@ -84,6 +84,9 @@ PENDING_WAYS_IN = {
         PAGE: ("home_assistant_setup.device_read",), SERVICE: ("home_assistant_setup.device_read",), "ChatGPT app": ()},
     "Name a device and set its room": {
         PAGE: ("home_assistant_setup.device",), SERVICE: ("home_assistant_setup.device",), "ChatGPT app": ()},
+    # github_write is listed too while the owner has turned on pull requests or issues.
+    "Push to a GitHub repository": {
+        PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",), "ChatGPT app": ()},
 }
 
 
@@ -94,6 +97,8 @@ APP_TOOL = "home_assistant_call.app"
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
 ASKING_TOOLS = {CALL_TOOL, APP_TOOL, "home_assistant_setup.automation", "home_assistant_setup.device", *MCP_CONTROL,
                 *MCP_DASHBOARD}
+# Codex asks about this one too, and keeps the answer "Allow for this chat" ("auto").
+CHAT_TOOLS = {"codex_github.github_push"}
 
 CONFIG = re.compile(r"mcp_servers\.([a-z_]+)\.(.+?)=(.*)", re.S)
 
@@ -209,11 +214,12 @@ class WaysInTests(unittest.TestCase):
         self.assertEqual(self.page, table_tools(PAGE))
 
     def test_every_page_tool_is_preapproved_except_the_tools_that_change_something(self):
-        """A read tool is approved ahead; a tool that changes something asks each time ("prompt"), so the person is the gate."""
+        """A read tool is approved ahead; a tool that changes something asks ("prompt" or "auto"), so the person is the gate."""
         for name, settings in registered_servers(page_args()).items():
             for tool in offered_tools(settings):
                 with self.subTest(tool=f"{name}.{tool}"):
-                    expected = "prompt" if f"{name}.{tool}" in ASKING_TOOLS else "approve"
+                    expected = ("prompt" if f"{name}.{tool}" in ASKING_TOOLS
+                                else "auto" if f"{name}.{tool}" in CHAT_TOOLS else "approve")
                     self.assertEqual(settings.get(f"tools.{tool}.approval_mode"), expected)
 
     def test_a_task_from_the_service_action_launches_with_the_page_tools(self):

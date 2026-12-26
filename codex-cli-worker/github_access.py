@@ -3,7 +3,7 @@
 The device sign-in, the HTTP wrapper and the private store are in github_signin.py, the reading of what a sign-in
 reaches in github_inspect.py, and the checked git operations in github_runner.py; this module imports all three by
 name. The stored credential stays in /data/github (0700, files 0600). Codex never reads it: the folder is masked in
-every sandbox (codex-bwrap), and Codex reaches GitHub only through the `github_git` tool, which asks the worker over
+every sandbox (codex-bwrap), and Codex reaches GitHub only through the tools of github_mcp.py, which ask the worker over
 a local socket. The worker runs git itself with an askpass helper, so the token is never in an argument list, an
 environment, a remote URL or a log. Every push runs the bundled push guard first.
 
@@ -11,6 +11,7 @@ Nothing here runs a model. Only state names and HTTP status codes are logged, ne
 """
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -195,7 +196,7 @@ def load_guard(path: str):
 
 
 class GitHubService:
-    """The sign-in's state, the routes' actions, the hourly check and the socket the github_git tool uses."""
+    """The sign-in's state, the routes' actions, the hourly check and the socket the GitHub tools use."""
 
     def __init__(self, root: Path | Callable[[], Path], *, client_id: Callable[[], str] = lambda: "", http=None,
                  fire_event: Callable[[str, dict], Any] = lambda *_: None,
@@ -348,8 +349,8 @@ class GitHubService:
     def prompt_note(self) -> str:
         if not self.can_work():
             return ""
-        return ("To clone, link, fetch, pull or push a GitHub repository use the github_git tool; git has no network and no "
-                "credential in your shell.\n\n")
+        return ("To clone, link, fetch or pull a GitHub repository use the github_git tool, and to push use the github_push "
+                "tool; git has no network and no credential in your shell.\n\n")
 
     # -- the owner's options -------------------------------------------------------------------------------
     def set_option(self, option: Any, on: Any) -> dict[str, Any]:
@@ -682,9 +683,9 @@ class GitHubService:
                 self.log("GitHub access check failed to run.")
             stop.wait(60)
 
-    # -- the github_git tool -------------------------------------------------------------------------------
+    # -- the GitHub tools ----------------------------------------------------------------------------------
     def offered_operations(self) -> list[str]:
-        """The operations the tool lists: the ones that need no switch, and the ones whose switch is on."""
+        """The operations the tools list: the ones that need no switch, and the ones whose switch is on."""
         with self.store.lock:
             on = github_options.switches(self.store.read_state() if self.store.read_credential() else {})
         needs = {name: option for name, (option, _) in {**READS, **WRITES}.items()}
@@ -714,8 +715,8 @@ class GitHubService:
         if operation not in READ_ONLY_OPERATIONS and not self.may_write(task_id):
             return reply(False, self.read_only_text())
         api = {name: takes for name, (_, takes) in {**READS, **WRITES}.items()}
-        allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"}, "push": {"path", "branch"},
-                   "clone": {"repository", "folder"}, "link": {"repository", "path"}, **api,
+        allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"},
+                   "push": {"path", "branch", "repository"}, "clone": {"repository", "folder"}, "link": {"repository", "path"}, **api,
                    "pr_open": {*api["pr_open"], "draft"}}[operation]
         required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"},
                     **api}.get(operation, {"path"})
@@ -738,9 +739,22 @@ class GitHubService:
                 return self.runner.fetch(args["path"])
             if operation == "pull":
                 return self.runner.pull(args["path"], args.get("branch"))
-            return self.runner.push(args["path"], args.get("branch"))
+            return self.push_runner(args).push(args["path"], args.get("branch"))
         finally:
             self.git_lock.release()
+
+    def push_runner(self, args: dict[str, Any]) -> GitRunner:
+        """The runner for one push. With a repository, which github_push always names, it can push to that one only,
+        so the push goes where the permission card said, also when the origin changes in between."""
+        if "repository" not in args:
+            return self.runner
+        name = self.runner.connected_name(args["repository"])
+        origin = self.runner.prepare(args["path"])[1]
+        if origin != name:
+            raise GitHubError(f"The origin of that work tree is {origin}, not {name}; nothing was pushed.")
+        runner = copy.copy(self.runner)
+        runner.connected = lambda: [name]
+        return runner
 
     def ask_api(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
         """One operation of GitHub's API. It takes no git_lock, so it never waits for a push, and it changes no state

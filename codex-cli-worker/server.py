@@ -68,6 +68,7 @@ import retention
 import schedule_api
 import scheduling
 import github_access
+import github_mcp
 from account_access import AccountAccess, rejected_sign_in_error
 import safety_block
 import media_files
@@ -3988,19 +3989,28 @@ def schedule_name(task_id: str, turn_id: str) -> str:
     return redact(name or str(tasks.get(task_id, {}).get("title") or "A scheduled run"))
 
 
+# What the notice of a scheduled run says when the step that needs a yes is a call of one of these tools.
+GITHUB_WAITS = {f"{github_mcp.SERVER_NAME}.{github_mcp.PUSH_TOOL}": "a push to GitHub waits for your answer",
+                f"{github_mcp.SERVER_NAME}.{github_mcp.WRITE_TOOL}": "a text for GitHub waits for your answer"}
+
+
 def notify_stopped_early(task_id: str, question: str = "") -> None:
     """Send the one notice of a scheduled run that ended with a step that needs a yes, or else with a question.
 
-    Any other run sends none. A person's message in a chat that a schedule opened is not a run: its question waits.
+    When a refused step is a push or a text for GitHub, the notice says so. Any other run sends none. A person's
+    message in a chat that a schedule opened is not a run: its question waits.
     """
     with lock:
         task = tasks.get(task_id, {})
         turn = current_turn(task)
         turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
         asked = bool(question) and unattended_run(task)
+        tools = {item.get("tool") for item in task.get("approvals") or []
+                 if item.get("status") == "needs_yes" and item.get("turn_id") == turn_id}
     if refused:
         title = "Codex needs permission"
-        text = "stopped early: a step needs your yes. Open the Codex chat to review it."
+        step = next((words for tool, words in GITHUB_WAITS.items() if tool in tools), "a step needs your yes")
+        text = f"stopped early: {step}. Open the Codex chat to review it."
     elif asked:
         title = "Codex needs input"
         text = f"ended with a question: {redact(question)} Open the Codex chat to answer it."
@@ -5498,7 +5508,13 @@ def scheduling_mcp_args() -> list[str]:
 
 
 def github_mcp_args() -> list[str]:
-    """The github_git tool: the worker does the git work with the add-on's sign-in, so Codex never holds it.
+    """The GitHub tools: the worker does the git work with the add-on's sign-in, so Codex never holds it.
+
+    github_git is approved ahead. github_push and github_write are "auto" and marked as tools that change something,
+    so Codex asks before them as before home_assistant_call, by the chat's mode: the person in Ask for approval, its
+    own reviewer in Approve for me, nobody in Full access. Unlike "prompt", "auto" also keeps the answer "Allow for
+    this chat" while the thread stays loaded (codex-rs/core/src/mcp_tool_call.rs, requires_mcp_tool_approval_for_mode
+    and session_mcp_tool_approval_key, at rust-v0.179.0).
 
     Not required: a GitHub socket that fails to start must never stop a chat from starting.
     """
@@ -5507,10 +5523,11 @@ def github_mcp_args() -> list[str]:
         'args': [str(Path(__file__).with_name('github_mcp.py'))],
         'enabled': True, 'required': False,
         'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 700,
-        'tools.github_git.approval_mode': 'approve',
+        f'tools.{github_mcp.GIT_TOOL}.approval_mode': 'approve',
+        **{f'tools.{name}.approval_mode': 'auto' for name in github_mcp.ASKING_TOOLS},
     }
     return [argument for name, value in settings.items()
-            for argument in ('--config', f'mcp_servers.codex_github.{name}={json.dumps(value)}')]
+            for argument in ('--config', f'mcp_servers.{github_mcp.SERVER_NAME}.{name}={json.dumps(value)}')]
 
 
 def exchange_mode(task: dict[str, Any]) -> str:
