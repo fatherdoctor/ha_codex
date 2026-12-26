@@ -8775,6 +8775,9 @@ def get_remote_control() -> Response:
     state["core_address"] = core_address.snapshot(read_options())
     state["read_tools"] = REMOTE_CHAT_TOOLS
     state["policy_warning"] = remote_control_refusal()
+    if state["policy_warning"] and state["enabled"]:
+        # The watch finds no host and advises off and on; on is refused, and off drops the saved choice.
+        state["message"] = "Remote Control is not running."
     state["can_change"] = is_ingress_request() and ingress_admin()[0] is not None
     if not state["can_change"]:
         state.pop("pairing_code", None)

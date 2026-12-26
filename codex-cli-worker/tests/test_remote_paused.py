@@ -306,8 +306,13 @@ class RouteTests(RemoteCase):
                     self.assertEqual(host.enabled(), choice_after)
             with self.subTest("stop"):
                 host = self.new_host(True)
+                host.zone = lambda: None
+                host.run = lambda arguments, **_options: (1, "")  # As after the app's restart: no host.
+                host.check()
+                host.run = self.codex
                 state = self.client.get("/remote-control", **self.page).get_json()["remote_control"]
                 self.assertIn("read-only", state["policy_warning"])
+                self.assertNotIn("off and on", state["message"])
                 self.assertEqual(post("stop")().status_code, 200)
                 self.assertEqual(self.codex.commands, [" ".join(remote_host.STOP)])
                 self.assertFalse(host.enabled())
