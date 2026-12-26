@@ -201,9 +201,12 @@ let sessionGeneration = 0;
 // passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
 // request arrived. The page never sends the request again by itself.
 const REQUEST_TIMEOUT_MS = 15000;
-// Two requests are known to take longer and get the longer limit, each named here: the download of a file
-// for the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
+// Three requests are known to take longer, each named here. Two get this limit: the download of a file for
+// the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
 const LONG_REQUEST_TIMEOUT_MS = 60000;
+// The third is the clone of a repository: the worker answers when git ends, and stops git after 300 seconds.
+const CLONE_PATH = "github/repos/clone";
+const CLONE_TIMEOUT_MS = 310000;
 /** The plain error of a request that reached its limit: nobody knows whether it arrived. */
 function timeoutError(limitMs) {
   return workerError(
@@ -216,12 +219,13 @@ function timeoutError(limitMs) {
  * request once more. Requests that fail together share one renewal, and a
  * request sent before a renewal finished is sent again without a new one.
  * Every request carries a limit (options.limitMs, REQUEST_TIMEOUT_MS by
- * default): when it passes without an answer the request ends and throws a
- * plain error that says nobody knows whether the request arrived. A signal of
- * the caller ends the request too; that is not a timeout.
+ * default) for all of it, a session renewal and the whole body included: when
+ * it passes the request ends and throws a plain error that says nobody knows
+ * whether the request arrived. A signal of the caller ends the request too;
+ * that is not a timeout.
  */
 async function pageFetch(url, options = {}) {
-  const { limitMs = REQUEST_TIMEOUT_MS, signal, ...rest } = options;
+  const { limitMs = url === CLONE_PATH ? CLONE_TIMEOUT_MS : REQUEST_TIMEOUT_MS, signal, ...rest } = options;
   const generation = sessionGeneration;
   const controller = new AbortController();
   const relayCallerSignal = () => controller.abort();
@@ -229,7 +233,12 @@ async function pageFetch(url, options = {}) {
   if (signal?.aborted) controller.abort(); // An already-ended request ends at once, as before.
   const timer = setTimeout(() => controller.abort(), limitMs);
   try {
-    const send = () => fetch(url, { ...rest, signal: controller.signal });
+    const send = async () => {
+      const answer = await fetch(url, { ...rest, signal: controller.signal });
+      // Wait for the whole body while the limit runs; the caller then reads the kept copy at once.
+      await answer.clone().arrayBuffer();
+      return answer;
+    };
     const response = await send();
     if (response.status !== 401) {
       showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
@@ -245,7 +254,11 @@ async function pageFetch(url, options = {}) {
         .finally(() => {
           ingressRenewal = null;
         });
-      renewed = await ingressRenewal;
+      // Home Assistant's answer to the renewal has no limit of its own, so this request's end stops the wait.
+      const ended = new Promise((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+      });
+      renewed = await Promise.race([ingressRenewal, ended]);
     }
     const retry = renewed ? await send() : response;
     showSessionExpired(retry.status === 401);
@@ -253,7 +266,10 @@ async function pageFetch(url, options = {}) {
     return retry;
   } catch (error) {
     // The limit passed and the caller did not end the request: say nobody knows whether it arrived.
-    if (controller.signal.aborted && !signal?.aborted) throw timeoutError(limitMs);
+    if (controller.signal.aborted && !signal?.aborted) {
+      ingressRenewal = null; // A renewal that never answers must not hold the next request too.
+      throw timeoutError(limitMs);
+    }
     throw error;
   } finally {
     clearTimeout(timer);

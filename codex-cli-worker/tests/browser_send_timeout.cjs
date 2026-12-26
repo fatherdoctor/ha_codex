@@ -1,8 +1,8 @@
 // A request that gets no answer ends after its limit. The send and the list routes below never answer,
 // so the page's own limit must end each send: the page is free, the typed text stays, and the plain line
-// says nobody knows whether the request arrived. The two requests that are known to take longer (the
-// message send that carries attached files, the download of a file for the share sheet) wait past the
-// short limit and still arrive. Run with tests/web_fixture.py serving the page. Every chat and message
+// says nobody knows whether the request arrived. Two requests that are known to take longer (the message
+// send that carries attached files, the download of a file for the share sheet) wait past the short limit
+// and still arrive. Run with tests/web_fixture.py serving the page. Every chat and message
 // here is synthetic. browser_smoke.cjs runs this file; it also runs alone. The first checks load the real
 // chat-core.js in a stubbed page without a browser or a fixture: "node browser_send_timeout.cjs core"
 // runs those alone.
@@ -45,6 +45,14 @@ function loadCore() {
   const requests = [];
   // A responder answers a request by url; without one the request never gets an answer.
   const responders = {};
+  // The Home Assistant page around this one: it counts the session renewals and never answers them.
+  const host = { renewals: 0 };
+  const hass = {
+    callWS: () => {
+      host.renewals += 1;
+      return new Promise(() => {});
+    },
+  };
   const stubElement = () => ({
     hidden: true,
     textContent: "",
@@ -68,6 +76,9 @@ function loadCore() {
       addEventListener() {},
     },
     navigator: { userAgent: "node-check" },
+    window: {
+      parent: { document: { querySelector: () => ({ hass }) }, location: { pathname: "/app/example" } },
+    },
     // The limit is recorded with its real delay, fired by hand, and a cleared limit never fires.
     setTimeout: (fn, delay) => {
       timers.push({ fn, delay, cleared: false });
@@ -98,8 +109,15 @@ function loadCore() {
     context,
     { filename: "chat-core.js" },
   );
-  return { helpers: context.__check, timers, requests, responders };
+  return { helpers: context.__check, timers, requests, responders, host };
 }
+
+/** The error a request ends with; a request that succeeds is a failure of the check. */
+const failureOf = (promise) =>
+  promise.then(
+    () => assert.fail("a request that should end with an error succeeded"),
+    (error) => error,
+  );
 
 /** A promise that settles to "still waiting" on the next turn, before any timer fired by hand. */
 const stillWaiting = (promise) =>
@@ -111,12 +129,13 @@ const stillWaiting = (promise) =>
 /**
  * The limits of the real chat-core.js, checked without a browser: every request carries the 15-second
  * limit; api() passes a limit a caller asks for; the download of a file for the share sheet carries the
- * longer one; the timer ends a request that gets no answer with the plain line; a signal of the caller
- * ends it with its own error instead; a limit is cleared when its request gets an answer, so the body
- * read is never cut; and the caller's signal is let go when the request ends.
+ * longer one, and the clone of a repository the longest; the timer ends a request that gets no answer with
+ * the plain line, also when only its body or its session renewal never ends; a signal of the caller ends it
+ * with its own error instead; a limit is cleared when its request is complete; and the caller's signal is
+ * let go when the request ends.
  */
 async function checkCoreInNode() {
-  const { helpers, timers, requests, responders } = loadCore();
+  const { helpers, timers, requests, responders, host } = loadCore();
   // 1. The two limits: every request, and the two named requests that take longer.
   assert.deepEqual(
     [helpers.REQUEST_TIMEOUT_MS, helpers.LONG_REQUEST_TIMEOUT_MS],
@@ -124,11 +143,11 @@ async function checkCoreInNode() {
     "the limits are wrong",
   );
   // 2. The default limit: a request that gets no answer waits until the limit, then ends with the plain line.
-  let pending = helpers.pageFetch("y");
+  const pending = helpers.pageFetch("y");
   assert.equal(timers.at(-1).delay, 15000, "the default limit is not 15 seconds");
   assert.equal(await stillWaiting(pending), "still waiting", "a request ended before its limit");
   timers.at(-1).fn(); // The limit passes.
-  const error = await pending;
+  const error = await failureOf(pending);
   assert.match(error.message, /did not answer within 15 seconds/);
   assert.match(error.message, /Nobody knows whether it arrived\. Nothing was sent again\./);
   // 3. A signal of the caller ends the request with its own error, not the plain line, at once.
@@ -146,71 +165,83 @@ async function checkCoreInNode() {
   assert.notEqual(outcomeBefore, "still waiting", "an already-ended signal did not end the request at once");
   assert.equal(outcomeBefore.name, "AbortError");
   // 4. api() passes the limit a caller asks for, and keeps the default without one.
-  let asked = helpers.api("tasks", { a: 1 }, "POST", { limitMs: 50 });
+  const asked = helpers.api("tasks", { a: 1 }, "POST", { limitMs: 50 });
   assert.equal(timers.at(-1).delay, 50, "api() did not pass the caller's limit");
   assert.equal(await stillWaiting(asked), "still waiting", "api() ended the request before its limit");
   timers.at(-1).fn();
-  const askedError = await asked;
+  const askedError = await failureOf(asked);
   assert.match(askedError.message, /did not answer within 0 seconds/);
-  let plain = helpers.api("status");
+  const plain = helpers.api("status");
   assert.equal(timers.at(-1).delay, 15000, "api() did not keep the default limit");
   timers.at(-1).fn();
-  const plainError = await plain;
+  const plainError = await failureOf(plain);
   assert.match(plainError.message, /did not answer within 15 seconds/);
   // 5. The download of a file for the share sheet carries the longer limit.
   const download = helpers.fileForShare("files/note.txt", "note.txt");
   assert.equal(await stillWaiting(download), "still waiting");
   assert.equal(timers.at(-1).delay, 60000, "the share-sheet download does not carry the longer limit");
   timers.at(-1).fn();
-  const downloadError = await download;
+  const downloadError = await failureOf(download);
   assert.match(downloadError.message, /did not answer within 60 seconds/);
+  // The clone of a repository outlasts the 300 seconds the worker gives git.
+  const clone = helpers.pageFetch("github/repos/clone", { method: "POST" });
+  assert.ok(timers.at(-1).delay > 300000, "the clone of a repository ends before the worker's own limit");
+  timers.at(-1).fn();
+  await failureOf(clone);
   // 6. Every request went out through fetch with the page's own signal.
-  assert.equal(requests.length, 6, "the requests did not all go through fetch");
+  assert.equal(requests.length, 7, "the requests did not all go through fetch");
   assert.ok(
     requests.every((request) => request.options.signal),
     "a request went out without the page's signal",
   );
-  // 7. A request that got its answer clears its limit: the body read after the answer is never cut by
-  // it. Without the clear, the limit fires during the body read, the read is cut, and api() would say
-  // the worker returned HTTP 200 with an empty body.
-  let releaseBody;
-  let cutBody = false;
-  responders.late = (options) => {
-    const signal = options && options.signal;
-    signal?.addEventListener(
-      "abort",
-      () => {
-        cutBody = true;
-      },
-      { once: true },
-    );
-    return Promise.resolve({
-      ok: true,
-      status: 200,
-      json: () =>
-        new Promise((resolve) => {
-          releaseBody = () => resolve({ ok: true });
+  // 7. An answer that starts and never ends is ended by the limit too, each case twice: the second request
+  // must not wait for what held the first. Nothing is sent again.
+  responders["endless-body"] = (options) =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode('{"ok":'));
+            options.signal.addEventListener("abort", () => stream.error(options.signal.reason), { once: true });
+          },
         }),
-    });
-  };
-  const late = helpers.api("late");
-  assert.equal(await stillWaiting(late), "still waiting");
-  // A real clock fires only the limits that were not cleared.
-  for (const timer of timers) if (!timer.cleared) timer.fn();
-  releaseBody();
-  assert.deepEqual(await late, { ok: true });
-  assert.equal(cutBody, false, "a limit cut the body of a request that got its answer");
+      ),
+    );
+  responders["endless-renewal"] = () => Promise.resolve(new Response(null, { status: 401 }));
+  for (const name of ["endless-body", "endless-renewal"]) {
+    for (const round of [1, 2]) {
+      const held = helpers.api(name);
+      const limit = timers.at(-1);
+      assert.equal(await stillWaiting(held), "still waiting", `${name}: ended before its limit`);
+      assert.equal(limit.cleared, false, `${name}: the limit was cleared before the answer was complete`);
+      limit.fn();
+      // Node may pass a stream's error on over a few turns, so allow a short real time, never forever.
+      const heldError = await Promise.race([
+        failureOf(held),
+        new Promise((resolve) => setTimeout(resolve, 2000, new Error("still waiting"))),
+      ]);
+      assert.match(String(heldError.message), /Nobody knows whether it arrived/, `${name}: the limit did not end it`);
+      assert.equal(requests.filter((request) => request.url === name).length, round, `${name}: sent again`);
+    }
+  }
+  assert.equal(host.renewals, 2, "the second request waited for the renewal that never answered");
+  // A complete answer reaches its caller, and its limit is cleared.
+  responders.complete = () => Promise.resolve(new Response('{"ok":true}'));
+  assert.deepEqual(await helpers.api("complete"), { ok: true });
+  assert.equal(timers.at(-1).cleared, true, "the limit of a complete request was not cleared");
   // 8. The page lets go of the caller's signal when the request ends, so a signal used again does not
   // keep a listener of a finished request.
   const removed = [];
   const watched = helpers.pageFetch("watched", {
-    aborted: false,
-    addEventListener() {},
-    removeEventListener: (_type, fn) => removed.push(fn),
+    signal: {
+      aborted: false,
+      addEventListener() {},
+      removeEventListener: (_type, fn) => removed.push(fn),
+    },
   });
   assert.equal(await stillWaiting(watched), "still waiting");
   timers.at(-1).fn(); // The limit passes.
-  const watchedError = await watched.catch((error) => error);
+  const watchedError = await failureOf(watched);
   assert.match(watchedError.message, /did not answer within 15 seconds/);
   assert.ok(removed.length >= 1, "the page kept its listener on the caller's signal");
 }
@@ -447,7 +478,7 @@ async function testSendTimeout(browser, errors) {
   await checkUploadWait(browser, errors);
   await checkDownloadWait(browser, errors);
   console.log(
-    "PASS: the limits of the real chat-core.js checked without a browser (15 seconds for every request, the longer one for the send that carries attached files and the share-sheet download, the plain line, the caller's own error, a limit cleared when its request gets an answer, the caller's signal let go); a route that never answers ends after the 15-second limit (a new chat's first message, a message to a saved chat) even when the reads after it get no answer either; the typed text stays, the page is free at the moment the plain line shows, and nothing is sent again; the message send that carries attached files and the download of a file for the share sheet wait past the short limit and still arrive; a signal of the caller ends the request with its own error",
+    "PASS: the limits of the real chat-core.js checked without a browser (15 seconds for every request, the longer one for the send that carries attached files and the share-sheet download, the plain line, the longest one for the clone of a repository, the caller's own error, a body or a session renewal that never ends, a limit cleared when its request is complete, the caller's signal let go); a route that never answers ends after the 15-second limit (a new chat's first message, a message to a saved chat) even when the reads after it get no answer either; the typed text stays, the page is free at the moment the plain line shows, and nothing is sent again; the message send that carries attached files and the download of a file for the share sheet wait past the short limit and still arrive; a signal of the caller ends the request with its own error",
   );
 }
 
@@ -461,7 +492,7 @@ if (require.main === module) {
       .then(() => {
         checkSendAsksLongerLimit();
         console.log(
-          "PASS (core): every request carries the 15-second limit, api() passes the limit a caller asks for, the share-sheet download carries the longer one, the send with attached files asks for it, the timer ends a request with the plain line, the caller's signal ends it with its own error, a limit is cleared when its request gets an answer so the body read is never cut, and the caller's signal is let go",
+          "PASS (core): every request carries the 15-second limit, api() passes the limit a caller asks for, the share-sheet download carries the longer one, the send with attached files asks for it, the timer ends a request with the plain line, the caller's signal ends it with its own error, the clone of a repository the longest, a body or a session renewal that never ends is ended too, a limit is cleared when its request is complete, and the caller's signal is let go",
         );
       })
       .catch((error) => {
