@@ -11,12 +11,11 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from test_server import server
+from test_server import SHIPPED_SIMULTANEOUS_CHATS, server
 import policy
 import scheduling
 from test_scheduling import FakeWorker, NOW, proposal
 import test_scheduling as fixtures
-from test_server import server
 
 
 def setUpModule():
@@ -196,7 +195,8 @@ class ReviewApiTests(unittest.TestCase):
                 self.assertEqual(self.request_owner('POST', '/schedules', proposal(mode=mode)).status_code, 201)
 
     def test_the_editor_does_not_promise_one_task_at_a_time(self):
-        self.assertGreater(server.DEFAULT_OPTIONS['simultaneous_chats'], 1)
+        # test_server.py sets the option to 1 for its tests, so this reads the value the app ships with.
+        self.assertGreater(SHIPPED_SIMULTANEOUS_CHATS, 1)
         self.assertNotIn('one task at a time', ' '.join(EditorPage().text.split()))
 
     def test_f8_dispatch_reserves_and_submits_under_chat_slot_lock(self):
