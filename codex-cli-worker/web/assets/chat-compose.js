@@ -845,7 +845,9 @@ function enterSends(event) {
   return !event.shiftKey && !matchMedia("(pointer: coarse)").matches;
 }
 $("message").addEventListener("keydown", (event) => {
-  if (slashKeydown(event)) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  const enter = event.key === "Enter";
+  if ((!enter || (!event.ctrlKey && !event.metaKey && !matchMedia("(pointer: coarse)").matches)) && slashKeydown(event)) return;
   if (enterSends(event)) {
     event.preventDefault();
     $("composer").requestSubmit();

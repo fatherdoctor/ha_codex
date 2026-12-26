@@ -258,6 +258,28 @@ async function checkEnter(browser, errors) {
         assert.equal(sent.length, before, `${label}: nothing is sent`);
       }
     }
+    await open(null);
+    const box = page.locator("#message");
+    for (const fields of [{ key: "Enter", isComposing: true }, { key: "Enter", keyCode: 229 }]) {
+      await box.fill("/sta");
+      assert.equal(await page.locator("#slash-popover").isVisible(), true);
+      assert.equal(await box.evaluate((el, value) =>
+        el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...value })), fields), true);
+      assert.equal(await box.inputValue(), "/sta");
+    }
+    if (touch) {
+      await box.fill("/sta");
+      await box.press("Enter");
+      assert.equal(await box.inputValue(), "/sta\n");
+    }
+    for (const key of ["Control+Enter", "Meta+Enter"]) {
+      await box.fill("/sta");
+      const before = sent.length;
+      await Promise.all([page.waitForResponse((response) => isSend(response.request())), box.press(key)]);
+      assert.equal(sent.length, before + 1);
+      assert.equal(sent[before].postDataJSON().prompt, "/sta");
+      await open(null);
+    }
     await context.close();
   }
 }
