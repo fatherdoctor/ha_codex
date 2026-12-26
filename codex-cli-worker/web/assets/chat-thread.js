@@ -9,8 +9,9 @@ function messageAttachments(list) {
 /**
  * The chat's permission mode for the next message. A Full access choice reads as
  * Default once the owner's switch is off (full_access.js sets the flag), so the
- * page shows and sends what the worker will run. A new chat with no pick of its
- * own starts on the mode picked last, which the worker keeps.
+ * page shows and sends what the worker will run. This holds in a chat that a
+ * schedule opened too; the schedule's own runs keep the schedule's mode. A new
+ * chat with no pick of its own starts on the mode picked last, which the worker keeps.
  */
 function selectedPermissionMode() {
   const saved = state.id ? state.task?.permission_mode : state.catalog?.new_chat_permission_mode;
@@ -816,8 +817,8 @@ function leaveSteps(steps) {
 }
 /**
  * Build the card under a scheduled run that ended with steps refused because nobody was there to say yes, or
- * return null. "Do it now" allows nothing: it sends the owner's next message, and that message asks for
- * permission like any other. "Leave it" hides the card on this device.
+ * return null. "Do it now" allows nothing: it sends the owner's next message, and that message runs in
+ * the mode the chat shows, like any other. "Leave it" hides the card on this device.
  */
 function renderStoppedEarly(turn) {
   if (!turn.needs_yes?.length || ["queued", "running"].includes(turn.status)) return null;
