@@ -446,7 +446,7 @@
         </div>
       </form>
     </dialog>
-    <dialog id="delete-dialog" class="small-dialog" aria-labelledby="delete-title">
+    <dialog id="delete-dialog" class="small-dialog question-dialog"aria-labelledby="delete-title">
       <h2 id="delete-title">Delete chat?</h2>
       <p id="delete-text"></p>
       <p id="delete-progress" role="status" hidden></p>
@@ -518,8 +518,8 @@
       <button class="permission-option" data-mode="full-access" disabled><strong>Full access</strong><span id="full-access-option-text">Off. An administrator can turn it on in Settings.</span></button>
       <p id="permission-result" role="status"></p>
     </dialog>
-    <dialog id="full-access-dialog" aria-labelledby="full-access-title">
-      <div class="dialog-header"><h2 id="full-access-title">Turn on Full access?</h2></div>
+    <dialog id="full-access-dialog" class="small-dialog question-dialog" aria-labelledby="full-access-title">
+      <h2 id="full-access-title">Turn on Full access?</h2>
       <p id="full-access-warning"></p>
       <div class="dialog-actions">
         <button type="button" id="full-access-cancel" class="subtle">Cancel</button>

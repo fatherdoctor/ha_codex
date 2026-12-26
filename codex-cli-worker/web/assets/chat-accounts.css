@@ -80,17 +80,12 @@
   align-items: center;
   justify-content: center;
   min-width: 0;
-  box-sizing: border-box;
-  padding: 10px 16px;
-  border: 1px solid transparent;
-  border-radius: 9px;
   color: var(--accent);
-  font-weight: 500;
   text-align: center;
   text-decoration: none;
 }
 .github-main-action {
-  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, #fff);
 }
 .github-repositories {
@@ -426,6 +421,12 @@ main > .chat-header h1 {
   --sidebar-width: 260px;
   --fb2-row-height: 36px;
   --fb2-row-selected: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* A big screen has room for longer titles. setWidth in chat-shell.js puts a width that the user chose over both. */
+@media (min-width: 1600px) {
+  :root {
+    --sidebar-width: 360px;
+  }
 }
 .chats-card {
   display: flex;

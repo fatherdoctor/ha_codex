@@ -33,12 +33,13 @@
 }
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 20px;
 }
 .dialog-actions .danger {
-  background: var(--error);
+  background-color: var(--error);
   color: #fff;
 }
 .dialog-header {
@@ -507,13 +508,8 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 .signin-card a.signin-link {
   display: inline-flex;
   align-items: center;
-  min-height: 44px;
-  box-sizing: border-box;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, #fff);
-  font-weight: 500;
   text-decoration: none;
 }
 /* The sign-in page: one column of 640 px at most, in place of the messages and the message box. */
@@ -804,9 +800,7 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 }
 .schedule-done {
   width: 100%;
-  min-height: 52px;
   margin: 4px 0 12px;
-  border-radius: 26px;
 }
 #schedule-advanced > summary {
   width: fit-content;
@@ -838,24 +832,42 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 }
 
 /*
- * Buttons: the main action of a part is a filled button in the primary color; the others (class "subtle") are
- * text buttons in the primary color, as Home Assistant draws them. Icon buttons, section headers, text links and
- * the permission choices keep their own look.
+ * The buttons of the dialogs and the permission cards are Home Assistant's pills, 40 px high. For a finger the pill
+ * stays 40 px and an unseen edge makes the area that takes a tap 44 px (--tap-height and --tap-edge in chat.css).
  */
+dialog button:not(.icon, .settings-toggle, .permission-option),
+.permission-card button,
+.signin-card a.signin-link,
+.github-action,
+.pairing-continue {
+  min-height: var(--tap-height);
+  padding: 4px 16px;
+  border: solid transparent;
+  border-width: var(--tap-edge) 0;
+  border-radius: 9999px;
+  background-clip: padding-box;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+}
+/*
+ * The main action of a part is filled in the primary color; the others (class "subtle") are plain text in the primary
+ * color. No button of a permission card is filled, so that yes is not the easy press; only the Save of a save card
+ * is (chat.css). Icon buttons, section headers, text links and the permission choices keep their own look.
+ */
+.dialog-actions button:not(.subtle, .danger),
 :is(#settings, .studio-sheet) button:not(.icon, .subtle, .settings-toggle, .permission-option) {
-  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, #fff);
-  font-weight: 500;
 }
-:is(#settings, .studio-sheet) button.subtle {
-  border-color: transparent;
-  background: transparent;
+dialog button.subtle,
+.permission-card button {
+  background-color: transparent;
   color: var(--accent);
-  font-weight: 500;
 }
-:is(#settings, .studio-sheet) button.subtle:hover:not(:disabled) {
+dialog button.subtle:hover:not(:disabled),
+.permission-card :is(.subtle, .choice):hover:not(:disabled) {
   filter: none;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 /* Material Design Icons (Apache-2.0, @mdi/js 7.4.47): mdiClose for the close button of each window. */
