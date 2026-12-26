@@ -30,14 +30,14 @@ const CASES = [
 
 // Invented requests that the fixture does not send: the lines of the save card, or null for today's card.
 const DRAWN = [
-  { name: "a change", tool: "automation", lines: ["Turns on the light.", "Changes an automation you have."],
+  { name: "a change", tool: "automation", lines: ["Codex says: Turns on the light.", "Changes an automation you have."],
     args: { operation: "save", title: "Porch", sentence: "Turns on the light.", request: "Light", config: {}, id: "1" } },
   { name: "a restore", tool: "automation", lines: ["Puts back the earlier version."],
     args: { operation: "restore", title: "Porch", id: "1" } },
   { name: "only a room", tool: "device", lines: ["Room: Kitchen"],
     args: { operation: "name_room", device_id: "plug", area: "Kitchen" } },
   { name: "a change with the present name", tool: "automation", now: "Hall light",
-    lines: ["Now: Hall light", "Turns on the light.", "Changes an automation you have."],
+    lines: ["Now: Hall light", "Codex says: Turns on the light.", "Changes an automation you have."],
     args: { operation: "save", title: "Porch", sentence: "Turns on the light.", request: "Light", config: {}, id: "1" } },
   { name: "a restore with the present name", tool: "automation", now: "Hall light",
     lines: ["Now: Hall light", "Puts back the earlier version."], args: { operation: "restore", title: "Porch", id: "1" } },
