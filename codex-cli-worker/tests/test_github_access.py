@@ -471,6 +471,35 @@ class CheckTests(ServiceCase):
         refused = Response(403, {"message": "Forbidden"}, {"X-RateLimit-Remaining": "4999"})
         self.assertEqual(self.check_with({gh.API + "/user": refused})["state"], "failed")
 
+    def test_each_answer_that_is_not_good_has_its_sentence(self):
+        """Only a real refusal says so, and no sentence quotes the token or GitHub's answer."""
+        raw = "synthetic answer text"
+        user, installations, named = gh.API + "/user", gh.API + "/user/installations", f"{gh.API}/repos/{REPO}"
+        refused, later, closed = "GitHub refused", "GitHub cannot answer now", "cannot open"
+        limit = {"X-RateLimit-Remaining": "0"}
+        cases = [
+            ("app", user, 403, {}, refused), ("app", user, 403, limit, later),
+            ("app", user, 429, {}, later), ("app", user, 503, {}, later),
+            ("app", installations, 403, {}, refused), ("app", installations, 503, {}, later),
+            ("token", named, 404, {}, closed), ("token", named, 403, {}, refused),
+            ("token", named, 403, limit, later), ("token", named, 429, {}, later), ("token", named, 503, {}, later),
+        ]
+        for kind, url, code, headers, sentence in cases:
+            with self.subTest(url=url, code=code, headers=headers):
+                token = PAT if kind == "token" else APP_TOKEN
+                answers = listing() if kind == "token" else app_answers()
+                http = FakeHttp({**answers, url: Response(code, {"message": f"{raw} {token}"}, headers)})
+                if url == named:
+                    text = gh.inspect_access(http, token, kind, REPO)["permission_problem"]
+                    self.assertIn(REPO, text)
+                else:
+                    with self.assertRaises(gh.GitHubError) as raised:
+                        gh.inspect_access(http, token, kind)
+                    text = str(raised.exception)
+                self.assertEqual([part for part in (refused, later, closed) if part in text], [sentence])
+                self.assertNotIn(raw, text)
+                self.assertNotIn(token, text)
+
     def test_a_rate_limit_on_one_repository_is_no_verdict_about_it(self):
         self.http.gets = {**listing(repo_item(OTHER)),
                           f"{gh.API}/repos/{REPO}": Response(403, {}, {"X-RateLimit-Remaining": "0"})}

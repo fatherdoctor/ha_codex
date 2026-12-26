@@ -40,13 +40,15 @@ def _passing(response) -> bool:
     return isinstance(body, dict) and "rate limit" in str(body.get("message") or "").lower()
 
 
-def _require_ok(response, what: str = "") -> None:
+def _require_ok(response, what: str = "the repositories of this sign-in") -> None:
     """Raise Revoked on a 401, Unreachable on an answer that says nothing about the sign-in, GitHubError on others."""
-    if response.status_code == 401:
+    code = response.status_code
+    if code == 401:
         raise Revoked("GitHub refused the stored sign-in.")
-    if response.status_code != 200:
-        error = Unreachable if _passing(response) else GitHubError
-        raise error(f"GitHub answered HTTP {response.status_code}{what}.")
+    if code != 200:
+        if _passing(response):
+            raise Unreachable(f"GitHub cannot answer now (HTTP {code}). Try again later.")
+        raise GitHubError(f"GitHub refused to show {what} (HTTP {code}).")
 
 
 def _paged(http, url, token, key=None, pages=REPOSITORY_LIMIT // 100) -> list[dict[str, Any]]:
@@ -170,8 +172,12 @@ def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | No
             parse_time(response.headers.get("GitHub-Authentication-Token-Expiration", "")))
         if entry:
             found[entry["full_name"].lower()] = entry
-        else:
-            problem = f"the token cannot read {repository} (HTTP {response.status_code})"
+        elif repository in unread:
+            problem = f"GitHub cannot answer now for {repository} (HTTP {response.status_code}). Try again later."
+        else:  # a 404 is also GitHub's answer for a repository that the token may not see
+            problem = (f"This token cannot open {repository}, or there is no repository with this name "
+                       f"(HTTP {response.status_code}).") if response.status_code == 404 else (
+                       f"GitHub refused to open {repository} for this token (HTTP {response.status_code}).")
     items = _paged(http, API + "/user/repos", token)
     for item in items:
         entry = _token_entry(item, scopes)
@@ -202,7 +208,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
     """
     try:
         response = http.get(API + "/user", token)
-        _require_ok(response, " for the account")
+        _require_ok(response, "the account")
         user = _json(response) or {}
         live: dict[str, Any] = {"account": {"login": str(user.get("login") or ""), "id": user.get("id")},
                                 "expires_at": None, "permission_problem": None, "permissions": None,

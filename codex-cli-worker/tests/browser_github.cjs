@@ -129,7 +129,18 @@ const repo = (name, access) => ({full_name: `synthetic-owner/${name}`, private: 
 const waitingFlow = {status: 'waiting_for_user', user_code: 'WXYZ-ABCD', error: '',
   verification_uri: 'https://github.com/login/device', expires_at: '2026-11-16T13:15:00Z', expires_in: 900};
 const approvedFlow = {...idle, status: 'needs_install', error: 'SYNTHETIC'};
-const FAILED = 'GitHub answered HTTP 503 for the account.';
+const FAILED = 'GitHub refused to show the account (HTTP 403).';
+// The worker's codes, each with words of the sentence that the page shows in its place; an unknown one shows as it is.
+const REASONS = [
+  ['read only', /read at least one repository, but not change it/],
+  ['no Contents access', /may not open the files/],
+  ['no Metadata read', /needs the Metadata permission/],
+  ['no repo scope', /made without the repo scope/],
+  ['the App is not installed on any repository', /not installed on a repository yet/],
+  ['no repository is reached', /shares no repository/],
+  ['repositories removed', /no longer shares a repository/],
+  ['a code of a later version', /a code of a later version/],
+];
 const WORKS = 'Connected and working';
 const APP_PAGE = 'https://github.com/apps/codex-for-home-assistant';
 
@@ -232,9 +243,12 @@ const STATUS_CASES = [
     }},
   {name: 'the last check did not reach GitHub',
     github: status('ok', {last_check: {at: '2026-11-16T13:00:00Z', state: 'ok', reason: 'unreachable'}}),
-    check: ({seen}, label) => {
+    check: async ({seen, page}, label) => {
       assert.doesNotMatch(seen.text, /worked|\bConnected\b/, label);
       assert.ok(seen.actions.includes('Test again'), label);
+      const details = await page.locator('#github-details').textContent();
+      assert.match(details, /could not be reached, or it cannot answer now/, label);
+      assert.doesNotMatch(details, /unreachable/, label);
     }},
 ];
 
@@ -476,11 +490,18 @@ async function checkStatuses(browser) {
       await page.locator('#github-accept').click();
       await page.locator('#github-accept').waitFor({state: 'hidden'});
       assert.equal(await page.locator('#github-banner').isHidden(), true);
-      // Less than the minimum cannot be accepted from the page.
-      github = status('access_changed', {permission_problem: 'read only'});
-      await reread();
-      await page.waitForFunction(() => document.querySelector('#github-details').textContent.includes('read only'));
-      assert.equal(await page.locator('#github-accept').isHidden(), true);
+      // Less than the minimum cannot be accepted from the page. Reason, Access and Last check say the same sentence.
+      for (const [code, words] of REASONS) {
+        github = status('access_changed', {permission_problem: code,
+          last_check: {at: '2026-11-16T13:00:00Z', state: 'access_changed', reason: code}});
+        await reread();
+        const reason = (await page.locator('#github-status').textContent()).split('Reason: ')[1] || '';
+        const details = await page.locator('#github-details').textContent();
+        assert.match(reason, words, `${code}: Reason`);
+        assert.equal(details.split(words).length, 3, `${code}: Access and Last check: ${details}`);
+        if (!words.test(code)) assert.ok(!(reason + details).includes(code), `${code}: the code does not show`);
+        assert.equal(await page.locator('#github-accept').isHidden(), true, code);
+      }
 
       // A failed new sign-in shows its reason while the old sign-in stays (Astro F2).
       for (const state of ['expired', 'revoked', 'near_expiry']) {
