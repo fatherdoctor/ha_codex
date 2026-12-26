@@ -1,4 +1,5 @@
 """Editor requests and the persisted, per-chat automation history."""
+import io
 import json
 import secrets
 import tempfile
@@ -17,6 +18,7 @@ import ha_call
 import ha_client
 import ha_setup
 import ha_setup_mcp
+import safety_block
 import tool_threads
 
 ACCESS = "x" * 40
@@ -437,17 +439,123 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(("home_assistant_setup", tool) in approvals.TOOL_CARDS, mode == "prompt")
 
 
+class PresentNameTests(unittest.TestCase):
+    """A save request that Codex sends, up to the record that the page draws."""
+
+    def setUp(self):
+        self.enterContext(patch.object(ha_client, "ha_token", return_value=ACCESS))
+        self.devices = [{"id": "other", "name": "Fan"}, {"id": "one", "name": "Plug", "name_by_user": None}]
+        self.reply = (200, {"alias": "Hall light"})
+        self.error = None
+        self.lookups = []
+        self.records = []
+        self.enterContext(patch.object(ha_client, "ws", side_effect=self.ws))
+        self.enterContext(patch.object(ha_client, "read_limited", side_effect=self.read_limited))
+        self.during = lambda: None  # What happens while a name is read.
+        # The worker's own session class, which holds the lock while it handles a message.
+        self.session = safety_block.SafetyBlockSession(
+            io.StringIO(), lock=threading.RLock(), thread_params={"threadId": "thread"}, turn_params={},
+            on_event=lambda event: None, on_approvals=lambda records: setattr(self, "records", records),
+            on_final=lambda text: None, is_active=lambda: True,
+            redact=lambda text: text.replace(REPLY_TEXT, "[redacted]"), owns_connection=False)
+        self.session.thread_id, self.session.turn_id = "thread", "turn"
+
+    def look(self, target):
+        """Note a lookup: nothing is published yet, and another thread can take the session's lock."""
+        self.lookups.append(target)
+        self.assertEqual(self.records, [])
+        taken = []
+
+        def take():
+            taken.append(self.session.lock.acquire(timeout=5))
+            if taken[0]:
+                self.session.lock.release()
+
+        other = threading.Thread(target=take)
+        other.start()
+        other.join(10)
+        self.assertEqual(taken, [True])
+        self.during()
+        if self.error:
+            raise self.error
+
+    def ws(self, access, messages, limits):
+        self.assertEqual((access, messages), (ACCESS, [DEVICE_LIST]))
+        self.look("devices")
+        return [self.devices]
+
+    def read_limited(self, access, method, path, **limits):
+        self.assertEqual((access, method), (ACCESS, "GET"))
+        self.look(path.rsplit("/", 1)[1])
+        status, config = self.reply
+        return status, json.dumps(config).encode()
+
+    def ask(self, tool, args):
+        """Send Codex's request, and wait until the worker is done with it."""
+        self.lookups, self.records = [], []
+        self.session._records.clear()
+        self.session._pending.clear()
+        before = threading.enumerate()
+        self.session.receive({"id": 7, "method": approvals.TOOL_APPROVAL, "params": {
+            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_setup", "mode": "form",
+            "message": f'Allow the home_assistant_setup MCP server to run tool "{tool}"?',
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": args}}})
+        for thread in threading.enumerate():
+            if thread not in before:
+                thread.join(20)
+
+    def test_the_card_names_what_it_changes(self):
+        device = {"operation": "name_room", "device_id": "one", "name": "Desk plug"}
+        change = {**SAVE, "id": AUTOMATION_ID}
+        restore = {"operation": "restore", "id": AUTOMATION_ID, "title": "Porch"}
+        given = [{"id": "one", "name": "Plug", "name_by_user": "Lamp\nplug"}]
+        hidden = [{"id": "one", "name": "Plug " + REPLY_TEXT}]
+        for label, tool, args, state, name, lookups in (
+            ("device", "device", device, {}, "Plug", ["devices"]),
+            ("device with a given name", "device", device, {"devices": given}, "Lamp plug", ["devices"]),
+            ("hidden text in the name", "device", device, {"devices": hidden}, "Plug [redacted]", ["devices"]),
+            ("changed automation", "automation", change, {}, "Hall light", [AUTOMATION_ID]),
+            ("restored automation", "automation", restore, {}, "Hall light", [AUTOMATION_ID]),
+            ("new automation", "automation", SAVE, {}, None, []),
+            ("unknown device", "device", device, {"devices": []}, None, ["devices"]),
+            ("no device list", "device", device, {"devices": None}, None, ["devices"]),
+            ("failed session", "device", device, {"error": ha_client.WsError("timeout")}, None, ["devices"]),
+            ("unknown automation", "automation", change, {"reply": (404, {})}, None, [AUTOMATION_ID]),
+            ("no configuration", "automation", change, {"reply": (200, [])}, None, [AUTOMATION_ID]),
+            ("no title", "automation", change, {"reply": (200, {})}, None, [AUTOMATION_ID]),
+            ("no answer", "automation", change, {"error": ha_client.requests.Timeout()}, None, [AUTOMATION_ID]),
+            ("long answer", "automation", change, {"error": ha_client.ResponseTooLarge()}, None, [AUTOMATION_ID]),
+        ):
+            with self.subTest(label=label), patch.dict(vars(self), state):
+                self.ask(tool, args)
+                [record] = self.records
+                self.assertEqual((record["status"], record["can_allow"]), ("pending", True))
+                self.assertEqual((record.get("present_name"), self.lookups), (name, lookups))
+                what = record["confirmation"]["what"]
+                self.assertEqual(what.partition(" Now: ")[2], name or "")
+
+    def test_a_request_that_ends_during_the_lookup_gets_no_card(self):
+        resolved = {"method": "serverRequest/resolved", "params": {"threadId": "thread", "requestId": 7}}
+        for label, during in (("resolved", lambda: self.session.receive(resolved)), ("closed", self.session.close)):
+            with self.subTest(label=label):
+                self.during = during
+                self.ask("automation", {**SAVE, "id": AUTOMATION_ID})
+                self.assertEqual((self.lookups, self.records, self.session.error), ([AUTOMATION_ID], [], ""))
+                self.assertFalse(self.session.waiting_for_user())
+
+
 class BridgeAndCardTests(unittest.TestCase):
     def test_device_card_names_what_changes(self):
         for args, what in (
-            ({"name": "Desk plug"}, 'Name the device "Desk plug".'),
-            ({"area": "Hall"}, 'Put the device in the room "Hall".'),
-            ({"name": "Desk plug", "area": "Hall"}, 'Name the device "Desk plug" and put it in the room "Hall".'),
+            ({"name": "Desk plug"}, 'Name the device "Desk plug". Now: Plug'),
+            ({"area": "Hall"}, 'Put the device in the room "Hall". Now: Plug'),
+            ({"name": "Desk plug", "area": "Hall"},
+             'Name the device "Desk plug" and put it in the room "Hall". Now: Plug'),
         ):
             with self.subTest(args=args):
                 arguments = json.dumps({"operation": "name_room", "device_id": "one", **args})
                 words = approvals._tool_confirmation({"kind": "tool", "tool": "home_assistant_setup.device",
-                                                      "arguments": arguments, "can_allow": True})
+                                                      "arguments": arguments, "can_allow": True, "present_name": "Plug"})
                 self.assertEqual(words, {"what": what, "where": "Settings > Devices & services, this one device.",
                                          "effect": "Its entities keep their ids. Nothing else changes."})
 

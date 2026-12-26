@@ -9,6 +9,7 @@ import requests
 import websocket
 
 import ha_client
+from approval_words import _one_line
 from ha_setup_mcp import RESPONSE_LIMIT
 from relay_reads import fetch_states
 from task_store import atomic_json_write
@@ -23,6 +24,8 @@ ENTITY = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 DEVICE_TOOLS = ("device", "device_read")
 # A change uses three sessions; together they end before the bridge stops waiting (ha_setup_mcp.WAIT_SECONDS).
 DEVICE_LIMITS = ha_client.WsLimits(timeout=15, deadline=25, max_frame_bytes=2 * 1024 * 1024)
+# The present name on a save card. The card waits for it, so the time is short.
+NAME_LIMITS = ha_client.WsLimits(timeout=3, deadline=5, max_frame_bytes=2 * 1024 * 1024)
 DEVICES = {"type": "config/device_registry/list"}
 AREAS = {"type": "config/area_registry/list"}
 # The sources that Home Assistant's own page counts as found. A new sign-in (reauth) is no new device.
@@ -155,9 +158,12 @@ def verify_entities(access, config):
             raise Refused("Unknown entities: " + ", ".join(sorted(missing)))
 
 
+def editor_path(automation_id):
+    return f"config/automation/config/{automation_id}"
+
+
 def editor(access, method, automation_id, config=None):
-    path = f"config/automation/config/{automation_id}"
-    return ha_client.rest(access, method, path, config, timeout=10, allow_redirects=False)
+    return ha_client.rest(access, method, editor_path(automation_id), config, timeout=10, allow_redirects=False)
 
 
 def get_config(access, automation_id):
@@ -334,10 +340,10 @@ def read_record(path):
         return {}
 
 
-def registry(access, *messages, failure="Nothing was changed."):
+def registry(access, *messages, failure="Nothing was changed.", limits=DEVICE_LIMITS):
     """Send the messages in one WebSocket session and return their results; failure says what a failed one leaves."""
     try:
-        return ha_client.ws(access, list(messages), DEVICE_LIMITS)
+        return ha_client.ws(access, list(messages), limits)
     except ha_client.WsError as exc:
         kind = exc.kind
     except (OSError, websocket.WebSocketException):
@@ -345,12 +351,79 @@ def registry(access, *messages, failure="Nothing was changed."):
     raise SessionFailed(kind, failure)
 
 
-def read_lists(access, *messages, failure="Nothing was changed."):
+def read_lists(access, *messages, failure="Nothing was changed.", limits=DEVICE_LIMITS):
     """Return the rows of each list that the messages ask for."""
-    results = registry(access, *messages, failure=failure)
+    results = registry(access, *messages, failure=failure, limits=limits)
     if not all(isinstance(result, list) for result in results):
         raise SessionFailed("invalid", failure)
     return [[row for row in result if isinstance(row, dict)] for result in results]
+
+
+def can_read_name(tool, args):
+    """Say whether a request is valid and names an existing target by its id, and Home Assistant can be asked."""
+    try:
+        validate(tool, args)
+    except (ValueError, RecursionError):
+        return False
+    return (tool == "device" or "id" in args) and bool(ha_client.ha_token())
+
+
+def read_name(tool, args, publish, fail):
+    """Read the present name on a thread of its own, then give it to publish; fail gets the text of an error there."""
+    def run():
+        try:
+            publish(present_name(tool, args))
+        except Exception as exc:  # noqa: BLE001 - an error ends the exchange, as one in the reader of its output does.
+            fail(f"Codex permission connection failed: {exc}")
+
+    threading.Thread(target=run, daemon=True, name="save-card-name").start()
+
+
+def present_name(tool, args):
+    """Return the name that the device or automation of a valid save request has now, or "" when it cannot be read."""
+    access = ha_client.ha_token()
+    try:
+        if tool == "device":
+            [devices] = read_lists(access, DEVICES, limits=NAME_LIMITS)
+            device = next((device for device in devices if device.get("id") == args["device_id"]), {})
+            name = device.get("name_by_user") or device.get("name")
+        else:
+            status, body = ha_client.read_limited(
+                access, "GET", editor_path(args["id"]), max_bytes=NAME_LIMITS.max_frame_bytes,
+                timeout=NAME_LIMITS.timeout, deadline=NAME_LIMITS.deadline)
+            config = json.loads(body) if status == 200 else None
+            name = config.get("alias") if isinstance(config, dict) else None
+    except (OSError, ValueError, RecursionError, ha_client.ResponseTooLarge):
+        return ""
+    return name if isinstance(name, str) else ""
+
+
+def card_words(tool, arguments, present):
+    """Return the plain words of a save card, or None for invalid arguments; present is the target's name now, or ""."""
+    try:
+        args = json.loads(arguments)
+        validate(tool, args)
+    except (ValueError, RecursionError):
+        return None
+    now = f" Now: {present}" if present else ""
+    if tool == "device":
+        name, room = (_one_line(args.get(field, "")) for field in ("name", "area"))
+        if "name" not in args:
+            what = f'Put the device in the room "{room}".'
+        else:
+            what = f'Name the device "{name}"' + (f' and put it in the room "{room}".' if "area" in args else ".")
+        return {"what": what + now, "where": "Settings > Devices & services, this one device.",
+                "effect": "Its entities keep their ids. Nothing else changes."}
+    title = _one_line(args["title"])
+    if args["operation"] == "restore":
+        verb = "Put back the earlier version of"
+        effect = "Home Assistant puts back the earlier configuration."
+    else:
+        verb = "Change" if "id" in args else "Save"
+        effect = "Home Assistant updates this automation. Codex describes it: " + _one_line(args["sentence"])
+    return {"what": f'{verb} the automation "{title}".{now}',
+            "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
+            "effect": effect}
 
 
 def short(value):
