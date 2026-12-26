@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request stops the run of the old head. Other runs are never stopped.
+# A new push to a pull request stops the run of the old head. A run started again by hand stops nothing, and runs
+# from a push or a manual start have a group of their own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   browser-and-auth:
