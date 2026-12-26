@@ -226,6 +226,28 @@ before a change to a device, and it tells you the app's version and state afterw
 Supervisor role `manager`. More:
 [Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
 
+## Remote Control from the ChatGPT app
+
+Remote Control lets the ChatGPT app on your phone work with Codex on this Home Assistant. It is off until a Home
+Assistant administrator turns it on. Sign in to ChatGPT here first.
+
+1. **Turn it on.** In the chat's **Settings**, open **Accounts and connections** > **ChatGPT app pairing** and choose
+   **Manage remote connection**. Choose **Turn on** and wait until the window's title says **Ready**. The choice stays
+   on after a restart of the app.
+2. **Pair.** In the same window, choose **New pairing code**. Scan the QR code with your phone, choose **Continue in
+   ChatGPT** if you have this page open on the phone, or type the code in the ChatGPT app.
+3. **Get a new code.** A code works for a short time, and the page removes it when it ends. Choose **New pairing code**
+   again, or **Get a pairing code** under **ChatGPT app pairing**.
+
+- **What the chat page shows:** a chat that you start in the ChatGPT app is not in this page's chat list. If you continue
+  one of this page's chats in the ChatGPT app, the messages from there do not show here. Codex asks for permission in the
+  ChatGPT app, not with a card on this page.
+- **Turn it off:** choose **Turn off** in the same window or under **ChatGPT app pairing**. The ChatGPT app then cannot
+  reach this Home Assistant until you turn Remote Control on again. If the page says that it could not be stopped, turn
+  it on and off again, or restart the app.
+- **End a pairing for good:** this app cannot do that. It has no list of paired phones and no button to remove one, and
+  **Turn off** keeps the pairing. If a paired phone must not reach this Home Assistant, leave Remote Control off.
+
 ## Terminal (advanced)
 
 The terminal is the Codex command line in a shell, on the app's page. It is off by default, and you do not need it for
