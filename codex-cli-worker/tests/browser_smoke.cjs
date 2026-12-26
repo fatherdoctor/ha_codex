@@ -2074,6 +2074,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_card_place.cjs")(browser, output, errors);
     await require("./browser_select_chats.cjs")(browser, output, errors);
     await require("./browser_journey_cards.cjs")(browser, output, errors);
+    await require("./browser_ha_shapes.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     assert.deepEqual(errors, []);
     console.log(

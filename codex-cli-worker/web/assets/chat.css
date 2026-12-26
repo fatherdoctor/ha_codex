@@ -20,7 +20,9 @@
   --quota-low: #d03b3b;
   --notice: #fdf3d6;
   --notice-text: #5f4500;
-  --sidebar-width: 280px;
+  /* The height of a pill button and a menu row, and the unseen edge of a pill; a media query below sets them for a finger. */
+  --tap-height: 40px;
+  --tap-edge: 0px;
   --text-scale: 1;
   /* Home Assistant's font when the page runs inside it (haTheme copies the variable), else the page's own list. */
   font-family: var(
@@ -307,14 +309,15 @@ aside {
   line-height: 1.5;
   color: var(--error);
 }
+/* The corners of Home Assistant's dropdown: 8 px, and 4 px for a row. */
 .chat-menu {
   position: fixed;
   z-index: 30;
   min-width: 190px;
-  padding: 6px;
+  padding: 4px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 8px;
   box-shadow:
     0 5px 22px #00000018,
     0 1px 4px #00000008;
@@ -333,8 +336,9 @@ aside {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 9px 10px;
-  border-radius: 8px;
+  min-height: var(--tap-height);
+  padding: 4px 12px;
+  border-radius: 4px;
   background: transparent;
   color: var(--text);
   font-size: calc(13px * var(--text-scale));
@@ -363,7 +367,7 @@ aside {
   inset: auto 0 0 0;
   min-width: 0;
   padding: 10px 12px max(12px, env(safe-area-inset-bottom));
-  border-radius: 18px 18px 0 0;
+  border-radius: 24px 24px 0 0;
   border-bottom: 0;
 }
 .chat-menu.sheet .chat-menu-title {
@@ -672,25 +676,11 @@ h1 {
   font-size: calc(12px * var(--text-scale));
   color: var(--muted);
 }
-/* A save request: Home Assistant's pill buttons, Save filled and the others plain. chat-accounts.css and studio.css
-   load later, so each rule here names two classes or more and wins over theirs. */
-.save-card .permission-action,
-.save-card .save-toggle {
-  min-height: 40px;
-  padding: 0 16px;
-  border-color: transparent;
-  border-radius: 9999px;
-  font-size: calc(14px * var(--text-scale));
-  font-weight: 500;
-  color: var(--accent);
-}
+/* A save request: its Save is filled, and "Show details" is a small pill. chat-dialogs.css, with the shape of the
+   buttons, loads later, so each rule here names two classes or more and wins over it. */
 .save-card .permission-action:not(.subtle) {
-  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, var(--on-accent));
-}
-.save-card .subtle:hover:not(:disabled) {
-  filter: none;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .save-card .save-toggle {
   min-height: 32px;
@@ -702,14 +692,13 @@ details.permission-card.save-card.is-answered > summary .permission-headline {
 }
 @media (pointer: coarse), (max-width: 700px) {
   /* The pills stay 40 and 32 px high; the area that takes a tap is 44 px. */
-  .save-card .permission-action,
-  .save-card .save-toggle {
-    min-height: 44px;
-    border-width: 2px 1px;
-    background-clip: padding-box;
+  :root {
+    --tap-height: 44px;
+    --tap-edge: 2px;
   }
   .save-card .save-toggle {
-    border-width: 6px 1px;
+    min-height: 44px;
+    border-width: 6px 0;
   }
 }
 .choices {

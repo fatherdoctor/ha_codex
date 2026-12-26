@@ -842,29 +842,43 @@ stopButton.onclick = async () => {
 };
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 480;
-const SIDEBAR_DEFAULT = 260;
+const SIDEBAR_KEY = "codex-sidebar-width";
+const bigScreen = matchMedia("(min-width: 1600px)"); // As in chat-accounts.css.
+let chosenWidth = null; // The width that the user set by hand, or null for the default of the window.
 /**
- * Set the sidebar width in pixels, kept between 200 and 480 and leaving 360
- * for the chat when the window allows, and remember it for the next visit.
+ * Show the sidebar at the chosen width, or at the default of this window,
+ * kept between 200 and 480 pixels and leaving 360 for the chat when the
+ * window allows. Returns the width.
  */
-function setWidth(value) {
+function drawWidth() {
   const width = Math.max(
     SIDEBAR_MIN,
-    Math.min(SIDEBAR_MAX, Number(value) || SIDEBAR_DEFAULT, innerWidth - 360),
+    Math.min(SIDEBAR_MAX, chosenWidth || (bigScreen.matches ? 360 : 260), innerWidth - 360),
   );
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   $("divider").setAttribute("aria-valuenow", String(width));
+  return width;
+}
+/** Take a width that the user set by hand and remember it for the next visit; null goes back to the default. */
+function setWidth(value) {
+  chosenWidth = value;
+  const width = drawWidth();
+  if (value !== null) chosenWidth = width;
   try {
-    localStorage.setItem("codex-sidebar-width", String(width));
+    if (value === null) localStorage.removeItem(SIDEBAR_KEY);
+    else localStorage.setItem(SIDEBAR_KEY, `${width}px`);
   } catch (_) {
     /* Storage may be disabled. */
   }
 }
 try {
-  setWidth(localStorage.getItem("codex-sidebar-width") || SIDEBAR_DEFAULT);
+  // Earlier versions saved their default on every visit, as "260" with no unit: nobody chose that one.
+  const saved = localStorage.getItem(SIDEBAR_KEY);
+  if (saved !== "260") chosenWidth = parseInt(saved, 10) || null;
 } catch (_) {
-  setWidth(SIDEBAR_DEFAULT);
+  /* Storage may be disabled. */
 }
+drawWidth();
 $("divider").addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   $("divider").setPointerCapture(event.pointerId);
@@ -879,8 +893,8 @@ $("divider").addEventListener("pointerup", (event) => {
 $("divider").addEventListener("lostpointercapture", () =>
   document.body.classList.remove("resizing"),
 );
-// A double-click gives back the default width.
-$("divider").addEventListener("dblclick", () => setWidth(SIDEBAR_DEFAULT));
+// A double-click gives back the default width of this window.
+$("divider").addEventListener("dblclick", () => setWidth(null));
 $("divider").addEventListener("keydown", (event) => {
   if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
     event.preventDefault();
@@ -891,7 +905,7 @@ $("divider").addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("resize", () => {
-  if (innerWidth > 700) setWidth($("divider").getAttribute("aria-valuenow"));
+  if (innerWidth > 700) drawWidth();
 });
 // A press anywhere outside the message box and the list closes the list.
 document.addEventListener("pointerdown", (event) => {
