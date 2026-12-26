@@ -297,6 +297,9 @@ class RecorderTests(unittest.TestCase):
         self.assertNotIn(address, json.dumps(out))
         self.assertEqual(out['interactions'][0]['addon_version'], 'unknown')
         self.assertEqual(out['interactions'][0]['cli_version'], 'unknown')
+        for released in ('0.6.1-beta.1', '1.0.0-beta.12'):
+            kept = sanitize_export({'interactions': [{'addon_version': released}]})['interactions'][0]
+            self.assertEqual(kept['addon_version'], released)
         config = Path(__file__).resolve().parents[1] / 'config.yaml'
         import yaml
         self.assertEqual(

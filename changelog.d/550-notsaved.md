@@ -1,1 +1,0 @@
-**A save that Home Assistant may have taken now shows as "Not confirmed".** The card says this when the saved change could not be read back or differs, and when the message ended before the save reported its result.

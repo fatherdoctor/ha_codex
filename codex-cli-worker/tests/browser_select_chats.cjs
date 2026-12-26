@@ -143,6 +143,7 @@ async function open(browser, size, errors, fields = {}) {
 /** Touch the middle of a row for this many milliseconds. */
 async function press(it, id, hold) {
   const input = await it.context.newCDPSession(it.page);
+  await it.row(id).scrollIntoViewIfNeeded(); // A raw touch does not scroll, and would hit what covers the row.
   const box = await it.row(id).boundingBox();
   await input.send("Input.dispatchTouchEvent", {
     type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],

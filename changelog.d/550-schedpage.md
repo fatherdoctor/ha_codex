@@ -1,1 +1,0 @@
-**A schedule that Codex proposes shows its whole prompt in Settings before you approve it.** The schedule editor offers all four permission modes, and a proposal with a masked prompt says to delete it and make a new one.

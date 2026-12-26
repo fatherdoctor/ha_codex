@@ -1,1 +1,0 @@
-**The workspace instructions editor reads and saves `AGENTS.md` only as a regular file.** When something else has that name, such as a link, the editor shows an error until a regular file is there again.
