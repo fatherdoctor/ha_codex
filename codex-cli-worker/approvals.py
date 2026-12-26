@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import suppress
 from typing import Any, Callable, TextIO
 from urllib.parse import urlsplit
 
@@ -79,18 +80,13 @@ _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
 # cannot add a second sentence to the line.
 _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 
-# The Unicode characters that only set the reading direction of the text around them (Unicode's Bidi_Control).
+# The characters that only set the reading direction (Unicode's Bidi_Control), and the diff shown for a new empty file.
 _DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-# What a card shows as the diff of a new file with no content; the page has other words for a diff that is missing.
 EMPTY_FILE = "Empty file"
 
 def show_direction_marks(text: str) -> str:
-    """Return the text with each direction mark as its code, such as <U+202E>, so it reads in the order it has.
-
-    The code has no backslash, so the arguments of a tool stay valid JSON and a reader of that JSON gets the code too.
-    """
+    """Return the text with each direction mark as a code such as <U+202E>; it has no backslash, so JSON stays valid."""
     return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
-
 
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe an editor or device change using the same redacted arguments the page displays."""
@@ -100,7 +96,6 @@ def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
             and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
         words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
     return words or confirmation(record)
-
 
 def _elicitation_refusal(params: dict[str, Any]) -> str:
     """Name the tool server, when it has a plain name, in the refusal shown in the chat."""
@@ -315,11 +310,10 @@ class AppServerSession:
     """
 
     def __init__(
-        self, writer: TextIO, *, lock: Any, thread_params: dict[str, Any],
-        turn_params: dict[str, Any], on_event: Callable[[dict[str, Any]], None],
-        on_approvals: Callable[[list[dict[str, Any]]], None],
-        on_final: Callable[[str], None], is_active: Callable[[], bool],
-        redact: Callable[[str], str], owns_connection: bool = True, unattended: bool = False, command: str | None = None,
+        self, writer: TextIO, *, lock: Any, thread_params: dict[str, Any], turn_params: dict[str, Any],
+        on_event: Callable[[dict[str, Any]], None], on_approvals: Callable[[list[dict[str, Any]]], None],
+        on_final: Callable[[str], None], is_active: Callable[[], bool], redact: Callable[[str], str],
+        owns_connection: bool = True, unattended: bool = False, command: str | None = None,
     ) -> None:
         """Bind a live transport to one worker exchange and its persistence callbacks."""
         attached_thread = thread_params.get("threadId")
@@ -382,10 +376,7 @@ class AppServerSession:
         self._write({"id": request_id, "method": method, "params": params})
 
     def owns_request(self, request_id: Any) -> bool:
-        """Return True when the ID has this session's prefix, so a reply with it belongs to this session.
-
-        The check is by prefix only: the request may no longer wait. _reply ignores an ID it does not know.
-        """
+        """Return True when the ID has this session's prefix, also when it no longer waits: _reply ignores an unknown ID."""
         return isinstance(request_id, str) and request_id.startswith(self.request_prefix + "-")
 
     @property
@@ -401,10 +392,7 @@ class AppServerSession:
             return self._turn_requested and not self._turn_ended
 
     def start(self) -> None:
-        """Initialize the protocol; thread and turn creation follow their replies.
-
-        On a shared connection the process is initialized and the thread is loaded, so the turn starts at once.
-        """
+        """Initialize the protocol, then thread and turn follow the replies; on a shared connection start the turn at once."""
         with self.lock:
             if self._closed or not self.is_active():
                 self.close()
@@ -423,11 +411,9 @@ class AppServerSession:
 
     def _interrupt(self) -> None:
         """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
-        try:
+        with suppress(OSError, ValueError):
             self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
                          "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
-        except (OSError, ValueError):
-            pass
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -445,16 +431,11 @@ class AppServerSession:
         """Record a redacted transport error and invalidate every outstanding request."""
         with self.lock:
             self.error = self.redact(message)
-            try:
+            with suppress(OSError):  # A failed close must not keep the transport alive.
                 self.close()
-            except OSError:
-                pass  # A failed close must not keep the transport alive.
 
     def close(self) -> None:
-        """Expire all live requests and close stdin; saved records cannot grant access.
-
-        On a shared connection the input stays open: other chats use it. A running turn gets turn/interrupt there.
-        """
+        """Expire all live requests, interrupt a running turn, and close stdin unless other chats share the connection."""
         with self.lock:
             if self._closed:
                 return
@@ -474,10 +455,8 @@ class AppServerSession:
             finally:
                 self.finished.set()
                 if self.owns_connection:
-                    try:
+                    with suppress(OSError, ValueError):
                         self.writer.close()
-                    except (OSError, ValueError):
-                        pass
 
     def _display(self, value: Any) -> tuple[str, bool]:
         """Redact display text, show direction marks as codes, and signal when review would hide part of an action."""
@@ -504,10 +483,7 @@ class AppServerSession:
                 self._publish_approval(request_id, TOOL_APPROVAL, params, _one_line(self._display(name)[0]))
 
     def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
-        """Expose only a request for the active thread and turn, with an opaque UI ID.
-
-        In an unattended session the request is saved as "needs_yes" and refused at once.
-        """
+        """Expose only a request for the active thread and turn, with an opaque UI ID; an unattended session refuses it."""
         # Before the turn starts, turn_id is empty and a request without a turnId would match it.
         if not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id:
             raise ValueError("permission request does not belong to the active exchange")
@@ -721,8 +697,7 @@ class AppServerSession:
     def decide(self, approval_id: str, decision: str, decided_by: dict[str, str] | None = None, content: Any = None) -> None:
         """Apply exactly one response to a still-live request; content holds the values of an answer to a tool's form.
 
-        Persistence precedes the write to Codex. If either fails, the connection
-        is closed so a retry cannot accidentally authorize the action twice.
+        The record is saved before the write to Codex. If either fails, the connection closes, so no retry allows it twice.
         """
         if decision not in DECISIONS:
             raise ValueError("decision must be allow, allow_chat, answer or deny")
@@ -904,11 +879,7 @@ class AppServerSession:
             self.turn_id = result["turn"]["id"]
 
     def _cache_file_changes(self, item_id: str, raw_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Bound and redact complete file actions, refusing to replace a pending review.
-
-        Direction marks are shown as codes. A new file whose diff is an empty text reads "Empty file"; a diff that is
-        missing stays empty, so that change cannot be allowed.
-        """
+        """Bound and redact complete file actions, refusing to replace a pending review; a missing diff stays empty."""
         changes, texts = [], []
         remaining = DISPLAY_LIMIT
         for change in raw_changes[:REQUEST_LIMIT]:
@@ -938,9 +909,8 @@ class AppServerSession:
     def _plan(self, plan: Any) -> None:
         """Show Codex's plan as one to-do step; ignore an update that does not have the expected shape.
 
-        Each entry must be a dictionary with a text "step" and a text "status". The text is not
-        trusted here: the event goes to on_event like every other step, where server.py redacts it
-        (redact_event) and cuts it to the activity length limit (clip_activity_text).
+        Each entry must be a dictionary with a text "step" and a text "status". The text is not trusted here: the event
+        goes to on_event, where server.py redacts it (redact_event) and cuts it to its limit (clip_activity_text).
         """
         if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT or not all(
                 isinstance(entry, dict) and isinstance(entry.get("step"), str) and isinstance(entry.get("status"), str)
@@ -1014,8 +984,7 @@ class AppServerSession:
                 self._file_texts.pop(str(item["id"]), None)
             event_item["changes"] = [{"path": c["path"], "kind": c["kind"], "move_path": c["move_path"]} for c in changes]
         elif kind == "mcpToolCall" and item.get("server") == ha_setup_mcp.SERVER_NAME:
-            # The worker finds the card of a finished save by its arguments (server.py: note_save_result), so the
-            # event holds them as the card does.
+            # As on the card: the worker finds a finished save's card by its arguments (server.py: note_save_result).
             event_item["arguments"] = json.loads(show_direction_marks(json.dumps(item.get("arguments"), ensure_ascii=False)))
         elif kind == "reasoning":
             if method == "item/started" and len(self._reasoning_summaries) < REQUEST_LIMIT:
