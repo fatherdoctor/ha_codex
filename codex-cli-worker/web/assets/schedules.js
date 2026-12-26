@@ -289,9 +289,11 @@
     el("schedule-answers").textContent = answers;
     el("schedule-answers-note").textContent = note;
     el("schedule-chat-note").textContent = target.value
-      ? "Each run is the next message in this chat. If the chat is deleted or archived, or cannot continue, the run starts a new chat, and later runs continue there. While a chat is working, the run waits."
-      : "Each run starts a new chat named for the schedule. While a chat is working, the run waits.";
+      ? "Each run is the next message in this chat. If the chat is deleted or archived, or cannot continue, the run starts a new chat, and later runs continue there. While this chat is working, the run waits."
+      : "Each run starts a new chat named for the schedule.";
   }
+  /** False for a proposal with a masked prompt: the worker refuses its approval. True for every other schedule. */
+  const canApprove = (schedule) => schedule.approved || !schedule.prompt_redacted;
   /** The part of More options a saved schedule has: its state, pause or approval, delete, and its runs. */
   function showSaved(schedule) {
     el("schedule-saved").hidden = !schedule;
@@ -300,6 +302,7 @@
     el("schedule-state").textContent = `${describe(schedule.spec)} · ${nextLine(schedule)}`;
     el("schedule-toggle").textContent = { pause: "Pause", resume: "Resume", approve: "Approve this proposal" }[action];
     el("schedule-toggle").dataset.action = action;
+    el("schedule-toggle").hidden = !canApprove(schedule);
     const runs = el("schedule-own-runs"); runs.replaceChildren();
     for (const run of latest.runs.filter((item) => item.schedule_id === schedule.id).slice(0, 10)) runs.append(runLine(run, editor));
     if (!runs.children.length) runs.append(node("p", "No runs yet.", "muted"));
@@ -348,7 +351,13 @@
     name.append(chat && title !== null ? chatLink(schedule.name, chat, dialog) : schedule.name);
     item.append(name, node("p", describe(schedule.spec)));
     item.append(node("p", run ? `Last run: ${when(run.created)}. ${runWords(run)}.` : "No runs yet.", "muted"));
-    // Before you approve a proposal, the list also says what it may do.
+    // Before you approve a proposal, the list also shows its whole prompt, as plain text, and says what it may do.
+    if (!schedule.approved) {
+      const prompt = node("p", schedule.prompt, "schedule-prompt");
+      prompt.style.whiteSpace = "pre-wrap";
+      prompt.style.overflowWrap = "anywhere";
+      item.append(node("p", "What it will do:", "muted"), prompt);
+    }
     const mode = schedule.approved ? "" : ` · ${schedule.mode === "read-only" ? "Read only" : "Ask for approval"}`;
     item.append(node("p", `${nextLine(schedule)}${mode}${setByCodex(schedule)}`, "muted"));
     if (schedule.chat_id && title === null) item.append(node("p", "Its chat was not found. The next run opens a new chat.", "muted"));
@@ -427,10 +436,12 @@
         const actions = node("div", "", "settings-actions");
         const editButton = button("Edit", () => openEditor(schedule));
         editButton.disabled = Boolean(schedule.prompt_redacted || !zone);
-        if (schedule.prompt_redacted) item.append(node("p", "Prompt contains masked credentials. Create a replacement with a complete prompt; editing is disabled.", "muted"));
+        if (schedule.prompt_redacted) item.append(node("p", canApprove(schedule)
+          ? "Prompt contains masked credentials. Create a replacement with a complete prompt; editing is disabled."
+          : "Prompt contains masked credentials, so this proposal cannot be approved or edited. Delete it and make a new one with a complete prompt.", "muted"));
         actions.append(editButton);
         const action = schedule.approved ? schedule.enabled ? "pause" : "resume" : "approve";
-        actions.append(button({pause: "Pause", resume: "Resume", approve: "Approve this proposal"}[action], () => api(`schedules/${schedule.id}/${action}`, {revision: schedule.revision})));
+        if (canApprove(schedule)) actions.append(button({pause: "Pause", resume: "Resume", approve: "Approve this proposal"}[action], () => api(`schedules/${schedule.id}/${action}`, {revision: schedule.revision})));
         actions.append(button("Delete", () => api(`schedules/${schedule.id}/delete`, {})));
         item.append(actions); list.append(item);
       }

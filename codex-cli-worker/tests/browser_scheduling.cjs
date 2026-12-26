@@ -296,15 +296,36 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // A proposal with a masked prompt cannot be approved, in the editor or in the list: only deleted.
+      schedules=[{...base,spec:daily,prompt:'Use [redacted]',prompt_redacted:true,author:'codex',approved:false,enabled:false}];
+      await openFromTitle();
+      assert.equal(await page.locator('#schedule-delete').isVisible(),true);
+      assert.equal(await page.locator('#schedule-toggle').isVisible(),false);
+      await closeEditor();
+      await openSettings();
+      await row('Needs your approval').waitFor();
+      assert.equal(await row('Needs your approval').getByRole('button',{name:'Approve this proposal',exact:true}).count(),0);
+      assert.match(await row('Needs your approval').innerText(),/delete it and make a new one/i);
+      await row('Needs your approval').getByRole('button',{name:'Delete',exact:true}).click();
+      await row('Needs your approval').waitFor({state:'detached'});
+      assert.deepEqual(schedules,[]);
+
       // An agent proposal must visibly require approval, and its revision accompanies the action.
+      const proposed='Inspect sample.\n<b>Report</b> what changed.\n'+'Then check the next sample. '.repeat(40)+'Last line.';
       runs=[{created:TODAY_7,status:'waiting_for_approval',task_id:'sample-task',error:''}];
-      schedules=[{...base,mode:'read-only',spec:daily,author:'codex',approved:false,enabled:false,revision:'current-proposal'}];
+      schedules=[{...base,prompt:proposed,mode:'read-only',spec:daily,author:'codex',approved:false,enabled:false,revision:'current-proposal'}];
       await openSettings();
       await row('Needs your approval').getByRole('button',{name:'Edit',exact:true}).click();
       await editor.waitFor({state:'visible'});
       assert.equal(await editor.getByText('Needs your approval',{exact:true}).isVisible(),true);
       assert.equal(await save.textContent(),'Save and approve');
       await closeEditor();
+      // The row shows the whole prompt before the approval, as plain text with its line breaks and nothing cut off.
+      const prompt=row('Needs your approval').locator('.schedule-prompt');
+      assert.equal(await prompt.isVisible(),true);
+      assert.equal(await prompt.innerText(),proposed);
+      assert.equal(await prompt.locator('*').count(),0);
+      assert.equal(await prompt.evaluate(p=>p.scrollHeight<=p.clientHeight+1&&p.scrollWidth<=p.clientWidth+1),true);
       await page.locator('#schedule-list').getByRole('button',{name:'Approve this proposal',exact:true}).click();
       await page.locator('#schedule-list').getByRole('button',{name:'Pause',exact:true}).waitFor();
       assert.equal(approvedRevision,'current-proposal');

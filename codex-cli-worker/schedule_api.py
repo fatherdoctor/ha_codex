@@ -541,7 +541,7 @@ def schedules_action(worker: ScheduleWorker, service: Service, schedule_id: str,
         if schedule is None:
             raise LookupError()
         if worker.redact(schedule['prompt']) != schedule['prompt']:
-            raise ValueError('This proposal contains redacted text. Edit it to review a complete prompt before approving.')
+            raise ValueError('This proposal contains redacted text. Delete it and make a new one with a complete prompt.')
     store.action(schedule_id, action, time.time(), data.get('revision'))
     return jsonify(ok=True)
 

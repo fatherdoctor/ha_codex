@@ -1,5 +1,6 @@
 """Regression checks for the review findings F1–F9 of scheduled runs."""
 from datetime import datetime
+from html.parser import HTMLParser
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from test_server import server
+import policy
 import scheduling
 from test_scheduling import FakeWorker, NOW, proposal
 import test_scheduling as fixtures
@@ -118,6 +120,28 @@ class ReviewStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.store.action(candidate['id'], 'approve', NOW, candidate['revision'])
             self.assertEqual(len(self.store.schedules()), 4)
 
+
+class EditorPage(HTMLParser):
+    """The schedule editor of the page: its text, and the values its Permissions list offers."""
+
+    def __init__(self):
+        super().__init__()
+        self.modes = []; self.text = ''; self.in_modes = False
+        html = (Path(server.__file__).parent / 'web' / 'index.html').read_text(encoding='utf-8')
+        start = html.index('<dialog id="schedule-dialog"')
+        self.feed(html[start:html.index('</dialog>', start)])
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == 'select':
+            self.in_modes = values.get('id') == 'schedule-mode'
+        elif tag == 'option' and self.in_modes:
+            self.modes.append(values['value'])
+
+    def handle_data(self, data):
+        self.text += data
+
+
 class ReviewApiTests(unittest.TestCase):
     setUp = fixtures.SchedulingApiTests.setUp
     request_owner = fixtures.SchedulingApiTests.request_owner
@@ -152,6 +176,28 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(row['prompt_redacted'])
         self.assertEqual(self.request_owner('PATCH','/schedules/'+item['id'],proposal(prompt=row['prompt'])).status_code,400)
         self.assertEqual(self.service.engine().store.schedules()[0]['prompt'],'hidden sample')
+
+    def test_a_refused_masked_proposal_says_to_delete_it(self):
+        """The page cannot edit a masked prompt, so the refusal names the step that works."""
+        store = self.service.engine().store
+        item = store.save(proposal(prompt='hidden sample'), owner=False, author='codex', now=NOW)
+        with patch.object(server.schedule_service.worker, 'redact', side_effect=lambda s: s.replace('hidden', '[redacted]')):
+            answer = self.request_owner('POST', f"/schedules/{item['id']}/approve", {'revision': item['revision']})
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn('delete', answer.json['error'].lower())
+        self.assertNotIn('edit', answer.json['error'].lower())
+        self.assertFalse(store.schedules()[0]['approved'])
+
+    def test_the_editor_offers_each_mode_the_worker_takes(self):
+        editor = EditorPage()
+        self.assertEqual(sorted(editor.modes), sorted(policy.MODES))
+        for mode in editor.modes:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.request_owner('POST', '/schedules', proposal(mode=mode)).status_code, 201)
+
+    def test_the_editor_does_not_promise_one_task_at_a_time(self):
+        self.assertGreater(server.DEFAULT_OPTIONS['simultaneous_chats'], 1)
+        self.assertNotIn('one task at a time', ' '.join(EditorPage().text.split()))
 
     def test_f8_dispatch_reserves_and_submits_under_chat_slot_lock(self):
         store=self.service.engine().store
