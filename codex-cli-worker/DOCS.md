@@ -77,6 +77,10 @@ A state of `unavailable` or `unknown` is a result too: report it, and never take
 - The task fails: read the error the chat shows, check that you are signed in and that your quota is not used up,
   and try again only once the turn has ended.
 
+For a long message, press the arrow above the **Send** button: the message box becomes tall. The same button makes it
+small again, and after you send the message it is small. On a phone, the box and **Send** stay above the open keyboard,
+and the list of messages stays where you scrolled it.
+
 More about the modes: [Permission modes](#permission-modes).
 
 ### 5. Add the integration, when you want it

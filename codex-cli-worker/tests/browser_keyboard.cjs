@@ -116,7 +116,72 @@ async function checkFrame(browser, output, errors) {
   await context.close();
 }
 
+/** Where the message box, its row and the list of messages are now. */
+function boxPlace(page) {
+  return page.evaluate(() => {
+    const edges = (id) => document.getElementById(id).getBoundingClientRect();
+    return {
+      top: edges("composer").top,
+      bottom: Math.max(edges("composer").bottom, edges("send").bottom),
+      height: edges("message").height,
+      scroll: document.getElementById("messages").scrollTop,
+    };
+  });
+}
+
+/** The button makes the message box tall and small again on a phone, with the keyboard closed and open. */
+async function checkTallBox(browser, output, errors) {
+  const phone = { width: 390, height: 844 };
+  const context = await browser.newContext({ viewport: phone, hasTouch: true, isMobile: true });
+  await context.addInitScript(fakeViewport, false);
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  // The message is not given to the fixture's worker, so the checks that run after this one find it as it was.
+  await page.route(/\/preview\/tasks$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const id = await page.evaluate(() => state.chats[0].task_id);
+    return route.fulfill({ json: { ok: true, task_id: id, status: "running" } });
+  });
+  // The hint above the box also takes room on the short page.
+  await page.route("**/agents", (route) => route.fulfill({ json: { ok: true, exists: false, content: "" } }));
+  await page.goto(`${ORIGIN}/preview/`);
+  await page.waitForFunction(() => !document.getElementById("picker-button").disabled && state.chats.length);
+  await page.evaluate(() => selectChat(null));
+  await page.locator("#agents-hint").waitFor();
+  const button = page.locator("#message-size");
+  const long = "A line of an invented long message.\n".repeat(40);
+  for (const [text, visible] of [["", 844], [long, 844], ["", 500], [long, 500]]) {
+    const label = `${text ? "long" : "empty"} message, ${visible} px visible`;
+    await page.locator("#message").fill(text);
+    await page.evaluate((covered) => window.openKeyboard(covered), phone.height - visible);
+    await page.evaluate(() => {
+      const list = document.getElementById("messages");
+      const filler = document.createElement("div");
+      filler.style.height = "3000px";
+      list.replaceChildren(filler);
+      list.scrollTop = list.scrollHeight;
+    });
+    const small = await boxPlace(page);
+    assert(small.bottom <= visible, `${label}: the small box ends at ${small.bottom}`);
+    await button.click();
+    const tall = await boxPlace(page);
+    assert(tall.height > small.height, `${label}: the box does not grow (${small.height} to ${tall.height})`);
+    assert(tall.top >= 0 && tall.bottom <= visible, `${label}: the tall box is at ${tall.top}-${tall.bottom}`);
+    assert.equal(tall.scroll, small.scroll, `${label}: the list moved when the box grew`);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "message", `${label}: the focus left the box`);
+    await button.click();
+    assert.deepEqual(await boxPlace(page), small, `${label}: the box or the list is not back in its place`);
+  }
+  await button.click();
+  await page.screenshot({ path: path.join(output, "keyboard-phone-tall.png"), animations: "disabled" });
+  await page.locator("#send").click();
+  await page.waitForFunction(() => !state.busy && !document.getElementById("message").value);
+  assert((await boxPlace(page)).height < 60, "the box is not small after Send");
+  await context.close();
+}
+
 module.exports = async function testKeyboard(browser, output, errors) {
   await checkPage(browser, output, errors);
+  await checkTallBox(browser, output, errors);
   await checkFrame(browser, output, errors);
 };
