@@ -537,6 +537,9 @@ $("composer").addEventListener("submit", async (event) => {
   state.busy = true;
   controls();
   showError(null);
+  // A failed send frees the page before its refresh: a refresh that gets no answer must not hold the
+  // message box read-only after the plain line shows.
+  let freed = false;
   try {
     const attachments = await Promise.all(
       state.files.map(async (upload) => ({
@@ -545,6 +548,8 @@ $("composer").addEventListener("submit", async (event) => {
         data: await encodeUpload(upload),
       })),
     );
+    // The message send that carries attached files is known to take longer: a large upload needs more
+    // than the short limit. A send without files keeps the default REQUEST_TIMEOUT_MS.
     const result = await api(
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
@@ -556,6 +561,8 @@ $("composer").addEventListener("submit", async (event) => {
         // If this chat works or no more chats can, the worker holds this message in its queue.
         queue: true,
       },
+      undefined,
+      attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
     state.drafts.delete(id);
     state.draftFiles.delete(id);
@@ -578,12 +585,19 @@ $("composer").addEventListener("submit", async (event) => {
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
     showError(error);
-    // A failed request may have saved a terminal task; refresh status without retrying the message.
-    await Promise.allSettled([loadList(), fetchSelected()]);
-  } finally {
+    // Free the page at once, before the refresh below.
     state.busy = false;
     controls();
     resizeInput();
+    freed = true;
+    // A failed request may have saved a terminal task; refresh status without retrying the message.
+    await Promise.allSettled([loadList(), fetchSelected()]);
+  } finally {
+    if (!freed) {
+      state.busy = false;
+      controls();
+      resizeInput();
+    }
   }
 });
 /** Read a pending image as base64 for the JSON request body. */

@@ -197,41 +197,80 @@ $("session-reload").onclick = () => {
   location.reload();
 };
 let sessionGeneration = 0;
+// Every request to the worker ends after this many milliseconds when it gets no answer. When the limit
+// passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
+// request arrived. The page never sends the request again by itself.
+const REQUEST_TIMEOUT_MS = 15000;
+// Two requests are known to take longer and get the longer limit, each named here: the download of a file
+// for the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
+const LONG_REQUEST_TIMEOUT_MS = 60000;
+/** The plain error of a request that reached its limit: nobody knows whether it arrived. */
+function timeoutError(limitMs) {
+  return workerError(
+    `The worker did not answer within ${Math.round(limitMs / 1000)} seconds. ` +
+      "Nobody knows whether it arrived. Nothing was sent again.",
+  );
+}
 /**
  * fetch() for the worker: on HTTP 401 renew the ingress session and send the
  * request once more. Requests that fail together share one renewal, and a
  * request sent before a renewal finished is sent again without a new one.
+ * Every request carries a limit (options.limitMs, REQUEST_TIMEOUT_MS by
+ * default): when it passes without an answer the request ends and throws a
+ * plain error that says nobody knows whether the request arrived. A signal of
+ * the caller ends the request too; that is not a timeout.
  */
-async function pageFetch(url, options) {
+async function pageFetch(url, options = {}) {
+  const { limitMs = REQUEST_TIMEOUT_MS, signal, ...rest } = options;
   const generation = sessionGeneration;
-  const response = await fetch(url, options);
-  if (response.status !== 401) {
-    showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
-    return response;
+  const controller = new AbortController();
+  const relayCallerSignal = () => controller.abort();
+  signal?.addEventListener("abort", relayCallerSignal, { once: true });
+  if (signal?.aborted) controller.abort(); // An already-ended request ends at once, as before.
+  const timer = setTimeout(() => controller.abort(), limitMs);
+  try {
+    const send = () => fetch(url, { ...rest, signal: controller.signal });
+    const response = await send();
+    if (response.status !== 401) {
+      showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
+      return response;
+    }
+    let renewed = generation !== sessionGeneration;
+    if (!renewed) {
+      ingressRenewal ||= renewIngressSession()
+        .then((ok) => {
+          if (ok) sessionGeneration += 1;
+          return ok;
+        })
+        .finally(() => {
+          ingressRenewal = null;
+        });
+      renewed = await ingressRenewal;
+    }
+    const retry = renewed ? await send() : response;
+    showSessionExpired(retry.status === 401);
+    if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
+    return retry;
+  } catch (error) {
+    // The limit passed and the caller did not end the request: say nobody knows whether it arrived.
+    if (controller.signal.aborted && !signal?.aborted) throw timeoutError(limitMs);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", relayCallerSignal);
   }
-  let renewed = generation !== sessionGeneration;
-  if (!renewed) {
-    ingressRenewal ||= renewIngressSession()
-      .then((ok) => {
-        if (ok) sessionGeneration += 1;
-        return ok;
-      })
-      .finally(() => {
-        ingressRenewal = null;
-      });
-    renewed = await ingressRenewal;
-  }
-  const retry = renewed ? await fetch(url, options) : response;
-  showSessionExpired(retry.status === 401);
-  if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
-  return retry;
 }
-/** Send a JSON request to the worker API and return the parsed response. */
-async function api(path, body, method) {
+/**
+ * Send a JSON request to the worker API and return the parsed response. An
+ * options object with limitMs sets the request's limit; without it the
+ * request carries the default REQUEST_TIMEOUT_MS.
+ */
+async function api(path, body, method, { limitMs } = {}) {
   const response = await pageFetch(path.replace(/^\//, ""), {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(limitMs === undefined ? {} : { limitMs }),
   });
   const data = await response.json().catch(() => null);
   if (!data)
@@ -277,7 +316,8 @@ const SHARE_TYPES = {
 };
 /** Return the file at url, fetched for the share sheet, typed by its name where the server gives no useful type. */
 async function fileForShare(url, name) {
-  const response = await pageFetch(url, { cache: "no-store" });
+  // The download of a file for the share sheet: a large file can need more than the short limit.
+  const response = await pageFetch(url, { cache: "no-store", limitMs: LONG_REQUEST_TIMEOUT_MS });
   if (!response.ok) throw new Error("The file could not be loaded. Try again.");
   const blob = await response.blob();
   const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
