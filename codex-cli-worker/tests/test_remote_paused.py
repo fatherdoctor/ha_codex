@@ -281,6 +281,37 @@ class RouteTests(RemoteCase):
                 self.assertEqual((reply.status_code, reply.get_json()["ok"]), (409, False))
                 self.assertEqual(reply.get_json()["error"], "It did not work.")
 
+    def test_the_read_only_option_keeps_the_host_away_and_stop_still_works(self) -> None:
+        """The host's own settings let a chat write, and a command allowed on the phone leaves the sandbox."""
+        def post(action):
+            return lambda: self.client.post(f"/remote-control/{action}", json={}, **self.page)
+
+        cases = (  # name, saved choice, the step, its status code or None, the choice after it
+            ("start", False, post("start"), 409, False),
+            ("pair", True, post("pair"), 409, True),
+            ("the app starts", True, server.resume_remote_control, None, True),
+            ("Full access changed", True, server.restart_remote_control, None, True),
+        )
+        options = {**server.DEFAULT_OPTIONS, "codex_sandbox": "read-only"}
+        with patch.object(server, "read_options", return_value=options):
+            for name, choice, step, status, choice_after in cases:
+                with self.subTest(name):
+                    host = self.new_host(choice)
+                    with patch.object(host, "watch"):
+                        reply = step()
+                    if status is not None:
+                        self.assertEqual((reply.status_code, reply.get_json()["ok"]), (status, False))
+                        self.assertIn("read-only", reply.get_json()["error"])
+                    self.assertEqual((host.snapshot()["state"], self.codex.commands), ("off", []))
+                    self.assertEqual(host.enabled(), choice_after)
+            with self.subTest("stop"):
+                host = self.new_host(True)
+                state = self.client.get("/remote-control", **self.page).get_json()["remote_control"]
+                self.assertIn("read-only", state["policy_warning"])
+                self.assertEqual(post("stop")().status_code, 200)
+                self.assertEqual(self.codex.commands, [" ".join(remote_host.STOP)])
+                self.assertFalse(host.enabled())
+
     def test_each_good_save_of_the_name_gives_a_notice(self) -> None:
         self.new_host(False)
         for applied, words in ((True, "another name"), (False, "after the app restarts")):
