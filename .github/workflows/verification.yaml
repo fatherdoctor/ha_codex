@@ -9,10 +9,17 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the old head. Other runs are never stopped.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   browser-and-auth:
     name: Browser and auth (Core ${{ matrix.core }})
     runs-on: ubuntu-latest
+    # A normal run takes about 10 minutes. A hung one must not hold a runner for hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
