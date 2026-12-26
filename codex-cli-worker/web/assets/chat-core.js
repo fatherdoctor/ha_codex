@@ -289,11 +289,14 @@ async function api(path, body, method, { limitMs } = {}) {
     ...(limitMs === undefined ? {} : { limitMs }),
   });
   const data = await response.json().catch(() => null);
-  if (!data)
-    throw workerError(
+  if (!data) {
+    const error = workerError(
       `The worker returned HTTP ${response.status}. Try refreshing.`,
       response.status,
     );
+    error.unreadable = true; // Not an answer of the worker, for example Home Assistant's own page while the app restarts.
+    throw error;
+  }
   if (!response.ok || !data.ok)
     throw workerError(
       data.error || `The worker returned HTTP ${response.status}.`,
@@ -315,8 +318,9 @@ function textNode(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-/** Show or clear the error line above the composer. */
+/** Show or clear the error line above the composer. The connection line speaks for a lost read (followRead). */
 function showError(error) {
+  if (error?.connectionLine) return;
   $("error").textContent = error ? String(error.message || error) : "";
   $("error").hidden = !error;
 }

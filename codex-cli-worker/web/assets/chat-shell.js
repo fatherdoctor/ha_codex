@@ -33,10 +33,12 @@ function queueNote() {
 /**
  * Update the controls around the open chat from state: whether Send, Stop,
  * New chat, and Attach can be used, whether sending means queueing, the
- * notice above the composer, and the picker.
+ * notice above the composer, and the picker. While the connection is lost, the
+ * answer buttons of the cards are off.
  */
 function controls() {
   const task = state.task;
+  const lost = showConnection();
   const working = chatWorking();
   // A message that a question holds back does not stop the answer to that question.
   const held = heldByQuestion(task);
@@ -55,9 +57,9 @@ function controls() {
   $("send").disabled =
     blocked || preparingCount(state.files) > 0 || !$("message").value.trim();
   for (const button of document.querySelectorAll("#messages .choice"))
-    button.disabled = blocked || working;
+    button.disabled = blocked || working || lost;
   for (const button of document.querySelectorAll("#messages .permission-action"))
-    button.disabled = state.busy || button.dataset.canAllow === "false";
+    button.disabled = state.busy || lost || button.dataset.canAllow === "false";
   $("send").setAttribute(
     "aria-label",
     queueing ? "Add message to queue" : "Send message",
@@ -288,9 +290,9 @@ async function loadList(older = false, closing = false) {
   const { mark } = chatBatch;
   const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
   const offset = older ? state.chats.length : 0;
-  const data = await api(
+  const data = await followRead("list", api(
     `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`,
-  );
+  ));
   if (mark !== chatBatch.mark) return null;
   chatBatch.listPending = false;
   // A full refresh covers every loaded chat, so drop entries the server no
@@ -413,8 +415,9 @@ const menu = {
   pressStart: null,
   suppressClick: false,
 };
-/** Show or clear the error line under the chat list. */
+/** Show or clear the error line above the chat list. The connection line speaks for a lost read (followRead). */
 function sidebarError(error) {
+  if (error?.connectionLine) return;
   $("sidebar-error").textContent = error ? String(error.message || error) : "";
   $("sidebar-error").hidden = !error;
 }
@@ -920,14 +923,15 @@ document.addEventListener("pointerdown", (event) => {
 let restore = Promise.resolve();
 /**
  * Read the list and the open chat; the first pass waits for the restored
- * chat. polls.refresh repeats it: every three seconds while any chat works,
- * else every 12 seconds.
+ * chat. polls.refresh repeats it: every three seconds while any chat works or
+ * the connection is lost, else every 12 seconds.
  */
 async function refresh() {
   if (state.busy) return;
   try {
-    if (!state.catalog) await loadChatOptions();
+    // The list first: it notices a lost connection.
     await loadList();
+    if (!state.catalog) await loadChatOptions();
     await restore;
     await fetchSelected();
   } catch (error) {
@@ -950,7 +954,7 @@ function renderCoreAccess(access) {
   banner.hidden = !blocked;
 }
 document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
-poll("refresh", refresh, () => (state.activeIds.size ? 3000 : 12000));
+poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
 controls();
 restore = reopenLastChat();

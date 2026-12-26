@@ -959,12 +959,12 @@ textarea::placeholder {
   border: 1.5px dashed var(--muted);
 }
 #notice,
-#error {
+#error, #connection-chat {
   font-size: calc(12px * var(--text-scale));
   line-height: 1.6;
   margin: 0 0 10px;
 }
-#error {
+#error, #connection-chat {
   color: var(--error);
 }
 #notice {

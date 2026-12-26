@@ -176,7 +176,8 @@ function ensureActivity() {
     return;
   // A chat that is still waiting in the queue has no steps to load yet.
   if (state.task?.status === "in_queue") return;
-  if (!activity.loaded || activity.running || taskActive()) polls.activity.run();
+  // Also after a lost read of the steps, whose answer ends the lost state.
+  if (!activity.loaded || activity.running || taskActive() || connectionLost()) polls.activity.run();
 }
 /** Whether the open chat has a step list that no request is loading now. */
 function activityIdle() {
@@ -195,13 +196,13 @@ async function pollActivity() {
   let restart = false;
   activity.loading = true;
   try {
-    const data = await api(
+    const data = await followRead("steps", api(
       `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`,
-    );
+    ));
     if (generation === state.generation && state.activity === activity)
       restart = mergeActivity(activity, data);
   } catch (error) {
-    // The regular refresh reports worker problems; the steps just pause.
+    // followRead shows a lost connection; the steps just pause.
   } finally {
     activity.loading = false;
   }
@@ -518,7 +519,7 @@ async function fetchSelected(force = false) {
   if (!id) return;
   let data;
   try {
-    data = await api(`tasks/${encodeURIComponent(id)}`);
+    data = await followRead("chat", api(`tasks/${encodeURIComponent(id)}`));
   } catch (error) {
     // A chat that only existed as a queued message is gone once that message
     // is removed, here or in another tab.
