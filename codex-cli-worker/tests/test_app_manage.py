@@ -373,7 +373,8 @@ class UninstallTests(AppTestCase):
         self.assertEqual([item["method"] for item in self.fake.requests], ["POST", "GET"])
 
     def test_this_app_itself_is_refused_in_one_sentence_and_nothing_is_sent(self):
-        for slug in ("codex_cli_worker", "local_codex_cli_worker"):
+        # "self" is the Supervisor's own word for the app that sends the request.
+        for slug in ("codex_cli_worker", "local_codex_cli_worker", "self"):
             with self.subTest(slug=slug):
                 answer = self.ask("app", action="uninstall", slug=slug)
                 self.assert_nothing_sent(answer, "refused")

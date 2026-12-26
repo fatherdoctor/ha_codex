@@ -396,8 +396,9 @@ class AppAnswered(Exception):
 
 
 def this_app(slug):
-    """Whether a slug names this app itself: its own slug, or the Supervisor's slug with a repository prefix."""
-    return slug == SELF_APP_SLUG or slug.endswith("_" + SELF_APP_SLUG)
+    """Whether a slug names this app itself: its own slug, the Supervisor's slug with a repository prefix, or "self",
+    which the Supervisor reads as the app that sends the request."""
+    return slug in ("self", SELF_APP_SLUG) or slug.endswith("_" + SELF_APP_SLUG)
 
 
 def parse_app_request(tool, arguments):
