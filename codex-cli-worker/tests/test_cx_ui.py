@@ -1,15 +1,24 @@
-"""Quiet Studio keeps native boundaries while adding files and conversation controls."""
+"""Quiet Studio keeps native boundaries while adding files and conversation controls.
+The words a permission card shows, the five page-script lines this change re-wrote, and the page files the audit
+rows name are checked here too.
+"""
 import base64
 import json
+import re
 import secrets
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_attachments as attachments
 from test_server import server
+from chat_scripts import chat_source
 import test_cx_pair_f as admin
 import test_queue as queue
 from test_remote_host import House, TUESDAY
+
+ROOT = Path(__file__).resolve().parents[2]
+WEB = ROOT / "codex-cli-worker" / "web"
 
 
 class StudioTests(unittest.TestCase):
@@ -141,6 +150,165 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(json.loads((server.get_task_dir(task_id)/'task.json').read_text())['archived'])
         self.assertEqual(self.client.post(f'/tasks/{task_id}/archive', json={'archived': False}, headers=self.headers).status_code, 200)
         self.assertEqual(len(self.client.get('/tasks?archived=false', headers=self.headers).json['tasks']), 1)
+
+
+class CardWordsTests(unittest.TestCase):
+    """The words a permission card shows: whose they are, that a long box scrolls, and the place a card was opened to."""
+
+    def setUp(self):
+        self.chat = chat_source()
+        self.css = (WEB / "assets" / "chat.css").read_text(encoding="utf-8")
+
+    def test_each_sentence_of_codex_carries_its_label(self):
+        # The reason of a request and the sentence of a save card are words Codex wrote, not the worker's.
+        cases = (
+            ("the reason of a request", 'body.append(textNode("p", `Codex says: ${approval.reason}`))'),
+            ("the sentence of a save card", '`Codex says: ${sentence}`'),
+        )
+        for what, line in cases:
+            with self.subTest(what):
+                self.assertIn(line, self.chat)
+        # The same two words are not shown a second time, without the label.
+        self.assertNotIn('textNode("p", approval.reason)', self.chat)
+
+    def test_each_box_that_scrolls_says_so_in_words(self):
+        cases = (
+            ("the command", 'cardBox(approval.command, "permission-command")'),
+            ("the arguments", 'cardBox(approval.arguments, "permission-command")'),
+            ("the diff", 'cardBox(change.diff || "No diff available", "permission-diff")'),
+        )
+        for what, call in cases:
+            with self.subTest(what):
+                self.assertIn(call, self.chat)
+        self.assertIn("scroll to read all", self.chat)
+        self.assertIn(".permission-scroll", self.css)
+        # The line has to be there for a box that is scrolling. The 320 px box of chat.css shows about 20 lines
+        # at the page's small size, so a cutoff past that would leave a full box with no line under it; a cutoff
+        # of two lines or fewer would put the line under every short command, where nothing scrolls.
+        cutoff = re.search(r"lines > (\d+) \?", self.chat)
+        self.assertIsNotNone(cutoff, "the box counts its lines and puts the line under it")
+        self.assertLessEqual(int(cutoff.group(1)), 20)
+        self.assertGreater(int(cutoff.group(1)), 2)
+
+    def test_each_redraw_keeps_the_details_the_owner_opened(self):
+        # A redraw builds every card again, so the place each one was opened to is kept beside the page.
+        cases = (
+            ("the waiting card's details", 'openDetails[open ? "add" : "delete"](id)'),
+            ("an answered card", 'openedCards[card.open ? "add" : "delete"](approval.approval_id)'),
+        )
+        for what, line in cases:
+            with self.subTest(what):
+                self.assertIn(line, self.chat)
+        self.assertIn("card.open = openedCards.has(approval.approval_id)", self.chat)
+
+
+class RewrittenPageLinesTests(unittest.TestCase):
+    """Five statements of the page script that this change re-wrote onto fewer lines, and what each one does.
+
+    chat-thread.js is exactly at the 1,000-line limit of scripts/code_checks.py, so the change put these five
+    statements back on single lines. What is tested here is the statement, not the wrapping: the re-wrap changes
+    no behavior, a later re-wrap keeps these green, and taking a statement out turns them red. Nothing in a
+    Python run executes the page, so the script is read as text, as the other page tests do
+    (chat_scripts.chat_source); each comment follows the statement through the code and says what the page would
+    show without it.
+    """
+
+    def setUp(self):
+        self.chat = chat_source()
+
+    def test_each_rewritten_line_still_does_what_it_says(self):
+        cases = (
+            # chatFileLinks. A file named notes#1.md reaches the link as notes%231.md; decoding one part at a time
+            # turns it back, and sizes then holds it, so the message gets a file card. Without this line the name
+            # stays encoded, sizes.has() is false, and no card is drawn. The catch matters too: a name with a bare
+            # % throws out of here, and renderMarkdown's own catch would then show the whole message as plain
+            # text, losing the formatting of every part around the one bad name.
+            ("a file name is decoded part by part, and one that cannot be decoded draws no card",
+             'path.split("/").map(decodeURIComponent).join("/")'),
+            # img.onerror. The image failed to load, so the handler asks the worker for the same URL: a 410 is the
+            # daily cleanup, and then the line says the upload was removed. Any other answer keeps removed false
+            # and the general line. A fetch that throws (offline, blocked) must not leave the handler, so the
+            # catch keeps the general line. Without this line the removed case is never told apart.
+            ("an image the worker has removed says so, and any other failure keeps the general line",
+             'removed = (await fetch(link.href)).status === 410'),
+            # renderConfigCheck returns null unless checkLabels holds the result, so the row always has words.
+            # This line adds the mark beside them: valid a check, invalid a cross, unavailable a question mark.
+            # Without it the row shows the words and no mark.
+            ("a configuration check shows its mark beside its words",
+             '{ valid: "✓", invalid: "✕", unavailable: "?" }[check.result]'),
+            # show() records the turn while the Worked for line is open and drops it when it closes, and the line
+            # below this one reads that set back on the next draw. Without it, a redraw draws the line closed
+            # every time, and a line the owner closed comes back open.
+            ("the Worked for line remembers whether it is open",
+             'state.workedOpen[open ? "add" : "delete"](turn.turn_id)'),
+            # showRetentionWarning hides the line when there is no day and shows it when there is. This line is
+            # its words: the day, and what the owner can do. Without it the line is visible and empty in the
+            # chat's last days.
+            ("a chat the cleanup will delete says on which day, and nothing when the day is unknown",
+             'This chat will be deleted on ${when} unless you send a message. Pin it to keep it.'),
+        )
+        for what, line in cases:
+            with self.subTest(line):
+                self.assertIn(line, self.chat)
+
+
+class AuditingRowsTests(unittest.TestCase):
+    """AUDITING.md names the page's files as they are, and says how the page turns a message into elements."""
+
+    def setUp(self):
+        self.page = (ROOT / "AUDITING.md").read_text(encoding="utf-8")
+
+    def rows(self, name):
+        """Return the audit rows that name a file or a function."""
+        return [line for line in self.page.splitlines() if line.startswith("|") and name in line]
+
+    def test_each_page_file_the_rows_name_is_a_file_that_is_there(self):
+        named = sorted(set(re.findall(r"web/assets/([\w.-]+)", self.page)))
+        self.assertTrue(named)
+        for name in named:
+            with self.subTest(file=name):
+                self.assertTrue((WEB / "assets" / name).is_file(), name)
+        # The old name of the chat script, and a slash command the page does not have.
+        self.assertNotIn("web/assets/chat.js", self.page)
+        self.assertNotIn("`connection` command", self.page)
+
+    def test_one_row_says_that_a_message_never_becomes_markup(self):
+        rows = self.rows("markdown.js")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("never into markup", rows[0])
+        self.assertIn("web/assets/chat-shell.js", rows[0])
+        self.assertIn("tests/browser_ha_links.cjs", rows[0])
+
+    def test_the_markup_row_claims_only_what_the_code_does(self):
+        """The row certifies how a message becomes elements, so every step it names is a step the code takes."""
+        row = self.rows("markdown.js")[0]
+        script = (WEB / "assets" / "markdown.js").read_text(encoding="utf-8")
+        self.assertIn("document.createElement", script)
+        # The row says a link assigns the target to the element's own href property, and that is what it does.
+        self.assertIn("link.href = href", script)
+        self.assertIn("href` property", row)
+        # It must not claim a mechanism the code does not use: no attribute of a link is set by name here.
+        self.assertNotIn("setAttribute", row)
+        self.assertNotIn("setAttribute(\"href\"", script)
+        self.assertNotIn("setAttribute(\"src\"", script)
+        # Text is added as text or set as the text of an element that holds nothing else.
+        self.assertIn("code.textContent = text", script)
+        self.assertIn("textContent`", row)
+        # And no message text reaches an HTML assignment: markdown.js holds none at all.
+        for call in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            with self.subTest(call=call):
+                self.assertNotIn(call, script)
+
+    def test_the_paused_row_names_every_part_the_page_hides(self):
+        rows = self.rows("mark_remote_paused")
+        self.assertEqual(len(rows), 1)
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        tags = [tag for tag in re.findall(r"<[^>]*>", page) if re.search(r"\bdata-remote(?![\w-])", tag)]
+        ids = [name for tag in tags for name in re.findall(r'\bid="([\w-]+)"', tag)]
+        self.assertGreaterEqual(len(ids), 4, "the page hides at least these parts")
+        for name in ids:
+            with self.subTest(part=name):
+                self.assertIn(name, rows[0])
 
 
 class PairingURLPrivacyTests(unittest.TestCase):
