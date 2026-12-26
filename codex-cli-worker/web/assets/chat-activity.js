@@ -140,6 +140,7 @@ function fillActivity(block, first, ...rest) {
 /** Forget the steps and the /status table of the previous chat, and stop polling for the steps. */
 function resetActivity(id) {
   polls.activity.stop();
+  forgetChatReads();
   closeStatus();
   state.activity = id
     ? {
@@ -169,14 +170,14 @@ function activityText() {
   box.id = "activity-text";
   return box;
 }
-/** Load steps once for an idle chat, and keep loading them while Codex works. */
+/** Load steps once for an idle chat, and keep loading them while Codex works or after a read of them was lost. */
 function ensureActivity() {
   const activity = state.activity;
   if (!activity || activity.id !== state.id || polls.activity.waiting || activity.loading)
     return;
   // A chat that is still waiting in the queue has no steps to load yet.
   if (state.task?.status === "in_queue") return;
-  if (!activity.loaded || activity.running || taskActive()) polls.activity.run();
+  if (!activity.loaded || activity.running || taskActive() || connectionLost("steps")) polls.activity.run();
 }
 /** Whether the open chat has a step list that no request is loading now. */
 function activityIdle() {
@@ -195,13 +196,12 @@ async function pollActivity() {
   let restart = false;
   activity.loading = true;
   try {
-    const data = await api(
-      `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`,
-    );
+    const path = `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`;
+    const data = await watchRead("steps", () => api(path));
     if (generation === state.generation && state.activity === activity)
       restart = mergeActivity(activity, data);
   } catch (error) {
-    // The regular refresh reports worker problems; the steps just pause.
+    // The connection line shows a lost read; the steps just pause.
   } finally {
     activity.loading = false;
   }
@@ -518,7 +518,7 @@ async function fetchSelected(force = false) {
   if (!id) return;
   let data;
   try {
-    data = await api(`tasks/${encodeURIComponent(id)}`);
+    data = await watchRead("chat", () => api(`tasks/${encodeURIComponent(id)}`));
   } catch (error) {
     // A chat that only existed as a queued message is gone once that message
     // is removed, here or in another tab.

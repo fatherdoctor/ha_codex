@@ -726,7 +726,7 @@ async function sendApproval(taskId, turnId, approvalId, decision) {
     });
     sent = true;
   } catch (error) {
-    showError(error);
+    showError(answerError(error));
   } finally {
     // Not forced: a forced redraw scrolls to the end of the chat, away from a card with a partial answer below it.
     await Promise.allSettled([loadList(), fetchSelected()]);
@@ -787,7 +787,7 @@ async function sendFromButton(fields, sent = () => {}) {
     await loadList();
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    showError(error);
+    showError(answerError(error));
     // The question may have been answered elsewhere; show where the chat stands.
     await Promise.allSettled([loadList(), fetchSelected(true)]);
   } finally {
