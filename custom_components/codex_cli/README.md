@@ -15,9 +15,9 @@ buttons. The steps with every detail are in the [repository README](../../README
 2. Install and start the Codex for Home Assistant app. At start it copies this integration, in its own version, to `custom_components/codex_cli` in Home Assistant's configuration folder.
 3. Open the chat with **Open Web UI** and sign in to Codex; see [the sign-in steps](../../codex-cli-worker/DOCS.md#install-and-sign-in) and the [sign-in prerequisites](../../README.md#sign-in). The chat answers from here.
 4. Restart Home Assistant when the notification asks.
-5. Add **Discovered: Codex** under **Settings** > **Devices & services**, then choose **Add**, then **Submit**. If it is not there, check the app option **Install the Codex integration**, the app's **Log** tab, and whether a Codex entry already exists.
+5. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**, then choose **Add**, then **Submit**. If it is not there, check the app option **Install the Codex integration**, the app's **Log** tab, and whether **Codex for Home Assistant** is already among your integrations; its entry and its device are named **Codex**.
 
-To install the integration yourself, first turn off the app option **Install the Codex integration**. Then add `https://github.com/fatherdoctor/ha_codex` as a custom repository of the category **Integration**, in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases; Codex is not in the default list, so a search finds it only after that step. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`. Restart Home Assistant, and add the integration from **Settings** > **Devices & services**. That route needs a GitHub release of this repository that holds `codex_cli.zip`; if the download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing image of the app is a different problem: the store still shows the app and its version, but the install or update of the app fails until that image is published.
+To install the integration yourself, first turn off the app option **Install the Codex integration**. Then add `https://github.com/fatherdoctor/ha_codex` as a custom repository of the category **Integration**, in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases; **Codex for Home Assistant** is not in the default list, so a search finds it only after that step. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`. Restart Home Assistant, and add **Codex for Home Assistant** from **Settings** > **Devices & services**. That route needs a GitHub release of this repository that holds `codex_cli.zip`; if the download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing image of the app is a different problem: the store still shows the app and its version, but the install or update of the app fails until that image is published.
 
 ## Configuration
 
@@ -137,7 +137,7 @@ The integration polls the worker every 30 seconds. Actions that start, cancel, o
 
 ## Removal
 
-1. Delete the Codex integration from **Settings > Devices & services**.
+1. Under **Settings > Devices & services**, open **Codex for Home Assistant** and delete its entry, **Codex**.
 2. Stop or uninstall the Codex for Home Assistant app if it is no longer needed.
 
 ## Known Limitations

@@ -85,11 +85,12 @@ The chat works without the integration. The integration adds the entities of the
 actions for automations, the repairs and the notification buttons.
 
 At its start the app copies the integration to `custom_components/codex_cli`, and a notification asks you to
-restart Home Assistant. Restart once, then choose **Settings** > **Devices & services** > **Discovered: Codex** >
-**Add** > **Submit**. There is no address and no token to enter.
+restart Home Assistant. Restart once, then choose **Settings** > **Devices & services** > **Discovered: Codex for
+Home Assistant** > **Add** > **Submit**. There is no address and no token to enter.
 
-If **Discovered: Codex** is not there, check that the app option **Install the Codex integration** is on, read the
-app's **Log** tab, and look for a Codex entry under **Devices & services** before you add another.
+If **Discovered: Codex for Home Assistant** is not there, check that the app option **Install the Codex integration**
+is on, read the app's **Log** tab, and look for **Codex for Home Assistant** among the integrations you already have
+under **Devices & services**. Its entry and its device are named **Codex**.
 
 Installing the integration from the Marketplace or HACS is a different route. It needs a GitHub release of this
 repository that holds `codex_cli.zip`, and a version can have an image and no such release; the app's own copy
@@ -355,8 +356,8 @@ More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 
 ## Get help
 
-Open the app's **Log** tab, download the integration diagnostics (**Devices & services** > Codex > three-dot menu),
-remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). When a
+Open the app's **Log** tab, download the integration diagnostics (**Devices & services** > **Codex for Home
+Assistant** > three-dot menu of the **Codex** entry), remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). When a
 step of [Install and sign in](#install-and-sign-in) stops, say which one it was and what the page or the log said.
 Keep sign-in codes, account details and anything about your household out of the report. Steps:
 [Reporting a bug](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#reporting-a-bug).
