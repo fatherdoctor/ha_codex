@@ -56,7 +56,7 @@ class TaskRunner(Protocol):
     manager with getattr, so a runner without one (such as a test double) still works.
     """
 
-    def busy(self) -> bool: ...
+    def busy(self, chat_id: str = '') -> bool: ...
     def snapshot(self, task_id: str) -> dict[str, Any] | None: ...
     def submit(self, task_id: str, prompt: str, mode: str, name: str, schedule_id: str,
                model: str | None = None, chat_id: str = '') -> Placed: ...
@@ -262,14 +262,15 @@ RUNS_COLUMNS = """
                     due REAL NOT NULL, created REAL NOT NULL, status TEXT NOT NULL,
                     error TEXT NOT NULL DEFAULT '', turn_id TEXT NOT NULL DEFAULT ''"""
 
+# Deferred runs only waited, so they are counted apart and give way to results under the limit of all schedules.
 RANKED_RUNS = f"""
     SELECT id, status, created, ROW_NUMBER() OVER (
-        PARTITION BY schedule_id ORDER BY status IN {ACTIVE_VALUES} DESC, created DESC, id DESC
+        PARTITION BY schedule_id, status='deferred' ORDER BY status IN {ACTIVE_VALUES} DESC, created DESC, id DESC
     ) AS position FROM runs
 """
 RECENT_FINISHED_RUNS = f"""
     SELECT id FROM ({RANKED_RUNS}) WHERE position<=? AND status NOT IN {ACTIVE_VALUES}
-    ORDER BY created DESC, id DESC LIMIT ?
+    ORDER BY status='deferred', created DESC, id DESC LIMIT ?
 """
 
 
@@ -520,7 +521,7 @@ class Store:
             db.execute('UPDATE runs SET status=?,error=? WHERE id=?', (status, error[:500], run_id))
 
     def runs(self) -> list[dict[str, Any]]:
-        """Show at most five recent runs for each schedule, with unfinished runs kept first."""
+        """Show at most five recent runs for each schedule, unfinished ones kept first, and at most five deferred ones."""
         with self.connect() as db:
             rows = db.execute(f"""SELECT * FROM runs WHERE status IN {ACTIVE_VALUES}
                 OR id IN ({RECENT_FINISHED_RUNS}) ORDER BY created DESC, id DESC""",
@@ -606,11 +607,16 @@ class Engine:
             self.tick_lock.release()
 
     def dispatch_due(self, now: float) -> None:
-        """Start the earliest due schedule, at most one per pass, when the worker is free."""
+        """Start the earliest due schedule whose own chat is free, at most one per pass, when there is a free place.
+
+        A schedule whose chat works is not reserved, so it stays due and leaves no line in the run log.
+        """
         if not SCHEDULED_RUNS or self.worker.busy():
             return
         for schedule in sorted(self.store.schedules(), key=lambda s: s['next_due'] or float('inf')):
             if schedule['enabled'] and schedule['approved'] and schedule['next_due'] is not None and schedule['next_due'] <= now:
+                if schedule['chat_id'] and self.worker.busy(schedule['chat_id']):
+                    continue
                 run = self.store.reserve(now, schedule['id'])
                 if run:
                     claimed = run['schedule']
