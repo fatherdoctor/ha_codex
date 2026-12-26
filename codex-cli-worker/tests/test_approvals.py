@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
-from approvals import AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT
+from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
+                       TOOL_APPROVAL)
 
 
 ADMIN_ID = "a" * 32
@@ -290,6 +291,49 @@ class ApprovalTests(unittest.TestCase):
         self.session.read(io.StringIO("not json\n"))
         self.assertTrue(self.session.error)
         self.assertEqual(self.records[-1]["status"], "expired")
+
+    def collab(self, sender, receiver, tool="spawnAgent"):
+        """Report a completed collab item of the sender's thread that names the receiver."""
+        self.session.receive({"method": "item/completed", "params": {
+            "threadId": sender, "turnId": "turn" if sender == "thread" else "other-turn", "item": {
+                "id": "collab", "type": "collabAgentToolCall", "tool": tool, "status": "completed",
+                "senderThreadId": sender, "receiverThreadIds": [receiver]}}})
+
+    def test_a_helper_request_is_declined_and_the_turn_goes_on(self):
+        """A request from a helper of this chat gets a decline and one line, no card, and the answer still arrives."""
+        card = {"mode": "form", "serverName": "home_assistant_call", "_meta": {
+            "codex_approval_kind": "mcp_tool_call", "tool_params": {}},
+            "message": 'Allow the home_assistant_call MCP server to run tool "call"?'}
+        command, tool = {"decision": "decline"}, {"action": "decline", "content": None, "_meta": None}
+        cases = (("child", COMMAND_APPROVAL, {}, command), ("child", FILE_APPROVAL, {}, command),
+                 ("child", TOOL_APPROVAL, card, tool), ("grandchild", COMMAND_APPROVAL, {}, command))
+        for thread_id, method, fields, result in cases:
+            with self.subTest(thread=thread_id, method=method):
+                self.start_session()
+                self.collab("thread", "child")
+                self.collab("child", "grandchild")
+                before = len(self.events)
+                self.request(method=method, request_id="ask", threadId=thread_id, turnId="other-turn", **fields)
+                self.assertEqual(self.writer.messages()[-1], {"id": "ask", "result": result})
+                self.assertEqual([event["type"] for event in self.events[before:]], ["error"])
+                self.assertFalse(self.records)
+                self.session.receive({"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn", "item": {
+                    "id": "answer", "type": "agentMessage", "phase": "final_answer", "text": "Done"}}})
+                self.session.receive({"method": "turn/completed", "params": {
+                    "threadId": "thread", "turn": {"id": "turn", "status": "completed"}}})
+                self.assertEqual((self.finals, self.session.returncode), (["Done"], 0))
+
+    def test_a_request_from_any_other_thread_still_stops(self):
+        """Only a spawn item of this chat makes a thread its helper; a receiver that the model wrote does not."""
+        for sender, tool in (("thread", "sendInput"), ("other", "spawnAgent")):
+            with self.subTest(sender=sender, tool=tool):
+                self.start_session()
+                self.collab(sender, "stranger", tool)
+                sent = len(self.writer.messages())
+                with self.assertRaises(ValueError):
+                    self.request(threadId="stranger", turnId="other-turn")
+                self.assertEqual(len(self.writer.messages()), sent)
+                self.assertFalse(self.records)
 
     def test_request_before_the_turn_starts_is_refused(self):
         """Before the turn starts, a request with an empty turn id does not match the empty active turn."""

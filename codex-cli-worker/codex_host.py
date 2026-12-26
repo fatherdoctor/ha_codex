@@ -77,6 +77,21 @@ def changed_rows(old: dict[str, str], new: dict[str, str]) -> list[str]:
     return sorted(name for name in set(old) | set(new) if old.get(name) != new.get(name))
 
 
+def spawned_threads(method: Any, item: Any, parents: tuple[str, ...]) -> list[str]:
+    """Return the helper threads that a completed spawn item of one of the parent threads names.
+
+    It is the only collab item whose ids Codex made. In the other collab tools (send_input, wait, resume_agent,
+    close_agent and the rest) the model writes the receiver, so those ids may name the thread of another chat.
+    """
+    if (method != "item/completed" or not isinstance(item, dict) or item.get("type") != "collabAgentToolCall"
+            or item.get("tool") != "spawnAgent" or item.get("senderThreadId") not in parents):
+        return []
+    receivers = item.get("receiverThreadIds")
+    if not isinstance(receivers, list):
+        return []
+    return [child for child in receivers if isinstance(child, str) and child and child not in parents]
+
+
 def file_signature(path: Path | None) -> tuple[int, int] | None:
     """Return the size and change time of a file, or None when there is no file."""
     if path is None:
@@ -102,6 +117,8 @@ class Chat:
     file_signature: tuple[int, int] | None = None
     turn_running: bool = False  # Set by turn/started, cleared by turn/completed, for this chat's own thread.
     turn_done: threading.Event = field(default_factory=threading.Event)
+    # The helper threads that the chat's spawn items named. Each session of the chat uses this same set.
+    child_threads: set[str] = field(default_factory=set)
 
     @property
     def working(self) -> bool:
@@ -336,6 +353,7 @@ class CodexHost:
             chat.session = None
             chat.turn_running = False
             chat.turn_done.set()
+            chat.child_threads.clear()
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -619,6 +637,7 @@ class CodexHost:
         for sub, owner in list(self._threads.items()):
             if owner == chat_id and sub != thread_id:
                 del self._threads[sub]
+        self.chats[chat_id].child_threads.clear()
 
     # Exchanges -------------------------------------------------------------------------------------------------
 
@@ -645,6 +664,7 @@ class CodexHost:
             if not chat.live or self.process is None:
                 raise HostError("the chat is not live")
             chat.session = session
+            session.child_threads = chat.child_threads  # A helper of an earlier message can still ask.
             chat.turn_done.clear()
             chat.last_used = self.clock()
 
@@ -795,6 +815,10 @@ class CodexHost:
                     for child in receivers:
                         if isinstance(child, str) and child and child not in self._threads:
                             self._threads[child] = owner
+                chat = self.chats.get(owner)
+                if chat is not None:
+                    # Here too, not only in the session: a helper can start a helper between two messages.
+                    chat.child_threads.update(spawned_threads(method, item, (chat.thread_id, *chat.child_threads)))
         elif method in ("turn/started", "turn/completed"):
             chat = self.chats.get(self.chat_for_thread(thread_id))
             if chat is not None and chat.thread_id == thread_id:

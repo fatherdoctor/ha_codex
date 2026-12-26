@@ -22,6 +22,7 @@ import ha_setup
 import ha_setup_mcp
 import hass_mcp
 from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
+from codex_host import spawned_threads
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 DISPLAY_LIMIT = 32000
@@ -354,7 +355,10 @@ class AppServerSession:
         self.returncode = 1
         self.thread_id = ""
         self.turn_id = ""
-        self._closed = self._turn_ended = self._turn_requested = False
+        # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
+        # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
+        self.child_threads: set[str] = set()
+        self._closed =self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
@@ -769,6 +773,10 @@ class AppServerSession:
             if "id" in message and method:
                 if not self.is_active():
                     self.close()
+                elif method in {COMMAND_APPROVAL, FILE_APPROVAL, TOOL_APPROVAL} and params.get("threadId") in [*self.child_threads]:
+                    # A helper's request has no card: it is declined, and the chat's own turn goes on.
+                    self._write({"id": message["id"], "result": decision_result("tool" if method == TOOL_APPROVAL else "", "deny")})
+                    self.on_event({"type": "error", "message": "A helper that Codex started asked for permission. Helpers cannot ask here, so it was declined."})
                 elif method in {COMMAND_APPROVAL, FILE_APPROVAL}:
                     self._publish_approval(message["id"], method, params)
                 elif method == "item/permissions/requestApproval":  # Broad turn/session grants are deliberately unsupported.
@@ -786,6 +794,7 @@ class AppServerSession:
             if "id" in message:
                 self._reply(message)
                 return
+            self.child_threads.update(spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
             if method == "serverRequest/resolved":
                 changed = False
                 for approval_id, request_id in list(self._pending.items()):
@@ -922,15 +931,6 @@ class AppServerSession:
         if all(type(count) is int and count >= 0 for count in (last, total, 0 if window is None else window)):
             self.on_event({"type": "token_usage", "last_tokens": last, "total_tokens": total, "context_window": window})
 
-    def _spawned(self, method: str, item: dict[str, Any]) -> bool:
-        """Return True for the completed spawn item of this thread, the only collab item whose ids Codex made.
-
-        In the other collab tools (send_input, wait, resume_agent, close_agent and the rest) the model writes the
-        receiver, so those ids may name the thread of another chat.
-        """
-        return (method == "item/completed" and item.get("tool") == "spawnAgent"
-                and item.get("senderThreadId") == self.thread_id)
-
     def _reasoning_delta(self, params: dict[str, Any]) -> None:
         """Update a live summary part without exposing the separate reasoning content."""
         item_id, index, delta = params.get("itemId"), params.get("summaryIndex"), params.get("delta")
@@ -951,11 +951,10 @@ class AppServerSession:
         """Translate app-server items into the worker's existing activity format."""
         kind = item.get("type")
         if kind == "collabAgentToolCall":
-            if self._spawned(method, item):
-                # The ids of the sub-agents that this thread started. Their tool calls name their own thread.
-                threads = [value for value in item.get("receiverThreadIds") or [] if isinstance(value, str)]
-                if threads:
-                    self.on_event({"type": "agent.threads", "parent": self.thread_id, "threads": threads})
+            # The ids of the sub-agents that this thread started. Their tool calls name their own thread.
+            threads = spawned_threads(method, item, (self.thread_id,))
+            if threads:
+                self.on_event({"type": "agent.threads", "parent": self.thread_id, "threads": threads})
             return
         if self._answer_item and kind in (self._answer_item, "agentMessage"):
             # Codex repeats a review as a message: a second copy, not a step of the work.
