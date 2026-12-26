@@ -82,32 +82,11 @@ _NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe an editor or device change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
-    if (record.get("kind") != "tool" or not record["can_allow"]
-            or server != ha_setup_mcp.SERVER_NAME or tool not in ha_setup_mcp.PROMPT_TOOLS):
-        return confirmation(record)
-    try:
-        args = json.loads(record["arguments"])
-        ha_setup.validate(tool, args)
-    except (ValueError, RecursionError):
-        return confirmation(record)
-    if tool == "device":
-        name, room = (_one_line(args.get(field, "")) for field in ("name", "area"))
-        if "name" not in args:
-            what = f'Put the device in the room "{room}".'
-        else:
-            what = f'Name the device "{name}"' + (f' and put it in the room "{room}".' if "area" in args else ".")
-        return {"what": what, "where": "Settings > Devices & services, this one device.",
-                "effect": "Its entities keep their ids. Nothing else changes."}
-    title = _one_line(args["title"])
-    if args["operation"] == "restore":
-        verb = "Put back the earlier version of"
-        effect = "Home Assistant puts back the earlier configuration."
-    else:
-        verb = "Change" if "id" in args else "Save"
-        effect = "Home Assistant updates this automation. Codex describes it: " + _one_line(args["sentence"])
-    return {"what": f'{verb} the automation "{title}".',
-            "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
-            "effect": effect}
+    words = None
+    if (record.get("kind") == "tool" and record["can_allow"]
+            and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
+        words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
+    return words or confirmation(record)
 
 
 def _elicitation_refusal(params: dict[str, Any]) -> str:
@@ -363,6 +342,7 @@ class AppServerSession:
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
+        self._naming: set[Any] = set()  # The ids of the save requests whose card waits for a name (_publish_tool).
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
@@ -490,7 +470,24 @@ class AppServerSession:
         text = self.redact(raw)
         return text[:DISPLAY_LIMIT], text != raw or len(text) > DISPLAY_LIMIT
 
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+    def _publish_tool(self, request_id: Any, params: dict[str, Any]) -> None:
+        """Publish a tool request; a save that changes an existing thing first gets its name, read without the lock."""
+        (server, tool), args = self._tool_card(params), params["_meta"].get("tool_params")
+        if (request_id in self._naming or server != ha_setup_mcp.SERVER_NAME
+                or not ha_setup.can_read_name(tool, args)):
+            self._publish_approval(request_id, TOOL_APPROVAL, params)
+            return
+        self._naming.add(request_id)
+        ha_setup.read_name(tool, args, lambda name: self._publish_named(request_id, params, name), self.fail)
+
+    def _publish_named(self, request_id: Any, params: dict[str, Any], name: str) -> None:
+        """Publish a save request with the name that was read, unless the request or the exchange ended meanwhile."""
+        with self.lock:
+            if request_id in self._naming and not self._closed and self.is_active():
+                self._naming.remove(request_id)
+                self._publish_approval(request_id, TOOL_APPROVAL, params, _one_line(self._display(name)[0]))
+
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
         """Expose only a request for the active thread and turn, with an opaque UI ID.
 
         In an unattended session the request is saved as "needs_yes" and refused at once.
@@ -499,7 +496,7 @@ class AppServerSession:
         if not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id:
             raise ValueError("permission request does not belong to the active exchange")
         # A repeated request id is an error even when the request limit is reached.
-        if request_id in self._pending.values():
+        if request_id in self._pending.values() or request_id in self._naming:
             raise ValueError("duplicate live permission request")
         kind = {COMMAND_APPROVAL: "command", FILE_APPROVAL: "file_change", TOOL_APPROVAL: "tool"}[method]
         if len(self._records) >= REQUEST_LIMIT:
@@ -532,6 +529,8 @@ class AppServerSession:
             clipped |= arguments_clipped
             record["scope"] = "Allow this one tool call once. Codex asks again before the next one."
             record["can_allow"] = isinstance(arguments, dict)
+            if present_name:
+                record["present_name"] = present_name
         elif method == COMMAND_APPROVAL:
             record["command"], truncated = self._display(params.get("command"))
             record["cwd"], folder_truncated = self._display(params.get("cwd"))
@@ -783,7 +782,7 @@ class AppServerSession:
                     self._write({"id": message["id"], "result": {"permissions": {}, "scope": "turn"}})
                     self.on_event({"type": "error", "message": "Broad permission grant denied. Request a single command or file change instead."})
                 elif method == TOOL_APPROVAL and self._tool_card(params):
-                    self._publish_approval(message["id"], method, params)
+                    self._publish_tool(message["id"], params)
                 elif method == TOOL_APPROVAL:
                     # A tool question that gets no card is declined in the chat, not where nobody can see it.
                     if not self._hold_question(message["id"], params):
@@ -797,6 +796,8 @@ class AppServerSession:
             self.child_threads.update(spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
             if method == "serverRequest/resolved":
                 changed = False
+                if params.get("threadId") == self.thread_id:
+                    self._naming.discard(params.get("requestId"))
                 for approval_id, request_id in list(self._pending.items()):
                     if request_id == params.get("requestId") and params.get("threadId") == self.thread_id:
                         self._pending.pop(approval_id)

@@ -36,6 +36,13 @@ const DRAWN = [
     args: { operation: "restore", title: "Porch", id: "1" } },
   { name: "only a room", tool: "device", lines: ["Room: Kitchen"],
     args: { operation: "name_room", device_id: "plug", area: "Kitchen" } },
+  { name: "a change with the present name", tool: "automation", now: "Hall light",
+    lines: ["Now: Hall light", "Turns on the light.", "Changes an automation you have."],
+    args: { operation: "save", title: "Porch", sentence: "Turns on the light.", request: "Light", config: {}, id: "1" } },
+  { name: "a restore with the present name", tool: "automation", now: "Hall light",
+    lines: ["Now: Hall light", "Puts back the earlier version."], args: { operation: "restore", title: "Porch", id: "1" } },
+  { name: "a device with its present name", tool: "device", now: "Plug 1", lines: ["Now: Plug 1", "Name: Lamp plug"],
+    args: { operation: "name_room", device_id: "plug", name: "Lamp plug" } },
   { name: "a missing field", tool: "automation", lines: null, args: { operation: "save", title: "Porch" } },
   { name: "an unknown field", tool: "device", lines: null,
     args: { operation: "name_room", device_id: "plug", name: "Plug", more: "x" } },
@@ -141,14 +148,14 @@ async function checkCase(page, output, size, item) {
 
 /** Draw the invented requests with the page's own function. */
 async function checkDrawn(page) {
-  for (const { name, tool, args, lines } of DRAWN) {
-    const drawn = await page.evaluate(({ tool, args }) => {
+  for (const { name, tool, args, lines, now } of DRAWN) {
+    const drawn = await page.evaluate(({ tool, args, now }) => {
       const card = renderApproval({
         approval_id: "invented", status: "pending", can_allow: true, tool: `home_assistant_setup.${tool}`,
-        arguments: JSON.stringify(args),
+        arguments: JSON.stringify(args), present_name: now,
       }, "chat", "turn", true);
       return card.matches(".save-card") ? [...card.querySelectorAll(":scope > p")].map(node => node.textContent) : null;
-    }, { tool, args });
+    }, { tool, args, now });
     assert.deepEqual(drawn, lines, name);
   }
 }
