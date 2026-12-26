@@ -5,9 +5,11 @@ const welcome = $("messages").innerHTML;
 /**
  * Open or close the sidebar, which slides over the chat on narrow screens.
  * There, whichever of the two is out of reach is made inert. Closing also
- * closes the chat actions menu; opening moves focus to New chat.
+ * closes the chat actions menu; opening moves focus to New chat. While a
+ * batch of requests runs, an open sidebar stays open.
  */
 function sidebar(open) {
+  if (chatBatch.busy) open ||= document.body.classList.contains("sidebar-open");
   if (!open) closeChatMenu();
   document.body.classList.toggle("sidebar-open", open);
   $("scrim").hidden = !open;
@@ -67,7 +69,7 @@ function controls() {
       : "";
   $("send").classList.toggle("queueing", queueing);
   placeStop();
-  $("new-chat").disabled = state.busy || state.settingsBusy;
+  $("new-chat").disabled = state.busy || state.settingsBusy || chatBatch.busy;
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
     button.hidden = !chatOf(state.id) || task?.status === "in_queue";
@@ -100,6 +102,7 @@ function controls() {
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
   renderPicker();
+  renderSelectBar();
   document.dispatchEvent(new Event("chat-view"));
   unlockMode();
 }
@@ -188,6 +191,7 @@ function renderRow(chat, queued = null) {
   // On a phone the side bar stays open, so the owner can look at several chats; its scrim or the close button shuts it.
   main.onclick = () => selectChat(chat.task_id, false, true);
   row.append(main);
+  if (selectingChats()) return pickRow(row, main, title);
   // A chat that is still waiting for its first message has nothing to pin or rename yet.
   if (!chatById(chat.task_id)) return row;
   const actions = textNode("button", "⋯", "row-menu");
@@ -209,12 +213,14 @@ function renderRow(chat, queued = null) {
  * focus and an open chat actions menu on the rows that replace the old ones.
  */
 function renderList() {
+  syncPicks();
   const signature = JSON.stringify([
     state.chats,
     state.id,
     menu.id,
     state.queue,
     [...state.activeIds],
+    pickSignature(),
   ]);
   if (signature === state.listSignature) return;
   state.listSignature = signature;
@@ -273,14 +279,20 @@ function renderList() {
 /**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
  * or the next 20 when older is set. Updates state.chats and the chats that work,
- * redraws the list, and opens a new chat when the open one is gone.
+ * redraws the list, and opens a new chat when the open one is gone. While a
+ * batch runs only its own closing read is sent, and an answer from before a
+ * batch or a list switch is dropped; both return null, else the answer.
  */
-async function loadList(older = false) {
+async function loadList(older = false, closing = false) {
+  if (chatBatch.busy && !closing) return null;
+  const { mark } = chatBatch;
   const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
   const offset = older ? state.chats.length : 0;
   const data = await api(
     `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`,
   );
+  if (mark !== chatBatch.mark) return null;
+  chatBatch.listPending = false;
   // A full refresh covers every loaded chat, so drop entries the server no
   // longer returns, such as a chat deleted here or in another tab.
   const kept = older || state.chats.length > 500 ? state.chats : [];
@@ -300,6 +312,7 @@ async function loadList(older = false) {
   renderList();
   if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
+  return data;
 }
 /** Take over which chats work from an answer of the list. An older worker names one chat and never says full. */
 function noteWorking(data) {
@@ -453,7 +466,7 @@ function closeChatMenu(focus = false) {
 /** Show the actions for one chat, anchored to its button or as a sheet on phones. */
 function openChatMenu(id, trigger, point = null) {
   const chat = chatOf(id);
-  if (id && !chat) return;
+  if (chatBatch.busy || (id && !chat)) return;
   if (id === menu.id && !$("chat-menu").hidden) return;
   closeChatMenu();
   closePicker();
@@ -480,8 +493,9 @@ function openChatMenu(id, trigger, point = null) {
   if (!sheet) positionChatMenu();
   menu.trigger?.setAttribute("aria-expanded", "true");
   menu.trigger?.closest(".chat-row")?.classList.add("menu-open");
-  for (const action of ["pin", "rename", "share", "schedule", "delete", "archive"])
+  for (const action of ["pin", "rename", "share", "schedule", "select", "delete", "archive"])
     panel.querySelector(`[data-action="${action}"]`)?.toggleAttribute("disabled", !id ||
+      (action === "select" && chatBatch.listPending) ||
       (["delete", "archive"].includes(action) && (working || Boolean(state.task?.queued_message))));
   panel.querySelector('[data-action="archive"]').textContent = chat?.archived ? "Restore chat" : "Archive";
   menuItems()[0]?.focus();
@@ -519,7 +533,7 @@ document.addEventListener(
 $("chat-list").addEventListener("pointerdown", (event) => {
   cancelLongPress();
   const row = event.target.closest(".row-main");
-  if (!row || !event.isPrimary || !["touch", "pen"].includes(event.pointerType))
+  if (!row || selectingChats() || !event.isPrimary || !["touch", "pen"].includes(event.pointerType))
     return;
   menu.pressStart = { x: event.clientX, y: event.clientY };
   menu.longPress = setTimeout(() => {
@@ -545,6 +559,7 @@ $("chat-list").addEventListener("contextmenu", (event) => {
   const row = event.target.closest(".chat-row");
   if (!row) return;
   event.preventDefault();
+  if (selectingChats()) return;
   const id = row.querySelector(".row-main").dataset.taskId;
   // Android raises contextmenu for the same long press; keep one menu and drop the click.
   const touch = Boolean(menu.pressStart);
@@ -563,7 +578,7 @@ $("chat-list").addEventListener("keydown", (event) => {
     (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
   ) {
     event.preventDefault();
-    openChatMenu(row.dataset.taskId);
+    if (!selectingChats()) openChatMenu(row.dataset.taskId);
   }
 });
 $("chat-list").addEventListener("scroll", () => {
@@ -623,6 +638,7 @@ $("chat-menu").addEventListener("click", async (event) => {
   else if (action === "rename") openRename(id);
   else if (action === "delete") openDelete(id);
   else if (action === "share") openShare(id);
+  else if (action === "select") startSelecting(id);
   else document.dispatchEvent(new CustomEvent("thread-action", {detail: {action, id}}));
 });
 /**
@@ -721,17 +737,26 @@ $("share-form").addEventListener("submit", async (event) => {
     $("share-dialog").close();
   }, (error) => dialogError("share", error));
 });
+/** The question before the delete of one chat. */
+function deleteQuestion(chat) {
+  return `“${chat.title || "Untitled chat"}” and its saved history will be removed. This cannot be undone.`;
+}
 /** Open the delete confirmation dialog for a chat. */
 function openDelete(id) {
   const chat = chatOf(id);
-  if (!chat) return;
+  if (!chat || chatBatch.busy) return;
   $("delete-dialog").dataset.chatId = id;
-  $("delete-text").textContent =
-    `“${chat.title || "Untitled chat"}” and its saved history will be removed. This cannot be undone.`;
-  $("delete-confirm").disabled = false;
-  dialogError("delete", null);
-  $("delete-dialog").showModal();
-  $("delete-cancel").focus();
+  chatBatch.plan = null;
+  showDeleteDialog("Delete chat?", deleteQuestion(chat));
+}
+/** Take a deleted chat off the page: its row, settings and drafts, and the chat itself when it was open. */
+async function forgetChat(id, keepSidebar = false) {
+  state.chats = state.chats.filter((chat) => chat.task_id !== id);
+  state.chatSettings.delete(id);
+  if (state.id === id) await selectChat(null, false, keepSidebar);
+  state.drafts.delete(id);
+  state.draftFiles.delete(id);
+  renderList();
 }
 $("delete-cancel").onclick = () => $("delete-dialog").close();
 for (const name of ["rename", "share", "delete"])
@@ -751,27 +776,24 @@ for (const name of ["rename", "share", "delete"])
     (trigger || $("new-chat")).focus();
   });
 $("delete-confirm").onclick = () => {
+  if (chatBatch.plan) return deletePicked();
   const id = $("delete-dialog").dataset.chatId;
   return busyAction($("delete-confirm"), async () => {
     await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
-    state.chats = state.chats.filter((chat) => chat.task_id !== id);
-    state.chatSettings.delete(id);
     $("delete-dialog").close();
-    if (state.id === id) await selectChat(null);
-    state.drafts.delete(id);
-    state.draftFiles.delete(id);
-    renderList();
+    await forgetChat(id);
     await loadList();
   }, (error) => dialogError("delete", error));
 };
 $("new-chat").onclick = () => selectChat(null);
 $("menu").onclick = () => sidebar(true);
 $("close-sidebar").onclick = $("scrim").onclick = () => {
+  if (chatBatch.busy) return;
   sidebar(false);
   $("menu").focus();
 };
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") sidebar(false);
+  if (event.key === "Escape" && !selectEscape()) sidebar(false);
 });
 matchMedia("(max-width:700px)").addEventListener("change", () =>
   sidebar(false),

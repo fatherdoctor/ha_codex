@@ -330,7 +330,7 @@ loadAgentsHint();
 
 document.addEventListener("thread-action", async event => {
   const {action, id} = event.detail;
-  if (action === "archive") {
+  if (action === "archive" && !chatBatch.busy) {
     try {
       const chat = chatById(id) || (id === state.id ? state.task : null);
       await api(`tasks/${encodeURIComponent(id)}/archive`, {archived: !chat?.archived});
@@ -340,10 +340,13 @@ document.addEventListener("thread-action", async event => {
   }
 });
 $("archive-list").onclick = async () => {
+  if (chatBatch.busy) return;
+  const mark = markListSwitch();
   state.archived = !state.archived;
   state.chats = []; state.next = null;
   $("archive-list").textContent = state.archived ? "Recent chats" : "Archived chats";
-  try { await loadList(); } catch (error) { sidebarError(error); }
+  // A failure that comes after another switch or a batch is not about the list that shows now.
+  try { await loadList(); } catch (error) { if (mark === chatBatch.mark) sidebarError(error); }
 };
 
 /** Follow Home Assistant's theme now and whenever it changes (haTheme() is in chat-core.js). */

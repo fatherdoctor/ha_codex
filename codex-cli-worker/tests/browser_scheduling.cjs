@@ -89,7 +89,7 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       // A refresh of the list leaves the menu open.
       await page.evaluate(()=>loadList());
       assert.deepEqual(await page.locator('#chat-menu [role=menuitem]:visible').evaluateAll(items=>items.map(i=>i.dataset.action).filter(a=>a!=='close')),
-        ['rename','pin','share','schedule','archive','delete']);
+        ['rename','pin','share','schedule','select','archive','delete']);
       // The focus returns to the button after a window of the menu closes.
       await page.locator('#chat-menu [data-action="rename"]').click();
       await page.locator('#rename-cancel').click();
