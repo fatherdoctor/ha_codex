@@ -151,7 +151,8 @@ function renderRow(chat, queued = null) {
   row.classList.toggle("current", chat.task_id === state.id);
   row.classList.toggle("menu-open", chat.task_id === menu.id);
   row.classList.toggle("queued", Boolean(queued));
-  row.classList.toggle("unread", Boolean(chat.unread) && !queued);
+  const unread = chatUnread(chat) && !queued;
+  row.classList.toggle("unread", unread);
   const main = textNode("button", "", "row-main");
   main.type = "button";
   main.dataset.taskId = chat.task_id;
@@ -162,11 +163,11 @@ function renderRow(chat, queued = null) {
   else if (chat.pinned) heading.append(pinIcon());
   else heading.append(chatIcon());
   heading.append(textNode("span", title));
-  if (chat.unread && !queued) {
-    // A scheduled run answered here since the owner last opened the chat.
+  if (unread) {
+    // An answer came that was not seen (chat-unread.js); the worker marks a scheduled run itself.
     const dot = textNode("span", "", "unread-dot");
     dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", "New scheduled run");
+    dot.setAttribute("aria-label", chat.unread ? "New scheduled run" : "New answer");
     heading.append(dot);
   }
   main.append(heading);
@@ -230,6 +231,7 @@ function renderList() {
   syncPicks();
   const signature = JSON.stringify([
     state.chats,
+    state.chats.map(chatUnread),
     state.id,
     menu.id,
     state.queue,
@@ -321,7 +323,8 @@ async function loadList(older = false, closing = false) {
   if (!state.archived)
     noteAttention("approvals", state.chats.filter((chat) => chat.permission_required).map((chat) => chat.task_id));
   if (hadSelected && !merged.has(state.id)) await selectChat(null);
-  markRead(state.id);
+  noteAnswers();
+  seeChat();
   renderList();
   if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
@@ -389,7 +392,6 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
   resizeInput();
   showError(null);
   if (!keepSidebar) sidebar(false);
-  markRead(id);
   renderList();
   controls();
   if (!id) {
@@ -655,16 +657,6 @@ $("chat-menu").addEventListener("click", async (event) => {
   else if (action === "select") startSelecting(id);
   else document.dispatchEvent(new CustomEvent("thread-action", {detail: {action, id}}));
 });
-/**
- * Clear the unread mark a scheduled run left on the open chat, while the page is in view.
- * A failed request leaves nothing to undo: the next list refresh shows the mark again.
- */
-function markRead(id) {
-  const chat = id && chatById(id);
-  if (!chat?.unread || document.hidden) return;
-  chat.unread = false;
-  api(`tasks/${encodeURIComponent(id)}/read`, {}).catch(() => {});
-}
 /** Pin or unpin a chat through the worker API and re-sort the list. */
 async function togglePin(id) {
   const chat = chatOf(id);
