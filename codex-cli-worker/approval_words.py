@@ -141,9 +141,12 @@ def _call_targets(domain: str, data: str) -> list[str]:
         return _entity_ids(data.lower())
     return _data_targets(domain, parsed) if isinstance(parsed, dict) else []
 
-def _command_confirmation(command: str, cwd: str, network: str, alone: bool) -> dict[str, str]:
-    """Plain words for a command: a Home Assistant action when it is one plain call, else the command itself."""
-    if call := _plain_call(command or ""):
+def _command_confirmation(command: str, cwd: str, network: str, alone: bool, whole: bool) -> dict[str, str]:
+    """Plain words for a command: a Home Assistant action when it is one plain call, else the command itself.
+
+    whole is False when a part of the command may be hidden or cut, so nobody can say that it is only that call.
+    """
+    if whole and (call := _plain_call(command or "")):
         domain, service, data = call
         return _service_confirmation(domain, service, _call_targets(domain, data))
     where = f"In {cwd}" + (f", reaching {network}" if network else "") + "." if cwd else "On this Home Assistant."
@@ -315,7 +318,8 @@ def confirmation(record: dict[str, Any]) -> dict[str, str]:
     """Describe the redacted action without making or suppressing its approval decision."""
     alone = record.get("status") == "needs_yes"  # The page shows a refused step's words with no command below them.
     if record["kind"] == "command":
-        text = _command_confirmation(record["command"], record["cwd"], record.get("network", ""), alone)
+        # approvals.py never lets a command with a hidden or cut part be allowed.
+        text = _command_confirmation(record["command"], record["cwd"], record.get("network", ""), alone, record["can_allow"])
     elif record["kind"] == "tool" and record["tool"].startswith(CODEX_APPS_SERVER + "."):
         text = _app_tool_confirmation(record, alone)
     elif record["kind"] == "tool":

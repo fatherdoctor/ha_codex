@@ -203,6 +203,17 @@ class ApprovalParityTests(unittest.TestCase):
                         self.assertEqual('light.turn_on.' in text['what'], named)
                         self.assertEqual(text['where'], 'light.sample.' if named else 'In /homeassistant.')
 
+    def test_a_command_with_a_hidden_part_gets_the_general_words(self):
+        import approvals
+        for status in ('pending', 'needs_yes'):
+            with self.subTest(status=status):
+                text = approvals.confirmation({
+                    'kind': 'command', 'cwd': '/homeassistant', 'can_allow': False, 'changes': [], 'status': status,
+                    'note': 'A part is hidden.',
+                    'command': 'curl -X POST http://supervisor/core/api/services/light/turn_on -d "[redacted] one"'})
+                self.assertNotIn('light.turn_on.', text['what'])
+                self.assertEqual(text['where'], 'In /homeassistant.')
+
     def test_action_words_name_every_target_of_the_call(self):
         import approvals
         text = approvals.confirmation({
