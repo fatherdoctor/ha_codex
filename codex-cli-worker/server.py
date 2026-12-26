@@ -43,8 +43,8 @@ from flask import Flask, Response, jsonify, request, send_file
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verification import DashboardFiles, Verification, public_check
-from approvals import APPROVAL_GONE, DECISIONS
-from safety_block import SafetyBlockSession as AppServerSession
+from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
+from safety_block import SafetyBlockSession
 import codex_host
 import full_access
 import ha_client
@@ -403,14 +403,35 @@ SENSITIVE_REPLACEMENTS = [
 PASSWORD_LABELS = r"(?:password|passwd|passphrase|client[_-]secret)"
 LABELLED_VALUE = (r'''(?!!secret[ \t]+[\w.-]+|"!secret[ \t]+[\w.-]+"|'!secret[ \t]+[\w.-]+')'''
                   r'''("[^"\r\n]*"|'[^'\r\n]*'|[^\s,\r\n]+)''')
-# In a command or on a card: after a colon, an equals sign, or an option such as --password or --mqtt-password. The
-# word alone is often a search, and a masked word there would turn "Allow once" off.
+# In a command: after a colon, an equals sign, or an option such as --password or --mqtt-password. The word alone is
+# often a search, and a masked word there would turn "Allow once" off.
 COMMAND_PASSWORD_RE = re.compile(
     rf'''(\b{PASSWORD_LABELS}\b["']?\s*[:=]\s*|(?<![\w-])--?(?:[\w.]+-)*{PASSWORD_LABELS}\b["']?\s+(?![:=]))'''
     + LABELLED_VALUE, re.IGNORECASE)
-# In other text of a step or the log, such as a command's output: also after a space.
+# In all other text, such as the changed lines on a card or a command's output: also after a space.
 TEXT_PASSWORD_RE = re.compile(
     rf'''(\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+(?![:=])))''' + LABELLED_VALUE, re.IGNORECASE)
+
+
+class AppServerSession(SafetyBlockSession):
+    """The worker's exchange: the command on a permission card is masked by command_redact, all other text by redact."""
+
+    def __init__(self, *args: Any, command_redact: Callable[[str], str] | None = None, **kwargs: Any) -> None:
+        """Keep the rule for commands; without one, redact masks them too."""
+        super().__init__(*args, **kwargs)
+        self.command_redact = command_redact or self.redact
+
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Mask a new command by its own rule while its card is made; receive holds the lock."""
+        if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
+            super()._publish_approval(request_id, method, params)
+            return
+        command, text_redact = str(params.get("command") or ""), self.redact
+        self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
+        try:
+            super()._publish_approval(request_id, method, params)
+        finally:
+            self.redact = text_redact
 
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -5656,7 +5677,7 @@ def create_approval_session(
         execution = latest_turn.get("execution_settings") or resolve_chat_settings(
             task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
 
-    def approval_redact(text: str, passwords: re.Pattern[str] = COMMAND_PASSWORD_RE) -> str:
+    def approval_redact(text: str, passwords: re.Pattern[str] = TEXT_PASSWORD_RE) -> str:
         """Hide what redact() hides, then the value after a password label."""
         return passwords.sub(r"\1[redacted]", redact(text, options))
 
@@ -5822,7 +5843,7 @@ def create_approval_session(
         on_event=event, on_approvals=save_approvals,
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
         is_active=active, redact=approval_redact, owns_connection=open_thread is None,
-        unattended=unattended,
+        unattended=unattended, command_redact=lambda text: approval_redact(text, COMMAND_PASSWORD_RE),
     )
 
 

@@ -234,18 +234,21 @@ class ApprovalApiTests(unittest.TestCase):
                     self.assertEqual(record["command"], command)
 
     def test_file_change_with_a_secret_reference_can_be_allowed(self):
-        """A diff that names an entry of secrets.yaml is shown whole; one with a value is not allowed."""
-        for number, (setting, allowed) in enumerate([("!secret broker_entry", True), (VALUE, False)], start=40):
-            with self.subTest(setting=setting):
+        """A diff that names an entry of secrets.yaml is shown whole; one with a value hides it and is not allowed."""
+        cases = [(f"{LABEL}: !secret broker_entry", True), (f"{LABEL}: {VALUE}", False), (f"{LABEL} {VALUE}", False)]
+        for number, (line, allowed) in enumerate(cases, start=40):
+            with self.subTest(line=line):
                 item = f"item-{number}"
                 self.session.receive({"method": "item/started", "params": {
                     "threadId": "thread", "turnId": "turn", "item": {
                         "id": item, "type": "fileChange", "status": "inProgress", "changes": [{
                             "path": "/homeassistant/mqtt.yaml", "kind": {"type": "update"},
-                            "diff": f"+{LABEL}: {setting}\n"}]}}})
+                            "diff": f"+{line}\n"}]}}})
                 self.session.receive({"id": number, "method": FILE_APPROVAL, "params": {
                     "threadId": "thread", "turnId": "turn", "itemId": item}})
-                self.assertEqual(server.tasks["task"]["approvals"][-1]["can_allow"], allowed)
+                record = server.tasks["task"]["approvals"][-1]
+                self.assertEqual(record["can_allow"], allowed)
+                self.assertNotIn(VALUE, record["changes"][0]["diff"])
 
     def test_command_output_in_the_log_hides_a_word_after_the_label(self):
         """The log shows the search itself and still hides a value that the output has after a space."""
