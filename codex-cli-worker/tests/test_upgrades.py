@@ -5,23 +5,25 @@ Its @CREATED@ and @COMPLETED@ become times just before the test runs, and the sc
 the SQL of 0.6.0, so no fixed date can make a test fail later.
 
 The last section covers what this version has and 0.6.0 did not: an option it added, the fields of a chat, the
-skills folder, the working-folder option and a waiting question. Each of those cases shows the old data loads and
-nothing of it is lost, and that the files 0.6.0 left keep their bytes, so a backup taken before the update holds
-the same files and going back by restoring it is not broken by what the update stored.
+skills folder, the working-folder option, the permission mode picked last, and the messages that wait for a chat or
+answer its question. Those cases show that the old data loads and nothing of it is lost. The last one lets this
+version store all of that, restores the backup from before the update, and starts on it.
 
-Not covered: the Supervisor's own check of the option values, and a real 0.6.0 image replaced by a newer one.
+Not covered: the Supervisor's own check of the option values, a real 0.6.0 image replaced by a newer one, and the
+code of 0.6.0 reading the restored folder, which holds the bytes that 0.6.0 wrote.
 """
 import contextlib
 import io
 import json
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from app_folders import isolated_app_folders
@@ -51,8 +53,9 @@ WAIT_QUESTION = "Should the porch light also turn off at midnight?"
 WAIT_CHOICES = ["Yes, turn it off", "No, leave it on"]
 WAIT_SETTINGS = {"model": "gpt-6.2-astra", "reasoning_effort": "low", "fast": None}
 WAIT_TURN = "1" * 32
-# The turn the answer runs in; WAIT_TURN is the turn of the question it answers.
-ANSWER_TURN = "2" * 32
+# The message that makes the first chat work, and the one sent to it while it works.
+NEXT_MESSAGE = "And the porch light?"
+LATER_MESSAGE = "And the garden light?"
 ZONE = "America/New_York"
 SCHEDULE = "c" * 32
 CREDENTIAL_FIELD = "token"
@@ -88,6 +91,9 @@ class UpdateFrom060(unittest.TestCase):
         self.enterContext(patch.dict(server.tasks, clear=True))
         self.enterContext(patch.object(server, "running_processes", {}))
         self.enterContext(own_runners(server))
+        self.enterContext(patch.dict(server.working_folder_choice))
+        # An answered question takes back its notice in Home Assistant, from a thread of its own.
+        self.enterContext(patch.object(server, "dismiss_wait_notice_async"))
         self.addCleanup(server.message_queue.clear)
         self.runner = self.enterContext(patch.object(server, "start_background_task"))
         # Home Assistant answers with the time zone that the schedules were saved in.
@@ -181,6 +187,7 @@ class UpdateFrom060(unittest.TestCase):
         """Run the worker's start steps that read or write this data, in its order, with nothing in memory yet."""
         server.tasks.clear()
         server.message_queue.clear()
+        server.active_task_runners.clear()
         with contextlib.redirect_stdout(io.StringIO()):
             server.migrate_task_folders()
             server.ensure_runtime_files()
@@ -429,28 +436,117 @@ class UpdateFrom060(unittest.TestCase):
         self.start()
         self.assertEqual(set(self.listed_chats()), {CHAT, RUN_CHAT})
 
-    def test_a_waiting_question_keeps_the_message_that_answers_it(self):
-        """A chat that ended with a question still waits, and the message that answers it is still in the queue
-        after the start. The record of the chat keeps its bytes, so a restored backup holds the same chat."""
+    def test_the_mode_picked_last_is_stored_beside_the_model_choice_of_0_6_0(self):
+        """0.6.0 kept only the model, the level and Fast in this file; this version adds the permission mode."""
+        path = self.data / "last_chat_settings.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.start()
+        self.assertEqual(self.request("GET", "/chat-options").json["new_chat_permission_mode"], "default")
+        response = self.request("POST", "/chat-options/new-chat", json={"permission_mode": "read-only"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**saved, "permission_mode": "read-only"})
+        self.start()
+        options = self.request("GET", "/chat-options").json
+        self.assertEqual((options["new_chat_permission_mode"], options["new_chat_settings"]), ("read-only", saved))
+
+    def send_messages_that_wait(self):
+        """Let the first chat work, and send it one more message and the waiting chat its answer; both must wait."""
+        requests = (
+            (f"/tasks/{CHAT}/continue", {"message": NEXT_MESSAGE}, 200),
+            (f"/tasks/{CHAT}/continue", {"message": LATER_MESSAGE, "queue": True}, 202),
+            (f"/tasks/{WAIT_CHAT}/reply", {"choice": 0, "turn_id": WAIT_TURN, "queue": True}, 202),
+        )
+        for path, body, status in requests:
+            response = self.request("POST", path, json=body)
+            self.assertEqual(response.status_code, status, response.get_data(as_text=True))
+
+    def test_a_question_of_0_6_0_still_waits_and_takes_an_answer_through_the_queue(self):
+        """The app itself makes the queue entries with their new fields: the turn whose question a message answers,
+        and the turn that ran when a message was sent. Both outlive a restart, and then run in their chats' sessions."""
         record = self.leave_a_waiting_chat()
-        now = server.utc_now()
-        entry = {
-            "queue_id": "9" * 32, "task_id": WAIT_CHAT, "new_chat": False, "title": WAIT_TITLE,
-            "message": WAIT_CHOICES[0], "chat_settings": dict(WAIT_SETTINGS), "permission_mode": "read-only",
-            "turn_id": ANSWER_TURN, "answers_turn_id": WAIT_TURN, "prompt_attachments": [],
-            "created_at": now, "updated_at": now,
-        }
-        path = self.data / "message_queue.json"
-        path.write_text(json.dumps([entry], indent=2), encoding="utf-8")
+        record_path = self.data / f"codex_tasks/{WAIT_CHAT}/task.json"
         self.start()
         chat = self.listed_chats()[WAIT_CHAT]
         self.assertEqual((chat["status"], chat["question"], chat["choices"]),
                          ("waiting_for_input", WAIT_QUESTION, WAIT_CHOICES))
-        self.assertEqual(server.message_queue, [entry])
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [entry])
-        # The session of the chat is still in the data folder, so its answer can still run in it.
-        self.assertTrue(server.session_available(server.tasks[WAIT_CHAT]["session_id"]))
-        self.assertEqual((self.data / f"codex_tasks/{WAIT_CHAT}/task.json").read_bytes(), record)
+        self.send_messages_that_wait()
+        working_turn = server.tasks[CHAT]["current_turn_id"]
+        stored = json.loads((self.data / "message_queue.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [(entry["task_id"], entry["message"], entry.get("answers_turn_id"), entry.get("sent_during_turn_id"))
+             for entry in stored],
+            [(CHAT, LATER_MESSAGE, None, working_turn), (WAIT_CHAT, WAIT_CHOICES[0], WAIT_TURN, None)])
+
+        self.start()
+        self.assertEqual(server.message_queue, stored)
+        self.assertEqual(server.tasks[WAIT_CHAT]["status"], "waiting_for_input")
+        self.assertEqual(record_path.read_bytes(), record)
+        self.assertEqual(server.tasks[CHAT]["turns"][0]["summary"], ANSWER)
+
+        self.runner.reset_mock()
+        with patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 2}):
+            server.start_next_queued()
+        self.assertEqual(self.runner.call_args_list, [
+            call(CHAT, QUESTION, session_id=SESSION, reply=LATER_MESSAGE),
+            call(WAIT_CHAT, WAIT_TITLE, session_id=WAIT_SESSION, reply=WAIT_CHOICES[0]),
+        ])
+        self.assertEqual(server.message_queue, [])
+        turns = json.loads(record_path.read_text(encoding="utf-8"))["turns"]
+        self.assertEqual([(turn["message"], turn["question"]) for turn in turns],
+                         [(WAIT_TITLE, WAIT_QUESTION), (WAIT_CHOICES[0], "")])
+
+    def test_the_backup_from_before_the_update_restores_after_this_version_stored_its_data(self):
+        """This version stores each new thing, then the backup replaces the app's two folders, as a restore does.
+
+        What this version left outside those folders stays. The start on the restored data must show the state of
+        0.6.0 again. It is this version that reads it: no 0.6.0 code is in the repository to run here.
+        """
+        self.leave_a_waiting_chat()
+        folders = (self.data, server.ADDON_CONFIG_ROOT)
+        backup = self.data.parent / "backup"
+        for folder in folders:
+            shutil.copytree(folder, backup / folder.name, symlinks=True)
+        before = self.saved_state()
+        saved_options = json.loads(before[0]["options.json"])
+
+        chosen = server.CONFIG_ROOT / "lights project"
+        (self.data / "options.json").write_text(json.dumps(
+            {**saved_options, "working_folder": chosen.as_posix(), "simultaneous_chats": 1, "terminal": True}),
+            encoding="utf-8")
+        skills = server.ADDON_CONFIG_ROOT / "skills"
+        with contextlib.redirect_stdout(io.StringIO()):
+            app_paths.link_owner_skills(server.CODEX_HOME, skills)
+            app_paths.add_starter_skills(STARTER_SKILLS, skills, self.data / "starter_skills_added")
+        self.start()
+        self.assertEqual(server.working_folder(), chosen)
+        (chosen / "notes.txt").write_text("value", encoding="utf-8")
+        response = self.request("POST", "/chat-options/new-chat", json={"permission_mode": "read-only"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.send_messages_that_wait()
+        for name in ("options.json", "last_chat_settings.json", "message_queue.json", "starter_skills_added",
+                     "task_index.json", f"codex_tasks/{CHAT}/task.json"):
+            with self.subTest(stored=name):
+                self.assertNotEqual((self.data / name).read_bytes(), before[0].get(name))
+
+        for folder in folders:
+            shutil.rmtree(folder)
+            shutil.copytree(backup / folder.name, folder, symlinks=True)
+        self.assertEqual(self.saved_state(), before)
+        self.start()
+        chats = self.listed_chats()
+        self.assertEqual(set(chats), {CHAT, RUN_CHAT, WAIT_CHAT})
+        self.assertEqual([(turn["message"], turn["summary"]) for turn in chats[CHAT]["turns"]], [(QUESTION, ANSWER)])
+        self.assertEqual((chats[WAIT_CHAT]["status"], chats[WAIT_CHAT]["question"], chats[WAIT_CHAT]["choices"]),
+                         ("waiting_for_input", WAIT_QUESTION, WAIT_CHOICES))
+        self.assertEqual(server.message_queue, [])
+        for session in (SESSION, WAIT_SESSION):
+            self.assertTrue(server.session_available(session))
+        self.assertEqual(server.read_options(), {**server.DEFAULT_OPTIONS, **saved_options})
+        self.assertEqual(self.request("GET", "/chat-options").json["new_chat_permission_mode"], "default")
+        self.assertEqual([row["id"] for row in self.schedules.schedules()], [SCHEDULE])
+        # The folder the owner chose is not in the backup: Codex leaves it, and the owner's file in it stays.
+        self.assertEqual(server.working_folder(), server.CODEX_WORKDIR)
+        self.assertEqual((chosen / "notes.txt").read_text(encoding="utf-8"), "value")
 
 
 if __name__ == "__main__":
