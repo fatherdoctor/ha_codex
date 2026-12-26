@@ -1,0 +1,1 @@
+**A permission card names a Home Assistant action only when the command is that one call and nothing else.** Any other command gets the general words, and **Do it now** says so when the text of a long step is cut.

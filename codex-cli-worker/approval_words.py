@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from typing import Any
 
 import hass_mcp
@@ -14,7 +15,10 @@ import hass_mcp
 # The server through which Codex reaches the ChatGPT apps; approvals.py says how Codex asks about their tools.
 CODEX_APPS_SERVER = "codex_apps"
 
-_SERVICE_PATH = re.compile(r"/api/services/([a-z0-9_]+)/([a-z0-9_]+)")
+# The address of an action of this Home Assistant, or its path alone.
+_SERVICE_ADDRESS = re.compile(
+    r"(?:https?://(?:supervisor/core|(?:homeassistant(?:\.local(?:\.hass\.io)?)?|localhost|127\.0\.0\.1)(?::[0-9]+)?))?"
+    r"/api/services/([a-z0-9_]+)/([a-z0-9_]+)(?:\?return_response)?")
 _SERVICE_WORDS = {"turn_on": "turns on", "turn_off": "turns off", "toggle": "toggles"}
 _RELOADS = {
     ("automation", "reload"): ("Reload the automations.", "Automations read their configuration again; none is run by this step."),
@@ -71,14 +75,72 @@ def _refused_command(command: str) -> str:
     pad = " " if "`" in (line[0], line[-1]) else ""
     return f"Run this command outside the sandbox: {fence}{pad}{line}{pad}{fence}."
 
+# Words that a shell only splits and unquotes: no operator, pattern, substitution or line end. A variable may stand in
+# double quotes; _plain_call takes it in a header only.
+_PLAIN_WORD = (r"""(?:[A-Za-z0-9_@%+=:,./-]|'[^']*'|"(?:[^"\\$`]|\\["\\]|\$(?:[A-Za-z_]|\{[A-Za-z0-9_]+\}))*")+""")
+_PLAIN_WORDS = re.compile(rf"{_PLAIN_WORD}(?: +{_PLAIN_WORD})*")
+_SHELL = re.compile(r"(?:/(?:usr/)?bin/)?(?:ba|z)?sh")
+_CURL = re.compile(r"(?:/usr/bin/)?curl")
+_QUIET_OPTION = re.compile(r"-[sSf]+|--silent|--show-error|--fail")
+_CALL_HEADER = re.compile(r"(?:authorization|content-type|accept):.*", re.IGNORECASE)
+
+def _shell_words(command: str) -> list[str] | None:
+    """Split a command of plain words, without the shell that Codex may put around it; None for any other command."""
+    for _ in range(2):
+        command = command.strip()
+        if not command.isprintable() or not _PLAIN_WORDS.fullmatch(command):
+            return None
+        words = shlex.split(command)
+        if len(words) != 3 or not _SHELL.fullmatch(words[0]) or words[1] not in ("-c", "-lc"):
+            return words
+        command = words[2]
+    return None
+
+def _plain_call(command: str) -> tuple[str, str, str] | None:
+    """The domain, the service and the data of a command that is one Home Assistant action call and nothing else.
+
+    Only the words of such a call are known here: curl, one address of this Home Assistant, POST, the usual headers,
+    one text of data and the quiet options. Any other word gives None, so the card then uses the general words.
+    """
+    words = _shell_words(command)
+    if not words:
+        return None
+    rest = iter(words[1:] if _CURL.fullmatch(words[0]) else words)
+    call, data = None, None
+    for word in rest:
+        if word in ("-H", "--header"):
+            if not _CALL_HEADER.fullmatch(next(rest, "")):
+                return None
+        elif word in ("-X", "--request"):
+            if next(rest, "") != "POST":
+                return None
+        elif word in ("-d", "--data", "--data-raw", "--json"):
+            value = next(rest, "")
+            # A value that starts with @ names a file, and the card cannot say what that file holds.
+            if data is not None or value.startswith("@") or "$" in value:
+                return None
+            data = value
+        elif address := _SERVICE_ADDRESS.fullmatch(word):
+            if call:
+                return None
+            call = address
+        elif word != "-XPOST" and not _QUIET_OPTION.fullmatch(word):
+            return None
+    return (call.group(1), call.group(2), data or "") if call else None
+
+def _call_targets(domain: str, data: str) -> list[str]:
+    """Name what the data of a call reaches: the target fields of a JSON object, else the entity ids in the text."""
+    try:
+        parsed = json.loads(data)
+    except (ValueError, RecursionError):
+        return _entity_ids(data.lower())
+    return _data_targets(domain, parsed) if isinstance(parsed, dict) else []
+
 def _command_confirmation(command: str, cwd: str, network: str, alone: bool) -> dict[str, str]:
-    """Plain words for a command: a Home Assistant action when one is named, else the command itself."""
-    lower = (command or "").lower()
-    call = _SERVICE_PATH.search(lower)
-    if call:
-        domain = call.group(1)
-        targets = [entity for entity in _entity_ids(lower) if entity.split(".")[0] == domain] or _entity_ids(lower)
-        return _service_confirmation(domain, call.group(2), targets)
+    """Plain words for a command: a Home Assistant action when it is one plain call, else the command itself."""
+    if call := _plain_call(command or ""):
+        domain, service, data = call
+        return _service_confirmation(domain, service, _call_targets(domain, data))
     where = f"In {cwd}" + (f", reaching {network}" if network else "") + "." if cwd else "On this Home Assistant."
     what = _refused_command(command) if alone else "Run one command outside the sandbox, shown below."
     return {"what": what, "where": where,
