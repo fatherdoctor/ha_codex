@@ -8716,15 +8716,29 @@ def make_remote_host() -> remote_host.RemoteHost:
 
 
 remote_control_supervisor = make_remote_host()
+REMOTE_NEEDS_WRITE = ('Remote Control does not run while the app option "Sandbox mode" is read-only. To use it, set the '
+                      "option to workspace-write on the app's Configuration tab and restart the app.")
+
+
+def remote_control_refusal() -> str:
+    """Return why the host may not run: the app option codex_sandbox is read-only; an empty text when it may.
+
+    A session over the host's socket chooses its own sandbox within the managed requirements, and a command that a
+    user allows in the ChatGPT app runs outside the sandbox. So only a host that does not run keeps to read-only.
+    """
+    return REMOTE_NEEDS_WRITE if read_options().get("codex_sandbox") == "read-only" else ""
 
 
 def resume_remote_control() -> None:
     """At the add-on's start, start the host if the owner left it on and Codex is signed in, then watch it.
 
     The watch also runs with the choice off: it keeps the writable folders of config.toml, and it looks at the host
-    once the owner turns it on.
+    once the owner turns it on. With the read-only option the host stays down and the saved choice stays.
     """
-    if remote_control_supervisor.enabled() and remote_control_supervisor.signed_in():
+    refusal = remote_control_refusal()
+    if refusal and remote_control_supervisor.enabled():
+        print(refusal, flush=True)
+    elif remote_control_supervisor.enabled() and remote_control_supervisor.signed_in():
         remote_control_supervisor.resume()
     threading.Thread(target=remote_control_supervisor.watch, daemon=True, name="remote-host-watch").start()
 
@@ -8760,6 +8774,10 @@ def get_remote_control() -> Response:
     state = dict(remote_control_supervisor.snapshot())
     state["core_address"] = core_address.snapshot(read_options())
     state["read_tools"] = REMOTE_CHAT_TOOLS
+    state["policy_warning"] = remote_control_refusal()
+    if state["policy_warning"] and state["enabled"]:
+        # The watch finds no host and advises off and on; on is refused, and off drops the saved choice.
+        state["message"] = "Remote Control is not running."
     state["can_change"] = is_ingress_request() and ingress_admin()[0] is not None
     if not state["can_change"]:
         state.pop("pairing_code", None)
@@ -8898,13 +8916,16 @@ def get_update_status() -> Response:
 def change_remote_control(action: str) -> Response | tuple[Response, int]:
     """Turn remote control on or off, ask for a new pairing code, or save its machine name.
 
-    Only from an administrator on the app page, never with the API token. A step that failed answers 409.
+    Only from an administrator on the app page, never with the API token. A step that failed answers 409, and so do
+    start and pair while the app option codex_sandbox is read-only; stop always works.
     """
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
     if action == "name":
         return rename_remote_control()
+    if action in ("start", "pair") and (refusal := remote_control_refusal()):
+        return jsonify({"ok": False, "error": refusal, "remote_control": remote_control_supervisor.snapshot()}), 409
     if action == "start":
         was_enabled = remote_control_supervisor.enabled()
         state = remote_control_supervisor.start()
@@ -9030,8 +9051,8 @@ def turn_full_access_off_after_failure(changed_by: str) -> bool:
 
 
 def restart_remote_control() -> None:
-    """Restart remote control, if it is on, so its Codex reads the managed requirements again."""
-    if remote_control_supervisor.enabled():
+    """Restart remote control, if it is on and may run, so its Codex reads the managed requirements again."""
+    if remote_control_supervisor.enabled() and not remote_control_refusal():
         remote_control_supervisor.stop()
         remote_control_supervisor.start()
 

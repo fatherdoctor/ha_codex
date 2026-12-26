@@ -19,6 +19,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -585,14 +586,19 @@ class HostClient:
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send one request and return its result; fail on an error answer."""
+        answer = self.call(method, params)
+        assert "error" not in answer, (method, answer)
+        return answer["result"]
+
+    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Send one request and return its whole answer, which holds a `result` or an `error`."""
         self.next_id += 1
         self.connection.send(json.dumps({"id": self.next_id, "method": method, "params": params}))
         deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline:
             answer = json.loads(self.connection.recv())
             if answer.get("id") == self.next_id and "method" not in answer:
-                assert "error" not in answer, (method, answer)
-                return answer["result"]
+                return answer
         raise AssertionError(f"no answer to {method}")
 
 
@@ -750,6 +756,42 @@ class RemoteControlCommands(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(command.result()["exitCode"], 0, command.result())
         self.assertEqual({name for name in programs if "bwrap" in name}, {"/opt/codex-sandbox/bwrap.real"})
+
+    def test_a_session_gets_write_access_but_no_more_than_the_managed_rules_allow(self) -> None:
+        """Why server.py starts no host while the app option is read-only: a session over its socket may write."""
+        rules = tomllib.loads(Path("/etc/codex/requirements.toml").read_text(encoding="utf-8"))
+        sandboxes = {"readOnly": "read-only", "workspaceWrite": "workspace-write",
+                     "dangerFullAccess": "danger-full-access"}
+        work = self.root / "work"
+        work.mkdir()
+        # The sandbox that ensure_runtime_files() writes, whatever the option says.
+        (self.home / "config.toml").write_text('sandbox_mode = "workspace-write"\n', encoding="utf-8")
+        self.start()
+        client = HostClient(self.socket)
+        self.addCleanup(client.connection.close)
+        full, never = {"sandbox": "danger-full-access"}, {"approvalPolicy": "never"}
+        cases = (  # name, what the session asks for, the sandbox it must get, or None for any that the rules allow
+            ("nothing", {}, "workspaceWrite"),
+            ("Full access", full, None),
+            ("another approval policy", never, None),
+            ("another reviewer", {"approvalsReviewer": "auto_review"}, None),
+            ("all three", {**full, **never, "approvalsReviewer": "auto_review"}, None),
+        )
+        for name, asked, sandbox in cases:
+            with self.subTest(name):
+                answer = client.call("thread/start", {"cwd": str(work), **asked})
+                if sandbox is None and "error" in answer:
+                    continue  # A refusal gives nothing.
+                got = answer["result"]
+                self.assertIn(got["sandbox"]["type"], [sandbox] if sandbox else sandboxes)
+                self.assertIn(sandboxes[got["sandbox"]["type"]], rules["allowed_sandbox_modes"])
+                self.assertIn(got["approvalPolicy"], rules["allowed_approval_policies"])
+                self.assertIn(got["approvalsReviewer"], rules["allowed_approvals_reviewers"])
+        # The same for one command that brings its own sandbox: the file outside the work folder never appears.
+        outside = self.root / "outside.txt"
+        client.call("command/exec", {"command": ["touch", str(outside)], "cwd": str(work),
+                                     "sandboxPolicy": {"type": "dangerFullAccess"}})
+        self.assertFalse(outside.exists())
 
 
 if __name__ == "__main__":
