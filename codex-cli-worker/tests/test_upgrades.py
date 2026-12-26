@@ -5,9 +5,10 @@ Its @CREATED@ and @COMPLETED@ become times just before the test runs, and the sc
 the SQL of 0.6.0, so no fixed date can make a test fail later.
 
 The last section covers what this version has and 0.6.0 did not: an option it added, the fields of a chat, the
-skills folder, the working-folder option, the permission mode picked last, and the messages that wait for a chat or
-answer its question. Those cases show that the old data loads and nothing of it is lost. The last one lets this
-version store all of that, restores the backup from before the update, and starts on it.
+skills folder, the working-folder option, the permission mode picked last, the messages that wait for a chat or
+answer its question, a slash command, the wider modes of a schedule, and the warning before a chat is deleted. Those
+cases show that the old data loads and nothing of it is lost. The last one lets this version store all of that,
+restores the backup from before the update, and starts on it.
 
 Not covered: the Supervisor's own check of the option values, a real 0.6.0 image replaced by a newer one, and the
 code of 0.6.0 reading the restored folder, which holds the bytes that 0.6.0 wrote.
@@ -56,6 +57,8 @@ WAIT_TURN = "1" * 32
 # The message that makes the first chat work, and the one sent to it while it works.
 NEXT_MESSAGE = "And the porch light?"
 LATER_MESSAGE = "And the garden light?"
+# A slash command, as the page sends it.
+SHORTEN = {"message": "/compact", "command": "compact"}
 ZONE = "America/New_York"
 SCHEDULE = "c" * 32
 CREDENTIAL_FIELD = "token"
@@ -495,6 +498,72 @@ class UpdateFrom060(unittest.TestCase):
         self.assertEqual([(turn["message"], turn["question"]) for turn in turns],
                          [(WAIT_TITLE, WAIT_QUESTION), (WAIT_CHOICES[0], "")])
 
+    def test_a_command_waits_in_a_chat_of_0_6_0_and_is_kept_on_its_turn(self):
+        """A slash command adds the field `command` to the queue entry and to the turn; the old turn stays as it was."""
+        path = self.data / f"codex_tasks/{CHAT}/task.json"
+        old_turn = json.loads(path.read_text(encoding="utf-8"))["turns"][0]
+        self.start()
+        for body, status in (({"message": NEXT_MESSAGE}, 200), ({**SHORTEN, "queue": True}, 202)):
+            response = self.request("POST", f"/tasks/{CHAT}/continue", json=body)
+            self.assertEqual(response.status_code, status, response.get_data(as_text=True))
+        self.start()
+        self.assertEqual([(entry["message"], entry.get("command")) for entry in server.message_queue],
+                         [(SHORTEN["message"], SHORTEN["command"])])
+        self.runner.reset_mock()
+        server.start_next_queued()
+        self.runner.assert_called_once_with(CHAT, QUESTION, session_id=SESSION, reply=SHORTEN["message"])
+        turns = json.loads(path.read_text(encoding="utf-8"))["turns"]
+        self.assertEqual(turns[0], old_turn)
+        self.assertEqual([(turn["message"], turn.get("command")) for turn in turns[1:]],
+                         [(NEXT_MESSAGE, None), (SHORTEN["message"], SHORTEN["command"])])
+
+    def save_schedule_mode(self, mode):
+        """Save the schedule of 0.6.0 again with another permission mode, as the owner's editor does."""
+        row = self.schedules.schedules()[0]
+        self.schedules.save({"name": row["name"], "prompt": row["prompt"], "spec": row["spec"], "mode": mode},
+                            owner=True, now=time.time(), schedule_id=row["id"])
+
+    def test_a_schedule_of_0_6_0_takes_the_new_modes_and_keeps_the_rest(self):
+        """This version lets a schedule have any permission mode; 0.6.0 knew only Ask for approval and Read only."""
+        self.start()
+        changed = ("mode", "updated", "revision")  # what an edit of the mode writes
+        old = {key: value for key, value in self.schedules.schedules()[0].items() if key not in changed}
+        for mode in ("auto-review", "full-access"):
+            with self.subTest(mode=mode):
+                self.save_schedule_mode(mode)
+                self.start()
+                rows = self.schedules.schedules()
+                self.assertEqual([row["mode"] for row in rows], [mode])
+                self.assertEqual({key: value for key, value in rows[0].items() if key not in changed}, old)
+                self.assertEqual(self.schedules.runs(), [self.run_row])
+
+    def test_an_expired_chat_of_0_6_0_gets_its_warning_before_it_is_deleted(self):
+        """0.6.0 left neither the warning's time on a chat nor the time of the last deletion pass. The first pass
+        after the update must delete nothing: it stores both, and the warning is still there after a restart."""
+        path = self.data / f"codex_tasks/{RUN_CHAT}/task.json"
+        index_path = self.data / "task_index.json"
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()  # the saved option keeps 30 days
+        times = {"created_at": long_ago, "updated_at": long_ago}
+        record = {**json.loads(path.read_text(encoding="utf-8")), **times}
+        path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        index[RUN_CHAT].update(times)
+        index_path.write_text(json.dumps(index, indent=2), encoding="utf-8")
+        self.start()
+        self.assertEqual(server.delete_expired_chats(), [])
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(stored.get("deletion_warned_since"))
+        self.assertEqual(stored, {**record, "deletion_warned_since": stored["deletion_warned_since"]})
+        self.assertTrue((self.data / "chat_retention.json").is_file())
+
+        self.start()
+        self.assertEqual(server.delete_expired_chats(), [])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), stored)
+        chats = self.listed_chats()
+        self.assertEqual(set(chats), {CHAT, RUN_CHAT})
+        self.assertEqual(chats[RUN_CHAT]["deletion_warning"]["days_left"], 3)
+        self.assertIsNone(chats[CHAT]["deletion_warning"])
+
     def test_the_backup_from_before_the_update_restores_after_this_version_stored_its_data(self):
         """This version stores each new thing, then the backup replaces the app's two folders, as a restore does.
 
@@ -511,8 +580,8 @@ class UpdateFrom060(unittest.TestCase):
 
         chosen = server.CONFIG_ROOT / "lights project"
         (self.data / "options.json").write_text(json.dumps(
-            {**saved_options, "working_folder": chosen.as_posix(), "simultaneous_chats": 1, "terminal": True}),
-            encoding="utf-8")
+            {**saved_options, "working_folder": chosen.as_posix(), "simultaneous_chats": 1, "terminal": True,
+             "chat_retention_days": 1}), encoding="utf-8")
         skills = server.ADDON_CONFIG_ROOT / "skills"
         with contextlib.redirect_stdout(io.StringIO()):
             app_paths.link_owner_skills(server.CODEX_HOME, skills)
@@ -523,10 +592,16 @@ class UpdateFrom060(unittest.TestCase):
         response = self.request("POST", "/chat-options/new-chat", json={"permission_mode": "read-only"})
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.send_messages_that_wait()
+        response = self.request("POST", f"/tasks/{RUN_CHAT}/continue", json={**SHORTEN, "queue": True})
+        self.assertEqual(response.status_code, 202, response.get_data(as_text=True))
+        self.save_schedule_mode("full-access")
+        self.assertEqual(server.delete_expired_chats(), [])  # with one day to keep a chat, it notes the warning
         for name in ("options.json", "last_chat_settings.json", "message_queue.json", "starter_skills_added",
-                     "task_index.json", f"codex_tasks/{CHAT}/task.json"):
+                     "chat_retention.json", "task_index.json", f"codex_tasks/{CHAT}/task.json",
+                     f"codex_tasks/{RUN_CHAT}/task.json"):
             with self.subTest(stored=name):
                 self.assertNotEqual((self.data / name).read_bytes(), before[0].get(name))
+        self.assertNotEqual(self.saved_state()[1], before[1])  # the schedules database
 
         for folder in folders:
             shutil.rmtree(folder)
@@ -543,7 +618,7 @@ class UpdateFrom060(unittest.TestCase):
             self.assertTrue(server.session_available(session))
         self.assertEqual(server.read_options(), {**server.DEFAULT_OPTIONS, **saved_options})
         self.assertEqual(self.request("GET", "/chat-options").json["new_chat_permission_mode"], "default")
-        self.assertEqual([row["id"] for row in self.schedules.schedules()], [SCHEDULE])
+        self.assertEqual([(row["id"], row["mode"]) for row in self.schedules.schedules()], [(SCHEDULE, "read-only")])
         # The folder the owner chose is not in the backup: Codex leaves it, and the owner's file in it stays.
         self.assertEqual(server.working_folder(), server.CODEX_WORKDIR)
         self.assertEqual((chosen / "notes.txt").read_text(encoding="utf-8"), "value")
