@@ -1,13 +1,15 @@
-"""The three extra GitHub powers: off until an administrator turns them on, and never part of the sign-in's state.
+"""The three extra GitHub powers: off until an administrator turns them on, and never a change to how the sign-in works.
 
 Every account, token and repository here is invented, and no request leaves the test.
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -17,8 +19,13 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 )
 
 import github_access as gh  # noqa: E402
+import github_mcp  # noqa: E402
 
 NAMES = ("pull_requests", "issues", "actions_read")
+# The operations each switch opens, and the ones that need none.
+OPENS = {"pull_requests": {"pr_list", "pr_view", "pr_open", "pr_comment"},
+         "issues": {"issue_list", "issue_view", "issue_open", "issue_comment"}, "actions_read": {"checks"}}
+ALWAYS = {"repos", "fetch", "pull", "push", "clone", "link"}
 MINIMUM = {"contents": "write", "metadata": "read"}
 EVERYTHING = {**MINIMUM, "pull_requests": "write", "issues": "write", "actions": "read"}
 
@@ -154,6 +161,54 @@ class OptionTests(ServiceCase):
                     else:
                         self.service.require(option)
                     self.assertEqual(self.http.calls, [])
+
+    def test_a_switch_that_is_off_sends_nobody_to_a_setting(self):
+        self.connect(app_answers(permissions=EVERYTHING))
+        for option in NAMES:
+            with self.subTest(option=option):
+                with self.assertRaises(gh.GitHubError) as refused:
+                    self.service.require(option, REPO)
+                self.assertNotIn("Settings", str(refused.exception))
+
+
+class ListedToolTests(ServiceCase):
+    """What Codex is offered, asked over the worker's own socket."""
+
+    def setUp(self):
+        super().setUp()
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # The Home Assistant test plugin blocks sockets: allow the Unix socket only, the network stays blocked.
+            import pytest_socket
+            pytest_socket.socket_allow_hosts([], allow_unix_socket=True)
+        path = self.root / "github.sock"
+        listener = self.service.serve(path)
+        self.addCleanup(listener.server_close)
+        self.addCleanup(listener.shutdown)
+        replaced = patch.object(github_mcp, "SOCKET", str(path))
+        replaced.start()
+        self.addCleanup(replaced.stop)
+
+    def assert_offered(self, expected):
+        (tool,) = github_mcp.respond({"method": "tools/list"})["tools"]
+        self.assertEqual(set(tool["inputSchema"]["properties"]["operation"]["enum"]), expected)
+        whole = json.dumps(tool)
+        named = {name for names in OPENS.values() for name in names if name in whole}
+        self.assertEqual(named, expected - ALWAYS)  # also in the description and in each value's own
+
+    def test_an_operation_is_listed_only_while_its_switch_is_on(self):
+        self.assert_offered(ALWAYS)  # not connected
+        self.connect_app()
+        for on in ((), ("pull_requests",), ("issues",), ("actions_read",), NAMES, ()):
+            with self.subTest(on=on):
+                for option in NAMES:
+                    self.service.set_option(option, option in on)
+                self.assert_offered(ALWAYS.union(*(OPENS[option] for option in on)))
+
+    def test_the_git_operations_stay_listed_when_the_worker_does_not_answer(self):
+        self.connect_app()
+        self.service.set_option("issues", True)
+        with patch.object(github_mcp, "SOCKET", str(self.root / "missing.sock")):
+            self.assert_offered(ALWAYS)
 
 
 class OptionRouteTests(unittest.TestCase):

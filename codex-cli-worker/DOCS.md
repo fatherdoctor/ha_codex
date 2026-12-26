@@ -156,6 +156,9 @@ What to know:
   can read the app's private storage, the sign-in included.
 - GitHub refuses a push that changes `.github/workflows/` with this access. Change workflow files on GitHub or on
   another computer.
+- Codex is offered the git operations. Pull requests, issues and Actions results on GitHub are off, and the page has
+  no control for them. Only an administrator's request to the app's route `POST /github/options` turns one on. Codex
+  reads the list of operations when its GitHub tool starts, so restart the app after a change.
 - If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
 - **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
 - A restore from a Home Assistant backup does not bring the sign-in back. Choose **Connect GitHub** again, or make a

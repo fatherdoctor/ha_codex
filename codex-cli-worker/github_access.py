@@ -373,6 +373,9 @@ class GitHubService:
         with self.store.lock:
             credential = self.store.read_credential()
             state = self.store.read_state() if credential else {}
+        if not github_options.switches(state)[option]:  # no page sets the switches, so this names no setting
+            raise GitHubError(f"{github_options.OPTIONS[option].label} are off in this app, and its page has no control "
+                              "that turns them on.")
         names = [repository] if repository else picked_repositories(state)
         refusal = github_options.refusal(option, state, (credential or {}).get("kind"), names)
         if refusal:
@@ -680,7 +683,16 @@ class GitHubService:
             stop.wait(60)
 
     # -- the github_git tool -------------------------------------------------------------------------------
+    def offered_operations(self) -> list[str]:
+        """The operations the tool lists: the ones that need no switch, and the ones whose switch is on."""
+        with self.store.lock:
+            on = github_options.switches(self.store.read_state() if self.store.read_credential() else {})
+        needs = {name: option for name, (option, _) in {**READS, **WRITES}.items()}
+        return [name for name in OPERATIONS if name not in needs or on[needs[name]]]
+
     def dispatch(self, payload: Any) -> dict[str, Any]:
+        if payload == {"list": "operations"}:  # the tool's program asks this before a chat's exchange, so no thread id
+            return {"ok": True, "operations": self.offered_operations()}
         if not isinstance(payload, dict) or set(payload) != {"operation", "arguments", "thread_id"}:
             raise GitHubError("A GitHub request needs exactly operation, arguments and thread_id.")
         task_id = self.find_task(payload["thread_id"])
@@ -688,7 +700,7 @@ class GitHubService:
             raise GitHubError("This exchange has ended.")
         operation, args = payload["operation"], payload["arguments"]
         if operation not in OPERATIONS:
-            raise GitHubError("The operations are " + ", ".join(OPERATIONS) + ".")
+            raise GitHubError("The operations are " + ", ".join(self.offered_operations()) + ".")
         if operation not in READ_ONLY_OPERATIONS and not self.may_write(task_id):
             return reply(False, "This chat is Read only. Switch it to Ask for approval to do this.")
         api = {name: takes for name, (_, takes) in {**READS, **WRITES}.items()}
