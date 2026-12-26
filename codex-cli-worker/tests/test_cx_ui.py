@@ -182,13 +182,9 @@ class CardWordsTests(unittest.TestCase):
                 self.assertIn(call, self.chat)
         self.assertIn("scroll to read all", self.chat)
         self.assertIn(".permission-scroll", self.css)
-        # The line has to be there for a box that is scrolling. The 320 px box of chat.css shows about 20 lines
-        # at the page's small size, so a cutoff past that would leave a full box with no line under it; a cutoff
-        # of two lines or fewer would put the line under every short command, where nothing scrolls.
-        cutoff = re.search(r"lines > (\d+) \?", self.chat)
-        self.assertIsNotNone(cutoff, "the box counts its lines and puts the line under it")
-        self.assertLessEqual(int(cutoff.group(1)), 20)
-        self.assertGreater(int(cutoff.group(1)), 2)
+        # A count of text lines misses a long line that wraps and the larger text sizes, so the box is measured.
+        self.assertIn("note.hidden = box.scrollHeight <= box.clientHeight", self.chat)
+        self.assertIn(".observe(box)", self.chat)
 
     def test_each_redraw_keeps_the_details_the_owner_opened(self):
         # A redraw builds every card again, so the place each one was opened to is kept beside the page.

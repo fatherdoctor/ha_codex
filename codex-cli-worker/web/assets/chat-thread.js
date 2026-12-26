@@ -607,12 +607,13 @@ function approvalHeadline(approval) {
   ].find(value => typeof value === "string" && value.trim());
   return first ? first.trim().split("\n")[0] : "";
 }
-/** The box of a card's command, its arguments or a diff: about 20 lines show at once, and a phone shows no scroll
- *  bar, so a longer text gets a line under it that says how many lines it holds. */
+/** A card's command, arguments or diff; a phone shows no scroll bar, so a box that scrolls has a line that says so. */
 function cardBox(text, className) {
-  const lines = text.split("\n").length;
-  const note = lines > 20 ? textNode("p", `${lines} lines, scroll to read all`, "permission-scroll") : null;
-  return [textNode("pre", text, className), ...(note ? [note] : [])];
+  const box = textNode("pre", text, className), lines = text.split("\n").length;
+  const note = textNode("p", lines > 1 ? `${lines} lines, scroll to read all` : "Scroll to read all", "permission-scroll");
+  note.hidden = true; // Measured, so that wrapped lines, the text size and a card that is opened later all count.
+  new ResizeObserver(() => { note.hidden = box.scrollHeight <= box.clientHeight; }).observe(box);
+  return [box, note];
 }
 /**
  * Show a native permission request as text, with its precise action and
@@ -651,7 +652,6 @@ function renderApproval(approval, taskId, turnId, active) {
   for (const [key, label] of [["what", "What changes"], ["where", "Where"], ["effect", "The effect"]]) {
     if (plain[key]) body.append(textNode("p", `${label}: ${plain[key]}`, "permission-plain"));
   }
-  // The reason is a sentence Codex wrote, so it carries a label like the sentence of a save card.
   if (approval.reason) body.append(textNode("p", `Codex says: ${approval.reason}`));
   body.append(textNode("p", approval.scope || "", "permission-scope"));
   if (approval.cwd) body.append(textNode("p", `Working folder: ${approval.cwd}`, "permission-folder"));
