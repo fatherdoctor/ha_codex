@@ -141,6 +141,21 @@ fs.mkdirSync(output,{recursive:true});
    assert.equal(await page.locator('#builtin-text').evaluate(e=>getComputedStyle(e).fontStyle),'italic');
    const above=await page.evaluate(()=>document.getElementById('builtin-text').getBoundingClientRect().bottom<=document.getElementById('agents').getBoundingClientRect().top);
    assert.ok(above);
+   // Load starter fills the editor, asks only before it replaces other text, and saves nothing.
+   const savedBefore=(await (await page.request.get(base+'agents')).json()).content;
+   const starter=(await (await page.request.get(base+'agents/starter')).json()).content;
+   for (const [text,answer,expected] of [['',null,starter],['Other rules.',false,'Other rules.'],['Other rules.',true,starter]]) {
+    let asked=0;
+    const reply=dialog=>{asked++;return answer?dialog.accept():dialog.dismiss();};
+    page.on('dialog',reply);
+    await page.locator('#agents').fill(text);
+    await page.locator('#load-starter').click();
+    await page.waitForFunction(()=>!document.getElementById('load-starter').disabled);
+    page.off('dialog',reply);
+    assert.equal(await page.locator('#agents').inputValue(),expected);
+    assert.equal(asked,answer===null?0:1);
+   }
+   assert.equal((await (await page.request.get(base+'agents')).json()).content,savedBefore);
    const saved=page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/agents'));
    await page.locator('#agents').fill('Synthetic workspace rules.');
    await page.locator('#save-agents').click();

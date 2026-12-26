@@ -7767,6 +7767,17 @@ def get_agents() -> Response:
     )
 
 
+@app.get("/agents/starter")
+@require_auth
+def get_starter_agents() -> Response:
+    """Return the shipped starter text for the editor; this writes nothing."""
+    try:
+        content = STARTER_AGENTS_PATH.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        return jsonify({"ok": False, "error": f"The starter text could not be read: {exc}"}), 500
+    return jsonify({"ok": True, "content": content})
+
+
 @app.post("/agents")
 @require_auth
 def save_agents() -> Response:

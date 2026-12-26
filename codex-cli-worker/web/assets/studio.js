@@ -268,15 +268,33 @@ $("connection-dialog").addEventListener("close", () => polls.remote.stop());
 $("workspace-open").onclick = async () => {
   $("settings").close();
   $("workspace-dialog").showModal();
-  $("agents").disabled = $("save-agents").disabled = true;
+  $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = true;
   $("workspace-result").textContent = "Loading…";
   try {
     const data = await api("agents");
     $("builtin-text").textContent = data.builtin || "";
     $("agents").value = data.content || "";
-    $("agents").disabled = $("save-agents").disabled = false;
+    $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = false;
     $("workspace-result").textContent = "";
   } catch (error) { $("workspace-result").textContent = error.message; }
+};
+/** Put the shipped starter text into the editor. Only Save instructions writes it to the file. */
+$("load-starter").onclick = async () => {
+  const editor = $("agents");
+  $("load-starter").disabled = true;
+  try {
+    const {content} = await api("agents/starter");
+    // The window was closed, or opened again and is still loading the saved text.
+    if (!$("workspace-dialog").open || editor.disabled) return;
+    // Checked after the answer came, so text typed in the meantime counts too.
+    if (editor.value.trim() && editor.value !== content &&
+        !window.confirm("Replace the text in the editor with the starter text?")) return;
+    editor.value = content;
+    // An outside click must not throw the loaded text away.
+    dirtyDialogs.add($("workspace-dialog"));
+    $("workspace-result").textContent = "Starter text loaded. It is not saved yet.";
+  } catch (error) { $("workspace-result").textContent = error.message; }
+  finally { $("load-starter").disabled = editor.disabled; }
 };
 $("save-agents").onclick = async () => {
   $("save-agents").disabled = true;
