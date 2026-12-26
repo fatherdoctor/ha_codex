@@ -84,7 +84,7 @@ _CURL = re.compile(r"(?:/usr/bin/)?curl")
 _QUIET_OPTION = re.compile(r"-[sSf]+|--silent|--show-error|--fail")
 _CALL_HEADER = re.compile(r"(?:authorization|content-type|accept):.*", re.IGNORECASE)
 
-def _shell_words(command: str) -> list[str] | None:
+def _split_command(command: str) -> list[str] | None:
     """Split a command of plain words, without the shell that Codex may put around it; None for any other command."""
     for _ in range(2):
         command = command.strip()
@@ -102,7 +102,7 @@ def _plain_call(command: str) -> tuple[str, str, str] | None:
     Only the words of such a call are known here: curl, one address of this Home Assistant, POST, the usual headers,
     one text of data and the quiet options. Any other word gives None, so the card then uses the general words.
     """
-    words = _shell_words(command)
+    words = _split_command(command)
     if not words:
         return None
     rest = iter(words[1:] if _CURL.fullmatch(words[0]) else words)

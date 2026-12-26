@@ -438,12 +438,7 @@ function renderTask(force = false) {
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
       // Only the question still waiting can be answered with a choice.
-      if (
-        latest &&
-        (!queued || heldByQuestion(task)) &&
-        task.status === "waiting_for_input" &&
-        turn.choices?.length
-      )
+      if (latest && (!queued || heldByQuestion(task)) && task.status === "waiting_for_input" && turn.choices?.length)
         answer.append(renderChoices(turn));
       const check = renderConfigCheck(turn.config_check);
       if (check) answer.append(check);
@@ -992,11 +987,7 @@ async function removeQueued(entry) {
   const id = state.id;
   showError(null);
   try {
-    await api(
-      `queue/${encodeURIComponent(entry.queue_id)}`,
-      undefined,
-      "DELETE",
-    );
+    await api(`queue/${encodeURIComponent(entry.queue_id)}`, undefined, "DELETE");
     if (state.id === id && state.task?.status === "in_queue")
       await selectChat(null);
   } catch (error) {
