@@ -73,7 +73,7 @@ def refusal(name: str, state: dict[str, Any], kind: str | None, repositories: It
     """Why the option cannot be used now, in words for the person; "" when it can."""
     option = OPTIONS[name]
     if not switches(state)[name]:
-        return f"{option.label} are off. The owner can turn them on under Settings, GitHub."
+        return f"{option.label} are off in this app, and its page has no control that turns them on."
     if granted(name, state, kind, repositories) is False:
         return (f"GitHub has not granted {option.label} ({option.level}) to the App. The owner can allow it in the "
                 "App's settings on GitHub; the add-on sees it at its next check.")

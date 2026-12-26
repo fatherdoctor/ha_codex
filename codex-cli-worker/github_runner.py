@@ -30,6 +30,8 @@ GUARD_PATH = "/usr/share/ha_codex/push_guard.py"
 ASKPASS_PATH = "/usr/local/bin/codex-github-askpass"
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 CA_DIR = "/etc/ssl/certs"
+# Where the chat page has Clone, Link and Accept, as the refusals name it.
+GITHUB_CARD = "Settings > Accounts and connections > GitHub"
 # GitHub's refusal of the push itself; a rejected branch or workflow file does not match.
 PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
                              r"|requested URL returned error: 403")
@@ -266,7 +268,7 @@ class GitRunner:
         if refused:
             names = ", ".join(sorted(set(refused))[:12])
             raise GitHubError("This repository has git settings the add-on does not use with your GitHub sign-in: "
-                              + names + ". Use a fresh copy instead: Clone on the add-on page, Settings, GitHub.")
+                              + names + f". Use a fresh copy instead: Clone on the add-on page, {GITHUB_CARD}.")
 
     def origin_repository(self, repo: Path) -> str:
         """F1: the effective fetch and push URLs (rewrites applied) must both be a connected GitHub repository."""
@@ -277,11 +279,11 @@ class GitRunner:
             urls = [line for line in proc.stdout.splitlines() if line.strip()]
             if proc.returncode != 0 or len(urls) != 1:
                 raise GitHubError("The repository needs one origin remote at https://github.com/<owner>/<repository>. "
-                                  "Set it with Link on the add-on page, Settings, GitHub.")
+                                  f"Set it with Link on the add-on page, {GITHUB_CARD}.")
             match = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?", urls[0].strip())
             if not match or match.group(1).lower() not in connected:
                 raise GitHubError("The origin remote is not one of the connected GitHub repositories. The owner chooses "
-                                  "one with Clone or Link on the add-on page, Settings, GitHub.")
+                                  f"one with Clone or Link on the add-on page, {GITHUB_CARD}.")
             name = connected[match.group(1).lower()]
             if found and found != name:
                 raise GitHubError("The origin remote is not one of the connected GitHub repositories.")
@@ -325,7 +327,7 @@ class GitRunner:
         connected = {item.lower(): item for item in self.connected()}
         if name.lower() not in connected:
             raise GitHubError("That repository is not one of the connected GitHub repositories. If it was added on "
-                              "GitHub, accept it under Settings > GitHub first. When the sign-in opens several, the "
+                              f"GitHub, accept it under {GITHUB_CARD} first. When the sign-in opens several, the "
                               "owner chooses one there with Clone or Link.")
         return connected[name.lower()]
 
@@ -428,7 +430,9 @@ class GitRunner:
             return reply(False, "The push took too long and was stopped. The result is not known: GitHub may have the "
                          f"commit or not. Fetch, then see whether origin/{name} is at {sha[:12]} before you push again.")
         text = redact_token((guard.stdout or "") + (guard.stderr or ""), token) + self.recheck(repo)
-        text = GUARD_ADVICE_RE.sub("push_guard: push refused. Remove what it found and commit again.", text)
+        text = GUARD_ADVICE_RE.sub("push_guard: push refused. The check reads every commit that was not pushed yet, so a "
+                                   "new commit that removes what it found does not help. Take it out of the commits "
+                                   "that were not pushed yet, then push again.", text)
         if guard.returncode == 1:
             return reply(False, "The push guard refused this push; nothing was pushed.\n" + text)
         if guard.returncode != 0:

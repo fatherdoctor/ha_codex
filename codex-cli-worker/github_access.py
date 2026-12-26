@@ -209,7 +209,7 @@ class GitHubService:
         self.fire_event = fire_event
         self.notify = notify
         self.find_task = find_task
-        self.may_write = may_write  # False while the chat's running turn is Read only
+        self.may_write = may_write  # False while the chat's running turn has the read-only sandbox
         self.log = log or (lambda text: print(text, flush=True))
         self.lock = threading.RLock()
         self.git_lock = threading.Lock()
@@ -690,6 +690,16 @@ class GitHubService:
         needs = {name: option for name, (option, _) in {**READS, **WRITES}.items()}
         return [name for name in OPERATIONS if name not in needs or on[needs[name]]]
 
+    def read_only_text(self) -> str:
+        """Why a turn may not write: the app option "Sandbox mode" (codex_sandbox), or else the chat's own mode. The
+        app's options file is beside the sign-in's folder; one that cannot be read names the chat's mode."""
+        options = self.store._read(self.store.root.parent / "options.json") or {}
+        if options.get("codex_sandbox") == "read-only":
+            return ('The app option "Sandbox mode" is read-only, so a chat in Ask for approval or Approve for me cannot do '
+                    "this. The owner can set it to workspace-write on the app's Configuration tab and restart the app. A "
+                    "chat that is Read only itself must also be switched to Ask for approval.")
+        return "This chat is Read only. Switch it to Ask for approval to do this."
+
     def dispatch(self, payload: Any) -> dict[str, Any]:
         if payload == {"list": "operations"}:  # the tool's program asks this before a chat's exchange, so no thread id
             return {"ok": True, "operations": self.offered_operations()}
@@ -702,7 +712,7 @@ class GitHubService:
         if operation not in OPERATIONS:
             raise GitHubError("The operations are " + ", ".join(self.offered_operations()) + ".")
         if operation not in READ_ONLY_OPERATIONS and not self.may_write(task_id):
-            return reply(False, "This chat is Read only. Switch it to Ask for approval to do this.")
+            return reply(False, self.read_only_text())
         api = {name: takes for name, (_, takes) in {**READS, **WRITES}.items()}
         allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"}, "push": {"path", "branch"},
                    "clone": {"repository", "folder"}, "link": {"repository", "path"}, **api,
