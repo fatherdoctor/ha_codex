@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -60,6 +61,18 @@ def root(config_root: Path) -> list[str]:
     except OSError:
         return []
     return [str(folder)]
+
+
+def keep_folders(config_root: Path, chosen: Path | None, make_chosen: Callable[[str], Path]) -> None:
+    """Make the memory folder and the chosen working folder again when they are gone.
+
+    Both are writable roots in config.toml, which is written once, at the app's start. chosen is None when the default
+    working folder is in use. make_chosen raises OSError or ValueError when the chosen folder cannot be made; the
+    memory folder comes first, so it is back in that case too.
+    """
+    root(config_root)
+    if chosen is not None and not chosen.is_dir():
+        make_chosen(str(chosen))
 
 
 def prepare(config_root: Path) -> bool:

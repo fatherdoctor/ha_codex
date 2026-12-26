@@ -8658,7 +8658,7 @@ def make_remote_host() -> remote_host.RemoteHost:
         name_factory=lambda: read_options().get("remote_control_name"),
         signed_in=lambda: bool(codex_login_status().get("status_ok")),
         workdir_factory=codex_workdir,
-        keep_folders=lambda: memory_home.root(CONFIG_ROOT),
+        keep_folders=lambda: memory_home.keep_folders(CONFIG_ROOT, working_folder_choice["folder"], make_chosen_folder),
         zone=lambda: house_zone(),
     )
 
