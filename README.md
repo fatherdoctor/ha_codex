@@ -212,8 +212,8 @@ What the safeguards do not do:
   copied. Keep your own Home Assistant backups.
 
 The app asks for no host networking and no Docker access, and it keeps AppArmor on. It asks for one Supervisor
-role, `manager`, so that Codex can install, update and restart apps (add-ons) when you allow it; see
-[Managing apps](docs/app-reference.md#managing-apps-add-ons). Your
+role, `manager`, so that Codex can install, update, start, stop, restart and uninstall apps (add-ons) when you allow
+it; see [Managing apps](docs/app-reference.md#managing-apps-add-ons). Your
 `/homeassistant` folder is mounted for writing, because editing it is the purpose of the app. More detail:
 [Security Model](docs/app-reference.md#security-model), [Sandbox](docs/app-reference.md#sandbox) and
 [Backups](docs/app-reference.md#backups).

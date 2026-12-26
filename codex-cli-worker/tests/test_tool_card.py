@@ -331,7 +331,8 @@ class AppChangeCardTests(unittest.TestCase):
         return self.writer.messages()[before:]
 
     def test_each_action_waits_for_the_owner_and_says_what_it_does(self):
-        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart"}
+        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart",
+                 "uninstall": "Uninstall"}
         effects = set()
         for number, (action, verb) in enumerate(verbs.items(), start=20):
             with self.subTest(action=action):
@@ -346,6 +347,12 @@ class AppChangeCardTests(unittest.TestCase):
                                  (f"{verb} the app example_app.", "This Home Assistant."))
                 effects.add(plain["effect"])
         self.assertEqual(len(effects), len(verbs))  # Each action has an effect sentence of its own.
+
+    def test_an_uninstall_card_says_that_the_apps_own_data_and_settings_go_too(self):
+        self.ask({"action": "uninstall", "slug": "example_app"})
+        effect = self.record()["confirmation"]["effect"]
+        self.assertIn("its own data and settings", effect)
+        self.assertIn("removed", effect)
 
     def test_the_card_shows_the_backup_choice_of_an_update(self):
         arguments = {"action": "update", "slug": "example_app", "backup": True}
@@ -365,7 +372,7 @@ class AppChangeCardTests(unittest.TestCase):
                          {"id": 8, "result": {"action": "decline", "content": None, "_meta": None}})
 
     def test_arguments_out_of_form_fall_back_to_the_tool_and_its_arguments(self):
-        cases = ({"action": "uninstall", "slug": "example_app"}, {"action": "install", "slug": "../example"},
+        cases = ({"action": "rebuild", "slug": "example_app"}, {"action": "install", "slug": "../example"},
                  {"action": ["install"], "slug": "example_app"}, {"action": "install"}, {"slug": "example_app"})
         for number, arguments in enumerate(cases, start=40):
             with self.subTest(arguments=arguments):

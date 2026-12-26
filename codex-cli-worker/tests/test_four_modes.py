@@ -793,8 +793,9 @@ class AppChangeContractTests(unittest.TestCase):
         def supervisor(method):
             def answer(url, **options):
                 self.sent.append((method, url.removeprefix("http://supervisor")))
-                data = {"result": "ok", "data": {"slug": "example_app", "state": "started"}}
-                return Mock(status_code=200, text="", json=Mock(return_value=data))
+                data = ({"addons": [{"slug": "example_app", "installed": False}]}  # A removal reads the store back.
+                        if url.endswith("/store/addons") else {"slug": "example_app", "state": "started"})
+                return Mock(status_code=200, text="", json=Mock(return_value={"result": "ok", "data": data}))
             return answer
 
         for method, name in (("POST", "post"), ("GET", "get")):
@@ -841,6 +842,23 @@ class AppChangeContractTests(unittest.TestCase):
         self.assertEqual(codex.call(self.REQUEST)["status"], "ok")
         self.assertEqual(self.records, [])
         self.assertEqual(self.sent, self.SENT)
+
+    def test_the_owner_is_asked_for_every_action_and_the_other_two_modes_run_it_at_once(self):
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        for mode in ("default", "read-only", "auto-review", "full-access"):
+            for action in ("install", "update", "start", "stop", "restart", "uninstall"):
+                with self.subTest(mode=mode, action=action):
+                    self.sent.clear()
+                    codex = self.codex(mode)
+                    answer = codex.call({"action": action, "slug": "example_app"}, review_status="approved")
+                    if answer is None:  # Ask for approval and Read only: one card, nothing sent before the yes.
+                        self.assertEqual((self.card()["status"], self.card()["tool"], self.sent),
+                                         ("pending", "home_assistant_call.app", []))
+                        self.session.decide(self.card()["approval_id"], "allow")
+                        answer = codex.answered()
+                    else:  # Approve for me with an approved review, and Full access: the tool runs at once.
+                        self.assertEqual(self.records, [])  # No card at all.
+                    self.assertEqual(answer["status"], "ok")
 
     def test_auto_review_sends_nothing_after_a_denied_review_and_makes_no_card(self):
         codex = self.codex("auto-review")

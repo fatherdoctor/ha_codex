@@ -186,7 +186,7 @@ The web UI is intended to be opened only through Home Assistant Ingress. The app
 
 Programmatic API calls still require the internal worker API token unless they are proxied through authenticated Home Assistant Ingress. The Home Assistant Codex integration discovers the internal app hostname automatically through Supervisor metadata and provisions the worker token through Supervisor-managed app stdin.
 
-The app does not request host networking, Docker API access, full access, host PID/UTS access or privileged kernel capabilities. From **0.6** it asks for one elevated Supervisor role, `manager`, so that Codex can install, update, start, stop and restart apps ([Managing apps (add-ons)](#managing-apps-add-ons)); it does not ask for the role `admin`. It keeps AppArmor enabled and ships a custom `apparmor.txt` profile. The `/homeassistant` mount is intentionally read-write because editing Home Assistant configuration is the core purpose of the app.
+The app does not request host networking, Docker API access, full access, host PID/UTS access or privileged kernel capabilities. From **0.6** it asks for one elevated Supervisor role, `manager`, so that Codex can install, update, start, stop, restart and uninstall apps ([Managing apps (add-ons)](#managing-apps-add-ons)); it does not ask for the role `admin`. It keeps AppArmor enabled and ships a custom `apparmor.txt` profile. The `/homeassistant` mount is intentionally read-write because editing Home Assistant configuration is the core purpose of the app.
 
 For sandboxed modes, Codex uses Bubblewrap user, mount, PID, and network namespaces. Only the dedicated Bubblewrap setup binary enters a nested AppArmor profile that permits namespace setup. A wrapper forces Bubblewrap to drop all Linux capabilities before the generated command starts. On hosts that deny mounting a fresh `/proc`, the bundled wrapper normalizes a narrowly recognized probe error so Codex can select its own no-proc fallback. The worker then checks that a real sandboxed command succeeds before allowing tasks to start. The fallback retains the other sandbox restrictions but can expose process metadata from the app container; it does not grant host PID access. See [the workaround and host verification steps](../codex-cli-worker/SANDBOX_TESTING.md).
 
@@ -561,7 +561,7 @@ These checks do not cover a command that uses the `HA_TOKEN` option (see "AGENTS
 
 ### Managing apps (add-ons)
 
-From **0.6**, Codex can install an app from the store, update an app, and start, stop or restart one. Home
+From **0.6**, Codex can install an app from the store, update an app, start, stop or restart one, and remove one. Home
 Assistant has no action that installs an app, so the app's manifest now asks for the Supervisor role `manager`
 (`hassio_role: manager`), the same role as the Claude add-on. Home Assistant's security rating of the app is one
 point lower because of it.
@@ -575,9 +575,11 @@ the app does not ask for.
 worker: no tool gives it to Codex, and it is not in the environment of Codex or of a command that Codex runs. The
 worker sends each request to the Supervisor once, with no redirect and no second try.
 
-- `app` changes one app. Its fields are `action` (`install`, `update`, `start`, `stop` or `restart`), `slug`, and
-  for `update` an optional `backup` (true or false: whether the Supervisor backs the app up first). The answer
-  reads the app back: name, slug, version, newest version and state.
+- `app` changes one app. Its fields are `action` (`install`, `update`, `start`, `stop`, `restart` or `uninstall`),
+  `slug`, and for `update` an optional `backup` (true or false: whether the Supervisor backs the app up first). The
+  answer reads the app back: name, slug, version, newest version and state. `uninstall` takes the app and its own
+  data and settings away; the store keeps the app's entry, so the readback there shows whether it is no longer
+  installed, and the answer reports success only from that.
 - `app_read` reads. `list` gives every app of the store, installed or not, with its repository, installed version
   and newest version; a long list is cut and says so, and `search` keeps the apps with that word in the name or the
   slug. `info` gives one app: name, slug, description, repository, version, newest version, `update_available`,
@@ -588,8 +590,9 @@ lower-case letters, digits, `_` and `-`. The same two sockets and the same check
 request needs a running message of that chat, and the ChatGPT app's request needs remote control to run.
 
 **Who answers.** `app_read` is approved ahead, like the other read tools. `app` has the approval mode `prompt`, like
-`call`: one question for each call, with no remembered answer. The card says in plain words what the call does, for
-example "Install the app example_app.", and shows the arguments.
+`call`: one question for each call, with no remembered answer, in every mode but Full access, where the call runs
+with no question. The card says in plain words what the call does, for example "Install the app example_app.", and
+shows the arguments. The card of an `uninstall` also says that the app and its own data and settings go away.
 
 | Mode | Who answers the question before an `app` call |
 |---|---|
@@ -602,13 +605,14 @@ A scheduled run cannot change an app: nobody is there to answer, so the worker r
 run's chat shows the step that was not done. It can still read with `app_read`.
 
 **Time.** An install or an update can take many minutes. The worker waits up to 540 seconds for either, 120 seconds
-for a start, stop or restart, and 60 seconds for a read. When no answer comes in time, the answer says that the work
-may still go on, and Codex reads the app's `info` before it tries again. The wait is below the default stall limit
-(`task_stall_seconds`, 600): with a lower limit, a quiet install can end the message, while the Supervisor finishes
-the install.
+for a start, stop, restart or uninstall, and 60 seconds for a read. When no answer comes in time, the answer says
+that the work may still go on, and Codex reads the app's `info`, or its entry in the store's list, before it tries
+again. The wait is below the default stall limit (`task_stall_seconds`, 600): with a lower limit, a quiet install
+can end the message, while the Supervisor finishes the install.
 
-**Limits.** An app cannot update itself this way: the Supervisor refuses it. Update this app on its own page in
-Home Assistant. There is no tool to uninstall an app, to add a repository or to make or restore a backup.
+**Limits.** An app cannot update itself this way: the Supervisor refuses it. This app cannot uninstall itself either:
+the worker refuses that in one sentence and sends nothing, so remove it on its own page in Home Assistant. There is
+no tool to add a repository or to make or restore a backup.
 Before a release, a real install is tried in a test lab; the tests in the repository use a stand-in for the
 Supervisor.
 
@@ -634,7 +638,7 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Control a device or call a service | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` |
 | Change a dashboard | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` |
 | Send a notification | `home_assistant_call.call` | `home_assistant_call.call` | `home_assistant_call.call` |
-| Install, update, start, stop or restart an app (add-on) | `home_assistant_call.app` | `home_assistant_call.app` | `home_assistant_call.app` |
+| Install, update, start, stop, restart or uninstall an app (add-on) | `home_assistant_call.app` | `home_assistant_call.app` | `home_assistant_call.app` |
 | Read the list of apps, one app's info or its logs | `home_assistant_call.app_read` | `home_assistant_call.app_read` | `home_assistant_call.app_read` |
 | Ask the owner a question or report the turn's state | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` | not available | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` |
 | Work with a GitHub repository | `codex_github.github_git` | not available | `codex_github.github_git` |
