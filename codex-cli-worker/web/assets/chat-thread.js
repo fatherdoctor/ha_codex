@@ -360,8 +360,7 @@ function renderTask(force = false) {
   // Selected text holds an unforced redraw: the signature stays the old one, so a later call draws the change.
   if (!force && (signature === state.signature || holdDrawing())) {
     // What it waits for can change without the conversation being redrawn.
-    if (queued && $("queued-note"))
-      $("queued-note").textContent = queueNote();
+    if (queued && $("queued-note")) $("queued-note").textContent = queueNote();
     controls();
     ensureActivity();
     return;
@@ -370,8 +369,7 @@ function renderTask(force = false) {
   // This draws all that waited, so the end of the selection does not draw it a second time.
   textHold.waiting = false;
   const area = $("messages");
-  const nearBottom =
-    area.scrollHeight - area.scrollTop - area.clientHeight < 100;
+  const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 100;
   const oldScroll = area.scrollTop;
   const stopFocused = document.activeElement === stopButton;
   area.replaceChildren();
