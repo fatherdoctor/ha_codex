@@ -413,6 +413,48 @@ class QueueTests(unittest.TestCase):
         self.runner.assert_called_with(following["task_id"], "Runs anyway")
         self.assertEqual(server.message_queue, [])
 
+    def test_a_failed_upload_leaves_the_chat_as_it_was(self):
+        """When an attached file cannot be saved, the chat keeps its result or question and the queue moves on."""
+        attachments = [{"name": "shot.png", "data": PNG},
+                       {"name": "notes.txt", "kind": "file", "data": base64.b64encode(b"Some notes").decode()}]
+        for status, action, question in (("completed", "continue", ""), ("waiting_for_input", "reply", "Which room?")):
+            with self.subTest(status):
+                server.tasks.clear()
+                server.active_task_runners.clear()
+                server.message_queue.clear()
+                chat = self.create("First request")
+                self.finish(chat, status)
+                server.update_task(chat, question=question)
+                busy = self.create("Busy chat")
+                other = self.queue_chat("Other chat")["task_id"]
+                # The busy chat has ended, and the queue has not moved on yet.
+                server.update_task(busy, status="completed")
+                server.active_task_runners.discard(busy)
+                before = copy.deepcopy(server.tasks[chat])
+                stored = (server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8")
+                self.events.clear()
+                body = {"message": "Look", "reply": "Look", "attachments": attachments}
+                if question:
+                    body["turn_id"] = before["current_turn_id"]
+
+                # The image is saved, and the disk is full at the second file.
+                with patch.object(server, "_write_uploaded_document", side_effect=OSError("disk full")):
+                    response = self.post(f"/tasks/{chat}/{action}", body)
+                self.assertEqual(response.status_code, 500)
+                self.assertFalse(response.json["ok"])
+                self.assertTrue(response.json["error"])
+                self.assertEqual(server.tasks[chat], before)
+                self.assertEqual((server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8"), stored)
+                self.assertEqual(self.events, [])
+                self.assertEqual([path for path in server.upload_dir(chat, "").rglob("*") if path.is_file()], [])
+                self.assertNotIn(chat, server.active_task_runners)
+                self.runner.assert_called_with(other, "Other chat")
+
+                # The same message goes out once there is room again.
+                self.finish(other)
+                self.assertEqual(self.post(f"/tasks/{chat}/{action}", body).status_code, 200)
+                self.assertEqual([turn["message"] for turn in server.tasks[chat]["turns"]], ["First request", "Look"])
+
     def test_runner_cancel_and_full_queue(self):
         """The runner and Stop both move the queue on, and a full queue refuses more messages."""
         running = self.create()
