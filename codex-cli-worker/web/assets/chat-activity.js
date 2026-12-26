@@ -70,6 +70,67 @@ function placeStop() {
   stopButton.hidden = !active;
   stopButton.disabled = state.busy;
 }
+// A redraw replaces the text of the chat and so ends a selection in it. While text is selected, the redraws that the
+// page starts by itself wait, for at most this long after the last change of the selection.
+const SELECTION_HOLD_MS = 30000;
+// over: this selection holds nothing any more. waiting: a redraw was skipped. pressed: a finger or mouse button is down.
+const textHold = { over: false, waiting: false, pressed: false, timer: 0 };
+/** Whether a selection that is not empty touches the messages or a particular part of them. */
+function textSelected(node = $("messages")) {
+  const selection = window.getSelection();
+  return Boolean(selection?.rangeCount) && !selection.isCollapsed &&
+    selection.getRangeAt(0).intersectsNode(node);
+}
+/**
+ * Whether a redraw must wait for the selected text; a skipped one is noted, so drawHeld() does it later. A chat with
+ * no drawing yet (an empty signature) never waits, nor does a permission request that the page has not shown yet.
+ */
+function holdDrawing() {
+  if (textHold.over || !state.signature || !textSelected()) return false;
+  const requests = state.task?.status === "running" ? state.task.turns?.at(-1)?.approvals || [] : [];
+  if (requests.some(item => item.status === "pending" && !state.approvalsShown.has(item.approval_id))) return false;
+  textHold.waiting = true;
+  return true;
+}
+/** Draw once what waited for the selected text: the whole chat when it changed, else only its steps. */
+function drawHeld() {
+  if (!textHold.waiting) {
+    tickElapsed();
+    return;
+  }
+  textHold.waiting = false;
+  const area = $("messages");
+  const scrollTop = area.scrollTop;
+  const before = state.signature;
+  renderTask();
+  if (state.signature === before) renderActivity();
+  area.scrollTop = scrollTop;
+}
+/** Stop waiting for this selection, although it is still there; its next change starts a new wait. */
+function endHold() {
+  clearTimeout(textHold.timer);
+  textHold.over = true;
+  drawHeld();
+}
+document.addEventListener("selectionchange", () => {
+  clearTimeout(textHold.timer);
+  textHold.over = false;
+  if (textSelected()) textHold.timer = setTimeout(endHold, SELECTION_HOLD_MS);
+  // The press that ends a selection can be on a button of the chat: draw after its click, or the click is lost.
+  else if (!textHold.pressed) drawHeld();
+});
+document.addEventListener("pointerdown", event => { textHold.pressed = event.button === 0; }, true);
+for (const type of ["pointerup", "pointercancel"])
+  document.addEventListener(type, () => {
+    textHold.pressed = false;
+    setTimeout(() => { if (!textSelected()) drawHeld(); });
+  }, true);
+// The browser copies after this event, so the redraw comes a moment later.
+document.addEventListener("copy", () => { if (textSelected()) setTimeout(endHold); });
+// An answer to a request, and Stop, show their result at once, also where such a tap leaves the text selected.
+document.addEventListener("click", event => {
+  if (event.target.closest?.(".permission-action, #cancel")) textHold.over = true;
+}, true);
 /** Replace what the step list block shows, and leave Stop where it is. */
 function fillActivity(block, first, ...rest) {
   for (const child of [...block.children]) if (child !== stopButton) child.remove();
@@ -147,7 +208,8 @@ async function pollActivity() {
   return { activity, restart };
 }
 /**
- * Merge one reply into the step list by position and draw it. Returns true
+ * Merge one reply into the step list by position and draw it, unless
+ * selected text holds the drawing (holdDrawing). Returns true
  * when the reply belongs to a new exchange: the list is then emptied and
  * must be read again from the start.
  */
@@ -177,7 +239,7 @@ function mergeActivity(activity, data) {
     )
       activity.startedAt = startedAt;
   } else activity.startedAt = null;
-  if (data.steps.length || wasRunning !== data.running) renderActivity();
+  if ((data.steps.length || wasRunning !== data.running) && !holdDrawing()) renderActivity();
   tickElapsed();
   if (!data.running && taskActive()) fetchSelected().catch(showError);
   return false;
