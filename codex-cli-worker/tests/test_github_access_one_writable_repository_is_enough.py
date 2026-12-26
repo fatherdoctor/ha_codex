@@ -760,6 +760,7 @@ class PushTests(GitRunnerCase):
         git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.assertTrue(self.runner.fetch(str(self.repo))["ok"])
         git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git(self.repo, "pack-refs", "--all")
         git(self.repo, "tag", "mine")
         other = Path(self.temp.name) / "other"
         subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True, capture_output=True)
@@ -790,6 +791,23 @@ class PushTests(GitRunnerCase):
         self.assertTrue(result["ok"], result["text"])
         self.assertEqual(git(self.repo, "rev-parse", "FETCH_HEAD").stdout.strip(), head)
         self.assertEqual(git(self.repo, "for-each-ref", "refs/remotes").stdout, "")
+
+    def test_fetch_head_marks_the_current_upstream_for_merge(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        git(self.repo, "branch", "--set-upstream-to=origin/main")
+        result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.assertTrue((self.repo / ".git" / "FETCH_HEAD").read_text().startswith(f"{head}\t\t"))
+
+    def test_local_update_timeout_still_records_an_accepted_push(self):
+        recorded = []
+        self.runner.pushed = lambda name, accepted: recorded.append((name, accepted))
+        with patch.object(TransferFolder, "_save", side_effect=subprocess.TimeoutExpired("git", 30)):
+            result = self.runner.push(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertIn("local git updates", result["text"])
+        self.assertEqual(recorded, [(REPO, True)])
 
     def test_fetch_preserves_a_tracking_ref_changed_during_transfer(self):
         self.assertTrue(self.runner.push(str(self.repo))["ok"])

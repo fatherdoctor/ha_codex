@@ -70,7 +70,20 @@ def _shallow(repo: Path) -> list[str]:
     return lines
 
 
-def _settings(url: str, rules: list[str]) -> str:
+def _origin_merges(repo: Path, env: dict[str, str]) -> list[str]:
+    where = ["-C", str(repo)]
+    head = _git([*where, "symbolic-ref", "--quiet", "HEAD"], env)
+    if head.returncode or not head.stdout.startswith("refs/heads/"):
+        return []
+    branch = head.stdout.removeprefix("refs/heads/").removesuffix("\n")
+    remote = _git([*where, "config", "--null", "--get", f"branch.{branch}.remote"], env)
+    if remote.returncode or remote.stdout != "origin\0":
+        return []
+    merges = _git([*where, "config", "--null", "--get-all", f"branch.{branch}.merge"], env)
+    return [ref for ref in merges.stdout.split("\0") if ref and not UNSAFE_RULE_RE.search(ref)]
+
+
+def _settings(url: str, rules: list[str], merges: list[str]) -> str:
     """The settings file of the bare folder.
 
     No clean-up may run here: it would remove objects that only the repository knows to be in use (its index, its
@@ -78,7 +91,11 @@ def _settings(url: str, rules: list[str]) -> str:
     """
     lines = ["[core]", "\trepositoryformatversion = 0", "\tbare = true", "[gc]", "\tauto = 0",
              "[maintenance]", "\tauto = false", '[remote "origin"]', f'\turl = "{url}"', "\tfollowRemoteHEAD = never"]
-    return "\n".join([*lines, *(f'\tfetch = "{rule}"' for rule in rules)]) + "\n"
+    lines.extend(f'\tfetch = "{rule}"' for rule in rules)
+    if merges:
+        lines.extend(('[branch "none"]', "\tremote = origin"))
+        lines.extend(f'\tmerge = "{ref}"' for ref in merges)
+    return "\n".join(lines) + "\n"
 
 
 class TransferFolder:
@@ -93,7 +110,8 @@ class TransferFolder:
         (path / "refs").mkdir()
         (path / "objects").mkdir()
         (path / "HEAD").write_text("ref: refs/heads/none\n", encoding="ascii")
-        (path / "config").write_text(_settings(url, rules), encoding="utf-8")
+        (path / "config").write_text(_settings(url, rules, _origin_merges(repo, local_env)),
+                                     encoding="utf-8", errors="surrogateescape")
         (path / "packed-refs").write_text("".join(f"{object_id} {name}\n" for name, object_id in self.before.items()),
                                           encoding="utf-8", errors="surrogateescape")
         if shallow:
@@ -136,6 +154,12 @@ class TransferFolder:
 
     def save(self) -> str:
         """Write what the transfer changed into the repository; return what went wrong, or ""."""
+        try:
+            return self._save()
+        except subprocess.TimeoutExpired:
+            return "The local git updates took too long and were stopped.\n"
+
+    def _save(self) -> str:
         now = _refs([], self.env(self.local_env))
         # Removals first and on their own: git refuses to remove origin/a and to make origin/a/b in one step.
         steps = (
