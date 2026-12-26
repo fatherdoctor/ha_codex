@@ -7101,7 +7101,14 @@ def delete_expired_chats(now: float | None = None) -> list[str]:
         return retention.expired_ids(tasks.values(), now, days, scheduled, busy, not_before)
 
     with lock:
+        previous = {task_id: task.get(retention.WARNED_SINCE) for task_id, task in tasks.items()}
         due = due_ids()
+        changed = [task_id for task_id, task in tasks.items()
+                   if task.get(retention.WARNED_SINCE) != previous[task_id]]
+        for task_id in changed:
+            store.write_task(task_id, tasks[task_id])
+        if changed:
+            save_task_index()
     deleted = []
     for task_id in due:
         if TASK_ID_RE.fullmatch(task_id) is None:
