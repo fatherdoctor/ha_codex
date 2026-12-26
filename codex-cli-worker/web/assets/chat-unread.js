@@ -27,15 +27,16 @@ function readAnswers() {
     /* Storage may be disabled, or hold something else: keep what is in memory. */
   }
 }
-/** Save the marks, dropping seen answers first and keeping the baseline below retained unread answers. */
+/**
+ * Save the marks, dropping seen answers first. The baseline moves up to the newest dropped answer, so that a dropped one
+ * does not come back as new; a kept record does not depend on the baseline.
+ */
 function saveAnswers() {
   const kept = [...answers.chats].sort(([, a], [, b]) => Number(b.unread) - Number(a.unread) || b.at - a.at);
   const dropped = kept.splice(ANSWERS_MAX);
-  const oldestUnread = kept.reduce((oldest, [, answer]) => answer.unread ? Math.min(oldest, answer.at) : oldest,
-    Infinity);
   for (const [id, { at }] of dropped) {
     answers.chats.delete(id);
-    answers.since = Math.max(answers.since, Math.min(at, oldestUnread - 1));
+    answers.since = Math.max(answers.since, at);
   }
   try {
     localStorage.setItem(ANSWERS_STORE, JSON.stringify({ since: answers.since, chats: kept }));

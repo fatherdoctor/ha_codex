@@ -180,16 +180,20 @@ async function checkStorageLimit(browser, errors) {
   const { context, page, worker } = await openPage(browser, errors);
   worker.answer(OTHER);
   const oldest = Date.parse(worker.task(OTHER).updated_at);
-  await page.evaluate(({ id, oldest }) => {
-    const chats = [[id, { at: oldest, unread: true }]];
-    for (let index = 0; index < 499; index += 1) {
-      chats.push([`stored-${index}`, { at: oldest + index + 1, unread: index !== 0 }]);
+  worker.chats.set("chat-seen", { title: "Hall lights", status: "completed", turns: [] });
+  worker.answer("chat-seen");
+  const seen = Date.parse(worker.task("chat-seen").updated_at);
+  await page.evaluate(({ id, oldest, seen }) => {
+    const chats = [[id, { at: oldest, unread: true }], ["chat-seen", { at: seen, unread: false }]];
+    for (let index = 0; index < 498; index += 1) {
+      chats.push([`stored-${index}`, { at: seen + index + 1, unread: true }]);
     }
     localStorage.setItem("codex-unread-answers", JSON.stringify({ since: oldest - 1, chats }));
     document.getElementById("messages").scrollTop = 0;
-  }, { id: OTHER, oldest });
+  }, { id: OTHER, oldest, seen });
   worker.answer(OPEN);
   await readNow(page);
+  await readNow(page); // The dropped seen record does not come back as new.
   assert.deepEqual((await marked(page)).sort(), [OPEN, OTHER].sort());
   await context.close();
 }
