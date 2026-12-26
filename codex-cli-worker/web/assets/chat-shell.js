@@ -30,6 +30,15 @@ function queueNote() {
     ? "Waits until you have answered the question."
     : "Starts when a chat finishes.";
 }
+const STOP_LIMIT_MS = 8000;
+const [STOPPING, STOPPED, STOP_FAILED] = ["Stopping…", "Stopped.", "Could not stop. It still works."];
+let stopNote = {}; // The last Stop: its chat, the exchange it was for, and what the page says of it.
+const lastTurn = () => state.task?.turns?.at(-1)?.turn_id;
+/** What the notice says of the last Stop; nothing in another chat, or once a new exchange began. */
+function stopWords() {
+  if (stopNote.id !== state.id || stopNote.turn !== lastTurn()) return "";
+  return stopNote.text === STOP_FAILED && !taskActive() ? "" : stopNote.text;
+}
 /**
  * Update the controls around the open chat from state: whether Send, Stop,
  * New chat, and Attach can be used, whether sending means queueing, the
@@ -102,6 +111,8 @@ function controls() {
         ? `and the ${state.queue.length === 1 ? "message" : `${state.queue.length} messages`} already in the queue finish`
         : "finishes"
     }.`;
+  const words = stopWords();
+  if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
   renderPicker();
@@ -812,36 +823,48 @@ $("refresh").onclick = async () => {
   }
 };
 $("load-more").onclick = () => busyAction($("load-more"), () => loadList(true), showError);
-/** Put the text of a message that Stop took back into the message box, before a draft that is there. */
-function returnMessage(text) {
-  const draft = $("message").value;
-  $("message").value = draft.trim() ? `${text}\n\n${draft}` : text;
+/** Put the text of a message that Stop took back before the draft of its chat, which may not be open any more. */
+function returnMessage(id, text) {
+  const open = state.id === id;
+  const draft = (open ? $("message").value : state.drafts.get(id)) || "";
+  const joined = draft.trim() ? `${text}\n\n${draft}` : text;
+  if (!open) return state.drafts.set(id, joined);
+  $("message").value = joined;
   resizeInput();
 }
-stopButton.onclick = async () => {
-  const id = state.id;
+/** Send one Stop. An answer that comes after the page gave the button back still counts. */
+async function sendStop(note) {
   // The worker returns only the text; the files of the message are gone.
-  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === id)]
+  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === note.id)]
     .some((entry) => entry?.prompt_attachments?.length);
+  const data = await api(`tasks/${encodeURIComponent(note.id)}/cancel`, {});
+  note.text = STOPPED;
+  if (data.returned_message) {
+    returnMessage(note.id, data.returned_message);
+    if (hadFiles && state.id === note.id)
+      showError("Your waiting message is back in the message box, without its files. Add the files again.");
+    state.generation++; // A read already on its way still shows the message as waiting.
+  }
+  await fetchSelected();
+  await loadList();
+}
+stopButton.onclick = async () => {
+  if (state.busy) return;
+  const note = (stopNote = { id: state.id, turn: lastTurn(), text: STOPPING });
   state.busy = true;
   controls();
   showError(null);
-  try {
-    const data = await api(`tasks/${encodeURIComponent(id)}/cancel`, {});
-    if (data.returned_message) {
-      returnMessage(data.returned_message);
-      if (hadFiles)
-        showError("Your waiting message is back in the message box, without its files. Add the files again.");
-      state.generation++; // A read already on its way still shows the message as waiting.
-    }
-    await fetchSelected();
-    await loadList();
-  } catch (error) {
-    showError(error);
-  } finally {
-    state.busy = false;
-    controls();
-  }
+  let sending = true;
+  let failure = null;
+  sendStop(note).catch((error) => { failure = error; }).finally(() => { sending = false; });
+  const end = Date.now() + STOP_LIMIT_MS;
+  // After a failed request the reads of the steps still tell whether the chat stopped.
+  while (Date.now() < end && (sending || (note.text === STOPPING && taskActive())))
+    await new Promise((done) => setTimeout(done, 100));
+  if (note.text === STOPPING) note.text = taskActive() ? STOP_FAILED : STOPPED;
+  if (failure && note.text === STOP_FAILED) showError(failure);
+  state.busy = false;
+  controls();
 };
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 480;
