@@ -846,8 +846,9 @@ function enterSends(event) {
 }
 $("message").addEventListener("keydown", (event) => {
   if (event.isComposing || event.keyCode === 229) return;
-  const enter = event.key === "Enter";
-  if ((!enter || (!event.ctrlKey && !event.metaKey && !matchMedia("(pointer: coarse)").matches)) && slashKeydown(event)) return;
+  // The open command list keeps its Enter; Ctrl+Enter and Cmd+Enter send the text as typed.
+  const sendKey = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+  if (!sendKey && slashKeydown(event)) return;
   if (enterSends(event)) {
     event.preventDefault();
     $("composer").requestSubmit();

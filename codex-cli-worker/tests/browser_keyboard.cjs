@@ -267,11 +267,13 @@ async function checkEnter(browser, errors) {
         el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...value })), fields), true);
       assert.equal(await box.inputValue(), "/sta");
     }
-    if (touch) {
-      await box.fill("/sta");
-      await box.press("Enter");
-      assert.equal(await box.inputValue(), "/sta\n");
-    }
+    // The open command list keeps its Enter with both kinds of pointer.
+    await box.fill("/sta");
+    const unsent = sent.length;
+    await box.press("Enter");
+    await page.locator("#messages > .status-card").waitFor();
+    assert.equal(await box.inputValue(), "", `${name}: Enter runs the command`);
+    assert.equal(sent.length, unsent, `${name}: the command sends no message`);
     for (const key of ["Control+Enter", "Meta+Enter"]) {
       await box.fill("/sta");
       const before = sent.length;
