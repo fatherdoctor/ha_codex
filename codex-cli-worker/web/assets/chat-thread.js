@@ -357,7 +357,8 @@ function renderTask(force = false) {
     state.catalog?.backup_retention_days,
     chatWorks(task.task_id),
   ]);
-  if (!force && signature === state.signature) {
+  // Selected text holds an unforced redraw: the signature stays the old one, so a later call draws the change.
+  if (!force && (signature === state.signature || holdDrawing())) {
     // What it waits for can change without the conversation being redrawn.
     if (queued && $("queued-note"))
       $("queued-note").textContent = queueNote();
