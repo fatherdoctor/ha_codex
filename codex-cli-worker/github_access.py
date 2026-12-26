@@ -235,6 +235,13 @@ class GitHubService:
         state = self.current_state()
         return state in ("ok", "near_expiry") or (state == "access_changed" and bool(self.connected_repositories()))
 
+    def cannot_work_text(self) -> str:
+        """Why git may not run now. In the state failed a sign-in is stored, and only its check did not succeed."""
+        if self.current_state() == "failed":
+            return ("The add-on could not check the GitHub sign-in, so GitHub work waits. The sign-in is still stored. The "
+                    "add-on checks it again every hour, and the owner can test it again on the add-on page.")
+        return "GitHub is not connected on this box; the owner connects it on the add-on page."
+
     def pick(self, repository: Any) -> None:
         """The owner chose this repository with Clone or Link on the page, so Codex may use it from now on. A
         repository added on GitHub since the sign-in is not picked here: it needs Accept."""
@@ -555,7 +562,11 @@ class GitHubService:
             live = inspect_access(self.http, credential["token"], credential["kind"], state.get("token_repository"),
                                   watched_repositories(state))
         except Revoked:
-            result = {"state": "revoked", "reason": "GitHub refused the stored sign-in", "missing": [], "extra": []}
+            # GitHub answers 401 for both; the stored date tells an expired sign-in from a revoked one.
+            expires = parse_time(state.get("expires_at") or credential.get("expires_at"))
+            ended, reason = (("expired", "the sign-in has expired") if expires and expires <= now
+                             else ("revoked", "GitHub refused the stored sign-in"))
+            result = {"state": ended, "reason": reason, "missing": [], "extra": []}
         except Unreachable:
             unreachable = True
         except GitHubError as exc:
@@ -565,7 +576,7 @@ class GitHubService:
                 return self.status()
             self.failures = self.failures + 1 if unreachable else 0
             if self.failures >= FAILURES_BEFORE_FAILED:
-                result = {"state": "failed", "reason": "GitHub could not be reached three times in a row",
+                result = {"state": "failed", "reason": "GitHub could not be reached or could not answer three times in a row",
                           "missing": [], "extra": []}
             # Read again: a repository git used, the owner picked or a push tested while GitHub answered stays.
             state = self.store.read_state()
@@ -689,7 +700,7 @@ class GitHubService:
         if not isinstance(args, dict) or set(args) - allowed or required - set(args):
             raise GitHubError(f"{operation} takes " + (", ".join(sorted(allowed)) or "no arguments") + ".")
         if not self.can_work():
-            return reply(False, "GitHub is not connected on this box; the owner connects it on the add-on page.")
+            return reply(False, self.cannot_work_text())
         if operation == "repos":
             status, usable = self.status(), {name.lower() for name in self.connected_repositories()}
             return reply(True, json.dumps({"account": (status["account"] or {}).get("login"), "repositories": [
@@ -731,7 +742,7 @@ class GitHubService:
         if owner:
             self.pick(args.get("repository"))
         if not self.can_work():
-            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
+            raise GitHubError(self.cannot_work_text())
         if not self.git_lock.acquire(blocking=False):
             return reply(False, "Another GitHub operation is running; try again when it ends.")
         try:
