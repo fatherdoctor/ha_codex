@@ -16,7 +16,6 @@ A test build for the maintainer. Features of the coming 0.7 that are already in 
 - **Slash commands**, with `/compact` to shorten a long chat.
 - **You can choose the folder that Codex works in.**
 - **Two chats can work at the same time**, and a chat that is working can take your next message.
-- **A question from a tool is a card** that waits for your answer.
 - **Select several chats** in the chat list.
 - **Codex guides you through building an automation and adding a device.**
 - **Pictures:** Codex can crop, resize and convert one, and a picture that was made first stands above the answer.
