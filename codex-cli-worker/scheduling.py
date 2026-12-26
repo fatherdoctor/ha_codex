@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
+import policy
+
 # Build-time switch for scheduled runs. While it is True (the 0.4 series), the pages offer schedules, Codex gets
 # the scheduling tools and saved schedules fire. Set it to False to hide all of it again: the code and the saved
 # schedules then stay in place, and nothing fires.
@@ -29,6 +31,9 @@ MAX_RUNS = 500
 RUNS_PER_SCHEDULE = 5
 # Fields only the owner's editor may set: the chat a schedule was made in, and its model.
 OWNER_FIELDS = frozenset({'chat_id', 'model'})
+# How far ahead a cron line is searched. February 29 on one weekday can be 40 years apart: 2100 has no such day.
+CRON_YEARS = 40
+ZONE_UNAVAILABLE = 'Home Assistant time zone is unavailable; schedule entry is paused.'
 CHAT_ID = re.compile(r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?')
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
 
@@ -54,7 +59,7 @@ class TaskRunner(Protocol):
     manager with getattr, so a runner without one (such as a test double) still works.
     """
 
-    def busy(self) -> bool: ...
+    def busy(self, chat_id: str = '') -> bool: ...
     def snapshot(self, task_id: str) -> dict[str, Any] | None: ...
     def submit(self, task_id: str, prompt: str, mode: str, name: str, schedule_id: str,
                model: str | None = None, chat_id: str = '') -> Placed: ...
@@ -126,7 +131,7 @@ def next_due(spec: dict[str, Any], after: float, zone: str = 'UTC') -> float | N
     fields, dom_any, dow_any = cron_fields(spec['expression'])
     minutes, hours, days, months, weekdays = fields
     start = datetime.fromtimestamp(after, ZoneInfo(zone)).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
-    for offset in range(367):
+    for offset in range(CRON_YEARS * 366 + 1):
         day = start + timedelta(days=offset)
         if day.month not in months:
             continue
@@ -141,7 +146,7 @@ def next_due(spec: dict[str, Any], after: float, zone: str = 'UTC') -> float | N
                     continue
                 if stamp > after:
                     return stamp
-    raise ValueError('Cron has no occurrence in the next 366 days.')
+    raise ValueError(f'Cron has no occurrence in the next {CRON_YEARS} years.')
 
 
 def starts_approved(owner: bool, spec: dict[str, Any]) -> bool:
@@ -201,22 +206,27 @@ def owner_fields(payload: dict[str, Any]) -> dict[str, Any]:
 def validate(payload: Any, now: float, zone: str | None = "UTC", *, owner: bool = False) -> dict[str, Any]:
     """Check a schedule request and return its clean name, prompt, mode, spec and next due time.
 
-    An owner's request may also name the chat and the model; Codex's may not. A refusal is a ValueError whose text
-    says why.
+    An owner's request may also name the chat and the model, and any of the four permission modes; Codex's may not
+    name a chat or a model, and only default or read-only as its mode. A refusal is a ValueError whose text says why.
     """
     allowed = {'name', 'prompt', 'mode', 'spec'}
     if not isinstance(payload, dict) or set(payload) - (allowed | OWNER_FIELDS if owner else allowed):
         raise ValueError('A schedule accepts only name, prompt, mode, spec, model and chat_id.' if owner
                          else 'A schedule accepts only name, prompt, mode and spec.')
     if zone is None:
-        raise ValueError('Home Assistant time zone is unavailable; schedule entry is paused.')
+        raise ValueError(ZONE_UNAVAILABLE)
     ZoneInfo(zone)
     name = text(payload.get('name'), 'name', 80)
     prompt = text(payload.get('prompt'), 'prompt', 16000)
     if '[redacted]' in prompt:
         raise ValueError('A schedule cannot save redaction placeholders. Enter a complete new prompt.')
     mode = payload.get('mode', 'default')
-    if mode not in ('default', 'read-only'):
+    if owner:
+        # Full access is saved while its switch is off too: each run looks at the switch (server.exchange_mode).
+        if mode not in tuple(policy.MODES):
+            raise ValueError('Mode must be Ask for approval, Approve for me, Read only or Full access.')
+    elif mode not in ('default', 'read-only'):
+        # Codex's one-time wakeup runs with no person's yes (starts_approved), so it cannot name a wider mode.
         raise ValueError('Mode must be default or read-only.')
     spec: Any = payload.get('spec')
     if not isinstance(spec, dict):
@@ -255,26 +265,38 @@ RUNS_COLUMNS = """
                     due REAL NOT NULL, created REAL NOT NULL, status TEXT NOT NULL,
                     error TEXT NOT NULL DEFAULT '', turn_id TEXT NOT NULL DEFAULT ''"""
 
+# Deferred runs only waited, so they are counted apart and give way to results under the limit of all schedules.
 RANKED_RUNS = f"""
     SELECT id, status, created, ROW_NUMBER() OVER (
-        PARTITION BY schedule_id ORDER BY status IN {ACTIVE_VALUES} DESC, created DESC, id DESC
+        PARTITION BY schedule_id, status='deferred' ORDER BY status IN {ACTIVE_VALUES} DESC, created DESC, id DESC
     ) AS position FROM runs
 """
 RECENT_FINISHED_RUNS = f"""
     SELECT id FROM ({RANKED_RUNS}) WHERE position<=? AND status NOT IN {ACTIVE_VALUES}
-    ORDER BY created DESC, id DESC LIMIT ?
+    ORDER BY status='deferred', created DESC, id DESC LIMIT ?
 """
 
 
-def utc_day_start(now: float) -> float:
-    """Return the UTC day boundary used for reservation limits."""
-    return datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+def day_bounds(now: float, zone: str) -> tuple[float, float]:
+    """Return the start and the end of the home's calendar day, which is 23 or 25 hours long at a clock change."""
+    # fold=0: where the clocks change at midnight, the day still starts at its first moment.
+    start = datetime.fromtimestamp(now, ZoneInfo(zone)).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
-def prune_run_history(db: sqlite3.Connection, now: float) -> None:
+def schedules_at_limit(db: sqlite3.Connection, ids: list[str], start: float, end: float) -> set[str]:
+    """Return which of the schedules may not run again in the day from start to end; a deferred run does not count."""
+    counts = dict(db.execute("""SELECT schedule_id,count(*) FROM runs
+        WHERE status!='deferred' AND created>=? AND created<? GROUP BY schedule_id""", (start, end)).fetchall())
+    if sum(counts.values()) >= MAX_DAILY_RUNS:
+        return set(ids)
+    return {schedule_id for schedule_id in ids if counts.get(schedule_id, 0) >= MAX_SCHEDULE_DAILY_RUNS}
+
+
+def prune_run_history(db: sqlite3.Connection, now: float, zone: str) -> None:
     """Remove surplus old rows once their day can no longer supply reservation counts."""
-    # Keep the previous UTC day too. A clock correction across midnight must not reset either limit.
-    cutoff = utc_day_start(now) - 86400
+    # Keep the home's previous day too. A clock correction across midnight must not reset either limit.
+    cutoff = day_bounds(day_bounds(now, zone)[0] - 1, zone)[0]
     db.execute(f"""DELETE FROM runs WHERE created<? AND status NOT IN {ACTIVE_VALUES}
         AND id NOT IN ({RECENT_FINISHED_RUNS})""",
                (cutoff, *ACTIVE, *ACTIVE, RUNS_PER_SCHEDULE, *ACTIVE, MAX_RUNS))
@@ -349,7 +371,8 @@ class Store:
             # lead_threads) and the lead token's hash in settings. Nothing reads them any more. They are
             # left in place, so an older version still finds its messages after a rollback.
             upgrade_runs(db)
-            prune_run_history(db, time.time())
+            if zone is not None:  # Without a zone the home's day is unknown; the next reservation prunes.
+                prune_run_history(db, time.time(), zone)
             db.execute('PRAGMA user_version=4')
             # Chats that schedules opened before this moment stay: a version that kept them all may have made them.
             db.execute("INSERT OR IGNORE INTO settings VALUES('chat_cleanup_from',?)", (str(time.time()),))
@@ -456,14 +479,31 @@ class Store:
                 raise ValueError('Approve this proposal before enabling it.')
             due = row['next_due']
             if action != 'pause':
-                due = next_due(json.loads(row['spec']), now, self.timezone)
+                spec, zone = json.loads(row['spec']), self.timezone
+                if zone is None and spec['kind'] == 'cron':
+                    raise ValueError(ZONE_UNAVAILABLE)
+                due = next_due(spec, now, zone or 'UTC')  # Only cron reads the zone.
                 if due is None:
                     raise ValueError('This one-off time has passed. Edit it before enabling it.')
             db.execute('UPDATE schedules SET approved=?,enabled=?,next_due=?,updated=?,revision=? WHERE id=?',
                        (int(approved), int(action != 'pause'), due, now, uuid.uuid4().hex, schedule_id))
 
+    def waiting_for_next_day(self, now: float) -> set[str]:
+        """Return the enabled schedules whose next run falls in the home's current day, after a daily limit is used up."""
+        zone = self.timezone
+        if zone is None:
+            return set()
+        start, end = day_bounds(now, zone)
+        with self.connect() as db:
+            ids = [row['id'] for row in
+                   db.execute('SELECT id FROM schedules WHERE approved=1 AND enabled=1 AND next_due<?', (end,))]
+            return schedules_at_limit(db, ids, start, end)
+
     def reserve(self, now: float, schedule_id: str) -> dict[str, Any] | None:
         """Claim before dispatch. Missing tasks after a crash become interrupted, never retried."""
+        zone = self.timezone
+        if zone is None:  # Another thread can lose the zone after the tick looked; the schedule stays due.
+            return None
         with self.connect() as db:
             row = db.execute('SELECT * FROM schedules WHERE id=? AND approved=1 AND enabled=1 AND next_due<=?',
                              (schedule_id, now)).fetchone()
@@ -471,18 +511,15 @@ class Store:
                 return None
             if db.execute(f'SELECT 1 FROM runs WHERE schedule_id=? AND status IN {ACTIVE_VALUES}', (schedule_id, *ACTIVE)).fetchone():
                 return None
-            day = utc_day_start(now)
-            if db.execute("SELECT count(*) FROM runs WHERE status!='deferred' AND created>=? AND created<?", (day, day + 86400)).fetchone()[0] >= MAX_DAILY_RUNS:
-                return None
-            if db.execute("SELECT count(*) FROM runs WHERE schedule_id=? AND status!='deferred' AND created>=? AND created<?", (schedule_id, day, day + 86400)).fetchone()[0] >= MAX_SCHEDULE_DAILY_RUNS:
+            if schedules_at_limit(db, [schedule_id], *day_bounds(now, zone)):
                 return None
             run_id = uuid.uuid4().hex
             task_id = datetime.fromtimestamp(now, timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
             db.execute('INSERT INTO runs(id,schedule_id,task_id,due,created,status) VALUES(?,?,?,?,?,?)',
                        (run_id, schedule_id, task_id, row['next_due'], now, 'reserved'))
-            prune_run_history(db, now)
+            prune_run_history(db, now, zone)
             try:
-                following = next_due(json.loads(row['spec']), now, self.timezone)
+                following = next_due(json.loads(row['spec']), now, zone)
             except ValueError:
                 following = None  # No next occurrence within the bounded cron horizon.
             db.execute('UPDATE schedules SET next_due=?,enabled=? WHERE id=?', (following, int(following is not None), schedule_id))
@@ -513,7 +550,7 @@ class Store:
             db.execute('UPDATE runs SET status=?,error=? WHERE id=?', (status, error[:500], run_id))
 
     def runs(self) -> list[dict[str, Any]]:
-        """Show at most five recent runs for each schedule, with unfinished runs kept first."""
+        """Show at most five recent runs for each schedule, unfinished ones kept first, and at most five deferred ones."""
         with self.connect() as db:
             rows = db.execute(f"""SELECT * FROM runs WHERE status IN {ACTIVE_VALUES}
                 OR id IN ({RECENT_FINISHED_RUNS}) ORDER BY created DESC, id DESC""",
@@ -599,11 +636,16 @@ class Engine:
             self.tick_lock.release()
 
     def dispatch_due(self, now: float) -> None:
-        """Start the earliest due schedule, at most one per pass, when the worker is free."""
+        """Start the earliest due schedule whose own chat is free, at most one per pass, when there is a free place.
+
+        A schedule whose chat works is not reserved, so it stays due and leaves no line in the run log.
+        """
         if not SCHEDULED_RUNS or self.worker.busy():
             return
         for schedule in sorted(self.store.schedules(), key=lambda s: s['next_due'] or float('inf')):
             if schedule['enabled'] and schedule['approved'] and schedule['next_due'] is not None and schedule['next_due'] <= now:
+                if schedule['chat_id'] and self.worker.busy(schedule['chat_id']):
+                    continue
                 run = self.store.reserve(now, schedule['id'])
                 if run:
                     claimed = run['schedule']

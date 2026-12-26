@@ -1,5 +1,162 @@
 # Changelog
 
+## 0.6.1-beta.1 - 2026-12-26
+
+A test build for the maintainer. Features of the coming 0.7 that are already in it are listed first.
+
+### Before you update
+
+- **Turn on the backup in the update window.** To go back, restore that backup, or install the next beta, which holds
+  the last good code under a higher number. Restart Home Assistant once after the update: the integration changed too.
+
+### Features of 0.7 that are already here
+
+- **A terminal with the Codex command line**, for administrators.
+- **Your own skills**, in a folder that is in the backup.
+- **Slash commands**, with `/compact` to shorten a long chat.
+- **You can choose the folder that Codex works in.**
+- **Two chats can work at the same time**, and a chat that is working can take your next message.
+- **Select several chats** in the chat list.
+- **Codex guides you through building an automation and adding a device.**
+- **Pictures:** Codex can crop, resize and convert one, and a picture that was made first stands above the answer.
+- **Text that you select stays selected** while Codex works.
+
+### All changes
+
+- **The GitHub card tells the truth while a code waits and when the network is gone.**
+
+- **The sign-in page says when its code has ended.**
+
+- **A chat that is working can take your next message.**
+
+- **No wait before each message.**
+
+- **The thinking time slider is easier to move with a finger.**
+
+- **A scheduled run that stopped early names the step that needs your yes.**
+
+- **The schedule editor says truthfully when a schedule runs next.**
+
+- **A terminal with the Codex command line, for administrators.**
+
+- **Your own skills have a folder, and it is in the backup.**
+
+- **Slash commands are back in the message box.**
+
+- **You can choose the folder that Codex works in.**
+
+- **Two chats can work at the same time.**
+
+- **The model and the thinking level that a chat shows are saved on that chat.**
+
+- **The thinking time slider is 44 px high on every screen.**
+
+- **A chat on a slow or busy system gets more time to start.**
+
+- **A new chat starts in the permission mode you picked last.**
+
+- **The app no longer checks the sandbox option a second time.**
+
+- **Codex can install, update, start, stop and restart apps (add-ons).**
+
+- **The permission card for a device that you call by its name says which device.**
+
+- **Stop works right after you send a message.**
+
+- **Full access chats get a backup folder even when the app is set to read-only.**
+
+- **Old chats wait three days after a long stop.**
+
+- **Warning when Home Assistant blocks the app's address.**
+
+- **The app has a careful way to take only its own address off Home Assistant's block list.**
+
+- **Files and pictures from a chat can be saved in the Home Assistant app.**
+
+- **A sign out or a quick Cancel now ends a running sign-in cleanly.**
+
+- **Codex now gets the data that a script or a shell command gives back.**
+
+- **The app now warns you before Home Assistant blocks it.**
+
+- **The app can now lift Home Assistant's block of its own address.**
+
+- **Pictures that Codex makes are now stored in `/media/.agents/codex/files`.**
+
+- **A schedule can now be saved and run in any of the four permission modes.**
+
+- **Codex is guided to use the add-on's own Home Assistant tools first.**
+
+- **Chat turns record how long each phase takes.**
+
+- **Codex can look up many entities with one read of Home Assistant.**
+
+- **The app records when Codex made a picture before it wrote the answer.**
+
+- **A permission card says "Codex says:" before the words Codex wrote, and a long box says that it scrolls.**
+
+- **A dashboard that could not be saved now says so, and a failed configuration check says why.**
+
+- **Commands from the ChatGPT app keep working when the chosen working folder is deleted.**
+
+- **A GitHub push that takes too long is stopped completely and reported as not known, and a fetch keeps your local branches.**
+
+- **One bad answer from GitHub no longer stops git work.**
+
+- **Codex is offered pull request, issue and Actions operations on GitHub only while they are turned on.**
+
+- **A refused GitHub push now says what helps: take what was found out of the commits that were not pushed yet.**
+
+- **A slow Home Assistant action is no longer called failed, and Codex's answer always stays.**
+
+- **Schedules start on time while a message in another chat waits for your answer to a question.**
+
+- **A permission card shows characters that change the reading direction as codes, and a new empty file can be allowed.**
+
+- **The logs hide the optional Home Assistant token, and a search for the word "password" or a `!secret` reference can be allowed once.**
+
+- **The integration now has the same name as the app: Codex for Home Assistant.**
+
+- **A save that Home Assistant may have taken now shows as "Not confirmed".**
+
+- **The workspace instructions editor reads and saves `AGENTS.md` only as a regular file.**
+
+- **A permission card names a Home Assistant action only when the command is that one call and nothing else.**
+
+- **In Ask for approval, Codex now shows a card before it pushes to GitHub or writes a pull request, an issue or a comment there.**
+
+- **The app's documentation now says how to use Remote Control from the ChatGPT app and how to turn it off.**
+
+- **Remote Control says ready only while it is connected, and keeps "Turn off" after a stop that failed.**
+
+- **A chat always shows its warning for three days before it is deleted.**
+
+- **A save card says which device or automation it changes.**
+
+- **A schedule whose chat is still working no longer holds back the schedules of other chats.**
+
+- **A schedule that Codex proposes shows its whole prompt in Settings before you approve it.**
+
+- **A scheduled run that asks a question ends, and the schedule's next run starts on time.**
+
+- **The list of schedules says "Daily limit reached" when a schedule waits for the next day, and that day follows the home's time zone.**
+
+- **Popups, menus and their buttons now have the shapes of Home Assistant, and the chat list is wider on a big screen.**
+
+- **Your message in a chat that a schedule opened now runs in the permission mode that the chat shows.**
+
+- **The editor of the workspace rules can load the starter text.**
+
+- **Stop ends the work also when the disk is full.**
+
+- **A permission question from a helper that Codex started no longer ends the message.**
+
+- **A button at the message box makes it tall for a long message, and small again.**
+
+- **A chat keeps its last answer or its open question when a file sent with a new message cannot be saved.**
+
+- **The guide and the page now say exactly which private files the sandbox hides, and messages use the page's own mode names.**
+
 ## 0.6.0 - 2026-12-22
 
 ### Before you update

@@ -56,17 +56,18 @@ and says how many matched in all. Entities with a credential-like name and passw
 out. It is a read: it changes nothing and counts toward the message's check limit like any other check.
 
 `dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
-`save_pending: true` the worker first saves a storage dashboard edited since this turn's baseline and compares the
-readback with the edited file; this needs a writable permission mode. Without it, the readback reads the dashboard
-Home Assistant has loaded, and the edit stays unsaved. Omit
-`save_pending` for a dashboard this turn did not edit. Perform reloads/device actions only with the user's authorization,
+`save_pending: true` the worker first saves the dashboard's storage file to Home Assistant when the two differ, and
+compares the readback with the file; this needs a writable permission mode. Without it, the readback reads the
+dashboard Home Assistant has loaded, and the edit stays unsaved. The app cannot tell who edited the file, so leave
+`save_pending` out for a dashboard that this turn did not edit. Perform reloads/device actions only with the user's authorization,
 then use a fresh readback. Do not equate an accepted command with a verified outcome.
 
 ## Authentication
 
 The worker reads entities, the configuration check and dashboards with its automatic Supervisor token and its
-existing `homeassistant_api` permission. No additional Supervisor role is granted to the worker, and the app
-creates no Home Assistant user.
+existing `homeassistant_api` permission. These checks need no Supervisor role beyond the default one. The app does
+have the Supervisor role `manager` from 0.6, for the two tools that manage apps (add-ons), not for verification;
+see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
 
 Log reads use one narrow integration endpoint, `/api/codex_cli/diagnostic_logs`. It needs a Home Assistant
 administrator token (the Supervisor proxy's) and the paired worker token in the JSON body, because a custom header
@@ -96,7 +97,7 @@ their old schedule, seven days after they were taken, and the chat no longer sho
 Supervisor credentials are removed from AI subprocess environments. An explicitly
 configured `HA_TOKEN` retains its opt-in behavior. Secret files, which are every
 `secrets.yaml` and every file under `.storage` (dashboards kept in storage included),
-remain in change detection but are excluded from per-file backups and full snapshots. Snapshots made before
+are excluded from per-file backups and full snapshots. Snapshots made before
 0.1.58 are not rewritten; like all backups they are deleted after the retention
 period. Those files need Home Assistant backups for recovery. Other files can contain inline
 secrets, so this is targeted protection, not complete secret detection.

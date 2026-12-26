@@ -6,6 +6,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const zlib = require("node:zlib");
+const { isDeepStrictEqual } = require("node:util");
 
 /** Build a tiny valid PNG so the upload checks need no binary fixture. */
 function pngBuffer(width = 8, height = 6) {
@@ -76,6 +77,97 @@ async function effortSaved(page, label) {
       !document.querySelector("#picker-button").disabled,
     label,
   );
+}
+/** The settings that the worker has for a chat. */
+function workerSettings(page, id) {
+  return page.evaluate(
+    async (id) => (await (await fetch(`tasks/${id}`)).json()).task.chat_settings,
+    id,
+  );
+}
+/** Wait until the worker has these settings for a chat; a choice made while the chat works is saved when it ends. */
+async function settingsSaved(page, id, expected, label) {
+  let saved = await workerSettings(page, id);
+  for (let wait = 0; wait < 50 && !isDeepStrictEqual(saved, expected); wait++) {
+    await page.waitForTimeout(200);
+    saved = await workerSettings(page, id);
+  }
+  assert.deepEqual(saved, expected, label);
+}
+
+const DEFAULT_SETTINGS = { model: null, reasoning_effort: null, fast: null };
+// A level and then a model, chosen quickly around the end of an answer. lateList: the answer has ended, but the page
+// has not read the list since, so it still takes the chat for working. refused: the worker cannot save the choice.
+const CHOICE_CASES = [
+  { name: "chosen while the chat works" },
+  { name: "chosen before the page reads the list again", lateList: true },
+  { name: "the save fails", refused: true },
+];
+/** Both choices reach the chat at the worker, or the page shows the old ones and an error. */
+async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  /** Set what the next new chat starts on. */
+  const startOn = (settings) =>
+    page.evaluate(
+      (settings) =>
+        fetch("chat-options/new-chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_settings: settings }),
+        }),
+      settings,
+    );
+  /** Let the held answer end, and wait until the page shows that. */
+  const endAnswer = async () => {
+    await page.evaluate(() => fetch("fixture/release", { method: "POST" }));
+    await page.locator("#activity .activity-toggle").getByText(/^Worked for/).waitFor();
+  };
+  await page.goto("http://127.0.0.1:9137/preview/");
+  const before = await page.evaluate(
+    async () => (await (await fetch("chat-options")).json()).new_chat_settings,
+  );
+  await startOn(DEFAULT_SETTINGS);
+  await page.reload();
+  await page.waitForFunction(() => !document.querySelector("#picker-button").disabled);
+  await page.locator("#message").fill("Take your time and list the invented shed lights.");
+  await page.locator("#send").click();
+  await page.locator("#activity #cancel").waitFor();
+  const id = await page.evaluate(() => state.id);
+  let holding = Boolean(lateList);
+  const lists = [];
+  await page.route(/\/tasks\?summary=true/, (route) =>
+    holding ? lists.push(route) : route.continue(),
+  );
+  if (refused)
+    await page.route(/\/tasks\/[^/]+\/settings$/, (route) =>
+      route.fulfill({ status: 500, json: { ok: false, error: "Could not save conversation settings. Try again." } }),
+    );
+  if (lateList) await endAnswer();
+  await openPicker(page);
+  await page.locator("#effort-slider").press("End");
+  await effortSaved(page, "Ultra");
+  await chooseModel(page, "GPT-6.1 Terra");
+  holding = false;
+  for (const route of lists) await route.continue();
+  if (!lateList) await endAnswer();
+  if (refused) {
+    await page.locator("#error").waitFor();
+    await settingsSaved(page, id, DEFAULT_SETTINGS, name);
+  } else {
+    await settingsSaved(page, id, { model: "gpt-6.1-terra", reasoning_effort: "ultra", fast: null }, name);
+    await page.reload(); // Then the page has only what the worker saved.
+  }
+  await effortSaved(page, refused ? "Medium" : "Ultra");
+  assert.equal(
+    await page.locator("#picker-model").textContent(),
+    refused ? "GPT-6.2 Sol" : "GPT-6.1 Terra",
+    name,
+  );
+  // The checks that run after this one find the choice for new chats as it was.
+  await startOn(before || DEFAULT_SETTINGS);
+  await context.close();
 }
 
 (async () => {
@@ -771,9 +863,10 @@ async function effortSaved(page, label) {
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
     await page.locator("#message").pressSequentially("/");
-    assert.equal(await page.locator("#slash-popover").isHidden(), true);
+    assert.equal(await page.locator("#slash-popover").isVisible(), true);
     await page.keyboard.press("Control+Shift+M");
     await page.locator("#model-popover").waitFor();
+    assert.equal(await page.locator("#slash-popover").isHidden(), true, "Ctrl+Shift+M closes the command list");
     assert.equal(await page.locator("#message").inputValue(), "/");
     await page.keyboard.press("Escape");
     await page.locator("#message").fill("");
@@ -834,7 +927,7 @@ async function effortSaved(page, label) {
       .waitFor({ timeout: 5000, state: "attached" });
     assert.equal(
       await page.locator("#activity .step-phase .step-text").first().textContent(),
-      "Noting the current state of your configuration files",
+      "Starting Codex",
     );
     /** Return the seconds on the step list timer, checking its format. */
     const elapsedSeconds = async () => {
@@ -889,7 +982,6 @@ async function effortSaved(page, label) {
     assert.deepEqual(
       await page.locator("#activity .step-phase .step-text").allTextContents(),
       [
-        "Noting the current state of your configuration files",
         "Starting Codex",
         "Codex is thinking",
       ],
@@ -906,7 +998,7 @@ async function effortSaved(page, label) {
         exact: true,
       })
       .waitFor();
-    // Three steps from Codex and four from the worker (its text messages show outside the list); the timer stops with the run,
+    // Three steps from Codex and three from the worker (its text messages show outside the list); the timer stops with the run,
     // and the closed line reads the exchange's total time.
     await page.waitForFunction(() =>
       /^Worked for \d+s$/.test(
@@ -917,7 +1009,7 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#activity .activity-toggle").getAttribute("aria-expanded"), "false");
     assert.equal(await page.locator("#activity-steps").isVisible(), false);
     await page.locator("#activity .activity-toggle").click();
-    assert.equal(await page.locator("#activity .step").count(), 7);
+    assert.equal(await page.locator("#activity .step").count(), 6);
     assert.equal(await page.locator(".elapsed").count(), 0);
     assert.equal(await page.locator("#activity").count(), 1);
     assert.equal(await page.locator("#activity .step.is-running").count(), 0);
@@ -978,13 +1070,8 @@ async function effortSaved(page, label) {
     await effortSaved(page, "Ultra");
     await chooseModel(page, "GPT-6.1 Terra");
     assert.equal(await page.locator("#effort-label").textContent(), "Ultra");
-    assert.deepEqual(
-      await page.evaluate(
-        async () =>
-          (await (await fetch("tasks/preview-00")).json()).task.chat_settings,
-      ),
-      { model: "gpt-6.1-terra", reasoning_effort: "ultra", fast: true },
-    );
+    // The answer above has only just ended, so the page may hold these choices until it knows that the chat is free.
+    await settingsSaved(page, "preview-00", { model: "gpt-6.1-terra", reasoning_effort: "ultra", fast: true });
     // Choosing the model the add-on runs anyway clears the chat's own selection.
     await chooseModel(page, "GPT-6.2 Sol");
     assert.deepEqual(
@@ -1412,7 +1499,7 @@ async function effortSaved(page, label) {
     assert.equal(await page.locator("#messages .answer").count(), 0);
     assert.match(
       await page.locator("#queued-note").textContent(),
-      /^Next in line\./,
+      /^Starts when a chat finishes\.$/,
     );
     assert.match(
       await page.locator("#notice").textContent(),
@@ -1509,7 +1596,7 @@ async function effortSaved(page, label) {
     );
     assert.match(
       await page.locator("#queued-note").textContent(),
-      /after the running chat and the message ahead of it/,
+      /^Starts when a chat finishes\.$/,
     );
     // A third message is removed again, which also drops its unsent chat.
     await page.getByRole("button", { name: "New chat", exact: false }).click();
@@ -1977,14 +2064,23 @@ async function effortSaved(page, label) {
     await require("./browser_text_size.cjs")(browser, output, errors);
     await require("./browser_slash.cjs")(browser, errors);
     await require("./browser_file_link.cjs")(browser, output, errors);
+    await require("./browser_app_save.cjs")(browser, output, errors);
     await require("./browser_answer_bleed.cjs")(browser, output, errors);
     await require("./browser_thinking.cjs")(browser, output, errors);
     await require("./browser_reply_layout.cjs")(browser, output, errors);
+    await require("./browser_picture_place.cjs")(browser, output, errors);
     await require("./browser_poll.cjs")(browser, output, errors);
     await require("./browser_keyboard.cjs")(browser, output, errors);
+    await require("./browser_ha_links.cjs")(browser, output, errors);
+    await require("./browser_card_place.cjs")(browser, output, errors);
+    await require("./browser_text_select.cjs")(browser, output, errors);
+    await require("./browser_select_chats.cjs")(browser, output, errors);
+    await require("./browser_journey_cards.cjs")(browser, output, errors);
+    await require("./browser_ha_shapes.cjs")(browser, output, errors);
+    for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash-prefixed messages (Enter and Send), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the on-screen keyboard (message box and token field above it, also in a frame), resize, mobile and dark mode. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), selected text that stays selected while Codex works, save cards (Save, Change, Cancel, their details and their closed lines), resize, mobile and dark mode. Screenshots: " +
         output,
     );
   } finally {

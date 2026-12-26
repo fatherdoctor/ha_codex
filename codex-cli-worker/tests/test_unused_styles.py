@@ -23,7 +23,7 @@ def page_files():
 
 class UnusedStylesTest(unittest.TestCase):
     def test_no_stylesheet_has_a_rule_for_a_removed_class(self):
-        for name in ("chat.css", "studio.css"):
+        for name in ("chat.css", "chat-messages.css", "chat-dialogs.css", "chat-accounts.css", "studio.css"):
             text = (WEB / "assets" / name).read_text(encoding="utf-8")
             for removed in REMOVED_CLASSES:
                 with self.subTest(stylesheet=name, css_class=removed):
@@ -38,7 +38,7 @@ class UnusedStylesTest(unittest.TestCase):
 
     def test_settings_button_rule_keeps_its_other_exceptions(self):
         # The settings button rule named text-button among the buttons it leaves alone; the others stay.
-        text = (WEB / "assets" / "chat.css").read_text(encoding="utf-8")
+        text = (WEB / "assets" / "chat-dialogs.css").read_text(encoding="utf-8")
         self.assertIn(":is(#settings, .studio-sheet) button:not(.icon, .subtle, .settings-toggle, .permission-option) {", text)
 
 

@@ -16,7 +16,7 @@ TOOL: dict[str, Any] = {
         "dashboard configuration. For a device command, use find with the name the user gave (and a domain "
         "such as light when it is clear) to get the entity_id; do not search files for it. "
         "dashboard_readback reads a dashboard's saved configuration back from Home Assistant; with "
-        "save_pending it first saves a dashboard edited in this turn, when auto-save is enabled. "
+        "save_pending it first saves the dashboard's storage file to Home Assistant when the two differ. "
         "No service calls, reloads, arbitrary URLs, or other apps' logs."
     ),
     "inputSchema": {

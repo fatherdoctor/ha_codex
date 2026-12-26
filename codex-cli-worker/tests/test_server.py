@@ -31,6 +31,11 @@ SPEC.loader.exec_module(server)
 dismiss_wait_notice_async = server.dismiss_wait_notice_async
 server.dismiss_wait_notice_async = lambda task_id: None
 
+# The tests that import this module are about one chat at a time, so the option is 1 for them.
+# tests/test_parallel_chats.py has the cases with more chats and puts back the default of the app, kept here.
+SHIPPED_SIMULTANEOUS_CHATS = server.DEFAULT_OPTIONS["simultaneous_chats"]
+server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
+
 
 class SessionIdParsingTests(unittest.TestCase):
     """The session id the worker takes from Codex's JSON events, and how a resumed task ends."""
@@ -102,7 +107,6 @@ class SessionIdParsingTests(unittest.TestCase):
                         return_value={"required": True, "ready": True},
                     ),
                     patch.object(server, "codex_env", return_value={}),
-                    patch.object(server, "build_manifest", return_value={}),
                     patch.object(server, "validate_changed_files", return_value=[]),
                     patch.object(server, "write_task_log"),
                     patch.object(
@@ -282,21 +286,6 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.assertFalse(result["proc_mount_supported"])
         self.assertIn("no-proc fallback", result["message"])
         self.assertEqual(probe.call_count, 2)
-
-    def test_danger_full_access_is_refused_without_a_probe(self) -> None:
-        """danger-full-access is never ready: the protected policy refuses it before Bubblewrap is even looked at."""
-        with (
-            patch.object(server, "read_options", return_value={"codex_sandbox": "danger-full-access"}),
-            patch.object(server.shutil, "which", return_value="/usr/bin/bwrap"),
-            patch.object(server, "_bubblewrap_probe") as probe,
-        ):
-            result = server.sandbox_readiness()
-
-        self.assertTrue(result["required"])
-        self.assertFalse(result["ready"])
-        self.assertFalse(result["bubblewrap_ready"])
-        self.assertEqual(result["state"], "needs_support")
-        probe.assert_not_called()
 
 
 class ModelSelectionTests(unittest.TestCase):
@@ -854,10 +843,7 @@ class TaskCancellationTests(unittest.TestCase):
                 patch.object(
                     server,
                     "read_options",
-                    return_value={
-                        "codex_sandbox": "workspace-write",
-                        "task_timeout_seconds": 30,
-                    },
+                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30},
                 ),
                 patch.object(
                     server,

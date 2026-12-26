@@ -49,12 +49,12 @@ def timestamp(value):
 
 
 def version(value):
-    """Accept bounded numeric releases; ambiguous address-shaped quads fail closed."""
+    """Accept bounded numeric releases and their betas; ambiguous address-shaped quads fail closed."""
     # Build versions are numeric, but address-shaped quads must not become exported metadata.
-    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4})?', value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4}|-beta\.[0-9]{1,3})?', value):
         return 'unknown'
     parts = value.split('.')
-    if len(parts) == 4 and parts[0] != '0' and all(int(part) <= 255 for part in parts):
+    if '-' not in value and len(parts) == 4 and parts[0] != '0' and all(int(part) <= 255 for part in parts):
         return 'unknown'
     return value
 

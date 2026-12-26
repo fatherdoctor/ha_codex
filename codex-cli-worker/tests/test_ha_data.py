@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from app_folders import isolated_app_folders
 from test_server import server
 from chat_stores import chat_store
+import relay_reads
 import tool_threads
 from ha_data import DataError, HomeAssistantData, MAX_EXPORT_BYTES, MAX_QUERIES, MAX_SOURCE_BYTES, MAX_TURN_BYTES
 from ha_data_mcp import MAX_RESPONSE_BYTES, STATISTIC_TYPES, TOOLS, respond
@@ -591,9 +592,79 @@ class HistoricalDataTests(unittest.TestCase):
         self.assertEqual(list(self.engine.export_root.glob("turn-*")), [])
         self.assertEqual(self.engine.capabilities, {})
 
+    def test_house_reference_saves_only_visible_ids_and_names(self):
+        """One read gives sorted ID and name pairs; the receipt and the diagnostics hold no names."""
+        def row(entity_id, name, state="private-state", **attributes):
+            return {"entity_id": entity_id, "state": state, "attributes": {"friendly_name": name, **attributes}}
+
+        cases = {
+            "duplicate names, sorted by ID": (
+                [row("light.porch", "Lamp", icon="private-icon"), row("light.den", "Lamp")],
+                [("light.den", "Lamp"), ("light.porch", "Lamp")]),
+            "hidden and malformed rows": (
+                [None, "text", {}, row("Not an id", "Bad"), row(7, "Bad"), {"entity_id": "light.no_state"},
+                 row("sensor.door_pin", "Hidden"), row("input_text.note", "Hidden", mode="password"),
+                 {"entity_id": "text.note", "state": "x", "attributes": None},
+                 {"entity_id": "light.unnamed", "state": "off"}, row("light.odd_name", ["Bad"])],
+                [("light.odd_name", ""), ("light.unnamed", "")]),
+            "configured credential in a name": (
+                [row("light.den", "Lamp supervisor-secret")], [("light.den", "Lamp [redacted]")]),
+            "configured credential across the cut": (
+                [row("light.den", "Lamp " + "x" * 100 + " supervisor-secret")],
+                [("light.den", "Lamp " + "x" * 100 + " [redacted]")]),
+            "no entities": ([], []),
+        }
+        for name, (states, expected) in cases.items():
+            with self.subTest(case=name), patch("relay_reads.fetch_states", return_value=states) as fetch:
+                self.engine.diagnostics = Mock()
+                receipt = self.engine.dispatch({"operation": "house_reference", "thread_id": THREAD})
+                self.assertEqual(self.saved_result(receipt), {
+                    "entities": [{"entity_id": entity_id, "name": label} for entity_id, label in expected]})
+                self.assertEqual((receipt["operation"], receipt["count"]), ("house_reference", len(expected)))
+                self.assertNotIn("Lamp", json.dumps(receipt) + str(self.engine.diagnostics.mock_calls))
+                fetch.assert_called_once_with("/states", "supervisor-secret")
+        path = Path(receipt["file"]["path"])
+        self.engine.end("chat")
+        self.assertFalse(path.exists())
+
+    def test_house_reference_refusals_leave_no_file(self):
+        """A refused, invalid, oversized or late reference returns no data, and a refused request reads nothing."""
+        states = [{"entity_id": "light.den", "state": "on", "attributes": {"friendly_name": "private-name"}}]
+
+        def cancelled(*_args):
+            """Cancel the exchange while the state list is being read."""
+            self.engine.store.tasks["chat"]["cancellation_requested"] = True
+            return states
+
+        # Case: (answer of the state read, one lowered limit, extra arguments, expected reads).
+        cases = {
+            "extra argument": (states, {}, {"domain": "light"}, 0),
+            "query limit": (states, {"MAX_QUERIES": 0}, {}, 0),
+            "file limit": (states, {"MAX_EXPORT_BYTES": 8}, {}, 1),
+            "storage limit": (states, {"MAX_TURN_BYTES": 8}, {}, 1),
+            "not a list": ({"message": "private-name"}, {}, {}, 1),
+            "source too large": (relay_reads.StateResponseTooLarge("Too large"), {}, {}, 1),
+            "transport failure": (OSError("private-name"), {}, {}, 1),
+            "cancelled": (cancelled, {}, {}, 1),
+        }
+        for name, (answer, limits, extra, reads) in cases.items():
+            with self.subTest(case=name), ExitStack() as stack:
+                self.engine.store.tasks["chat"] = {"status": "running", "current_turn_id": "turn"}
+                self.engine.begin("chat")
+                for limit, value in limits.items():
+                    stack.enter_context(patch("ha_data." + limit, value))
+                behavior = {"side_effect": answer} if callable(answer) or isinstance(answer, Exception) else {
+                    "return_value": answer}
+                fetch = stack.enter_context(patch("relay_reads.fetch_states", **behavior))
+                result = self.engine.dispatch({"operation": "house_reference", "thread_id": THREAD, **extra})
+                self.assertEqual(result["status"], "unavailable")
+                self.assertNotIn("private", json.dumps(result))
+                self.assertEqual(fetch.call_count, reads)
+                self.assertEqual([path for path in self.engine.export_root.rglob("*") if path.is_file()], [])
+
 
 class DataMcpTests(unittest.TestCase):
-    """The trusted bridge exposes two reads and requires no model-visible credentials."""
+    """The trusted bridge exposes only read tools and requires no model-visible credentials."""
 
     def test_stdio_discovery_and_protocol_errors(self):
         """Discover read-only tools through real JSON-RPC and reject malformed input without diagnostics on stdout."""
@@ -606,7 +677,7 @@ class DataMcpTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual({tool["name"] for tool in replies[1]["result"]["tools"]},
-                         {"history", "statistics", "exchange_info", "ask_owner", "report_failure"})
+                         {"history", "statistics", "house_reference", "exchange_info", "ask_owner", "report_failure"})
         self.assertTrue(all(tool["annotations"]["readOnlyHint"] for tool in replies[1]["result"]["tools"]))
         self.assertEqual(replies[3]["error"]["code"], -32601)
         self.assertEqual(replies[4]["error"]["code"], -32700)
@@ -622,7 +693,7 @@ class DataMcpTests(unittest.TestCase):
         """Reject tools and privileged arguments supplied by the model before connecting to the worker."""
         with patch("ha_data_mcp.socket.socket") as connect:
             for name, arguments in (("call_service", {}), ("history", {"capability": "chosen"}), ("history", {"thread_id": THREAD}),
-                                    ("statistics", {"operation": "sql"}), ("history", {"url": "http://example.test"})):
+                                    ("statistics", {"operation": "sql"}), ("house_reference", {"domain": "light"}), ("history", {"url": "http://example.test"})):
                 with self.subTest(name=name, arguments=arguments):
                     result = respond({"method": "tools/call", "params": {"name": name, "arguments": arguments}})
                     self.assertTrue(result["isError"])
@@ -688,6 +759,7 @@ class DataMcpTests(unittest.TestCase):
         args = server.build_app_server_args()
         self.assertIn('mcp_servers.home_assistant_data.tools.history.approval_mode="approve"', args)
         self.assertIn('mcp_servers.home_assistant_data.tools.statistics.approval_mode="approve"', args)
+        self.assertIn('mcp_servers.home_assistant_data.tools.house_reference.approval_mode="approve"', args)
         self.assertIn('mcp_servers.home_assistant_data.required=true', args)
         self.assertNotIn("SUPERVISOR_TOKEN", " ".join(args))
 

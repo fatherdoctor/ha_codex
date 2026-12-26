@@ -4,6 +4,17 @@ Ask OpenAI's Codex, in a chat inside Home Assistant, to explain your setup or ch
 your configuration folder, edits it, checks the YAML it changed and tells you what it did. You stay in control: in
 the **Ask for approval** and **Read only** modes, the chat asks you first when a step needs more access.
 
+## Quick Start
+
+1. Install and start this app, from the app repository `https://github.com/fatherdoctor/ha_codex`.
+2. Choose **Open Web UI**, and turn on **Show in sidebar** on the app's page when the sidebar has no entry yet.
+3. Sign in to ChatGPT in the page that opens.
+4. Ask one question in **Read only**, and compare the answer with **Developer Tools** > **States**.
+
+The chat works on its own; the Home Assistant integration is a later step that adds the entities, the `codex_cli.*`
+actions and the notifications. The whole route, from the repository link to a first answer, is in the
+[Documentation](DOCS.md#install-and-sign-in) tab, one click at a time.
+
 <p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
 
 *The sidebar: your saved conversations, and below them the Codex and GitHub status, the quota left and **Settings**.*
@@ -12,20 +23,11 @@ the **Ask for approval** and **Read only** modes, the chat asks you first when a
 
 *The end of an answer and the message box, where you ask the next question.*
 
-## Quick Start
-
-1. Install and start this app.
-2. Restart Home Assistant when the notification asks, then add **Discovered: Codex** under **Settings** >
-   **Devices & services**.
-3. Choose **Open Web UI** and sign in with your ChatGPT account.
-4. Describe what you want in the message box.
-
-The first two steps are the same for every app. Step 3 needs a ChatGPT account that has Codex access; the
-[Documentation](DOCS.md) tab walks through the sign-in, one click at a time.
-
 ## Requirements
 
-- Home Assistant OS or Supervised, version 2026.5 or later.
+- Home Assistant OS or Supervised, version 2026.5 or later. An app needs one of the two.
+- An architecture this app is published for: `amd64` and `aarch64`.
+- A Home Assistant administrator account: only an administrator can install an app and answer a permission card.
 - A ChatGPT account with Codex access. Your plan and workspace set the usage limits.
 - Optional: a GitHub account, if you want Codex to work with a GitHub repository (see **GitHub** below).
 

@@ -33,7 +33,7 @@ on a test Home Assistant first.
    **Repositories**.
 2. Install and start **Codex for Home Assistant**.
 3. Restart Home Assistant when the notification asks.
-4. Add **Discovered: Codex** under **Settings** > **Devices & services**.
+4. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**.
 5. Open the chat and [sign in](#sign-in).
 
 Start with the app (step 1). The Marketplace and HACS install only the integration, which does nothing without the
@@ -70,9 +70,9 @@ and workspace access vary. See [OpenAI's current availability](https://help.open
 2. **Install and start the app.** Install **Codex for Home Assistant**, read its options and start it. At start, the
    app installs the Codex integration of the same version in `/homeassistant/custom_components/codex_cli`.
 3. **Restart Home Assistant once.** A notification asks for it: **Settings** > **System** > restart.
-4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex**. Choose **Add**. It
-   finds the app by itself; there is no address or token to enter. If nothing is shown, choose **Add integration** >
-   **Codex**.
+4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex for Home Assistant**.
+   Choose **Add**. It finds the app by itself; there is no address or token to enter. If nothing is shown, choose
+   **Add integration** > **Codex for Home Assistant**.
 5. **Sign in.** Choose **Open Web UI** on the app page to open the chat. You can turn on **Show in sidebar** there.
    Then follow [Sign-in](#sign-in).
 
@@ -83,8 +83,8 @@ notification buttons. The web page opens only through Home Assistant Ingress; th
 (`install_integration`) first. Then do one of these, and restart Home Assistant:
 
 - Home Assistant 2026.11 or later: in the **Marketplace**, add `https://github.com/fatherdoctor/ha_codex` as a
-  custom repository with the category **Integration**, and install **Codex**. The Marketplace takes the integration
-  only; it does not list apps, so install the app first from **Settings** > **Apps**.
+  custom repository with the category **Integration**, and install **Codex for Home Assistant**. The Marketplace
+  takes the integration only; it does not list apps, so install the app first from **Settings** > **Apps**.
 - Older releases: add the same custom repository in HACS as an **Integration**.
 - By hand: copy `custom_components/codex_cli` to `/config/custom_components/codex_cli`.
 
@@ -98,9 +98,9 @@ The app's own install of the integration (steps 2 to 4) needs nothing else.
 
 - **The app does not install or update.** The image for that version is not published yet. Wait and try again, or
   [report it](#reporting-a-problem-and-testing).
-- **Marketplace or HACS does not offer Codex, or the download fails.** That route needs a GitHub release of this
-  repository that holds `codex_cli.zip`, and a version can have an image and no such release. Let the app install the
-  integration, or copy the folder by hand.
+- **Marketplace or HACS does not offer Codex for Home Assistant, or the download fails.** That route needs a
+  GitHub release of this repository that holds `codex_cli.zip`, and a version can have an image and no such release.
+  Let the app install the integration, or copy the folder by hand.
 
 Every app option is in [docs/app-reference.md](docs/app-reference.md).
 
@@ -121,10 +121,10 @@ How releases are tested and how a bad release is undone: [docs/updates-and-rollb
 
 ## Uninstalling
 
-1. **Settings** > **Devices & services** > **Codex**. Delete the integration entry.
+1. **Settings** > **Devices & services** > **Codex for Home Assistant**. Delete the integration entry, **Codex**.
 2. Uninstall **Codex for Home Assistant** under **Settings** > **Apps**.
 3. Uninstalling the app does not remove the integration. Delete `/config/custom_components/codex_cli` (or remove
-   **Codex** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
+   **Codex for Home Assistant** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
 
 The chats and their logs are in the app's private folder (`/data/codex_tasks`), which uninstalling the app removes.
 
@@ -195,7 +195,9 @@ What the safeguards do not do:
 - Backups depend on Codex following its instructions, and `secrets.yaml` and the files under `.storage` are never
   copied. Keep your own Home Assistant backups.
 
-The app asks for no host networking, Docker access or elevated Supervisor roles, and it keeps AppArmor on. Your
+The app asks for no host networking and no Docker access, and it keeps AppArmor on. It asks for one Supervisor
+role, `manager`, so that Codex can install, update and restart apps (add-ons) when you allow it; see
+[Managing apps](docs/app-reference.md#managing-apps-add-ons). Your
 `/homeassistant` folder is mounted for writing, because editing it is the purpose of the app. More detail:
 [Security Model](docs/app-reference.md#security-model), [Sandbox](docs/app-reference.md#sandbox) and
 [Backups](docs/app-reference.md#backups).
@@ -224,7 +226,9 @@ or a custom interval, cron rule or single time, in your Home Assistant time zone
 - A schedule you save is approved when you save it. Codex can only propose a repeating schedule; it stays off until
   an administrator reads the full prompt and approves it. A one-time wakeup that Codex proposes runs at its time
   without approval, in the chat it came from.
-- A scheduled run asks for permission like any other run and waits for you in its chat.
+- Nobody attends a scheduled run, so a step that needs a permission is refused at once. The run finishes what it can,
+  and its chat shows the refused step with **Do it now**. For a job that changes the house with nobody there, see
+  [Unattended jobs](docs/unattended-jobs.md).
 - Limits: 100 approved schedules, 24 runs per schedule per UTC day, and 64 scheduled runs per UTC day.
 
 Details: [Scheduled runs](docs/app-reference.md#scheduled-runs).
@@ -258,7 +262,7 @@ starter Assist script is in [examples/scripts.yaml](examples/scripts.yaml).
 
 | What you see | What to do |
 |---|---|
-| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
+| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex for Home Assistant** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
 | A banner offers **Sign in** | The sign-in is missing, ended or rejected. Sign in again. |
 | A request waits and nothing moves | A permission card is open. Open the chat and answer it. |
 | A task stops with no output for 10 minutes | The stall limit (`task_stall_seconds`) ended it. A quiet long command can trigger it. Raise the limit. |
@@ -272,6 +276,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.6.1-beta.1 | A test build with parts of 0.7: a terminal with the Codex command line, your own skills, slash commands, a choice of working folder, two chats at once, guides for a new automation or device, and picture editing. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on a touch screen; a schedule in three choices, and scheduled runs that never wait for a permission; GitHub in three steps. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.5.1 | Codex works from `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex does not call Home Assistant's own address itself, except for the API call that the Home Assistant access token option allows; settings polish. |
 | 0.5.0 | Four permission modes named as in the ChatGPT desktop app; the account's default model and a model picker; downloadable files; schedules that continue their chat; the Home Assistant MCP server on by default; chats in the app's private folder with retention; answers that lead with the result, with work steps folded. Remote Control is paused. |

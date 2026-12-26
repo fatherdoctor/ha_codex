@@ -61,8 +61,10 @@ class BubblewrapCompatibilityTests(unittest.TestCase):
         self.wrapper.write_text(
             (WORKER / "codex-bwrap").read_text(encoding="utf-8")
             .replace("REAL_BWRAP=/opt/codex-sandbox/bwrap.real", f"REAL_BWRAP={self.real}")
-            .replace('HIDDEN_DIRS="/run/s6 /data/remote_control_control /data/github"',
-                     f'HIDDEN_DIRS="{root}/run/s6 {root}/data/remote_control_control {root}/data/github"')
+            .replace('HIDDEN_DIRS="/run/s6 /tmp/codex-daemon-0 /data/codex-home/app-server-control /data/github '
+                     '/run/codex-terminal"',
+                     f'HIDDEN_DIRS="{root}/run/s6 {root}/tmp/codex-daemon-0 {root}/data/codex-home/app-server-control '
+                     f'{root}/data/github {root}/run/codex-terminal"')
             .replace(' /data/', f' {root}/data/').replace('HIDDEN_FILES="/data/', f'HIDDEN_FILES="{root}/data/')
             .replace("/usr/bin/python3 /opt/codex-sandbox/codex-bwrap-probe.py",
                      f"{sys.executable} {helper}"),
@@ -180,6 +182,32 @@ class BubblewrapCompatibilityTests(unittest.TestCase):
         # The production wrapper names the real folder.
         self.assertIn("/data/github", (WORKER / "codex-bwrap").read_text(encoding="utf-8").split("HIDDEN_DIRS=", 1)[1]
                       .split("\n", 1)[0])
+
+    def test_the_terminal_folder_is_hidden_in_every_sandbox(self) -> None:
+        """A task's sandbox cannot see the terminal's sockets: /run/codex-terminal gets an empty tmpfs before the first --."""
+        root = Path(self.directory.name)
+        folder = root / "run" / "codex-terminal"
+        folder.mkdir(parents=True)
+        (folder / "ttyd.sock").write_text("synthetic\n", encoding="utf-8")
+        args = ["--ro-bind", "/", "/", "--ro-bind", str(root / "run"), str(root / "run"), "--",
+                "/usr/local/bin/codex", "--apply-seccomp-then-exec", "--", "/bin/sh", "-c",
+                "ls /run/codex-terminal"]
+        _, record = self.run_wrapper(args, stderr=b"", exit_code=0)
+        self.assertEqual(record["args"], ["--cap-drop", "ALL", *args[:6], "--tmpfs", str(folder), *args[6:]])
+        # The production wrapper names the real folder.
+        self.assertIn("/run/codex-terminal", (WORKER / "codex-bwrap").read_text(encoding="utf-8")
+                      .split("HIDDEN_DIRS=", 1)[1].split("\n", 1)[0])
+
+    def test_the_remote_control_socket_is_hidden_in_every_sandbox(self) -> None:
+        """A task's sandbox sees neither the host's socket in /tmp nor the folder with the link to it."""
+        root = Path(self.directory.name)
+        folders = [root / "tmp" / "codex-daemon-0", root / "data" / "codex-home" / "app-server-control"]
+        for folder in folders:
+            folder.mkdir(parents=True)
+        args = ["--ro-bind", "/", "/", "--bind", str(root / "tmp"), str(root / "tmp"), "--", "/bin/sh", "-c", "true"]
+        _, record = self.run_wrapper(args, stderr=b"", exit_code=0)
+        masks = [word for folder in folders for word in ("--tmpfs", str(folder))]
+        self.assertEqual(record["args"], ["--cap-drop", "ALL", *args[:6], *masks, *args[6:]])
 
     def test_version_and_help_remain_usable(self) -> None:
         """The --version and --help options still reach Bubblewrap and return its output."""

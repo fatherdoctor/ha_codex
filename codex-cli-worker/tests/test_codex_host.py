@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import codex_host
+from approvals import AppServerSession, COMMAND_APPROVAL
 from codex_host import AllChatsBusy, CodexHost, HostError
 
 TOOLS = ["home_assistant_data", "home_assistant_verify"]
@@ -663,6 +664,35 @@ class ReaderTests(HostTest):
         self.assertEqual(self.host.chat_for_thread("child-1"), "chat-a")
         self.assertFalse(any(m.get("id") == "codex-child" for m in self.codex.sent))
 
+    def test_a_helper_of_an_earlier_message_is_declined_and_the_next_message_goes_on(self) -> None:
+        self.start()
+        self.begin("chat-a")
+        parent = self.host.chat("chat-a").thread_id
+        for sender, child in ((parent, "child-1"), ("child-1", "child-2")):
+            line = spawn_item(sender, child)
+            line["method"] = "item/completed"
+            line["params"]["item"]["tool"] = "spawnAgent"
+            self.codex.emit(line)
+        self.assertTrue(wait_until(lambda: self.host.chat_for_thread("child-2")))
+        self.host.detach("chat-a")
+        events: list[dict] = []
+        session = AppServerSession(
+            self.host.writer, lock=self.host.lock, thread_params={"threadId": parent}, turn_params={"input": []},
+            on_event=events.append, on_approvals=lambda records: None, on_final=lambda text: None,
+            is_active=lambda: True, redact=lambda text: text, owns_connection=False)
+        self.host.attach("chat-a", session)
+        session.start()
+        for child in ("child-1", "child-2"):
+            with self.subTest(child=child):
+                request_id = f"codex-{child}"
+                self.codex.emit({"id": request_id, "method": COMMAND_APPROVAL, "params": {
+                    "threadId": child, "turnId": "turn-c", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
+                self.assertTrue(wait_until(lambda request_id=request_id: any(
+                    m.get("id") == request_id for m in self.codex.sent)), session.error)
+                answer = next(m for m in self.codex.sent if m.get("id") == request_id)
+                self.assertEqual(answer.get("result"), {"decision": "decline"})
+        self.assertFalse(session.finished.is_set())
+
     def test_a_sub_agent_cannot_take_over_a_thread_of_another_chat(self) -> None:
         self.start()
         self.begin("chat-a")
@@ -758,6 +788,25 @@ class ExchangeTests(HostTest):
         session.turn_running = True  # turn/start was sent; turn/started has not arrived.
         self.assertFalse(self.host.cancel("chat-a", timeout=0.1))
         self.assertTrue(self.host.restart_due)
+
+    def test_the_late_reply_to_turn_start_reaches_a_canceled_session(self) -> None:
+        self.start()
+        for chat_id, ends, timeout in (("chat-a", True, WAIT), ("chat-b", False, 0.5)):
+            with self.subTest(ends=ends):
+                session = self.begin(chat_id)
+                session.turn_running = True  # turn/start was sent; its reply has not arrived.
+                reply = {"id": f"worker-{chat_id}-1", "result": {"turn": {"id": "turn-1"}}}
+                lines = [reply]
+                if ends:
+                    lines.append({"method": "turn/completed", "params": {
+                        "threadId": self.host.chat(chat_id).thread_id, "turn": {"id": "turn-1", "status": "interrupted"}}})
+                threading.Timer(0.1, lambda lines=lines: [self.codex.emit(line) for line in lines]).start()
+                self.assertEqual(self.host.cancel(chat_id, timeout=timeout), ends)
+                self.assertIn(reply, session.received)
+                self.assertEqual(self.host.restart_due, not ends)
+                # A turn that did not end keeps its chat at work, with the session that can still interrupt it.
+                self.assertIs(self.host.chat(chat_id).session, None if ends else session)
+                self.assertEqual(self.host.chat(chat_id).working, not ends)
 
     def test_a_sub_agent_turn_does_not_end_its_chat_turn(self) -> None:
         self.start()

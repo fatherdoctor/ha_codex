@@ -89,7 +89,7 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       // A refresh of the list leaves the menu open.
       await page.evaluate(()=>loadList());
       assert.deepEqual(await page.locator('#chat-menu [role=menuitem]:visible').evaluateAll(items=>items.map(i=>i.dataset.action).filter(a=>a!=='close')),
-        ['rename','pin','share','schedule','archive','delete']);
+        ['rename','pin','share','schedule','select','archive','delete']);
       // The focus returns to the button after a window of the menu closes.
       await page.locator('#chat-menu [data-action="rename"]').click();
       await page.locator('#rename-cancel').click();
@@ -192,6 +192,35 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // The line under "When?" promises a next run only for a schedule that is on, also right after the button.
+      const line=()=>page.locator('#schedule-next').textContent();
+      const runsNext=/^Next run/, afterSave=/after you save/i;
+      for (const [label,state,first,then,second] of [
+        ['on',{approved:true,enabled:true},runsNext,'Resume',afterSave],
+        ['paused',{approved:true,enabled:false},afterSave,'Pause',runsNext],
+        ['a proposal',{approved:false,enabled:false},afterSave,'Pause',runsNext],
+      ]) {
+        schedules=[{...base,...state,spec:{kind:'cron',expression:'0 7 * * *'}}];
+        await openFromTitle();
+        assert.match(await line(),first,label);
+        await openMore();
+        await page.locator('#schedule-toggle').click();
+        await page.locator('#schedule-toggle').getByText(then,{exact:true}).waitFor();
+        assert.match(await line(),second,`${label}, after the button`);
+        await closeEditor();
+      }
+
+      // A half-typed year has no next run and throws nothing; typing on gives one.
+      schedules=[];
+      await openFromTitle();
+      await choice('Once').check();
+      for (const [date,next] of [['0002-03-12',false],['2030-03-12',true]]) {
+        await page.locator('#schedule-date').fill(date);
+        assert.equal(runsNext.test(await line()),next,date);
+        assert.deepEqual(errors,[],date);
+      }
+      await closeEditor();
+
       // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
       await page.route('**/tasks/sample-moved', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-moved',title:'Sample newer chat',turns:[]}}}));
       schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:'sample-moved'}];
@@ -267,15 +296,36 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // A proposal with a masked prompt cannot be approved, in the editor or in the list: only deleted.
+      schedules=[{...base,spec:daily,prompt:'Use [redacted]',prompt_redacted:true,author:'codex',approved:false,enabled:false}];
+      await openFromTitle();
+      assert.equal(await page.locator('#schedule-delete').isVisible(),true);
+      assert.equal(await page.locator('#schedule-toggle').isVisible(),false);
+      await closeEditor();
+      await openSettings();
+      await row('Needs your approval').waitFor();
+      assert.equal(await row('Needs your approval').getByRole('button',{name:'Approve this proposal',exact:true}).count(),0);
+      assert.match(await row('Needs your approval').innerText(),/delete it and make a new one/i);
+      await row('Needs your approval').getByRole('button',{name:'Delete',exact:true}).click();
+      await row('Needs your approval').waitFor({state:'detached'});
+      assert.deepEqual(schedules,[]);
+
       // An agent proposal must visibly require approval, and its revision accompanies the action.
+      const proposed='Inspect sample.\n<b>Report</b> what changed.\n'+'Then check the next sample. '.repeat(40)+'Last line.';
       runs=[{created:TODAY_7,status:'waiting_for_approval',task_id:'sample-task',error:''}];
-      schedules=[{...base,mode:'read-only',spec:daily,author:'codex',approved:false,enabled:false,revision:'current-proposal'}];
+      schedules=[{...base,prompt:proposed,mode:'read-only',spec:daily,author:'codex',approved:false,enabled:false,revision:'current-proposal'}];
       await openSettings();
       await row('Needs your approval').getByRole('button',{name:'Edit',exact:true}).click();
       await editor.waitFor({state:'visible'});
       assert.equal(await editor.getByText('Needs your approval',{exact:true}).isVisible(),true);
       assert.equal(await save.textContent(),'Save and approve');
       await closeEditor();
+      // The row shows the whole prompt before the approval, as plain text with its line breaks and nothing cut off.
+      const prompt=row('Needs your approval').locator('.schedule-prompt');
+      assert.equal(await prompt.isVisible(),true);
+      assert.equal(await prompt.innerText(),proposed);
+      assert.equal(await prompt.locator('*').count(),0);
+      assert.equal(await prompt.evaluate(p=>p.scrollHeight<=p.clientHeight+1&&p.scrollWidth<=p.clientWidth+1),true);
       await page.locator('#schedule-list').getByRole('button',{name:'Approve this proposal',exact:true}).click();
       await page.locator('#schedule-list').getByRole('button',{name:'Pause',exact:true}).waitFor();
       assert.equal(approvedRevision,'current-proposal');

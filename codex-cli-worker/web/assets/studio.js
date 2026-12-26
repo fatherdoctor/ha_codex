@@ -65,6 +65,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     for (const choice of document.querySelectorAll('[data-mode]')) choice.disabled = true;
     controls();
     const id = state.id;
+    const previous = state.permissionModes.get(id);
     try {
       let mode = button.dataset.mode;
       if (id) {
@@ -73,11 +74,22 @@ for (const button of document.querySelectorAll("[data-mode]")) {
         });
         mode = data.permission_mode;
         if (id === state.id && state.task) state.task.permission_mode = mode;
+        state.permissionModes.set(id, mode);
+        // The worker keeps the pick for new chats too.
+        await loadChatOptions(true);
+      } else {
+        // The button shows the pick while it is sent, and the earlier mode again if sending fails.
+        state.permissionModes.set(id, mode);
+        updateStudio();
+        await keepNewChatMode(mode);
       }
-      state.permissionModes.set(id, mode);
       $("permissions-dialog").close();
       updateStudio();
-    } catch (error) { $("permission-result").textContent = error.message; }
+    } catch (error) {
+      if (previous) state.permissionModes.set(id, previous);
+      else state.permissionModes.delete(id);
+      $("permission-result").textContent = error.message;
+    }
     finally {
       state.settingsBusy = false;
       // Full access stays unavailable while the owner's switch is off (full_access.js keeps the flag).
@@ -149,7 +161,7 @@ retryConnection.hidden = true;
 retryConnection.onclick = async () => {
   retryConnection.disabled = true;
   try {
-    await api("remote-control/stop", {});
+    // The worker's start ends an earlier host itself, and it keeps the owner's choice on.
     const data = await api("remote-control/start", {});
     renderRemoteControl(data.remote_control);
   } catch (error) { $("connection-result").textContent = error.message; }
@@ -160,7 +172,7 @@ let connectionTimer;
 let lastRemoteState = null;
 function connectionLabel(rc) {
   if (!rc.available) return {state: "error", text: rc.blocked_reason || "Unavailable"};
-  if (!rc.enabled) return {state: "off", text: "Off"};
+  if (!rc.enabled && !remoteStopFailed(rc)) return {state: "off", text: "Off"};
   if (rc.state === "starting") return {state: "starting", text: "Starting"};
   if (["ready", "pairing"].includes(rc.state))
     return {state: "ready", text: `Ready as ${rc.machine_name || rc.configured_name || "Home Assistant"}`};
@@ -172,7 +184,7 @@ function remoteFootRow(rc, label) {
   if (!rc.available) return ["off", "Unavailable"];
   if (label.state === "ready") return ["ready", "Ready"];
   if (label.state === "reconnecting") return ["needs-owner", "Reconnecting"];
-  if (label.state === "error") return ["error", "Connection error"];
+  if (label.state === "error") return ["error", remoteStopFailed(rc) ? "Not stopped" : "Connection error"];
   return [label.state, label.text];
 }
 function renderStudioRemote(rc) {
@@ -253,18 +265,42 @@ $("app-pairing-new").onclick = () => {
 $("connection-dialog").addEventListener("close", () => polls.remote.stop());
 
 // Workspace rules are loaded only when Workspace instructions in Settings opens their dedicated editor.
+let workspaceSession = 0;
 $("workspace-open").onclick = async () => {
+  workspaceSession++;
   $("settings").close();
   $("workspace-dialog").showModal();
-  $("agents").disabled = $("save-agents").disabled = true;
+  $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = true;
   $("workspace-result").textContent = "Loading…";
   try {
     const data = await api("agents");
     $("builtin-text").textContent = data.builtin || "";
     $("agents").value = data.content || "";
-    $("agents").disabled = $("save-agents").disabled = false;
+    $("agents").disabled = $("save-agents").disabled = $("load-starter").disabled = false;
     $("workspace-result").textContent = "";
   } catch (error) { $("workspace-result").textContent = error.message; }
+};
+/** Put the shipped starter text into the editor. Only Save instructions writes it to the file. */
+$("load-starter").onclick = async () => {
+  const editor = $("agents");
+  const session = workspaceSession;
+  $("load-starter").disabled = true;
+  try {
+    const {content} = await api("agents/starter");
+    // Ignore an answer for an editor session that has closed.
+    if (session !== workspaceSession || !$("workspace-dialog").open || editor.disabled) return;
+    // Checked after the answer came, so text typed in the meantime counts too.
+    if (editor.value.trim() && editor.value !== content &&
+        !window.confirm("Replace the text in the editor with the starter text?")) return;
+    editor.value = content;
+    // An outside click must not throw the loaded text away.
+    dirtyDialogs.add($("workspace-dialog"));
+    $("workspace-result").textContent = "Starter text loaded. It is not saved yet.";
+  } catch (error) {
+    if (session === workspaceSession && $("workspace-dialog").open) $("workspace-result").textContent = error.message;
+  } finally {
+    if (session === workspaceSession) $("load-starter").disabled = editor.disabled;
+  }
 };
 $("save-agents").onclick = async () => {
   $("save-agents").disabled = true;
@@ -318,7 +354,7 @@ loadAgentsHint();
 
 document.addEventListener("thread-action", async event => {
   const {action, id} = event.detail;
-  if (action === "archive") {
+  if (action === "archive" && !chatBatch.busy) {
     try {
       const chat = chatById(id) || (id === state.id ? state.task : null);
       await api(`tasks/${encodeURIComponent(id)}/archive`, {archived: !chat?.archived});
@@ -328,10 +364,13 @@ document.addEventListener("thread-action", async event => {
   }
 });
 $("archive-list").onclick = async () => {
+  if (chatBatch.busy) return;
+  const mark = markListSwitch();
   state.archived = !state.archived;
   state.chats = []; state.next = null;
   $("archive-list").textContent = state.archived ? "Recent chats" : "Archived chats";
-  try { await loadList(); } catch (error) { sidebarError(error); }
+  // A failure that comes after another switch or a batch is not about the list that shows now.
+  try { await loadList(); } catch (error) { if (mark === chatBatch.mark) sidebarError(error); }
 };
 
 /** Follow Home Assistant's theme now and whenever it changes (haTheme() is in chat-core.js). */

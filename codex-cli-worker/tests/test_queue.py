@@ -26,6 +26,8 @@ class QueueTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(isolated_app_folders(server, self.root / "app"))  # the interaction log and others
+        # These tests are about one chat at a time; test_parallel_chats.py has the cases with two.
+        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         for name, value in (("running_processes", {}), ("message_queue", [])):
             self.stack.enter_context(patch.object(server, name, value))
@@ -149,8 +151,7 @@ class QueueTests(unittest.TestCase):
         running = self.create("Busy chat")
         before = copy.deepcopy(server.tasks[chat])
         settings = {"model": "gpt-6-astra", "reasoning_effort": "max"}
-        # The chat that is working cannot queue behind itself, and plain requests keep failing.
-        self.assertEqual(self.post(f"/tasks/{running}/continue", {"message": "More", "queue": True}).status_code, 409)
+        # Plain requests keep failing.
         self.assertEqual(self.post(f"/tasks/{chat}/continue", {"message": "More"}).status_code, 409)
         self.assertEqual(self.post(f"/tasks/{chat}/continue", {"message": "More", "queue": True, "chat_settings": {"model": "invented"}}).status_code, 400)
         self.assertEqual(server.message_queue, [])
@@ -178,6 +179,76 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(continued["turns"][0], before["turns"][0])
         self.assertEqual(continued["turns"][1]["execution_settings"], {**settings, "fast": False})
         self.assertEqual(server.message_queue, [])
+
+    def test_the_chat_that_works_takes_one_message_and_its_ending_decides(self):
+        """A chat that works keeps one message for later; how its turn ends says whether the message goes out."""
+        settings = {"model": "gpt-6-astra", "reasoning_effort": "max", "fast": None}
+        body = {"message": "Next thought", "queue": True, "chat_settings": settings, "permission_mode": "read-only",
+                "attachments": [{"name": "shot.png", "data": PNG}]}
+
+        def waiting():
+            return [entry["message"] for entry in server.message_queue]
+
+        for ending in ("completed", "failed", "stop", "question", "second message", "no queue", "restart"):
+            with self.subTest(ending):
+                server.tasks.clear()
+                server.active_task_runners.clear()
+                server.message_queue.clear()
+                chat = self.create("First request")
+                path = f"/tasks/{chat}/continue"
+                before = copy.deepcopy(server.tasks[chat])
+                if ending == "no queue":
+                    self.assertEqual(self.post(path, {**body, "queue": False}).status_code, 409)
+                    self.assertEqual(waiting(), [])
+                    continue
+                # The new chat has no session yet, and the turn that runs keeps its own settings.
+                self.assertEqual(self.post(path, body).status_code, 202)
+                self.assertEqual(server.tasks[chat], before)
+                files = server.upload_dir(chat, server.message_queue[0]["turn_id"])
+                self.assertTrue(files.exists())
+                self.runner.reset_mock()
+
+                if ending == "second message":
+                    self.assertEqual(self.post(path, {**body, "message": "Another"}).status_code, 409)
+                    self.assertEqual(waiting(), ["Next thought"])
+                    continue
+                if ending == "restart":
+                    self.restart()
+                    self.assertEqual(waiting(), ["Next thought"])
+                    server.start_next_queued()
+                    self.assertEqual(waiting(), [])
+                    continue
+                if ending == "stop":
+                    stopped = self.post(f"/tasks/{chat}/cancel", {})
+                    self.assertEqual((stopped.status_code, stopped.json["returned_message"]), (200, "Next thought"))
+                    server.start_next_queued(release=chat)
+                    self.runner.assert_not_called()
+                    self.assertEqual(len(server.tasks[chat]["turns"]), 1)
+                    self.assertEqual(waiting(), [])
+                    self.assertEqual(json.loads(server.MESSAGE_QUEUE_FILE.read_text(encoding="utf-8")), [])
+                    self.assertFalse(files.exists())
+                    continue
+                if ending == "question":
+                    other = self.queue_chat("Other chat")["task_id"]
+                    self.finish(chat, "waiting_for_input")
+                    self.runner.assert_called_once_with(other, "Other chat")
+                    # The answer waits for the other chat and still goes ahead of the older message.
+                    answer = {"reply": "Yes", "queue": True}
+                    self.assertEqual(self.post(f"/tasks/{chat}/reply", answer).status_code, 202)
+                    self.assertEqual(self.post(f"/tasks/{chat}/reply", answer).status_code, 409)
+                    self.finish(other)
+                    self.runner.assert_called_with(chat, "First request", session_id=self.session_id, reply="Yes")
+                    # A second question holds the message again; with nothing running, the answer starts at once.
+                    self.finish(chat, "waiting_for_input")
+                    self.assertEqual(waiting(), ["Next thought"])
+                    self.assertEqual(self.post(f"/tasks/{chat}/reply", answer).status_code, 200)
+                self.finish(chat, "failed" if ending == "failed" else "completed")
+                self.runner.assert_called_with(chat, "First request", session_id=self.session_id, reply="Next thought")
+                self.assertEqual(waiting(), [])
+                turn = server.tasks[chat]["turns"][-1]
+                self.assertEqual((turn["message"], turn["permission_mode"]), ("Next thought", "read-only"))
+                self.assertEqual(turn["execution_settings"], {**settings, "fast": False})
+                self.assertEqual(server.tasks[chat]["chat_settings"], settings)
 
     def test_waiting_message_can_be_edited_and_removed(self):
         """A waiting message can be reworded or removed, and only the final text runs."""
@@ -341,6 +412,48 @@ class QueueTests(unittest.TestCase):
         self.assertNotIn(chat, server.active_task_runners)
         self.runner.assert_called_with(following["task_id"], "Runs anyway")
         self.assertEqual(server.message_queue, [])
+
+    def test_a_failed_upload_leaves_the_chat_as_it_was(self):
+        """When an attached file cannot be saved, the chat keeps its result or question and the queue moves on."""
+        attachments = [{"name": "shot.png", "data": PNG},
+                       {"name": "notes.txt", "kind": "file", "data": base64.b64encode(b"Some notes").decode()}]
+        for status, action, question in (("completed", "continue", ""), ("waiting_for_input", "reply", "Which room?")):
+            with self.subTest(status):
+                server.tasks.clear()
+                server.active_task_runners.clear()
+                server.message_queue.clear()
+                chat = self.create("First request")
+                self.finish(chat, status)
+                server.update_task(chat, question=question)
+                busy = self.create("Busy chat")
+                other = self.queue_chat("Other chat")["task_id"]
+                # The busy chat has ended, and the queue has not moved on yet.
+                server.update_task(busy, status="completed")
+                server.active_task_runners.discard(busy)
+                before = copy.deepcopy(server.tasks[chat])
+                stored = (server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8")
+                self.events.clear()
+                body = {"message": "Look", "reply": "Look", "attachments": attachments}
+                if question:
+                    body["turn_id"] = before["current_turn_id"]
+
+                # The image is saved, and the disk is full at the second file.
+                with patch.object(server, "_write_uploaded_document", side_effect=OSError("disk full")):
+                    response = self.post(f"/tasks/{chat}/{action}", body)
+                self.assertEqual(response.status_code, 500)
+                self.assertFalse(response.json["ok"])
+                self.assertTrue(response.json["error"])
+                self.assertEqual(server.tasks[chat], before)
+                self.assertEqual((server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8"), stored)
+                self.assertEqual(self.events, [])
+                self.assertEqual([path for path in server.upload_dir(chat, "").rglob("*") if path.is_file()], [])
+                self.assertNotIn(chat, server.active_task_runners)
+                self.runner.assert_called_with(other, "Other chat")
+
+                # The same message goes out once there is room again.
+                self.finish(other)
+                self.assertEqual(self.post(f"/tasks/{chat}/{action}", body).status_code, 200)
+                self.assertEqual([turn["message"] for turn in server.tasks[chat]["turns"]], ["First request", "Look"])
 
     def test_runner_cancel_and_full_queue(self):
         """The runner and Stop both move the queue on, and a full queue refuses more messages."""

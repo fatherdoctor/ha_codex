@@ -1,4 +1,5 @@
 """Characterize retention decisions and the worker's handling of absent chat folders."""
+import json
 import sys
 import tempfile
 import unittest
@@ -60,7 +61,10 @@ class RetentionDecisions(unittest.TestCase):
         self.assertTrue(retention.is_busy(tasks[4]))
         self.assertTrue(retention.is_busy(tasks[3], {"active"}))
         self.assertFalse(retention.is_busy(tasks[0]))
-        self.assertEqual(retention.expired_ids(tasks, NOW.timestamp(), 14, {}, {"active"}), ["older", "edge"])
+        # A chat goes only after its warning; these have all shown it.
+        warned = [{**task, retention.WARNED_SINCE: (NOW - timedelta(days=60)).isoformat()} for task in tasks]
+        self.assertEqual(retention.expired_ids(warned, NOW.timestamp(), 14, {}, {"active"}), ["older", "edge"])
+        self.assertEqual(retention.expired_ids(tasks, NOW.timestamp(), 14, {}, {"active"}), [])
         self.assertEqual(retention.expired_ids([], NOW.timestamp(), 14, {}), [])
 
     def test_warning_is_present_at_three_day_edge_and_absent_at_expiry(self):
@@ -92,9 +96,13 @@ class MissingFolders(unittest.TestCase):
             stack.enter_context(patch.object(server, "scheduled_chat_activity", return_value={}))
             empty = "20270301T000000Z-aaaaaaaa"
             missing = "20270302T000000Z-bbbbbbbb"
-            server.tasks.update({empty: chat(empty, 20), missing: chat(missing, 19)})
+            warned = {retention.WARNED_SINCE: (NOW - timedelta(days=9)).isoformat()}
+            server.tasks.update({empty: chat(empty, 20, **warned), missing: chat(missing, 19, **warned)})
             (task_root / empty).mkdir(parents=True)
             self.assertFalse((task_root / missing).exists())
+            # The app was on until now, so no wait after a long stop begins.
+            (server.DATA_ROOT / "chat_retention.json").write_text(
+                json.dumps({"last_pass": NOW.timestamp() - 3600}), encoding="utf-8")
             self.assertEqual(server.delete_expired_chats(NOW.timestamp()), [empty, missing])
             self.assertFalse((task_root / empty).exists())
             self.assertEqual(server.tasks, {})

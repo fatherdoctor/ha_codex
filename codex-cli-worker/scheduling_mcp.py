@@ -37,7 +37,12 @@ def fetch(name: Any, arguments: Any, thread_id: str) -> Any:
     allowed = tool['inputSchema']['properties']
     if not isinstance(arguments, dict) or set(arguments) - set(allowed):
         raise ValueError(f'{name} accepts only these arguments: ' + ', '.join(allowed) + '.')
-    data = json.dumps({'operation': name, 'arguments': arguments, 'thread_id': thread_id}).encode() + b'\n'
+    try:
+        # As UTF-8 text, not as escapes: a prompt of 16,000 letters fits in 64 KiB in every script.
+        data = json.dumps({'operation': name, 'arguments': arguments, 'thread_id': thread_id},
+                          ensure_ascii=False).encode() + b'\n'
+    except UnicodeEncodeError:  # A lone surrogate, such as JSON "\ud800".
+        raise ValueError('The text holds a character that cannot be stored.') from None
     if len(data) > 65536:
         raise ValueError('The request is larger than 64 KiB.')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

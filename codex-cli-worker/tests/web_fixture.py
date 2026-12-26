@@ -36,6 +36,64 @@ def preview_png(width=320, height=200):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
 
 
+def preview_save(message):
+    """Return the invented setup tool call that a message asks for, or None.
+
+    "Request permission to call the automation editor" saves a porch light automation; with "clipped" its config is
+    longer than the page shows, and with "which fails" the allowed call fails. "Request permission to call the device
+    editor" names a plug and puts it in a room.
+    """
+    if message.startswith("Request permission to call the device editor"):
+        return {"tool": "device", "arguments": {
+            "operation": "name_room", "device_id": "invented_plug", "name": "Reading lamp plug", "area": "Living room"}}
+    if not message.startswith("Request permission to call the automation editor"):
+        return None
+    action = {"action": "light.turn_on", "target": {"entity_id": "light.porch"}}
+    if "clipped" in message:
+        action["alias"] = "x" * 40000
+    return {"tool": "automation", "arguments": {
+        "operation": "save", "title": "Porch light at sunset", "sentence": "Turns on the porch light when the sun sets.",
+        "request": "Turn on the porch light at sunset",
+        "config": {"triggers": [{"trigger": "sun", "event": "sunset"}], "conditions": [], "actions": [action],
+                   "mode": "single"}}}
+
+
+class TerminalStandIn:
+    """Answers for terminal/ and terminal/status in place of the app's own routes, which need ttyd and tmux.
+
+    The modes: "off" is the option off (404), "on" works, "busy" works while another window looks at the terminal,
+    "refused" is a person who is no administrator (403), and "page-fails" has a status but no page (503).
+    """
+
+    MODES = ("off", "on", "busy", "refused", "page-fails")
+    # Like ttyd's page, it takes the keyboard by itself and asks before the browser loads another page in its place.
+    PAGE = """<!doctype html><html lang="en"><title>Terminal stand-in</title>
+<body style="margin:0;background:#111;color:#eee"><textarea aria-label="Terminal input"></textarea>
+<script>document.querySelector("textarea").focus();
+addEventListener("beforeunload", event => { event.preventDefault(); event.returnValue = "Close?"; });</script></body></html>"""
+
+    def __init__(self, mode):
+        self.choose(mode)
+
+    def choose(self, mode):
+        """Use another mode from the next request on."""
+        if mode not in self.MODES:
+            raise ValueError(f"the terminal's mode is one of {', '.join(self.MODES)}")
+        self.mode = mode
+
+    def answer(self, name):
+        """Return the answer for one path below terminal/, in the form terminal_door.py gives it."""
+        if self.mode == "off" or name not in ("", "status"):
+            return Response("Not Found", status=404, mimetype="text/html")
+        if self.mode == "refused":
+            return Response("Only a Home Assistant administrator can open the terminal.", status=403, mimetype="text/plain")
+        if name == "status":
+            return Response(json.dumps({"running": True, "windows": int(self.mode == "busy")}), mimetype="application/json")
+        if self.mode == "page-fails":
+            return Response("The terminal is not available. The app's log says why.", status=503, mimetype="text/plain")
+        return Response(self.PAGE, mimetype="text/html")
+
+
 def main():
     """Serve the chat UI with simulated conversations under an Ingress-style prefix."""
     spec = importlib.util.spec_from_file_location("web_fixture_server", Path(__file__).resolve().parents[1] / "server.py")
@@ -66,6 +124,8 @@ def main():
         server.AGENTS_PATH = root / "AGENTS.md"
         # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
         server.OPTIONS_PATH = root / "options.json"
+        # The browser checks of the queue need one chat at a time; a check of two sets simultaneous_chats there.
+        server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}
@@ -121,7 +181,7 @@ def main():
 
         @server.app.post('/fixture/studio-pairing')
         def studio_pairing():
-            from remote_control import qr_data_url
+            from remote_host import qr_data_url
             return {'qr': qr_data_url('https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID')}
 
         release = threading.Event()
@@ -158,12 +218,10 @@ def main():
                 """Play the worker's and Codex's steps for one exchange, then finish it."""
                 server.update_task(task_id, status="running", started_at=server.utc_now())
                 server.start_activity(task_id, server.tasks[task_id].get("current_turn_id") or "")
-                # The worker's own steps come first, as in a real run.
-                server.start_phase(task_id, "baseline", "Noting the current state of your configuration files")
+                # The worker's own step comes first, as in a real run.
+                server.start_phase(task_id, "launch", "Starting Codex")
                 if live:
                     time.sleep(1.5)
-                server.finish_phase(task_id, "baseline")
-                server.start_phase(task_id, "launch", "Starting Codex")
                 started = [{"type": "thread.started", "thread_id": session_id}, {"type": "turn.started"}]
                 for event in started + preview_events(summary):
                     if live:
@@ -216,6 +274,7 @@ def main():
                     server.approval_sessions[task_id] = session
                     session.thread_id, session.turn_id = session_id, "preview-native"
                     file_permission = (reply or prompt).startswith("Request permission to rename")
+                    save_call = preview_save(reply or prompt)
                     hidden_permission = (reply or prompt).startswith("Request permission with hidden")
                     if hidden_permission:
                         command = "tool --password 'private password'"
@@ -235,6 +294,15 @@ def main():
                                       "connector_name": "GitHub", "tool_title": "Create pull request",
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
+                    elif save_call:
+                        # A save of the chat's setup tools: it runs after POST fixture/release, once it is allowed.
+                        release.clear()
+                        session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_setup",
+                            "mode": "form",
+                            "message": f'Allow the home_assistant_setup MCP server to run tool "{save_call["tool"]}"?',
+                            "requestedSchema": {"type": "object", "properties": {}},
+                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": save_call["arguments"]}}})
                     elif (reply or prompt).startswith("Request permission to call"):
                         # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
@@ -260,6 +328,16 @@ def main():
                             **({} if file_permission else {"availableDecisions": ["accept", "cancel"]}),
                         }})
                     answered.wait(120)
+                    if save_call:
+                        allowed = server.tasks[task_id]["approvals"][-1]["status"] == "allowed"
+                        if allowed:
+                            release.wait(120)
+                            release.clear()
+                        done = allowed and "which fails" not in (reply or prompt)
+                        session.receive({"method": "item/completed", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "item": {
+                                "id": "preview-save", "type": "mcpToolCall", "server": "home_assistant_setup",
+                                **save_call, "status": "completed" if done else "failed", "error": None}}})
                     session.close()
                     with server.lock:
                         server.approval_sessions.pop(task_id, None)
@@ -374,6 +452,8 @@ def main():
                                 "url": f"/tasks/preview-02/attachments/{attachment_id}"}]
             extra = {}
             if index == 1:
+                # What /status says about how full this chat is.
+                extra["token_usage"] = {"last_tokens": 104000, "total_tokens": 150000, "context_window": 272000}
                 extra["config_check"] = {"result": "valid", "errors": "", "warnings": ""}
                 extra["verification"] = [
                     {"operation": "entity", "status": "passed", "entity_id": "sensor.energy", "state": "42", "expected_state": "42",
@@ -420,18 +500,33 @@ def main():
             server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
 
+        # CODEX_FIXTURE_TERMINAL names the first mode of the terminal's stand-in; POST fixture/terminal changes it.
+        # Without the variable the app's own routes answer 404, because the option is off, and the page has no row.
+        terminal_mode = os.environ.get("CODEX_FIXTURE_TERMINAL")
+        terminal = TerminalStandIn(terminal_mode) if terminal_mode else None
+        if terminal:
+            @server.app.post("/fixture/terminal")
+            def fixture_terminal():
+                """Choose how the terminal answers, from the "mode" of the JSON body."""
+                terminal.choose((server.request.get_json(silent=True) or {}).get("mode"))
+                return {"ok": True}
+
         # A prefix checks that every browser URL works under Home Assistant Ingress.
-        mounted = DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
+        mounted =DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
 
         def ingress(environ, start_response):
             """Mark every request as if it arrived through Home Assistant Ingress."""
+            before, below, name = environ.get("PATH_INFO", "").partition("/preview/terminal/")
+            if terminal and below and not before:
+                return terminal.answer(name)(environ, start_response)
             environ["HTTP_X_INGRESS_PATH"] = "/preview"
             environ["REMOTE_ADDR"] = server.INGRESS_PROXY_IP
             # Supervisor names the signed-in user; the preview's user is an administrator.
             environ["HTTP_X_REMOTE_USER_ID"] = "preview-admin"
             return mounted(environ, start_response)
 
-        run_simple("127.0.0.1", 9137, ingress, threaded=True, use_reloader=False)
+        # A browser test that needs a fixture of its own starts it on another port.
+        run_simple("127.0.0.1", int(os.environ.get("CODEX_FIXTURE_PORT", "9137")), ingress, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":

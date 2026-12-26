@@ -22,6 +22,8 @@ class ChoiceTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        # These tests are about one chat at a time; test_parallel_chats.py has the cases with two.
+        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         for name, value in (("running_processes", {}), ("message_queue", [])):
             self.stack.enter_context(patch.object(server, name, value))
@@ -67,7 +69,6 @@ class ChoiceTests(unittest.TestCase):
         process = StubAppServer(session, final)
         with (
             patch.object(server, "CONFIG_ROOT", self.root),
-            patch.object(server, "build_manifest", return_value={}),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server, "validate_changed_files", return_value=[]),

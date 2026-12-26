@@ -6,7 +6,7 @@
 - 0.3.6 removed the add-on's own guards: the command check (hook) and its rules, the
   managed command-prefix rules, the refusal of named paths on the approval card, the check after
   each exchange, and the gate in front of remote control. Codex's modes and the sandbox are the
-  protection. The GitHub read-only limit is covered in test_github_access.py
+  protection. The GitHub read-only limit is covered in test_github_access_clone_link.py
   (test_every_operation_reaches_the_runner_in_a_read_only_chat).
 - The image bundles no house rules. The owner's own instructions are read and never changed, and
   the start-up clean-up removes only an exact old bundled copy.
@@ -25,15 +25,15 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 import test_approvals as fixtures
+import test_approvals_approval_api as approval_api
 
 import approvals
-import remote_control
 
 server = fixtures.server  # the worker module as the approval fixtures loaded it (test_server's copy)
 
 REMOVED_SERVER = "home_assistant_actions"
 REMOVED_MODULES = ("permission_overrides", "permission_overrides_api", "permission_overrides_mcp")
-# gate/managed_config.toml stays, with no hooks: it keeps the tool keys out of commands (test_ha_call_relay.py).
+# gate/managed_config.toml stays, with no hooks: it keeps the tool keys out of commands (test_builtin_instructions.py).
 REMOVED_FILES = ("gate/gate_hook.py", "gate/remote-control-gate.json",
                  "gate_rules.py", "shell_words.py", "policy/refused-domains.json")
 
@@ -66,10 +66,6 @@ class GrantLayerLaunchTests(unittest.TestCase):
                 self.assertNotIn(REMOVED_SERVER, servers)
                 for module in REMOVED_MODULES:
                     self.assertFalse(any(module in arg for arg in args))
-
-    def test_the_app_launch_registers_the_read_tool_the_call_tool_and_the_ha_mcp_server(self):
-        self.assertEqual(configured_servers(server.relay_tool_args()), {"home_assistant_relay", "home_assistant_call",
-                                                                   "home_assistant_mcp"})
 
     def test_the_page_rules_no_longer_name_the_act_tool(self):
         self.assertNotIn(REMOVED_SERVER, server.PAGE_INSTRUCTIONS)
@@ -152,8 +148,8 @@ class GuardExchangeTests(unittest.TestCase):
     """0.3.6: no check after an exchange: an edit that adds a shell command stays as Codex wrote it."""
 
     def setUp(self) -> None:
-        # A worker with a fake Codex process from test_approvals.py, used here as a fixture.
-        self.run_fixture = fixtures.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
+        # A worker with a fake Codex process from test_approvals_approval_api.py, used here as a fixture.
+        self.run_fixture = approval_api.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
         self.run_fixture.setUp()
         self.addCleanup(self.run_fixture.doCleanups)
 
@@ -165,7 +161,6 @@ class GuardExchangeTests(unittest.TestCase):
         target.write_text("- action: light.turn_on\n")
         fixture.options["full_snapshot"] = True
         fixture.stack.enter_context(patch.object(server, "CONFIG_ROOT", config))
-        fixture.stack.enter_context(patch.object(server, "build_manifest", fixture.real_build_manifest))
         proc = fixture.process(failure="no-final",
                                on_turn=lambda: target.write_text("shell_command:\n  sample: echo fixture\n"))
         fixture.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
@@ -176,16 +171,6 @@ class GuardExchangeTests(unittest.TestCase):
         self.assertNotIn("unchecked_edits", task)
         self.assertNotIn("refused actions were undone", str(task.get("summary")))
         self.assertFalse(hasattr(server, "refuse_planted_edits"))
-
-
-class GuardRemoteControlTests(unittest.TestCase):
-    """0.3.6: turn on starts the process with no check of the app's own in front of it."""
-
-    def test_the_supervisor_has_no_gate_or_watch(self) -> None:
-        for name in ("gate_problem", "hook_problem", "requirements_problem", "managed_exec_rules_problem",
-                     "exec_rules_self_test", "record_exec_rules_warning", "ConfigWatch", "GATE_MARKER"):
-            self.assertFalse(hasattr(remote_control, name), name)
-        self.assertNotIn("review", remote_control.Supervisor.__dict__)
 
 
 class HouseRulesTests(unittest.TestCase):

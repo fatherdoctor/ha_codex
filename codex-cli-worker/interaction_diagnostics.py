@@ -367,6 +367,8 @@ class InteractionRecorder:
                     'pending': 'asked',
                     'allowed': 'allowed',
                     'denied': 'denied',
+                    # Refused at once in a scheduled run; the export's list of decisions has no word of its own for it.
+                    'needs_yes': 'denied',
                     'expired': 'expired',
                     'cancelled': 'cancelled',
                 }.get(status, 'unknown')

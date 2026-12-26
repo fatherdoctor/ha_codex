@@ -1,30 +1,47 @@
-"""The add-on's GitHub sign-in: the stored credential, the device sign-in, the access check and git for Codex.
+"""The add-on's GitHub sign-in: the connection decisions, the page's routes and the state, and the socket Codex asks.
 
-The worker holds the credential in /data/github (0700, files 0600). Codex never reads it: the folder is masked
-in every sandbox (codex-bwrap), and Codex reaches GitHub only through the `github_git` tool, which asks the
-worker over a local socket. The worker runs git itself with an askpass helper, so the token is never in an
-argument list, an environment, a remote URL or a log. Every push runs the bundled push guard first.
+The device sign-in, the HTTP wrapper and the private store are in github_signin.py, the reading of what a sign-in
+reaches in github_inspect.py, and the checked git operations in github_runner.py; this module imports all three by
+name. The stored credential stays in /data/github (0700, files 0600). Codex never reads it: the folder is masked in
+every sandbox (codex-bwrap), and Codex reaches GitHub only through the tools of github_mcp.py, which ask the worker over
+a local socket. The worker runs git itself with an askpass helper, so the token is never in an argument list, an
+environment, a remote URL or a log. Every push runs the bundled push guard first.
 
 Nothing here runs a model. Only state names and HTTP status codes are logged, never a response body.
 """
 from __future__ import annotations
 
+import copy
+import importlib.util
 import json
 import os
 import re
 import socketserver
-import subprocess
-import sys
+import subprocess  # noqa: F401  (read through this module by the tests; git itself runs in github_runner.py)
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
-from app_paths import CONFIG_ROOT
 import github_local
+import github_options
+# What the sign-in reaches now. The service calls inspect_access by its name in this module, where the tests replace
+# it. github_api.py and the tests read API here, and the tests configure_url; the access words are kept beside them.
+from github_inspect import (API, NO_REPO_SCOPE, NOT_TESTED, READ_AND_WRITE, READ_ONLY,  # noqa: F401
+                            access_word, add_repositories_url, configure_url, inspect_access, same_account,
+                            token_type, with_pushes)
+# The checked git operations. server.py reads GITHUB_TOKEN_RE through this module, github_api.py reads REPLY_LIMIT and
+# valid_branch, and the tests read the paths, valid_folder, redact_token and _plain_env.
+from github_runner import (ASKPASS_PATH, CA_BUNDLE, CA_DIR, GIT_TIMEOUT_SECONDS, GITHUB_TOKEN_RE,  # noqa: F401
+                           REPLY_LIMIT, GitRunner, _plain_env, redact_token, reply, valid_branch, valid_folder)
+# The device sign-in and the private store, read by name here. github_api.py and the tests keep one copy of each
+# name through this module; the grant and the two limits are used only inside github_signin.py, so they stay there.
+from github_signin import (ACCESS_TOKEN_URL, DEVICE_CODE_URL, DeviceFlow, GitHubError, Http,  # noqa: F401
+                           NeedsInstall, Revoked, Store, TryAgain, Unreachable, _json, iso, parse_time, utc_now,
+                           valid_repository)
 
 # The Client ID of the public GitHub App "Codex for Home Assistant". It is public by design (GitHub's device
 # sign-in needs nothing else); the add-on option `github_client_id` overrides it for an owner's own App.
@@ -33,29 +50,24 @@ GITHUB_CLIENT_ID = "Iv23liyct2Akj5MXK0eF"
 GITHUB_CHECK_SECONDS = 3600
 NEAR_EXPIRY_DAYS = 7
 FAILURES_BEFORE_FAILED = 3
-# The least the App needs; more is allowed and never reported as a problem.
-MINIMUM_PERMISSIONS = {"contents": "write", "metadata": "read"}
-PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
-API = "https://api.github.com"
-DEVICE_CODE_URL = "https://github.com/login/device/code"
-ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 APP_REVOKE_URL = "https://github.com/settings/apps/authorizations"
 TOKEN_REVOKE_URL = "https://github.com/settings/tokens"
-# GitHub's own pages start here. An App installation's Configure page (its html_url) is where the owner adds
-# repositories; the page links to it only when GitHub gave an address on github.com.
-GITHUB_WEB = "https://github.com/"
-HTTP_TIMEOUT = 10
-# An approved sign-in that cannot be stored yet is tried again until its code expires, and at least this long.
-APPROVAL_HOLD_SECONDS = 120
-GIT_TIMEOUT_SECONDS = 300
-GIT_STALL_SECONDS = 60
-REPLY_LIMIT = 8000
-GUARD_PATH = "/usr/share/ha_codex/push_guard.py"
-ASKPASS_PATH = "/usr/local/bin/codex-github-askpass"
-CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
-CA_DIR = "/etc/ssl/certs"
-OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link")
+# The operations that read from GitHub's API (github_api.py): the owner's switch each needs, and what it takes.
+READS = {
+    "pr_list": ("pull_requests", {"repository"}), "pr_view": ("pull_requests", {"repository", "number"}),
+    "issue_list": ("issues", {"repository"}), "issue_view": ("issues", {"repository", "number"}),
+    "checks": ("actions_read", {"repository", "ref"}),
+}
+# The operations that write a text on GitHub, in the same form; pr_open also takes draft.
+WRITES = {
+    "pr_open": ("pull_requests", {"repository", "head", "base", "title", "body"}),
+    "pr_comment": ("pull_requests", {"repository", "number", "body"}),
+    "issue_open": ("issues", {"repository", "title", "body"}),
+    "issue_comment": ("issues", {"repository", "number", "body"}),
+}
+OPERATIONS = ("repos", "fetch", "pull", "push", "clone", "link", *READS, *WRITES)
+# All that a Read only chat can use. A new operation is refused there until it is added here.
+READ_ONLY_OPERATIONS = ("repos", "fetch", *READS)
 BAD_STATES = ("near_expiry", "expired", "revoked", "access_changed", "failed")
 STATE_WORDS = {
     "ok": "working", "near_expiry": "expires within 7 days", "expired": "expired",
@@ -66,488 +78,7 @@ STATE_WORDS = {
 USABLE_STATES = ("ok", "near_expiry", "access_changed")
 # A sign-in in one of these states may still work: a check that failed says nothing about the sign-in itself.
 KEPT_STATES = (*USABLE_STATES, "failed")
-# What a repository's line says. NOT_TESTED: the account may push, and GitHub does not say whether the token may.
-READ_AND_WRITE, READ_ONLY, NOT_TESTED = "Read and write", "Read only", "Not tested"
-NO_REPO_SCOPE = "no repo scope"
-# A token's repositories are listed up to this number (ten pages of 100).
-REPOSITORY_LIMIT = 1000
-# GitHub's refusal of the push itself; a rejected branch or workflow file does not match.
-PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
-                             r"|requested URL returned error: 403")
-
-# F4: names Codex passes are checked before they reach git.
-REPOSITORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-FOLDER_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$")
-CLASSIC_PREFIX = "ghp_"
 TOKEN_RE = re.compile(r"^(?:github_pat_[A-Za-z0-9_]{20,255}|ghp_[A-Za-z0-9]{36,255})$")
-
-# F1: the only repository settings a credentialed git command runs with. Anything else (a hook path, a filter,
-# fsmonitor, a credential helper, a push URL, an include, a URL rewrite, a proxy) refuses the operation.
-ALLOWED_CONFIG_KEYS = frozenset({
-    "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
-    "core.precomposeunicode", "core.symlinks", "remote.origin.url", "remote.origin.fetch", "user.name",
-    "user.email", "pull.ff", "pull.rebase",
-})
-BRANCH_CONFIG_RE = re.compile(r"^branch\.[^\n]+\.(?:remote|merge)$")
-# Set for every git child through the environment, so the guard's own git calls get them too. They win over the
-# repository's settings, so a setting planted after the check still cannot run a hook, a monitor or a helper.
-CONFIG_OVERRIDES = (
-    ("core.hooksPath", "/dev/null"),
-    ("core.fsmonitor", "false"),
-    ("credential.helper", ""),
-    ("credential.useHttpPath", "false"),
-    ("core.sshCommand", "false"),
-    ("protocol.allow", "never"),
-    ("protocol.https.allow", "always"),
-    ("http.sslVerify", "true"),
-    ("submodule.recurse", "false"),
-    ("fetch.recurseSubmodules", "false"),
-    ("push.recurseSubmodules", "no"),
-    ("core.pager", "cat"),
-    ("remote.origin.proxy", ""),
-    # SG1: a transport setting planted in the task's .git/config after the check. The trust anchor is the one that
-    # matters: GIT_SSL_CAINFO and GIT_SSL_CAPATH (env) are applied after every config form, http.<url>.* included,
-    # so a planted CA file or folder is never trusted and a redirected connection cannot pass as github.com.
-    ("http.sslCAInfo", ""),
-    ("http.sslCAPath", ""),
-    ("http.proxy", ""),
-    ("http.extraHeader", ""),  # an empty value resets the list
-    ("http.cookieFile", ""),
-    ("http.saveCookies", "false"),
-    # Resets a planted list on newer git only (git 2.43 keeps it); the CA pin above is what is relied on.
-    ("http.curloptResolve", ""),
-)
-GUARD_ADVICE_RE = re.compile(r"^push_guard: \d+ finding\(s\); push refused\..*$", re.M)
-# The same least lengths as TOKEN_RE, so every token the worker accepts is also one it removes from a text.
-GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}")
-
-# Scans exactly what the guard's --push route will read (its own hook_lines/pushed_ranges/changes), in a child
-# process with the worker's git environment, and counts added lines that carry an allow mark (F3).
-ALLOW_SCAN = r"""
-import sys
-sys.path.insert(0, sys.argv[1])
-import push_guard as guard
-repo, remote, spec = sys.argv[2], sys.argv[3], sys.argv[4]
-lines, _ = guard.hook_lines(repo, remote, [spec])
-ranges, _, _ = guard.pushed_ranges(repo, remote, lines)
-hits = 0
-for rng in ranges:
-    for _path, _n, line in guard.changes(repo, rng):
-        if isinstance(line, str) and "guard: allow" in line:
-            hits += 1
-print(hits)
-"""
-
-
-class GitHubError(Exception):
-    """A fixed sentence for the owner or the agent; it never quotes a token or a response body."""
-
-
-class Revoked(GitHubError):
-    pass
-
-
-class Unreachable(GitHubError):
-    pass
-
-
-class NeedsInstall(GitHubError):
-    """GitHub approved the sign-in, and the App is not installed on a repository yet."""
-
-
-class TryAgain(GitHubError):
-    """The new sign-in could not be checked now (network or HTTP error); a later try may work."""
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def iso(value: datetime | None) -> str | None:
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds") if value else None
-
-
-def parse_time(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    text = value.strip()
-    for form in ("%Y-%m-%d %H:%M:%S %Z", "%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
-        try:
-            parsed = datetime.strptime(text.replace("Z", "+0000") if form.endswith("%z") else text, form)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    try:
-        parsed = datetime.fromisoformat(text)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
-def valid_repository(value: Any) -> str:
-    if not isinstance(value, str) or not REPOSITORY_RE.fullmatch(value) or ".." in value or value.endswith(".git"):
-        raise GitHubError("Use a repository name of the form owner/repository.")
-    return value
-
-
-def valid_branch(value: Any) -> str:
-    """A plain branch name: no leading +, :, - or dot, no .., no refspec or option."""
-    if (not isinstance(value, str) or not BRANCH_RE.fullmatch(value) or ".." in value or "//" in value
-            or value.endswith(("/", ".", ".lock")) or "/." in value or "@{" in value):
-        raise GitHubError("Use a plain branch name (letters, digits, dot, dash, underscore and slash).")
-    proc = subprocess.run(["git", "check-ref-format", "--branch", value], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, timeout=10, env=_plain_env())
-    if proc.returncode != 0 or proc.stdout.strip() != value:
-        raise GitHubError("Use a plain branch name (letters, digits, dot, dash, underscore and slash).")
-    return value
-
-
-def valid_folder(value: Any) -> str:
-    if not isinstance(value, str) or not FOLDER_RE.fullmatch(value) or ".." in value or value.startswith("-"):
-        raise GitHubError("Use one folder name: letters, digits, dot, dash and underscore; no slash, no .., "
-                          "and no leading dot.")
-    return value
-
-
-def redact_token(text: str, token: str | None = None) -> str:
-    if token:
-        text = text.replace(token, "[redacted]")
-    return GITHUB_TOKEN_RE.sub("[redacted]", text)
-
-
-def _plain_env() -> dict[str, str]:
-    """No worker secret and no user git configuration; only what git needs to run."""
-    return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/nonexistent", "LANG": "C.UTF-8",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_OPTIONAL_LOCKS": "0"}
-
-
-class Store:
-    """/data/github: credential.json (the token, 0600) and state.json (no secret)."""
-
-    def __init__(self, root: Path | Callable[[], Path]):
-        self._root = root
-        self.lock = threading.RLock()
-
-    @property
-    def root(self) -> Path:
-        return Path(self._root() if callable(self._root) else self._root)
-
-    @property
-    def credential_path(self) -> Path:
-        return self.root / "credential.json"
-
-    @property
-    def state_path(self) -> Path:
-        return self.root / "state.json"
-
-    def ensure(self) -> None:
-        if self.root.is_symlink():
-            raise OSError("The GitHub folder was replaced by a link.")
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(self.root, 0o700)
-
-    def _write(self, path: Path, value: Any) -> None:
-        self.ensure()
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.unlink(missing_ok=True)
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-
-    def _read(self, path: Path) -> dict[str, Any] | None:
-        try:
-            if path.is_symlink():
-                return None
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return value if isinstance(value, dict) else None
-
-    def write_credential(self, kind: str, token: str, expires_at: str | None) -> None:
-        with self.lock:
-            self._write(self.credential_path, {"kind": kind, "token": token, "created_at": iso(utc_now()),
-                                               "expires_at": expires_at})
-
-    def read_credential(self) -> dict[str, Any] | None:
-        with self.lock:
-            value = self._read(self.credential_path)
-        if not value or not isinstance(value.get("token"), str) or value.get("kind") not in ("app", "token"):
-            return None
-        return value
-
-    def restore_credential(self, credential: dict[str, Any] | None) -> None:
-        """Put back what read_credential gave, after a new sign-in could not be stored completely."""
-        with self.lock:
-            if credential:
-                self._write(self.credential_path, credential)
-            else:
-                self.credential_path.unlink(missing_ok=True)
-
-    def read_token(self) -> str | None:
-        credential = self.read_credential()
-        return credential["token"] if credential else None
-
-    def read_state(self) -> dict[str, Any]:
-        with self.lock:
-            return self._read(self.state_path) or {}
-
-    def write_state(self, value: dict[str, Any]) -> None:
-        with self.lock:
-            self._write(self.state_path, value)
-
-    def clear(self) -> None:
-        with self.lock:
-            for path in (self.credential_path, self.state_path,
-                         self.credential_path.with_name("credential.json.tmp"),
-                         self.state_path.with_name("state.json.tmp")):
-                path.unlink(missing_ok=True)
-
-
-class Http:
-    """A small requests wrapper: no proxies from the environment, JSON only, bounded time."""
-
-    def __init__(self, session=None):
-        self._session = session
-
-    def session(self):
-        if self._session is None:
-            import requests
-            self._session = requests.Session()
-            self._session.trust_env = False
-        return self._session
-
-    def get(self, url, token, params=None):
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-                   "Authorization": "Bearer " + token, "User-Agent": "codex-for-home-assistant"}
-        return self.session().get(url, headers=headers, params=params, timeout=HTTP_TIMEOUT, allow_redirects=False)
-
-    def post(self, url, data):
-        headers = {"Accept": "application/json", "User-Agent": "codex-for-home-assistant"}
-        return self.session().post(url, data=data, headers=headers, timeout=HTTP_TIMEOUT, allow_redirects=False)
-
-
-def _json(response) -> Any:
-    try:
-        return response.json()
-    except ValueError:
-        return None
-
-
-def _paged(http, url, token, key=None, pages=REPOSITORY_LIMIT // 100) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for page in range(1, pages + 1):
-        response = http.get(url, token, params={"per_page": 100, "page": page})
-        if response.status_code == 401:
-            raise Revoked("GitHub refused the stored sign-in.")
-        if response.status_code != 200:
-            raise GitHubError(f"GitHub answered HTTP {response.status_code}.")
-        body = _json(response)
-        chunk = body.get(key) if key and isinstance(body, dict) else body
-        if not isinstance(chunk, list):
-            raise GitHubError("GitHub sent an answer the add-on cannot read.")
-        items.extend(item for item in chunk if isinstance(item, dict))
-        if len(chunk) < 100:
-            break
-    return items
-
-
-def _repo_entry(item: dict[str, Any]) -> dict[str, Any] | None:
-    name = item.get("full_name")
-    if not isinstance(name, str) or not REPOSITORY_RE.fullmatch(name):
-        return None
-    permissions = item.get("permissions") if isinstance(item.get("permissions"), dict) else {}
-    # An archived repository takes no push from anybody.
-    push = bool(permissions.get("push")) and not item.get("archived")
-    return {"full_name": name, "private": bool(item.get("private")), "push": push,
-            "access": READ_AND_WRITE if push else READ_ONLY}
-
-
-def token_type(credential: dict[str, Any] | None) -> str | None:
-    """"classic" or "fine_grained" for a pasted token, None for the App's sign-in."""
-    if not credential or credential.get("kind") != "token":
-        return None
-    return "classic" if str(credential.get("token") or "").startswith(CLASSIC_PREFIX) else "fine_grained"
-
-
-def _token_entry(item: dict[str, Any], scopes: set[str] | None) -> dict[str, Any] | None:
-    """One repository of a pasted token. scopes: a classic token's scopes; None for a fine-grained token.
-
-    `permissions.push` describes the signed-in user. A classic token's scopes say what the token adds to that. For a
-    fine-grained token nothing in GitHub's documents says it without a write: no response header names its
-    permissions, and the answer of `info/refs?service=git-receive-pack` to a token that may only read is not
-    documented. So a repository the user may push to is "Not tested" until the first push decides (record_push).
-    """
-    entry = _repo_entry(item)
-    if not entry or not entry["push"]:
-        return entry
-    if scopes is None:
-        entry["access"] = NOT_TESTED
-    elif "repo" not in scopes and ("public_repo" not in scopes or entry["private"]):
-        entry.update(push=False, access=READ_ONLY)
-    return entry
-
-
-def with_pushes(repositories: list[dict[str, Any]], pushes: dict[str, str]) -> list[dict[str, Any]]:
-    """The entries with what a push has shown. A refused one stays usable: it still pulls, and a push tests it again."""
-    result = []
-    for repo in repositories:
-        verdict = pushes.get(repo["full_name"].lower())
-        if verdict and (repo.get("push") or repo.get("refused")):
-            allowed = verdict == "write"
-            repo = {**repo, "push": allowed, "refused": not allowed, "access": READ_AND_WRITE if allowed else READ_ONLY}
-        result.append(repo)
-    return result
-
-
-def access_word(repo: dict[str, Any], kind: str | None) -> str:
-    """The stored word; an entry from before 0.6 has none, and says about a token only what the user may do."""
-    if repo.get("access") in (READ_AND_WRITE, READ_ONLY, NOT_TESTED):
-        return repo["access"]
-    if not repo.get("push"):
-        return READ_ONLY
-    return NOT_TESTED if kind == "token" else READ_AND_WRITE
-
-
-def configure_url(installation: dict[str, Any]) -> str:
-    """The installation's Configure page on github.com, where its owner picks the repositories; "" if none."""
-    url = installation.get("html_url")
-    return url if isinstance(url, str) and url.startswith(GITHUB_WEB) and len(url) <= 300 else ""
-
-
-def add_repositories_url(state: dict[str, Any]) -> str:
-    """The first stored installation's Configure page, for the page's Add repositories link; "" if none."""
-    for installation in state.get("installations") or []:
-        if isinstance(installation, dict) and configure_url({"html_url": installation.get("configure_url")}):
-            return installation["configure_url"]
-    return ""
-
-
-def _inspect_token(http, token: str, live: dict[str, Any], scopes: set[str] | None, token_repository: str | None,
-                   watched: list[str]) -> dict[str, Any]:
-    """List the token inventory, keeping individually checked repositories beyond the page limit.
-
-    live["unread"] names the ones GitHub gave no verdict on (a 5xx or 429): only a 403 or 404 says that the token
-    does not reach a repository.
-    """
-    unread: dict[str, int] = {}
-
-    def read(name: str) -> tuple[Any, dict[str, Any] | None]:
-        response = http.get(f"{API}/repos/{name}", token)
-        if response.status_code == 401:
-            raise Revoked("GitHub refused the stored sign-in.")
-        if response.status_code != 200:
-            if response.status_code not in (403, 404):
-                unread[name] = response.status_code
-            return response, None
-        return response, _token_entry(_json(response) or {}, scopes) or {
-            "full_name": name, "private": True, "push": False, "access": READ_ONLY}
-
-    found: dict[str, dict[str, Any]] = {}
-    problem = None
-    if token_repository:
-        repository = valid_repository(token_repository)
-        response, entry = read(repository)
-        live["expires_at"] = live["expires_at"] or iso(
-            parse_time(response.headers.get("GitHub-Authentication-Token-Expiration", "")))
-        if entry:
-            found[entry["full_name"].lower()] = entry
-        else:
-            problem = f"the token cannot read {repository} (HTTP {response.status_code})"
-    items = _paged(http, API + "/user/repos", token)
-    for item in items:
-        entry = _token_entry(item, scopes)
-        if entry:
-            found[entry["full_name"].lower()] = entry
-    live["repositories_capped"] = len(items) >= REPOSITORY_LIMIT
-    if live["repositories_capped"]:
-        for name in watched:
-            if name.lower() not in found:
-                entry = read(name)[1]
-                if entry:
-                    found[entry["full_name"].lower()] = entry
-    live["repositories"] = sorted(found.values(), key=lambda r: r["full_name"].lower())
-    live["unread"] = {name: code for name, code in unread.items() if name.lower() not in found}
-    if not any(entry["push"] for entry in found.values()):
-        live["permission_problem"] = NO_REPO_SCOPE if scopes is not None and "repo" not in scopes else problem
-    return live
-
-
-def inspect_access(http, token: str, kind: str, token_repository: str | None = None,
-                   watched: list[str] | None = None) -> dict[str, Any]:
-    """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error.
-
-    F2: repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
-    Each repository gets its own entry with what works there. permission_problem is set only when none is
-    writable. More permissions or more repositories are never a problem.
-    """
-    try:
-        response = http.get(API + "/user", token)
-        if response.status_code == 401:
-            raise Revoked("GitHub refused the stored sign-in.")
-        if response.status_code != 200:
-            raise GitHubError(f"GitHub answered HTTP {response.status_code} for the account.")
-        user = _json(response) or {}
-        live: dict[str, Any] = {"account": {"login": str(user.get("login") or ""), "id": user.get("id")},
-                                "expires_at": None, "permission_problem": None, "permissions": None,
-                                "repositories": [], "repositories_capped": False}
-        if kind == "app":
-            installations = _paged(http, API + "/user/installations", token, key="installations")
-            live["installations"] = []
-            permissions: dict[str, str] = {}
-            repositories: dict[str, dict[str, Any]] = {}
-            for installation in installations:
-                inst_id = installation.get("id")
-                if not isinstance(inst_id, int):
-                    continue
-                inst_permissions = installation.get("permissions") if isinstance(installation.get("permissions"), dict) else {}
-                live["installations"].append({"id": inst_id, "account": str((installation.get("account") or {}).get("login") or ""),
-                                              "permissions": dict(inst_permissions),
-                                              "configure_url": configure_url(installation)})
-                for name, level in inst_permissions.items():
-                    # The highest level any installation grants, so a narrower second installation hides nothing.
-                    if PERMISSION_LEVELS.get(str(level), 0) >= PERMISSION_LEVELS.get(permissions.get(str(name)), 0):
-                        permissions[str(name)] = str(level)
-                # A repository belongs to one installation, so that installation alone says whether the App can
-                # push to it; the highest level above would pass one whose installation kept Contents read.
-                can_write = permission_problem(inst_permissions) is None
-                items = _paged(http, f"{API}/user/installations/{inst_id}/repositories", token, key="repositories")
-                live["repositories_capped"] = live["repositories_capped"] or len(items) >= REPOSITORY_LIMIT
-                for item in items:
-                    entry = _repo_entry(item)
-                    if entry:
-                        if not can_write:
-                            entry.update(push=False, access=READ_ONLY)
-                        repositories[entry["full_name"].lower()] = entry
-            live["permissions"] = permissions or None
-            live["repositories"] = sorted(repositories.values(), key=lambda r: r["full_name"].lower())
-            live["permission_problem"] = permission_problem(permissions if installations else None)
-            return live
-        live["expires_at"] = iso(parse_time(response.headers.get("GitHub-Authentication-Token-Expiration", "")))
-        # GitHub documents X-OAuth-Scopes as the scopes a token has; only a classic token has scopes.
-        scopes = {part.strip() for part in response.headers.get("X-OAuth-Scopes", "").split(",") if part.strip()} \
-            if token.startswith(CLASSIC_PREFIX) else None
-        return _inspect_token(http, token, live, scopes, token_repository, watched or [])
-    except (Revoked, GitHubError):
-        raise
-    except Exception as exc:  # requests' connection and timeout errors, without their text
-        raise Unreachable("GitHub could not be reached.") from exc
-
-
-def permission_problem(permissions: dict[str, str] | None) -> str | None:
-    """The App's installations must hold at least Contents write and Metadata read; more is not a problem."""
-    if permissions is None:
-        return "the App is not installed on any repository"
-    if PERMISSION_LEVELS.get(permissions.get("metadata"), 0) < PERMISSION_LEVELS[MINIMUM_PERMISSIONS["metadata"]]:
-        return "no Metadata read"
-    contents = PERMISSION_LEVELS.get(permissions.get("contents"), 0)
-    if contents < PERMISSION_LEVELS[MINIMUM_PERMISSIONS["contents"]]:
-        return "read only" if contents else "no Contents access"
-    return None
 
 
 def stored_repositories(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -653,419 +184,25 @@ def judge(live: dict[str, Any], expected: dict[str, Any], working: list[str],
     return {"state": state, "reason": reason, "missing": missing, "extra": extra, "problem": problem}
 
 
-class DeviceFlow:
-    """GitHub's device sign-in for a GitHub App: only the public Client ID is used.
-
-    GitHub gives the token once. The flow holds it, in memory only, until on_success stored it or refused it for
-    good; on NeedsInstall and TryAgain it tries again at each interval, up to the deadline. on_success also gets
-    the `cancelled` event, to look at it once more just before it stores.
-    """
-
-    def __init__(self, http, client_id: str, on_success: Callable[[str, threading.Event], None],
-                 sleep: Callable[[float], bool] | None = None):
-        self.http = http
-        self.client_id = client_id
-        self.on_success = on_success
-        self.cancelled = threading.Event()
-        self.sleep = sleep or (lambda seconds: self.cancelled.wait(seconds))
-        self.device_code = ""
-        self.token = ""  # held after the approval; never in `public`, a log or a file
-        self.interval = 5
-        self.deadline = 0.0
-        self.public: dict[str, Any] = {"status": "idle", "user_code": "", "verification_uri": "", "expires_at": None,
-                                       "error": ""}
-
-    def start(self) -> dict[str, Any]:
-        if not self.client_id:
-            raise GitHubError("No GitHub App Client ID is set. Set the add-on option github_client_id.")
-        response = self.http.post(DEVICE_CODE_URL, {"client_id": self.client_id})
-        body = _json(response) if response.status_code == 200 else None
-        if not isinstance(body, dict) or not body.get("device_code") or not body.get("user_code"):
-            reason = body.get("error") if isinstance(body, dict) else ""
-            raise GitHubError("GitHub did not start a sign-in" + (f" ({reason})" if reason in (
-                "device_flow_disabled", "incorrect_client_credentials", "unauthorized_client") else "") + ".")
-        self.device_code = str(body["device_code"])
-        self.interval = max(int(body.get("interval") or 5), 1)
-        expires_in = max(int(body.get("expires_in") or 900), 1)
-        self.deadline = time.monotonic() + expires_in
-        uri = str(body.get("verification_uri") or "https://github.com/login/device")
-        if not uri.startswith("https://github.com/"):
-            uri = "https://github.com/login/device"
-        self.public = {"status": "waiting_for_user", "user_code": str(body["user_code"])[:16], "verification_uri": uri,
-                       "expires_at": iso(utc_now() + timedelta(seconds=expires_in)), "error": ""}
-        return dict(self.public)
-
-    def finish(self, status: str, error: str = "") -> None:
-        if self.cancelled.is_set() and status != "completed":  # what a canceled flow ran into no longer matters
-            status, error = "canceled", ""
-        self.device_code = ""
-        self.token = ""
-        self.public = {**self.public, "status": status, "user_code": "" if status != "waiting_for_user" else
-                       self.public.get("user_code", ""), "error": error}
-
-    def poll_once(self) -> bool:
-        """One poll; returns True while the flow should keep waiting."""
-        if self.cancelled.is_set():
-            self.finish("canceled")
-            return False
-        try:
-            return self._use_token() if self.token else self._ask_token()
-        except Exception:  # for example a store that cannot write; its text could quote a path or a value
-            self.finish("failed", "The add-on could not finish the sign-in. Get a new code to try again.")
-            return False
-
-    def _ask_token(self) -> bool:
-        """Ask GitHub whether the code was approved; the poll after the deadline is the last one."""
-        last = time.monotonic() >= self.deadline
-        try:
-            response = self.http.post(ACCESS_TOKEN_URL, {"client_id": self.client_id, "device_code": self.device_code,
-                                                         "grant_type": DEVICE_GRANT})
-            body = _json(response)
-        except Exception:
-            body = None  # a network hiccup: keep polling until the code expires
-        body = body if isinstance(body, dict) else {}
-        token = body.get("access_token")
-        if isinstance(token, str) and token:
-            self.token = token
-            self.deadline = max(self.deadline, time.monotonic() + APPROVAL_HOLD_SECONDS)
-            return self._use_token()
-        error = body.get("error")
-        if error == "slow_down":
-            self.interval += 5
-        # No error and no token is not an answer of the sign-in (a 5xx page), so it says nothing about the code.
-        waiting = not error or error in ("authorization_pending", "slow_down")
-        if waiting and not last:
-            return True
-        if waiting or error == "expired_token":
-            self.finish("expired", "The code expired before it was entered on GitHub.")
-        elif error == "access_denied":
-            self.finish("failed", "The sign-in was refused on GitHub.")
-        elif error == "device_flow_disabled":
-            self.finish("failed", "The GitHub App does not allow device sign-in.")
-        else:
-            self.finish("failed", "GitHub did not complete the sign-in.")
-        return False
-
-    def _use_token(self) -> bool:
-        """Check and store the held token; the try after the deadline is the last one."""
-        last = time.monotonic() >= self.deadline
-        try:
-            self.on_success(self.token, self.cancelled)
-        except (NeedsInstall, TryAgain) as exc:
-            if last:
-                self.finish("failed", str(exc))
-                return False
-            if isinstance(exc, NeedsInstall) and not self.cancelled.is_set():
-                self.public = {**self.public, "status": "needs_install", "user_code": "", "error": str(exc)}
-            return True
-        except GitHubError as exc:
-            self.finish("failed", str(exc))
-            return False
-        self.finish("completed")
-        return False
-
-    def run(self) -> None:
-        while not self.sleep(self.interval):
-            if not self.poll_once():
-                return
-        self.finish("canceled")
-
-    def cancel(self) -> None:
-        self.cancelled.set()
-
-
-class GitRunner:
-    """Run git for the agent with the stored credential, only in a checked repository under CONFIG_ROOT."""
-
-    def __init__(self, token_reader: Callable[[], str | None], connected: Callable[[], list[str]],
-                 config_root: Path = CONFIG_ROOT, askpass: str = ASKPASS_PATH, guard: str = GUARD_PATH,
-                 protected: tuple[str, ...] = (".storage", ".git/hooks"), python: str = sys.executable,
-                 share_root: Path = Path("/share"), protected_share: tuple[str, ...] = ("HomeAssistant",),
-                 used: Callable[[str], Any] = lambda _name: None,
-                 pushed: Callable[[str, bool], Any] = lambda _name, _accepted: None):
-        self.token_reader = token_reader
-        self.connected = connected
-        self.pushed = pushed  # told whether GitHub took or refused a push to a repository
-        self.used = used  # told each repository git works with here, so the check and the page know them
-        self.config_root = Path(config_root)
-        self.share_root = Path(share_root)
-        self.protected_share = protected_share
-        self.askpass = askpass
-        self.guard = guard
-        self.protected = protected
-        self.python = python
-
-    def env(self, credentialed: bool = True) -> dict[str, str]:
-        env = _plain_env()
-        env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
-        env["GIT_HTTP_LOW_SPEED_TIME"] = str(GIT_STALL_SECONDS)
-        if os.path.exists(CA_BUNDLE):
-            env["GIT_SSL_CAINFO"] = CA_BUNDLE
-        if os.path.isdir(CA_DIR):
-            env["GIT_SSL_CAPATH"] = CA_DIR
-        if credentialed:
-            env["GIT_ASKPASS"] = self.askpass
-            env["SSH_ASKPASS"] = self.askpass
-        env["GIT_CONFIG_COUNT"] = str(len(CONFIG_OVERRIDES))
-        for index, (key, value) in enumerate(CONFIG_OVERRIDES):
-            env[f"GIT_CONFIG_KEY_{index}"] = key
-            env[f"GIT_CONFIG_VALUE_{index}"] = value
-        return env
-
-    def _git(self, repo: Path, *args: str, credentialed: bool = False, timeout: int = 30) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(repo), *args], env=self.env(credentialed), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
-
-    def roots(self) -> list[tuple[Path, tuple[str, ...]]]:
-        """The two places git work may happen, each resolved, with its protected folders."""
-        return [(self.share_root.resolve(), self.protected_share), (self.config_root.resolve(), self.protected)]
-
-    def inside(self, resolved: Path) -> Path:
-        """Refuse a resolved path outside /share and CONFIG_ROOT, or in a protected folder; return its root."""
-        for root, protected in self.roots():
-            if resolved == root or root in resolved.parents:
-                relative = resolved.relative_to(root).as_posix() if resolved != root else ""
-                if any(relative == item or relative.startswith(item + "/") for item in protected):
-                    raise GitHubError("That folder is protected.")
-                return root
-        raise GitHubError("The repository must be under /share or /homeassistant.")
-
-    def repository_path(self, value: Any) -> Path:
-        """A work tree under /share or CONFIG_ROOT (links resolved first) with a real .git folder, not protected.
-
-        A relative path is refused, not read against a base: Codex starts in its working folder (/media/.agents/codex),
-        so "." read against CONFIG_ROOT could name the configuration repository instead of the one Codex means.
-        """
-        if not isinstance(value, str) or not value or len(value) > 4096 or "\x00" in value:
-            raise GitHubError("Give the path of a git work tree under /share or /homeassistant.")
-        if not value.startswith("/"):
-            raise GitHubError("Give the full path of the work tree, starting with /, for example /share/house_repo.")
-        resolved = Path(os.path.realpath(value))
-        self.inside(resolved)
-        dot_git = resolved / ".git"
-        if dot_git.is_symlink() or not dot_git.is_dir():
-            raise GitHubError("That folder is not a git work tree with its own .git folder.")
-        proc = self._git(resolved, "rev-parse", "--show-toplevel")
-        if proc.returncode != 0 or Path(proc.stdout.strip()).resolve() != resolved:
-            raise GitHubError("That folder is not the top of a git work tree.")
-        return resolved
-
-    def check_config(self, repo: Path) -> None:
-        """F1: refuse a repository whose settings could run a command, redirect a push or hand out the token."""
-        env = _plain_env()
-        proc = subprocess.run(["git", "-C", str(repo), "config", "--list", "--show-scope", "--includes", "-z"],
-                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-        if proc.returncode not in (0, 1):
-            raise GitHubError("The repository's git settings could not be read.")
-        refused: list[str] = []
-        urls = 0
-        fields = proc.stdout.split("\x00")
-        if fields and fields[-1] == "":
-            fields.pop()
-        if len(fields) % 2:
-            raise GitHubError("The repository's git settings could not be read.")
-        # -z with --show-scope: "<scope>\0<key>\n<value>\0" per setting (no "\n<value>" for a bare key).
-        for scope, entry in zip(fields[0::2], fields[1::2]):
-            key, _, value = entry.partition("\n")
-            lowered = key.lower()
-            bad = False
-            if scope not in ("local", "worktree") or lowered.startswith(("include.", "includeif.")) \
-                    or lowered.endswith(".pushurl"):
-                bad = True
-            elif lowered in ALLOWED_CONFIG_KEYS or BRANCH_CONFIG_RE.fullmatch(lowered):
-                if lowered in ("pull.rebase", "core.bare") and value.strip().lower() not in ("false", "0", "no", "off"):
-                    bad = True
-                if lowered == "remote.origin.url":
-                    urls += 1
-            else:
-                bad = True
-            if bad and key not in refused:
-                refused.append(key)
-        if urls > 1:
-            refused.append("remote.origin.url")
-        if refused:
-            names = ", ".join(sorted(set(refused))[:12])
-            raise GitHubError("This repository has git settings the add-on does not use with your GitHub sign-in: "
-                              + names + ". Use a fresh copy instead: Clone on the add-on page, Settings, GitHub.")
-
-    def origin_repository(self, repo: Path) -> str:
-        """F1: the effective fetch and push URLs (rewrites applied) must both be a connected GitHub repository."""
-        connected = {name.lower(): name for name in self.connected()}
-        found = None
-        for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "origin")):
-            proc = self._git(repo, *args)
-            urls = [line for line in proc.stdout.splitlines() if line.strip()]
-            if proc.returncode != 0 or len(urls) != 1:
-                raise GitHubError("The repository needs one origin remote at https://github.com/<owner>/<repository>. "
-                                  "Set it with Link on the add-on page, Settings, GitHub.")
-            match = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?", urls[0].strip())
-            if not match or match.group(1).lower() not in connected:
-                raise GitHubError("The origin remote is not one of the connected GitHub repositories. The owner chooses "
-                                  "one with Clone or Link on the add-on page, Settings, GitHub.")
-            name = connected[match.group(1).lower()]
-            if found and found != name:
-                raise GitHubError("The origin remote is not one of the connected GitHub repositories.")
-            found = name
-        return found or ""
-
-    def prepare(self, path: Any) -> tuple[Path, str]:
-        repo = self.repository_path(path)
-        self.check_config(repo)
-        name = self.origin_repository(repo)
-        self.used(name)
-        return repo, name
-
-    def current_branch(self, repo: Path) -> str:
-        proc = self._git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
-        if proc.returncode != 0:
-            raise GitHubError("The repository has no branch checked out; name the branch.")
-        return valid_branch(proc.stdout.strip())
-
-    def _credentialed(self, repo: Path, *args: str) -> tuple[int, str]:
-        token = self.token_reader()
-        if not token:
-            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            proc = self._git(repo, *args, credentialed=True, timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return 124, "git took too long and was stopped."
-        return proc.returncode, redact_token((proc.stdout or "") + (proc.stderr or ""), token) + self.recheck(repo)
-
-    def recheck(self, repo: Path) -> str:
-        """The settings are read again after the run: a change made while git ran is reported, never silent."""
-        try:
-            self.check_config(repo)
-        except GitHubError:
-            return ("\nWarning: this repository's git settings changed while git ran; the add-on refuses it from "
-                    "now on until they are removed.")
-        return ""
-
-    def connected_name(self, repository: Any) -> str:
-        name = valid_repository(repository)
-        connected = {item.lower(): item for item in self.connected()}
-        if name.lower() not in connected:
-            raise GitHubError("That repository is not one of the connected GitHub repositories. If it was added on "
-                              "GitHub, accept it under Settings > GitHub first. When the sign-in opens several, the "
-                              "owner chooses one there with Clone or Link.")
-        return connected[name.lower()]
-
-    def clone_target(self, name: str, folder: Any) -> Path:
-        """/share/<folder>: one folder name (the repository name when none is given), never one that exists."""
-        if folder is None or folder == "":
-            folder = name.split("/", 1)[1]
-        target = Path(os.path.realpath(self.share_root)) / valid_folder(folder)
-        self.inside(target)
-        if os.path.lexists(target):
-            raise GitHubError("That folder already exists; choose a new folder name.")
-        return target
-
-    def clone(self, repository: Any, folder: Any = None) -> dict[str, Any]:
-        """Clone a connected repository into a new folder /share/<folder>. No credential is written into it."""
-        name = self.connected_name(repository)
-        target = self.clone_target(name, folder)
-        token = self.token_reader()
-        if not token:
-            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            # --template= gives the new repository no hook files; the overrides cover the rest.
-            proc = subprocess.run(["git", "-C", str(target.parent), "clone", "--template=", "--origin", "origin",
-                                   "--no-recurse-submodules", "--", f"https://github.com/{name}.git", target.name],
-                                  env=self.env(True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return reply(False, "git clone took too long and was stopped.")
-        text = redact_token((proc.stdout or "") + (proc.stderr or ""), token)
-        if proc.returncode != 0:
-            return reply(False, "git clone failed.\n" + text)
-        self.prepare(str(target))
-        return {**reply(True, f"Cloned {name} into {target}.\n" + text), "path": str(target)}
-
-    def link(self, repository: Any, path: Any) -> dict[str, Any]:
-        """Point an existing work tree's origin at a connected repository. Only the plain https URL is set: no
-        user name, no token and no credential helper are written into the repository."""
-        name = self.connected_name(repository)
-        repo = self.repository_path(path)
-        self.check_config(repo)
-        url = f"https://github.com/{name}.git"
-        has_origin = self._git(repo, "remote", "get-url", "origin").returncode == 0
-        proc = self._git(repo, "remote", "set-url" if has_origin else "add", "origin", url)
-        if proc.returncode != 0:
-            return reply(False, "The origin remote could not be set.")
-        self.check_config(repo)
-        self.used(self.origin_repository(repo))
-        return {**reply(True, f"{repo} now uses {name} as origin."), "path": str(repo)}
-
-    def fetch(self, path: Any) -> dict[str, Any]:
-        repo, _ = self.prepare(path)
-        code, text = self._credentialed(repo, "fetch", "--no-recurse-submodules", "--prune", "origin")
-        return reply(code == 0, text or ("Fetched." if code == 0 else "git fetch failed."))
-
-    def pull(self, path: Any, branch: Any = None) -> dict[str, Any]:
-        """A credentialed fetch of the branch only. The worker never checks out or merges: a work-tree update runs
-        filters and other repository settings as the worker, so the agent fast-forwards in its own sandbox."""
-        repo, _ = self.prepare(path)
-        name = valid_branch(branch) if branch is not None else self.current_branch(repo)
-        code, text = self._credentialed(repo, "fetch", "--no-recurse-submodules", "origin",
-                                        f"+refs/heads/{name}:refs/remotes/origin/{name}")
-        if code != 0:
-            return reply(False, text or "git fetch failed.")
-        return reply(True, (text + "\n" if text else "") + f"Fetched origin/{name}. The worker does not update the "
-                     f"work tree; run `git merge --ff-only origin/{name}` in your own shell to fast-forward.")
-
-    def push(self, path: Any, branch: Any = None) -> dict[str, Any]:
-        """Guard, then push: the commit is pinned by id, an added allow mark refuses, then the guard's --push route."""
-        repo, repository = self.prepare(path)
-        name = valid_branch(branch) if branch is not None else self.current_branch(repo)
-        proc = self._git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}")
-        sha = proc.stdout.strip()
-        if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
-            raise GitHubError("That branch does not exist in this repository.")
-        spec = f"{sha}:refs/heads/{name}"
-        token = self.token_reader()
-        if not token:
-            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            scan = subprocess.run([self.python, "-I", "-c", ALLOW_SCAN, os.path.dirname(self.guard), str(repo),
-                                   "origin", spec], env=self.env(True), stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return reply(False, "The push check took too long and was stopped; nothing was pushed.")
-        if scan.returncode != 0 or not scan.stdout.strip().isdigit():
-            return reply(False, "The push could not be checked; nothing was pushed.\n"
-                         + redact_token(scan.stderr[-2000:], token) + self.recheck(repo))
-        if int(scan.stdout.strip()):
-            return reply(False, "An allow mark needs the owner; this push is refused. Nothing was pushed.")
-        try:
-            guard = subprocess.run([self.python, "-I", self.guard, "--repo", str(repo), "--push", "origin", spec],
-                                   env=self.env(True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                   timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return reply(False, "The push took too long and was stopped.")
-        text = redact_token((guard.stdout or "") + (guard.stderr or ""), token) + self.recheck(repo)
-        text = GUARD_ADVICE_RE.sub("push_guard: push refused. Remove what it found and commit again.", text)
-        if guard.returncode == 1:
-            return reply(False, "The push guard refused this push; nothing was pushed.\n" + text)
-        if guard.returncode != 0:
-            # "clean" comes just before the push, so a 403 of the guard's own read before it does not count.
-            if "push_guard: clean" in text and PUSH_REFUSED_RE.search(text):
-                self.pushed(repository, False)
-            return reply(False, "The push did not complete.\n" + text)
-        if "Everything up-to-date" not in text:  # nothing was written then, so nothing is shown
-            self.pushed(repository, True)
-        return reply(True, f"Pushed {sha[:12]} to {name}.\n" + text)
-
-
-def reply(ok: bool, text: str) -> dict[str, Any]:
-    return {"ok": bool(ok), "text": redact_token(str(text))[:REPLY_LIMIT]}
+def load_guard(path: str):
+    """The push guard as a module, from its own path: in the image it is not in the folder of the worker's modules."""
+    try:
+        spec = importlib.util.spec_from_file_location("bundled_push_guard", path)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    except Exception as exc:
+        raise GitHubError("The text could not be checked; nothing was sent.") from exc
+    return guard
 
 
 class GitHubService:
-    """The sign-in's state, the routes' actions, the hourly check and the socket the github_git tool uses."""
+    """The sign-in's state, the routes' actions, the hourly check and the socket the GitHub tools use."""
 
     def __init__(self, root: Path | Callable[[], Path], *, client_id: Callable[[], str] = lambda: "", http=None,
                  fire_event: Callable[[str, dict], Any] = lambda *_: None,
                  notify: Callable[[str, str], Any] = lambda *_: None,
                  find_task: Callable[[Any], str | None] = lambda _cap: None,
+                 may_write: Callable[[str], bool] = lambda _task_id: True,
                  runner: GitRunner | None = None, log: Callable[[str], Any] | None = None):
         self.store = Store(root)
         self.client_id = client_id
@@ -1073,6 +210,7 @@ class GitHubService:
         self.fire_event = fire_event
         self.notify = notify
         self.find_task = find_task
+        self.may_write = may_write  # False while the chat's running turn has the read-only sandbox
         self.log = log or (lambda text: print(text, flush=True))
         self.lock = threading.RLock()
         self.git_lock = threading.Lock()
@@ -1097,6 +235,13 @@ class GitHubService:
         """Whether git may run at all; with access_changed, only while a repository is still usable."""
         state = self.current_state()
         return state in ("ok", "near_expiry") or (state == "access_changed" and bool(self.connected_repositories()))
+
+    def cannot_work_text(self) -> str:
+        """Why git may not run now. In the state failed a sign-in is stored, and only its check did not succeed."""
+        if self.current_state() == "failed":
+            return ("The add-on could not check the GitHub sign-in, so GitHub work waits. The sign-in is still stored. The "
+                    "add-on checks it again every hour, and the owner can test it again on the add-on page.")
+        return "GitHub is not connected on this box; the owner connects it on the add-on page."
 
     def pick(self, repository: Any) -> None:
         """The owner chose this repository with Clone or Link on the page, so Codex may use it from now on. A
@@ -1191,6 +336,7 @@ class GitHubService:
             "extra": list(state.get("extra") or []),
             "permissions": state.get("permissions"),
             "permission_problem": state.get("permission_problem"),
+            "options": github_options.describe(state, credential.get("kind"), picked_repositories(state)),
             "expires_at": state.get("expires_at"),
             "connected_at": state.get("connected_at"),
             "last_check": {"at": last.get("at"), "state": last.get("state"), "reason": last.get("reason")} if last else None,
@@ -1203,8 +349,38 @@ class GitHubService:
     def prompt_note(self) -> str:
         if not self.can_work():
             return ""
-        return ("To clone, link, fetch, pull or push a GitHub repository use the github_git tool; git has no network and no "
-                "credential in your shell.\n\n")
+        return ("To clone, link, fetch or pull a GitHub repository use the github_git tool, and to push use the github_push "
+                "tool; git has no network and no credential in your shell.\n\n")
+
+    # -- the owner's options -------------------------------------------------------------------------------
+    def set_option(self, option: Any, on: Any) -> dict[str, Any]:
+        """Turn one extra power on or off. Only the page's route calls this; the tool's socket has no such operation."""
+        if not isinstance(option, str) or option not in github_options.OPTIONS or not isinstance(on, bool):
+            raise GitHubError("Give one option (" + ", ".join(github_options.OPTIONS) + ") and on as true or false.")
+        with self.store.lock:
+            if not self.store.read_credential():
+                raise GitHubError("GitHub is not connected.")
+            state = self.store.read_state()
+            state["options"] = {**github_options.switches(state), option: on}
+            self.store.write_state(state)
+        self.log(f"GitHub option {option}: {'on' if on else 'off'}.")
+        return self.status()
+
+    def require(self, option: str, repository: str | None = None) -> None:
+        """Refuse an option that is off or not granted, before any request goes to GitHub.
+
+        repository: the one the work is for, whose installation then decides; the picked ones when it is not named.
+        """
+        with self.store.lock:
+            credential = self.store.read_credential()
+            state = self.store.read_state() if credential else {}
+        if not github_options.switches(state)[option]:  # no page sets the switches, so this names no setting
+            raise GitHubError(f"{github_options.OPTIONS[option].label} are off in this app, and its page has no control "
+                              "that turns them on.")
+        names = [repository] if repository else picked_repositories(state)
+        refusal = github_options.refusal(option, state, (credential or {}).get("kind"), names)
+        if refusal:
+            raise GitHubError(refusal)
 
     # -- connecting ----------------------------------------------------------------------------------------
     def _stored_works(self) -> bool:
@@ -1263,6 +439,8 @@ class GitHubService:
                 raise GitHubError("The new sign-in has no repository that it can read and write, so the add-on keeps "
                                   "the one it has. " + next_step(state, {"kind": kind, "token": token})
                                   + " To use the new one anyway, disconnect first with Sign out (Disconnect).")
+            if same_account(stored, state):  # another account starts with every option off
+                state["options"] = github_options.switches(stored)
             previous = stored.get("last_check", {}).get("state") if credential else "disconnected"
             self.store.write_credential(kind, token, live.get("expires_at"))
             try:
@@ -1388,7 +566,11 @@ class GitHubService:
             live = inspect_access(self.http, credential["token"], credential["kind"], state.get("token_repository"),
                                   watched_repositories(state))
         except Revoked:
-            result = {"state": "revoked", "reason": "GitHub refused the stored sign-in", "missing": [], "extra": []}
+            # GitHub answers 401 for both; the stored date tells an expired sign-in from a revoked one.
+            expires = parse_time(state.get("expires_at") or credential.get("expires_at"))
+            ended, reason = (("expired", "the sign-in has expired") if expires and expires <= now
+                             else ("revoked", "GitHub refused the stored sign-in"))
+            result = {"state": ended, "reason": reason, "missing": [], "extra": []}
         except Unreachable:
             unreachable = True
         except GitHubError as exc:
@@ -1398,7 +580,7 @@ class GitHubService:
                 return self.status()
             self.failures = self.failures + 1 if unreachable else 0
             if self.failures >= FAILURES_BEFORE_FAILED:
-                result = {"state": "failed", "reason": "GitHub could not be reached three times in a row",
+                result = {"state": "failed", "reason": "GitHub could not be reached or could not answer three times in a row",
                           "missing": [], "extra": []}
             # Read again: a repository git used, the owner picked or a push tested while GitHub answered stays.
             state = self.store.read_state()
@@ -1501,8 +683,27 @@ class GitHubService:
                 self.log("GitHub access check failed to run.")
             stop.wait(60)
 
-    # -- the github_git tool -------------------------------------------------------------------------------
+    # -- the GitHub tools ----------------------------------------------------------------------------------
+    def offered_operations(self) -> list[str]:
+        """The operations the tools list: the ones that need no switch, and the ones whose switch is on."""
+        with self.store.lock:
+            on = github_options.switches(self.store.read_state() if self.store.read_credential() else {})
+        needs = {name: option for name, (option, _) in {**READS, **WRITES}.items()}
+        return [name for name in OPERATIONS if name not in needs or on[needs[name]]]
+
+    def read_only_text(self) -> str:
+        """Why a turn may not write: the app option "Sandbox mode" (codex_sandbox), or else the chat's own mode. The
+        app's options file is beside the sign-in's folder; one that cannot be read names the chat's mode."""
+        options = self.store._read(self.store.root.parent / "options.json") or {}
+        if options.get("codex_sandbox") == "read-only":
+            return ('The app option "Sandbox mode" is read-only, so a chat in Ask for approval or Approve for me cannot do '
+                    "this. The owner can set it to workspace-write on the app's Configuration tab and restart the app. A "
+                    "chat that is Read only itself must also be switched to Ask for approval.")
+        return "This chat is Read only. Switch it to Ask for approval to do this."
+
     def dispatch(self, payload: Any) -> dict[str, Any]:
+        if payload == {"list": "operations"}:  # the tool's program asks this before a chat's exchange, so no thread id
+            return {"ok": True, "operations": self.offered_operations()}
         if not isinstance(payload, dict) or set(payload) != {"operation", "arguments", "thread_id"}:
             raise GitHubError("A GitHub request needs exactly operation, arguments and thread_id.")
         task_id = self.find_task(payload["thread_id"])
@@ -1510,18 +711,25 @@ class GitHubService:
             raise GitHubError("This exchange has ended.")
         operation, args = payload["operation"], payload["arguments"]
         if operation not in OPERATIONS:
-            raise GitHubError("The operations are " + ", ".join(OPERATIONS) + ".")
-        allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"}, "push": {"path", "branch"},
-                   "clone": {"repository", "folder"}, "link": {"repository", "path"}}[operation]
-        required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"}}.get(operation, {"path"})
+            raise GitHubError("The operations are " + ", ".join(self.offered_operations()) + ".")
+        if operation not in READ_ONLY_OPERATIONS and not self.may_write(task_id):
+            return reply(False, self.read_only_text())
+        api = {name: takes for name, (_, takes) in {**READS, **WRITES}.items()}
+        allowed = {"repos": set(), "fetch": {"path"}, "pull": {"path", "branch"},
+                   "push": {"path", "branch", "repository"}, "clone": {"repository", "folder"}, "link": {"repository", "path"}, **api,
+                   "pr_open": {*api["pr_open"], "draft"}}[operation]
+        required = {"repos": set(), "clone": {"repository"}, "link": {"repository", "path"},
+                    **api}.get(operation, {"path"})
         if not isinstance(args, dict) or set(args) - allowed or required - set(args):
             raise GitHubError(f"{operation} takes " + (", ".join(sorted(allowed)) or "no arguments") + ".")
         if not self.can_work():
-            return reply(False, "GitHub is not connected on this box; the owner connects it on the add-on page.")
+            return reply(False, self.cannot_work_text())
         if operation == "repos":
             status, usable = self.status(), {name.lower() for name in self.connected_repositories()}
             return reply(True, json.dumps({"account": (status["account"] or {}).get("login"), "repositories": [
                 repo for repo in status["repositories"] if repo["full_name"].lower() in usable]}))
+        if operation in api:
+            return self.ask_api(operation, args)
         if operation in ("clone", "link"):
             return self.local(operation, args)
         if not self.git_lock.acquire(blocking=False):
@@ -1531,9 +739,38 @@ class GitHubService:
                 return self.runner.fetch(args["path"])
             if operation == "pull":
                 return self.runner.pull(args["path"], args.get("branch"))
-            return self.runner.push(args["path"], args.get("branch"))
+            return self.push_runner(args).push(args["path"], args.get("branch"))
         finally:
             self.git_lock.release()
+
+    def push_runner(self, args: dict[str, Any]) -> GitRunner:
+        """The runner for one push. With a repository, which github_push always names, it can push to that one only,
+        so the push goes where the permission card said, also when the origin changes in between."""
+        if "repository" not in args:
+            return self.runner
+        name = self.runner.connected_name(args["repository"])
+        origin = self.runner.prepare(args["path"])[1]
+        if origin != name:
+            raise GitHubError(f"The origin of that work tree is {origin}, not {name}; nothing was pushed.")
+        runner = copy.copy(self.runner)
+        runner.connected = lambda: [name]
+        return runner
+
+    def ask_api(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
+        """One operation of GitHub's API. It takes no git_lock, so it never waits for a push, and it changes no state
+        here."""
+        import github_api  # here, because github_api imports this module
+
+        name = self.runner.connected_name(args["repository"])  # sends nothing; the switch depends on the repository
+        self.require({**READS, **WRITES}[operation][0], name)
+        token = self.store.read_token()
+        if not token:
+            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
+        values = {key: value for key, value in args.items() if key != "repository"}
+        if operation in WRITES:
+            guard = load_guard(self.runner.guard)
+            return reply(True, github_api.WRITERS[operation](self.http, token, name, guard, **values))
+        return reply(True, github_api.READERS[operation](self.http, token, name, **values))
 
     def local(self, operation: str, args: dict[str, Any], owner: bool = False) -> dict[str, Any]:
         """clone or link, for the tool and for the page. owner: an administrator asks on the page, which also
@@ -1541,7 +778,7 @@ class GitHubService:
         if owner:
             self.pick(args.get("repository"))
         if not self.can_work():
-            raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
+            raise GitHubError(self.cannot_work_text())
         if not self.git_lock.acquire(blocking=False):
             return reply(False, "Another GitHub operation is running; try again when it ends.")
         try:
@@ -1684,6 +921,12 @@ def register(page: WorkerPage, service: GitHubService) -> GitHubService:
     @admin
     def github_accept():
         return jsonify(ok=True, github=service.accept())
+
+    @app.post("/github/options", endpoint="github_options")
+    @admin
+    def github_option():
+        value = body()
+        return jsonify(ok=True, github=service.set_option(value.get("option"), value.get("on")))
 
     def local_route(operation, keys):
         value = body()

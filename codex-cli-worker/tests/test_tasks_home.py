@@ -279,7 +279,6 @@ class StartOrder(unittest.TestCase):
         self.addCleanup(isolated_app_folders(server, Path(temp.name)).close)
         patchers += [
             patch.object(server, "read_options", return_value={}),
-            patch.object(server.protected_policy, "policy_problem", return_value=""),
             patch.object(server, "make_worker_undumpable", return_value=True),
             patch.object(server.interaction_logs, "close_abandoned"),
             patch.object(server, "load_task_index", side_effect=record("load_task_index", stop=True)),
@@ -364,7 +363,7 @@ class BackupFolder(Sandbox):
 
     def test_the_backup_folder_is_offered_in_workspace_write(self):
         run_dir = self.data / "codex_tasks" / "chat" / "turns" / "t1"
-        folder = server.codex_backup_dir(run_dir, {"codex_sandbox": "workspace-write"})
+        folder = server.codex_backup_dir(run_dir, "workspace-write")
         self.assertEqual(folder, run_dir / "backups")
         self.assertEqual(server.private_writable_root(folder), [])  # Not made yet.
         folder.mkdir(parents=True)

@@ -20,6 +20,7 @@ from test_server import server
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals
+import test_approvals_approval_api as approval_api
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
@@ -152,15 +153,13 @@ class FixedTextTests(unittest.TestCase):
                       description)
         self.assertIn("A message you can answer from what you know and from the chat needs no call.", description)
 
-    def test_the_tool_needs_no_approval_and_the_app_thread_rules_point_to_it(self):
-        """exchange_info is approved like history; the remote-control rules tell an app thread to call it on the page."""
+    def test_the_tool_needs_no_approval(self):
+        """exchange_info is approved like history."""
         args = server.data_mcp_args()
         self.assertIn('mcp_servers.home_assistant_data.tools.exchange_info.approval_mode="approve"', args)
         tool = next(tool for tool in ha_data_mcp.TOOLS if tool["name"] == "exchange_info")
         self.assertTrue(tool["annotations"]["readOnlyHint"])
         self.assertEqual(tool["inputSchema"]["properties"], {})
-        with patch.object(server, "read_options", return_value={}):
-            self.assertIn("call the home_assistant_data exchange_info tool first", server.remote_control_instructions({}))
 
 
 class ExchangeRecordTests(unittest.TestCase):
@@ -213,7 +212,7 @@ class ExchangeRecordTests(unittest.TestCase):
                 info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Fix it")
                 self.assertTrue(message.startswith(server.RULES_POINTER + "\n\n"))
                 self.assertEqual(info["rules"], server.build_page_instructions())
-                self.assertIn(server.BUILTIN_INSTRUCTIONS, info["rules"])
+                self.assertIn(server.builtin_instructions(), info["rules"])
                 info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Again")
                 self.assertEqual(message, "Again")
                 self.assertNotIn("rules", info)
@@ -547,7 +546,7 @@ class StatusRunTests(unittest.TestCase):
     """A whole exchange through run_task with a stand-in app server (messages written by hand, see the top)."""
 
     # The same isolated worker as the approval run tests: temporary storage, no Home Assistant, no notifications.
-    setUp = approvals.ApprovalRunTests.setUp
+    setUp = approval_api.ApprovalRunTests.setUp
 
     def process(self, items, final_text):
         """A stand-in app server that answers the handshake, then sends the items and the final answer of the turn."""

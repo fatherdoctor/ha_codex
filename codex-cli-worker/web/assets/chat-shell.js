@@ -5,9 +5,11 @@ const welcome = $("messages").innerHTML;
 /**
  * Open or close the sidebar, which slides over the chat on narrow screens.
  * There, whichever of the two is out of reach is made inert. Closing also
- * closes the chat actions menu; opening moves focus to New chat.
+ * closes the chat actions menu; opening moves focus to New chat. While a
+ * batch of requests runs, an open sidebar stays open.
  */
 function sidebar(open) {
+  if (chatBatch.busy) open ||= document.body.classList.contains("sidebar-open");
   if (!open) closeChatMenu();
   document.body.classList.toggle("sidebar-open", open);
   $("scrim").hidden = !open;
@@ -22,57 +24,52 @@ function resizeInput() {
   $("message").style.height = "auto";
   $("message").style.height = Math.min(180, $("message").scrollHeight) + "px";
 }
-/** Say when a waiting message will start, from its place in the queue. */
-function queueNote(entry) {
-  const ahead = entry.position - 1;
-  return ahead > 0
-    ? `Starts on its own after the running chat and the ${ahead === 1 ? "message" : `${ahead} messages`} ahead of it in the queue.`
-    : "Next in line. Starts on its own when the running chat finishes.";
+/** Say when the open chat's waiting message will start. The list shows its place in the queue. */
+function queueNote() {
+  return heldByQuestion(state.task)
+    ? "Waits until you have answered the question."
+    : "Starts when a chat finishes.";
 }
 /**
- * Update the controls around the open chat from state: whether Send, Stop
- * task, New chat, and Attach can be used, whether sending means queueing, the
- * notice above the composer, the hint below it, and the picker.
+ * Update the controls around the open chat from state: whether Send, Stop,
+ * New chat, and Attach can be used, whether sending means queueing, the
+ * notice above the composer, and the picker.
  */
 function controls() {
   const task = state.task;
-  const working =
-    Boolean(task && ["queued", "running"].includes(task.status)) ||
-    (Boolean(state.active) && state.active === state.id);
-  const waiting = Boolean(task?.queued_message);
-  // While another chat works, a message sent here waits in the queue instead.
-  const queueing = Boolean(state.active) && state.active !== state.id;
+  const working = chatWorking();
+  // A message that a question holds back does not stop the answer to that question.
+  const held = heldByQuestion(task);
+  const waiting = Boolean(task?.queued_message) && !held;
+  // While this chat works, or no more chats can, a message sent here waits in the queue instead.
+  const queueing = working || state.full;
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
     !state.catalog ||
     state.settingsBusy ||
     state.busy ||
     state.loading ||
-    working ||
     waiting ||
-    (state.id !== null && !task?.can_continue);
+    // A running task can take a message before its session is saved.
+    (state.id !== null && !taskActive() && !task?.can_continue);
   $("send").disabled =
     blocked || preparingCount(state.files) > 0 || !$("message").value.trim();
   for (const button of document.querySelectorAll("#messages .choice"))
-    button.disabled = blocked;
+    button.disabled = blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
     button.disabled = state.busy || button.dataset.canAllow === "false";
   $("send").setAttribute(
     "aria-label",
     queueing ? "Add message to queue" : "Send message",
   );
-  $("send").title = queueing
-    ? "Add to the queue. It starts when the running chat finishes."
-    : "";
+  $("send").title = working
+    ? "Add to the queue. It is sent when the current answer is done."
+    : queueing
+      ? "Add to the queue. It starts when a chat finishes."
+      : "";
   $("send").classList.toggle("queueing", queueing);
-  // While this chat's task runs or waits to run, the send button is the stop
-  // button, whatever the message box holds. Send cannot be used then anyway
-  // (see blocked), and a draft must never take away the only way to stop.
-  const running = Boolean(task && ["queued", "running"].includes(task.status));
-  $("cancel").hidden = !running;
-  $("cancel").disabled = state.busy;
-  $("send").hidden = running;
-  $("new-chat").disabled = state.busy || state.settingsBusy;
+  placeStop();
+  $("new-chat").disabled = state.busy || state.settingsBusy || chatBatch.busy;
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
     button.hidden = !chatOf(state.id) || task?.status === "in_queue";
@@ -81,17 +78,21 @@ function controls() {
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
   let notice = "";
-  if (waiting)
+  if (task?.permission_required)
+    notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
+  else if (held)
+    notice = "Answer the question above first. Your waiting message is sent after that.";
+  else if (waiting)
     notice =
       "This chat's message is waiting in the queue and has not been sent yet. You can edit or remove it above.";
-  else if (task?.permission_required)
-    notice = "Review the permission request above to continue, or stop the task.";
   else if (working)
-    // A working chat shows no notice here; the in-chat "Working on your request" line says it.
-    notice = "";
+    // The in-chat "Working on your request" line says that the chat works; here only another choice shows.
+    notice = nextChoiceNote();
   else if (task && !task.can_continue)
     notice =
       "This chat has no saved session to continue. Start a new chat and include the context you need.";
+  else if (queueing && state.activeIds.size > 1)
+    notice = "Other chats are working. You can send this message now; it will wait in the queue and start on its own when a chat finishes.";
   else if (queueing)
     notice = `Another chat is working. You can send this message now; it will wait in the queue and start on its own when the running chat ${
       state.queue.length
@@ -101,7 +102,9 @@ function controls() {
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
   renderPicker();
+  renderSelectBar();
   document.dispatchEvent(new Event("chat-view"));
+  unlockMode();
 }
 /** Find a loaded sidebar chat by task id. */
 function chatById(id) {
@@ -140,8 +143,8 @@ function renderRow(chat, queued = null) {
   main.dataset.taskId = chat.task_id;
   main.setAttribute("aria-current", String(chat.task_id === state.id));
   const heading = textNode("span", "", "row-title");
-  if (queued) heading.append(queueIcon());
-  else if (chat.status === "running") heading.append(spinnerIcon());
+  if (chat.status === "running" || chatWorks(chat.task_id)) heading.append(spinnerIcon());
+  else if (queued) heading.append(queueIcon());
   else if (chat.pinned) heading.append(pinIcon());
   else heading.append(chatIcon());
   heading.append(textNode("span", title));
@@ -188,6 +191,7 @@ function renderRow(chat, queued = null) {
   // On a phone the side bar stays open, so the owner can look at several chats; its scrim or the close button shuts it.
   main.onclick = () => selectChat(chat.task_id, false, true);
   row.append(main);
+  if (selectingChats()) return pickRow(row, main, title);
   // A chat that is still waiting for its first message has nothing to pin or rename yet.
   if (!chatById(chat.task_id)) return row;
   const actions = textNode("button", "⋯", "row-menu");
@@ -209,11 +213,14 @@ function renderRow(chat, queued = null) {
  * focus and an open chat actions menu on the rows that replace the old ones.
  */
 function renderList() {
+  syncPicks();
   const signature = JSON.stringify([
     state.chats,
     state.id,
     menu.id,
     state.queue,
+    [...state.activeIds],
+    pickSignature(),
   ]);
   if (signature === state.listSignature) return;
   state.listSignature = signature;
@@ -271,15 +278,21 @@ function renderList() {
 }
 /**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
- * or the next 20 when older is set. Updates state.chats and state.active,
- * redraws the list, and opens a new chat when the open one is gone.
+ * or the next 20 when older is set. Updates state.chats and the chats that work,
+ * redraws the list, and opens a new chat when the open one is gone. While a
+ * batch runs only its own closing read is sent, and an answer from before a
+ * batch or a list switch is dropped; both return null, else the answer.
  */
-async function loadList(older = false) {
+async function loadList(older = false, closing = false) {
+  if (chatBatch.busy && !closing) return null;
+  const { mark } = chatBatch;
   const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
   const offset = older ? state.chats.length : 0;
   const data = await api(
     `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`,
   );
+  if (mark !== chatBatch.mark) return null;
+  chatBatch.listPending = false;
   // A full refresh covers every loaded chat, so drop entries the server no
   // longer returns, such as a chat deleted here or in another tab.
   const kept = older || state.chats.length > 500 ? state.chats : [];
@@ -288,8 +301,8 @@ async function loadList(older = false) {
   for (const chat of data.tasks) merged.set(chat.task_id, chat);
   state.chats = [...merged.values()].sort(chatOrder);
   state.next = state.chats.length < data.total ? state.chats.length : null;
-  const activeChanged = state.active !== data.active_task_id;
-  state.active = data.active_task_id;
+  const worked = chatWorks(state.id);
+  noteWorking(data);
   state.queue = Array.isArray(data.queue) ? data.queue : [];
   // The archived view lists other chats, so it leaves the approvals of the main list as they were.
   if (!state.archived)
@@ -297,10 +310,21 @@ async function loadList(older = false) {
   if (hadSelected && !merged.has(state.id)) await selectChat(null);
   markRead(state.id);
   renderList();
-  // Approval panels in the open chat depend on whether any chat is working.
-  if (activeChanged && state.task) renderTask();
+  if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
+  return data;
 }
+/** Take over which chats work from an answer of the list. An older worker names one chat and never says full. */
+function noteWorking(data) {
+  const one = data.active_task_id ? [data.active_task_id] : [];
+  state.activeIds = new Set(Array.isArray(data.active_task_ids) ? data.active_task_ids : one);
+  state.full = typeof data.full === "boolean" ? data.full : state.activeIds.size > 0;
+  state.active = data.active_task_id; // The oldest one; chat-settings.js reads it.
+}
+// chat-settings.js reads the list when the oldest working chat ends its answer; this does it for the others.
+document.addEventListener("chat-exchange-end", () => {
+  if (chatWorks(state.id) && state.active !== state.id) loadList().catch(() => {}); // The refresh reports worker problems.
+});
 const LAST_CHAT_KEY = "codex-last-chat";
 /** Remember the open chat, or forget it for a new chat, so a reload returns to it. */
 function rememberChat(id) {
@@ -442,7 +466,7 @@ function closeChatMenu(focus = false) {
 /** Show the actions for one chat, anchored to its button or as a sheet on phones. */
 function openChatMenu(id, trigger, point = null) {
   const chat = chatOf(id);
-  if (id && !chat) return;
+  if (chatBatch.busy || (id && !chat)) return;
   if (id === menu.id && !$("chat-menu").hidden) return;
   closeChatMenu();
   closePicker();
@@ -458,7 +482,7 @@ function openChatMenu(id, trigger, point = null) {
     : "Pin chat";
   const remove = panel.querySelector('[data-action="delete"]');
   const working =
-    ["queued", "running"].includes(chat?.status) || state.active === id;
+    ["queued", "running"].includes(chat?.status) || chatWorks(id);
   remove.disabled = working;
   remove.title = working ? "Stop this task before deleting it." : "";
   const sheet = matchMedia("(max-width:700px)").matches;
@@ -469,8 +493,9 @@ function openChatMenu(id, trigger, point = null) {
   if (!sheet) positionChatMenu();
   menu.trigger?.setAttribute("aria-expanded", "true");
   menu.trigger?.closest(".chat-row")?.classList.add("menu-open");
-  for (const action of ["pin", "rename", "share", "schedule", "delete", "archive"])
+  for (const action of ["pin", "rename", "share", "schedule", "select", "delete", "archive"])
     panel.querySelector(`[data-action="${action}"]`)?.toggleAttribute("disabled", !id ||
+      (action === "select" && chatBatch.listPending) ||
       (["delete", "archive"].includes(action) && (working || Boolean(state.task?.queued_message))));
   panel.querySelector('[data-action="archive"]').textContent = chat?.archived ? "Restore chat" : "Archive";
   menuItems()[0]?.focus();
@@ -508,7 +533,7 @@ document.addEventListener(
 $("chat-list").addEventListener("pointerdown", (event) => {
   cancelLongPress();
   const row = event.target.closest(".row-main");
-  if (!row || !event.isPrimary || !["touch", "pen"].includes(event.pointerType))
+  if (!row || selectingChats() || !event.isPrimary || !["touch", "pen"].includes(event.pointerType))
     return;
   menu.pressStart = { x: event.clientX, y: event.clientY };
   menu.longPress = setTimeout(() => {
@@ -534,6 +559,7 @@ $("chat-list").addEventListener("contextmenu", (event) => {
   const row = event.target.closest(".chat-row");
   if (!row) return;
   event.preventDefault();
+  if (selectingChats()) return;
   const id = row.querySelector(".row-main").dataset.taskId;
   // Android raises contextmenu for the same long press; keep one menu and drop the click.
   const touch = Boolean(menu.pressStart);
@@ -552,7 +578,7 @@ $("chat-list").addEventListener("keydown", (event) => {
     (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
   ) {
     event.preventDefault();
-    openChatMenu(row.dataset.taskId);
+    if (!selectingChats()) openChatMenu(row.dataset.taskId);
   }
 });
 $("chat-list").addEventListener("scroll", () => {
@@ -612,6 +638,7 @@ $("chat-menu").addEventListener("click", async (event) => {
   else if (action === "rename") openRename(id);
   else if (action === "delete") openDelete(id);
   else if (action === "share") openShare(id);
+  else if (action === "select") startSelecting(id);
   else document.dispatchEvent(new CustomEvent("thread-action", {detail: {action, id}}));
 });
 /**
@@ -710,17 +737,26 @@ $("share-form").addEventListener("submit", async (event) => {
     $("share-dialog").close();
   }, (error) => dialogError("share", error));
 });
+/** The question before the delete of one chat. */
+function deleteQuestion(chat) {
+  return `“${chat.title || "Untitled chat"}” and its saved history will be removed. This cannot be undone.`;
+}
 /** Open the delete confirmation dialog for a chat. */
 function openDelete(id) {
   const chat = chatOf(id);
-  if (!chat) return;
+  if (!chat || chatBatch.busy) return;
   $("delete-dialog").dataset.chatId = id;
-  $("delete-text").textContent =
-    `“${chat.title || "Untitled chat"}” and its saved history will be removed. This cannot be undone.`;
-  $("delete-confirm").disabled = false;
-  dialogError("delete", null);
-  $("delete-dialog").showModal();
-  $("delete-cancel").focus();
+  chatBatch.plan = null;
+  showDeleteDialog("Delete chat?", deleteQuestion(chat));
+}
+/** Take a deleted chat off the page: its row, settings and drafts, and the chat itself when it was open. */
+async function forgetChat(id, keepSidebar = false) {
+  state.chats = state.chats.filter((chat) => chat.task_id !== id);
+  state.chatSettings.delete(id);
+  if (state.id === id) await selectChat(null, false, keepSidebar);
+  state.drafts.delete(id);
+  state.draftFiles.delete(id);
+  renderList();
 }
 $("delete-cancel").onclick = () => $("delete-dialog").close();
 for (const name of ["rename", "share", "delete"])
@@ -740,27 +776,24 @@ for (const name of ["rename", "share", "delete"])
     (trigger || $("new-chat")).focus();
   });
 $("delete-confirm").onclick = () => {
+  if (chatBatch.plan) return deletePicked();
   const id = $("delete-dialog").dataset.chatId;
   return busyAction($("delete-confirm"), async () => {
     await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
-    state.chats = state.chats.filter((chat) => chat.task_id !== id);
-    state.chatSettings.delete(id);
     $("delete-dialog").close();
-    if (state.id === id) await selectChat(null);
-    state.drafts.delete(id);
-    state.draftFiles.delete(id);
-    renderList();
+    await forgetChat(id);
     await loadList();
   }, (error) => dialogError("delete", error));
 };
 $("new-chat").onclick = () => selectChat(null);
 $("menu").onclick = () => sidebar(true);
 $("close-sidebar").onclick = $("scrim").onclick = () => {
+  if (chatBatch.busy) return;
   sidebar(false);
   $("menu").focus();
 };
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") sidebar(false);
+  if (event.key === "Escape" && !selectEscape()) sidebar(false);
 });
 matchMedia("(max-width:700px)").addEventListener("change", () =>
   sidebar(false),
@@ -776,11 +809,28 @@ $("refresh").onclick = async () => {
   }
 };
 $("load-more").onclick = () => busyAction($("load-more"), () => loadList(true), showError);
-$("cancel").onclick = async () => {
+/** Put the text of a message that Stop took back into the message box, before a draft that is there. */
+function returnMessage(text) {
+  const draft = $("message").value;
+  $("message").value = draft.trim() ? `${text}\n\n${draft}` : text;
+  resizeInput();
+}
+stopButton.onclick = async () => {
+  const id = state.id;
+  // The worker returns only the text; the files of the message are gone.
+  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === id)]
+    .some((entry) => entry?.prompt_attachments?.length);
   state.busy = true;
   controls();
+  showError(null);
   try {
-    await api(`tasks/${encodeURIComponent(state.id)}/cancel`, {});
+    const data = await api(`tasks/${encodeURIComponent(id)}/cancel`, {});
+    if (data.returned_message) {
+      returnMessage(data.returned_message);
+      if (hadFiles)
+        showError("Your waiting message is back in the message box, without its files. Add the files again.");
+      state.generation++; // A read already on its way still shows the message as waiting.
+    }
     await fetchSelected();
     await loadList();
   } catch (error) {
@@ -792,29 +842,43 @@ $("cancel").onclick = async () => {
 };
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 480;
-const SIDEBAR_DEFAULT = 260;
+const SIDEBAR_KEY = "codex-sidebar-width";
+const bigScreen = matchMedia("(min-width: 1600px)"); // As in chat-accounts.css.
+let chosenWidth = null; // The width that the user set by hand, or null for the default of the window.
 /**
- * Set the sidebar width in pixels, kept between 200 and 480 and leaving 360
- * for the chat when the window allows, and remember it for the next visit.
+ * Show the sidebar at the chosen width, or at the default of this window,
+ * kept between 200 and 480 pixels and leaving 360 for the chat when the
+ * window allows. Returns the width.
  */
-function setWidth(value) {
+function drawWidth() {
   const width = Math.max(
     SIDEBAR_MIN,
-    Math.min(SIDEBAR_MAX, Number(value) || SIDEBAR_DEFAULT, innerWidth - 360),
+    Math.min(SIDEBAR_MAX, chosenWidth || (bigScreen.matches ? 360 : 260), innerWidth - 360),
   );
   document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
   $("divider").setAttribute("aria-valuenow", String(width));
+  return width;
+}
+/** Take a width that the user set by hand and remember it for the next visit; null goes back to the default. */
+function setWidth(value) {
+  chosenWidth = value;
+  const width = drawWidth();
+  if (value !== null) chosenWidth = width;
   try {
-    localStorage.setItem("codex-sidebar-width", String(width));
+    if (value === null) localStorage.removeItem(SIDEBAR_KEY);
+    else localStorage.setItem(SIDEBAR_KEY, `${width}px`);
   } catch (_) {
     /* Storage may be disabled. */
   }
 }
 try {
-  setWidth(localStorage.getItem("codex-sidebar-width") || SIDEBAR_DEFAULT);
+  // Earlier versions saved their default on every visit, as "260" with no unit: nobody chose that one.
+  const saved = localStorage.getItem(SIDEBAR_KEY);
+  if (saved !== "260") chosenWidth = parseInt(saved, 10) || null;
 } catch (_) {
-  setWidth(SIDEBAR_DEFAULT);
+  /* Storage may be disabled. */
 }
+drawWidth();
 $("divider").addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   $("divider").setPointerCapture(event.pointerId);
@@ -829,8 +893,8 @@ $("divider").addEventListener("pointerup", (event) => {
 $("divider").addEventListener("lostpointercapture", () =>
   document.body.classList.remove("resizing"),
 );
-// A double-click gives back the default width.
-$("divider").addEventListener("dblclick", () => setWidth(SIDEBAR_DEFAULT));
+// A double-click gives back the default width of this window.
+$("divider").addEventListener("dblclick", () => setWidth(null));
 $("divider").addEventListener("keydown", (event) => {
   if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
     event.preventDefault();
@@ -841,7 +905,7 @@ $("divider").addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("resize", () => {
-  if (innerWidth > 700) setWidth($("divider").getAttribute("aria-valuenow"));
+  if (innerWidth > 700) drawWidth();
 });
 // A press anywhere outside the message box and the list closes the list.
 document.addEventListener("pointerdown", (event) => {
@@ -856,7 +920,7 @@ document.addEventListener("pointerdown", (event) => {
 let restore = Promise.resolve();
 /**
  * Read the list and the open chat; the first pass waits for the restored
- * chat. polls.refresh repeats it: every three seconds while a chat works,
+ * chat. polls.refresh repeats it: every three seconds while any chat works,
  * else every 12 seconds.
  */
 async function refresh() {
@@ -870,7 +934,23 @@ async function refresh() {
     showError(error);
   }
 }
-poll("refresh", refresh, () => (state.active ? 3000 : 12000));
+/** Show or hide the blocked-address banner from the worker's /status core_access payload. */
+function renderCoreAccess(access) {
+  const banner = $("core-access-banner");
+  const blocked = Boolean(access && access.state && access.state !== "clear" && access.message);
+  const message = blocked ? String(access.message) : "";
+  const steps = blocked && access.steps ? String(access.steps) : "";
+  // Read every minute: leave unchanged text alone so a screen reader does not repeat the alert.
+  const signature = blocked ? `${access.state}\n${message}\n${steps}` : "";
+  if (banner.dataset.shown !== signature) {
+    banner.dataset.shown = signature;
+    $("core-access-message").textContent = message;
+    $("core-access-steps").textContent = steps;
+  }
+  banner.hidden = !blocked;
+}
+document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
+poll("refresh", refresh, () => (state.activeIds.size ? 3000 : 12000));
 sidebar(false);
 controls();
 restore = reopenLastChat();

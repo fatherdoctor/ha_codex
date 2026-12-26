@@ -35,12 +35,9 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_live_proofs
 from test_live_proofs import (
-    CODEX,
     THREAD,
     WORKER,
     AppServer,
@@ -57,10 +54,7 @@ def worker_socket_names() -> list[str]:
     """Return the file name of every socket the worker serves, read from server.py's start-up lines."""
     source = (WORKER / "server.py").read_text(encoding="utf-8")
     names = re.findall(r'\.serve\(DATA_ROOT / "([^"]+\.sock)"\)', source)
-    # The ChatGPT app's call socket is a named constant, because relay_env hands its path to the call bridge.
-    assert "relay_call.serve(RELAY_CALL_SOCKET)" in source
-    names += re.findall(r'^RELAY_CALL_SOCKET = DATA_ROOT / "([^"]+\.sock)"$', source, re.MULTILINE)
-    assert len(names) >= 7, names
+    assert len(names) >= 5, names
     return names
 
 
@@ -363,91 +357,98 @@ class SandboxSockets(unittest.TestCase):
         self.assertEqual(reached, 0)
 
 
-def relay_bwrap() -> str | None:
-    """Return the Bubblewrap that starts the relay: the image's relay-bwrap, else the one in the Codex package."""
-    packaged = Path(CODEX).resolve().parents[1] / "codex-resources" / "bwrap"
-    for candidate in ("/opt/codex-sandbox/relay-bwrap", str(packaged)):
-        if os.access(candidate, os.X_OK):
-            return candidate
-    return None
+# The folder of the optional terminal's sockets (terminal_door.FOLDER), and the app's sandbox wrapper in the image.
+TERMINAL_FOLDER = Path("/run/codex-terminal")
+TERMINAL_SOCKETS = ("ttyd.sock", "tmux.sock")
+SANDBOX_WRAPPER = Path("/opt/codex-sandbox/bwrap")
 
-
-# Ubuntu's own kernel switch (Ubuntu 23.10 and later, so GitHub's ubuntu-24.04 runners). With it on, a user namespace
-# made by a process without capabilities, as Codex's sandbox inside the relay is, gets no capabilities, so Bubblewrap
-# cannot set up the sandbox's loopback ("loopback: Failed RTM_NEWADDR: Operation not permitted") and no command runs.
-# Home Assistant OS has no such switch. Turning it off only gives the nested sandbox more power, so a probe that is
-# still refused there proves at least as much as one refused with the switch on.
-USERNS_SWITCH = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-
-
-@contextlib.contextmanager
-def unrestricted_user_namespaces():
-    """Turn Ubuntu's user namespace restriction off while the block runs, and put back what was there."""
+TERMINAL_PROBE = r'''
+import errno, json, os, socket, sys
+folder, result = sys.argv[1], {}
+try:
+    result["names"] = sorted(os.listdir(folder))
+except OSError as error:
+    result["names"] = [errno.errorcode.get(error.errno, str(error.errno))]
+for name in sys.argv[2:]:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        before = USERNS_SWITCH.read_text(encoding="ascii").strip()
-    except FileNotFoundError:
-        yield  # Not an Ubuntu kernel: nothing to turn off.
-        return
-    if before != "0":
-        # Fails with PermissionError outside a privileged container; the container job runs with --privileged.
-        USERNS_SWITCH.write_text("0", encoding="ascii")
-    try:
-        yield
+        client.connect(os.path.join(folder, name))
+        client.sendall(b"probe\n")
+        result[name] = "connected"
+    except OSError as error:
+        result[name] = errno.errorcode.get(error.errno, str(error.errno))
     finally:
-        if before != "0":
-            USERNS_SWITCH.write_text(before, encoding="ascii")
+        client.close()
+print("PROBE " + json.dumps(result))
+'''
 
 
-@unittest.skipIf(relay_bwrap() is None and not os.environ.get("HA_TEST_REQUIRE_CODEX"), "no Bubblewrap for the relay")
-class RelaySandboxSockets(SandboxSockets):
-    """P8 for remote control: the same probes, with Codex started the way the relay starts it.
+@needs_cli
+class TerminalFolderHidden(unittest.TestCase):
+    """A sandboxed command cannot see the terminal's sockets, also when its sandbox has network access.
 
-    The relay runs `codex app-server --remote-control` inside its own Bubblewrap: a new user namespace with uid
-    and gid 1000, its own host name, and every capability dropped (remote_control.build_command). Codex then
-    starts each command in its own sandbox inside that namespace. This class proves that the nested sandbox
-    still refuses every socket, so the relay's keys can go on the same terms as the chat's.
-
-    The relay launcher in front of Bubblewrap is left out: it enters the relay's AppArmor label and drops
-    capabilities, and both only take abilities away, so they cannot turn a refused connect into an accepted one.
-    The modes are the ones the managed requirements allow the ChatGPT app: Read only, Default and Auto-review,
-    and Full access only while the owner's switch is on.
+    Behind those sockets is a shell with no sandbox. With network access the sandbox allows `connect`, so here the
+    proof is not the refused call of P8 but the wrapper's empty folder over /run/codex-terminal (codex-bwrap,
+    HIDDEN_DIRS). That needs the real folder and the app's wrapper, so the test runs in the image only.
     """
+
+    run_probe = SandboxSockets.run_probe
 
     @classmethod
     def setUpClass(cls) -> None:
-        import remote_control
+        if not SANDBOX_WRAPPER.is_file() and os.environ.get("HA_TEST_REQUIRE_CODEX") != "1":
+            raise unittest.SkipTest(f"the app's sandbox wrapper is not at {SANDBOX_WRAPPER}")
+        allow_local_sockets()
+        cleanup = contextlib.ExitStack()
+        cls.addClassCleanup(cleanup.close)
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        cls.root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="ha-terminal-folder-", dir=cache)))
+        (cls.root / "workspace").mkdir()
+        cls.model = ScriptedModel()
+        cleanup.callback(cls.model.close)
+        TERMINAL_FOLDER.mkdir(mode=0o700)
+        cleanup.callback(TERMINAL_FOLDER.rmdir)
+        cls.listeners = []
+        for name in TERMINAL_SOCKETS:
+            listener = Listener(TERMINAL_FOLDER / name)
+            cls.listeners.append(listener)
+            cleanup.callback((TERMINAL_FOLDER / name).unlink)
+            cleanup.callback(listener.server_close)
+            cleanup.callback(listener.shutdown)
+        probe = cls.root / "probe.py"
+        probe.write_text(TERMINAL_PROBE, encoding="utf-8")
+        cls.command = " ".join(shlex.quote(part) for part in
+                               [sys.executable, str(probe), str(TERMINAL_FOLDER), *TERMINAL_SOCKETS])
 
-        super().setUpClass()
-        bwrap = relay_bwrap()
-        assert bwrap is not None, "the container job needs /opt/codex-sandbox/relay-bwrap"
-        command = remote_control.build_command(CODEX, "Home Assistant")
-        assert command[:2] == [remote_control.RELAY_LAUNCHER, remote_control.RELAY_BWRAP], command
-        assert command[-2:] == ["--", CODEX], command
-        cls.relay_run = cls.root / "relay-run"
-        cls.relay_run.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(part) for part in [bwrap, *command[2:-1]])
-                                 + ' "$@"\n', encoding="utf-8")
-        launcher = cls.root / "relay-codex"
-        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(str(cls.relay_run))} {shlex.quote(CODEX)} "$@"\n',
-                            encoding="utf-8")
-        for script in (cls.relay_run, launcher):
-            script.chmod(0o755)
-        # AppServer reads the binary from test_live_proofs.CODEX when it starts a process.
-        cls.relay_codex = mock.patch.object(test_live_proofs, "CODEX", str(launcher))
-        cls.userns = contextlib.ExitStack()
-        cls.userns.enter_context(unrestricted_user_namespaces())
-        cls.relay_codex.start()
+    def setUp(self) -> None:
+        allow_local_sockets()
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.userns.close()
-        cls.relay_codex.stop()
-        super().tearDownClass()
+    def test_control_the_probe_reaches_the_sockets_outside_codex(self) -> None:
+        output = subprocess.run(self.command, shell=True, capture_output=True, text=True, timeout=30, check=True).stdout
+        result = json.loads(output.split("PROBE ", 1)[1])
+        self.assertEqual(result, {"names": sorted(TERMINAL_SOCKETS), **dict.fromkeys(TERMINAL_SOCKETS, "connected")})
 
-    def test_control_the_relay_start_enters_its_namespace(self) -> None:
-        """A control: the relay's start runs a program as uid 1000 under the relay's host name."""
-        output = subprocess.run([str(self.relay_run), "sh", "-c", "id -u; hostname"], capture_output=True,
-                                text=True, timeout=30, check=True).stdout
-        self.assertEqual(output.splitlines(), ["1000", "Home Assistant"])
+    @needs_network_namespace
+    def test_read_only_and_ask_for_approval_see_no_socket_with_or_without_network(self) -> None:
+        modes = {"Read only": ("read-only", {"type": "readOnly"}),
+                 "Ask for approval": ("workspace-write", {"type": "workspaceWrite",
+                                                          "writableRoots": [str(self.root / "workspace")]})}
+        for mode, (sandbox, policy) in modes.items():
+            for network in (False, True):
+                label = f"Terminal {mode} {'with' if network else 'without'} network"
+                with self.subTest(label=label):
+                    before = settled_count(self.listeners)
+                    result, _requests = self.run_probe(
+                        label, {"sandbox": sandbox},
+                        {"sandboxPolicy": {**policy, "networkAccess": network}, "approvalPolicy": "on-request",
+                         "approvalsReviewer": "user"})
+                    self.assertIsNotNone(result, f"{label}: the probe printed nothing, so it did not run in the "
+                                                 f"sandbox. Codex returned: {self.probe_output[:2000]}")
+                    self.assertFalse(set(result["names"]) & set(TERMINAL_SOCKETS), (label, result))
+                    for name in TERMINAL_SOCKETS:
+                        self.assertNotEqual(result[name], "connected", (label, result))
+                    self.assertEqual(settled_count(self.listeners), before, f"{label}: a socket accepted a connection")
 
 
 if __name__ == "__main__":

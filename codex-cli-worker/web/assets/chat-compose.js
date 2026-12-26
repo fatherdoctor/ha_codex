@@ -161,22 +161,99 @@ function renderChip() {
     ? "Model and reasoning (Ctrl+Shift+M)"
     : "Model and add-on default reasoning (Ctrl+Shift+M)";
 }
-/**
- * Show the open chat's model and reasoning level on the chip. The picker is
- * disabled and closed until the chat options are loaded, while the chat loads
- * or its task is queued or running, and while a message or a stop request is
- * being sent. While a selection is being saved the controls are disabled but
- * the picker stays open, so the owner sees the result in place.
- */
-function renderPicker() {
-  const disabled =
+/** Whether the choices for the next message are locked. A waiting message keeps the settings it was sent with. */
+function choiceLocked() {
+  return (
     !state.catalog ||
     state.loading ||
     state.busy ||
     state.settingsBusy ||
-    Boolean(state.task && ["queued", "running"].includes(state.task.status)) ||
-    // A waiting message keeps the settings it was sent with.
-    Boolean(state.task?.queued_message);
+    Boolean(state.task?.queued_message)
+  );
+}
+/**
+ * Say what the next message uses when that differs from the running answer, or
+ * "" when nothing differs, the chat does not work or a message waits already.
+ */
+function nextChoiceNote() {
+  const task = state.task;
+  if (!task || !chatWorking() || task.queued_message) return "";
+  const now = task.chat_settings || NO_SELECTION;
+  const next = selectedSettings();
+  const own = state.catalog?.default_model;
+  const parts = [];
+  if ((next.model || own) !== (now.model || own)) parts.push(modelLabel(next));
+  // Only a level or a Fast setting the person chose, not one that came with the other model.
+  const effort = effectiveEffort(next);
+  if (
+    (next.reasoning_effort ?? null) !== (now.reasoning_effort ?? null) &&
+    effort !== effectiveEffort(now)
+  )
+    parts.push(`thinking level ${effortLabels[effort] || effort}`);
+  const fast = effectiveFast(next);
+  if (
+    (next.fast ?? null) !== (now.fast ?? null) &&
+    fast !== null &&
+    fast !== effectiveFast(now)
+  )
+    parts.push(fast ? "Fast" : "no Fast");
+  const mode = selectedPermissionMode();
+  if (mode !== (task.permission_mode || "default"))
+    parts.push(
+      `“${document.querySelector(`[data-mode="${mode}"] strong`)?.textContent || mode}”`,
+    );
+  return parts.length ? `The next message uses ${parts.join(", ")}.` : "";
+}
+/**
+ * studio.js locks the mode button while the chat works. The mode chosen then
+ * is for the next message, so the button is opened again.
+ */
+function unlockMode() {
+  if (chatWorking() && !choiceLocked()) $("permission-button").disabled = false;
+}
+// studio.js also locks it outside controls(), for example when its panel opens or the window changes size.
+new MutationObserver(unlockMode).observe($("permission-button"), {
+  attributes: true,
+  attributeFilter: ["disabled"],
+});
+let newChatModeSave = Promise.resolve();
+/**
+ * Keep a mode picked for a message not sent yet as the one new chats start on,
+ * and read back what the worker kept: it never keeps Full access. Picks are
+ * saved one after another, so the last one stays.
+ */
+function keepNewChatMode(mode) {
+  newChatModeSave = newChatModeSave
+    .catch(() => {}) // The pick that failed has shown its own error.
+    .then(() => api("chat-options/new-chat", { permission_mode: mode }))
+    .then(() => loadChatOptions(true));
+  return newChatModeSave;
+}
+// While the chat works, a mode is held for the next message. Seen before the button's own action, which saves it.
+$("permissions-dialog").addEventListener(
+  "click",
+  (event) => {
+    const choice = event.target.closest("[data-mode]");
+    if (!choice || choice.disabled || !chatWorking()) return;
+    event.stopPropagation();
+    if (!choiceLocked()) {
+      state.permissionModes.set(state.id, choice.dataset.mode);
+      keepNewChatMode(choice.dataset.mode).catch(showError);
+    }
+    $("permissions-dialog").close();
+    controls();
+  },
+  true,
+);
+/**
+ * Show the open chat's model and reasoning level on the chip. The picker is
+ * disabled and closed until the chat options are loaded, while the chat loads
+ * or has a waiting message, and while a message or a stop request is being
+ * sent. While a selection is being saved the controls are disabled but the
+ * picker stays open, so the owner sees the result in place.
+ */
+function renderPicker() {
+  const disabled = choiceLocked();
   for (const id of ["picker-button", "effort-slider", "effort-reset"])
     $(id).disabled = disabled;
   if (disabled && !state.settingsBusy) closePicker();
@@ -191,14 +268,16 @@ function renderPicker() {
  * Store a model and reasoning selection for the open chat. A saved chat sends
  * it to the worker and keeps what the worker returns; a new chat sends it to
  * the worker only as the choice for new chats, and holds it in state until
- * its first message is sent. Either way the worker keeps it for new chats,
- * and the page reloads what the next new chat starts on, since an add-on
- * option can still set the model or the level. The open picker shows the
- * choice while it is sent, and the earlier one again if sending fails.
- * Errors show above the composer.
+ * its first message is sent. A chat that works does the same as a new chat:
+ * its choice goes with the next message, and the running answer keeps its own.
+ * Either way the worker keeps it for new chats, and the page reloads what the
+ * next new chat starts on, since an add-on option can still set the model or
+ * the level. The open picker shows the choice while it is sent, and the
+ * earlier one again if sending fails. Errors show above the composer.
  */
 async function saveSelection(settings) {
   const id = state.id;
+  const saved = Boolean(id) && !chatWorking();
   const previous = state.chatSettings.get(id);
   state.chatSettings.set(id, settings);
   state.settingsBusy = true;
@@ -206,13 +285,13 @@ async function saveSelection(settings) {
   showError(null);
   try {
     const data = await api(
-      id
+      saved
         ? `tasks/${encodeURIComponent(id)}/settings`
         : "chat-options/new-chat",
       { chat_settings: settings },
     );
     settings = data.chat_settings;
-    if (id && state.task) state.task.chat_settings = settings;
+    if (saved && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
     // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
     await loadChatOptions(true);
@@ -322,10 +401,9 @@ function renderModels() {
 }
 /**
  * Open the model panel, filled for the open chat, or close it when it is
- * already open. The focus goes to the chat's model, or with "effort" to the
- * slider.
+ * already open. The focus goes to the chat's model.
  */
-function openPicker(focus = "model") {
+function openPicker() {
   if (pickerOpen()) {
     closePicker(true);
     return;
@@ -337,8 +415,7 @@ function openPicker(focus = "model") {
   renderPicker();
   renderSheetScrim();
   placePicker();
-  if (focus === "effort") $("effort-slider").focus();
-  else focusModel();
+  focusModel();
 }
 $("picker-button").onclick = () => openPicker();
 $("sheet-scrim").addEventListener("click", () => closePicker(true));
@@ -426,13 +503,36 @@ async function loadChatOptions(quiet = false) {
   }
   controls();
 }
+/**
+ * Make the message box tall, or small again so that it fits its text. The
+ * list of messages stays where it was scrolled to.
+ */
+function setTallBox(tall) {
+  const place = $("messages").scrollTop;
+  $("composer").classList.toggle("tall", tall);
+  const name = `Make the message box ${tall ? "smaller" : "taller"}`;
+  $("message-size").setAttribute("aria-label", name);
+  $("message-size").title = name;
+  if (!tall) resizeInput();
+  $("messages").scrollTop = place;
+}
+$("message-size").onclick = () =>
+  setTallBox(!$("composer").classList.contains("tall"));
+// The press leaves the focus in the message box, so a phone keeps its keyboard open.
+$("message-size").addEventListener("mousedown", (event) =>
+  event.preventDefault(),
+);
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  // A message that is exactly a command the page can run is run here, not sent.
-  const command = !state.files.length && slashCommand($("message").value);
-  if (command) return runSlash(command);
+  // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
+  const typed = state.files.length ? null : slashCommand($("message").value);
+  if (typed && !typed.command.codex) {
+    setTallBox(false);
+    return runSlash(typed.command);
+  }
   if ($("send").disabled) return;
-  const message = $("message").value.trim();
+  closeStatus();
+  const message = typed ? typed.message : $("message").value.trim();
   const id = state.id;
   state.busy = true;
   controls();
@@ -449,21 +549,30 @@ $("composer").addEventListener("submit", async (event) => {
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
         ...(id ? { message } : { prompt: message }),
+        ...(typed ? { command: typed.command.name } : {}),
         ...(attachments.length ? { attachments } : {}),
         chat_settings: selectedSettings(),
         permission_mode: selectedPermissionMode(),
-        // If another chat is working, the worker holds this message in its queue.
+        // If this chat works or no more chats can, the worker holds this message in its queue.
         queue: true,
       },
     );
     state.drafts.delete(id);
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
+    // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
+    if (!id) state.permissionModes.delete(id);
     clearUploads();
     $("message").value = "";
-    if (result.status !== "in_queue") state.active = result.task_id;
+    setTallBox(false);
+    renderSlash();
+    if (result.status !== "in_queue") noteStarted(result.task_id);
     state.busy = false;
-    await selectChat(result.task_id);
+    if (result.status === "in_queue" && id && chatWorking()) {
+      // The answer runs on: add the message below it and keep its steps. A read already on its way is older.
+      state.generation++;
+      await fetchSelected(true);
+    } else await selectChat(result.task_id);
     await loadList();
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
@@ -728,287 +837,4 @@ $("messages").addEventListener("click", (event) => {
     controls();
     $("message").focus();
   }
-});
-// Version 0.5 sends slash-prefixed messages through the regular composer.
-const SLASH_COMMANDS_ENABLED = false;
-if (!SLASH_COMMANDS_ENABLED) {
-  const message = $("message");
-  message.removeAttribute("aria-autocomplete");
-  message.removeAttribute("aria-controls");
-  message.removeAttribute("aria-expanded");
-}
-
-/**
- * Page shortcuts and their availability when slash commands are enabled.
- * /fast turns Fast mode on or off, as the Fast switch in the model panel
- * does; it is listed only while the chat's model has a Fast tier.
- */
-const SLASH_COMMANDS = [
-  {
-    name: "new",
-    icon: "＋",
-    description: "Start a new chat",
-    available: () => !$("new-chat").disabled,
-    run: () => selectChat(null),
-  },
-  {
-    name: "stop",
-    icon: "■",
-    description: "Stop the chat that is working",
-    available: () => !$("cancel").hidden && !$("cancel").disabled,
-    run: () => $("cancel").click(),
-  },
-  {
-    name: "model",
-    icon: "◇",
-    description: "Choose the model for this chat",
-    available: () => Boolean(state.catalog) && !$("picker-button").disabled,
-    run: () => openPicker("model"),
-  },
-  {
-    name: "reasoning",
-    icon: "✦",
-    description: "Choose how long Codex thinks before it answers",
-    available: () => Boolean(state.catalog) && !$("picker-button").disabled,
-    run: () => openPicker("effort"),
-  },
-  {
-    name: "fast",
-    icon: "⚡",
-    description: "Turn Fast mode on or off for this chat",
-    available: () =>
-      Boolean(state.catalog) &&
-      !$("picker-button").disabled &&
-      effectiveFast() !== null,
-    run: () => toggleFast(),
-  },
-  {
-    name: "rename",
-    icon: "✎",
-    description: "Rename this chat",
-    available: () => Boolean(state.id && chatById(state.id)),
-    run: () => openRename(state.id),
-  },
-  {
-    name: "usage",
-    icon: "◔",
-    aliases: ["status"],
-    description: "Show how much of your ChatGPT plan is used",
-    available: () => true,
-    run: () => {
-      polls.usage.run();
-      if (matchMedia("(max-width:700px)").matches) sidebar(true);
-      $("usage").scrollIntoView({ block: "nearest" });
-    },
-  },
-  {
-    name: "size",
-    icon: "Aa",
-    description: "Change the text size",
-    available: () => true,
-    run: () => openSettingsAt("text-size-section"),
-  },
-  {
-    name: "connection",
-    icon: "⇄",
-    description: "Open the remote connection and its status",
-    // Listed until Settings has shown that remote control cannot run here, and never while it is paused.
-    available: () => !REMOTE_PAUSED && state.remoteAvailable !== false,
-    run: () => openConnection(),
-  },
-  {
-    name: "settings",
-    icon: "⚙",
-    description: "Open Settings",
-    available: () => true,
-    run: () => $("settings-button").click(),
-  },
-  {
-    name: "pin",
-    icon: "⚲",
-    description: "Pin or unpin this chat",
-    available: () => Boolean(state.id && chatById(state.id)),
-    run: () => togglePin(state.id),
-  },
-  {
-    name: "share",
-    icon: "↗",
-    description: "Download this chat as a file",
-    available: () => Boolean(state.id && chatById(state.id)),
-    run: () => openShare(state.id),
-  },
-  {
-    name: "archive",
-    icon: "▤",
-    description: "Archive this chat, or restore it",
-    available: () => chatIdle(),
-    run: () =>
-      document.dispatchEvent(
-        new CustomEvent("thread-action", {
-          detail: { action: "archive", id: state.id },
-        }),
-      ),
-  },
-  {
-    name: "delete",
-    icon: "⌫",
-    description: "Delete this chat and its history",
-    available: () => chatIdle(),
-    run: () => openDelete(state.id),
-  },
-];
-/** Open Settings with one section open and in view, as the GitHub banner does. */
-async function openSettingsAt(sectionId) {
-  await $("settings-button").onclick();
-  openSettingsSection($(sectionId));
-  $(sectionId).scrollIntoView({ block: "start" });
-}
-/**
- * True when a saved chat is open and nothing is running or queued in it: the
- * same rule the chat menu uses to enable Archive and Delete.
- */
-function chatIdle() {
-  const chat = state.id && chatById(state.id);
-  return Boolean(
-    chat &&
-      !["queued", "running"].includes(chat.status) &&
-      state.active !== state.id &&
-      !state.task?.queued_message,
-  );
-}
-const slash = { matches: [], index: 0, dismissed: null };
-/**
- * Return the commands to list for a message box value: none unless the
- * whole value is "/" and one word, else every command the page can run now
- * whose name or alias starts with that word.
- */
-function slashMatches(value) {
-  const typed = /^\/(\S*)$/.exec(value);
-  if (!typed) return [];
-  const word = typed[1].toLowerCase();
-  return SLASH_COMMANDS.filter(
-    (command) =>
-      [command.name, ...(command.aliases || [])].some((name) =>
-        name.startsWith(word),
-      ) && command.available(),
-  );
-}
-/** Return the runnable command a whole message names exactly, if any. */
-function slashCommand(value) {
-  if (!SLASH_COMMANDS_ENABLED) return null;
-  const typed = /^\/(\S+)$/.exec(value.trim());
-  if (!typed) return null;
-  const word = typed[1].toLowerCase();
-  return (
-    SLASH_COMMANDS.find(
-      (command) =>
-        [command.name, ...(command.aliases || [])].includes(word) &&
-        command.available(),
-    ) || null
-  );
-}
-/** Build a command's icon; screen readers skip it and read the name. */
-function slashIcon(glyph) {
-  const icon = textNode("span", glyph, "slash-icon");
-  icon.setAttribute("aria-hidden", "true");
-  return icon;
-}
-/** Show or hide the command list for the message box's current text. */
-function renderSlash() {
-  if (!SLASH_COMMANDS_ENABLED) return;
-  const value = $("message").value;
-  if (slash.dismissed !== null && slash.dismissed !== value)
-    slash.dismissed = null;
-  const previous = slash.matches[slash.index]?.name;
-  slash.matches = slash.dismissed === null ? slashMatches(value) : [];
-  const keep = slash.matches.findIndex((command) => command.name === previous);
-  slash.index = keep >= 0 ? keep : 0;
-  const list = $("slash-popover");
-  list.replaceChildren();
-  slash.matches.forEach((command, index) => {
-    const option = textNode("div", "", "slash-option");
-    option.id = `slash-${command.name}`;
-    option.setAttribute("role", "option");
-    option.setAttribute("aria-selected", String(index === slash.index));
-    const typed = /^\/(\S*)$/.exec(value)[1];
-    const name = textNode("span", "/", "slash-name");
-    // Mark the letters the person typed; an alias match, such as /stat for
-    // /usage, marks nothing.
-    const marked = command.name.startsWith(typed.toLowerCase())
-      ? typed.length
-      : 0;
-    name.append(
-      textNode("span", command.name.slice(0, marked), "slash-match"),
-      document.createTextNode(command.name.slice(marked)),
-    );
-    option.append(
-      slashIcon(command.icon),
-      name,
-      textNode("span", command.description, "slash-description"),
-    );
-    // Keep the focus, and the phone keyboard, on the message box.
-    option.addEventListener("pointerdown", (event) => event.preventDefault());
-    option.addEventListener("click", () => runSlash(command));
-    list.append(option);
-  });
-  const open = slash.matches.length > 0;
-  // The command list and the model and reasoning picker are never open together.
-  if (open) closePicker();
-  list.hidden = !open;
-  $("message").setAttribute("aria-expanded", String(open));
-  if (open)
-    $("message").setAttribute(
-      "aria-activedescendant",
-      `slash-${slash.matches[slash.index].name}`,
-    );
-  else $("message").removeAttribute("aria-activedescendant");
-}
-/** Clear the message box and run a command, if the page can still run it. */
-function runSlash(command) {
-  $("message").value = "";
-  slash.dismissed = null;
-  // A dialog this command opens returns focus to the message box, not to a
-  // row that the chat menu used earlier.
-  menu.returnId = null;
-  resizeInput();
-  renderSlash();
-  controls();
-  if (command.available()) command.run();
-}
-/**
- * Handle a key in the message box while the command list is open: the
- * arrows move the highlight, Enter or Tab runs the highlighted command and
- * Escape closes the list until the text changes. Returns true when it used
- * the key.
- */
-function slashKeydown(event) {
-  if ($("slash-popover").hidden || event.isComposing) return false;
-  const count = slash.matches.length;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    slash.index =
-      (slash.index + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
-  } else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
-    event.preventDefault();
-    runSlash(slash.matches[slash.index]);
-    return true;
-  } else if (event.key === "Escape") {
-    slash.dismissed = $("message").value;
-  } else return false;
-  event.preventDefault();
-  event.stopPropagation();
-  renderSlash();
-  $(`slash-${slash.matches[slash.index]?.name}`)?.scrollIntoView({
-    block: "nearest",
-  });
-  return true;
-}
-$("message").addEventListener("blur", () => {
-  if (!$("slash-popover").hidden) {
-    slash.dismissed = $("message").value;
-    renderSlash();
-  }
-});
-$("message").addEventListener("focus", () => {
-  slash.dismissed = null;
-  renderSlash();
 });

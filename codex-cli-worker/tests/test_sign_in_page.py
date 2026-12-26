@@ -68,6 +68,26 @@ class _Worker(unittest.TestCase):
         self.headers = {"Authorization": "Bearer test-token"}
 
 
+class FakeProgram:
+    """Stands in for `codex login`: it prints nothing and runs until it is stopped."""
+
+    def __init__(self):
+        self.stdout = io.StringIO("")
+        self.stopped = server.threading.Event()
+        self.waited_for = server.threading.Event()
+
+    def poll(self):
+        return -15 if self.stopped.is_set() else None
+
+    def terminate(self):
+        self.stopped.set()
+
+    def wait(self, timeout=None):
+        self.waited_for.set()
+        self.stopped.wait(5)
+        return -15
+
+
 class SignInTests(_Worker):
     """The code and QR the page shows stay put until the sign-in ends or is canceled."""
 
@@ -130,13 +150,67 @@ class SignInTests(_Worker):
         self.assertEqual(auth["qr_path"], "")
         self.assertFalse(auth["pending"])
         # The login process then exits non-zero; that is the cancel, not a failure to report.
-        with patch.object(server.subprocess, "Popen") as popen, patch.object(server, "update_auth_state") as update:
+        def canceled_while_waiting(*_args, **_kwargs):
+            server.cancel_codex_login()
+            return -15
+        with patch.object(server.subprocess, "Popen") as popen:
             popen.return_value.stdout = io.StringIO("")
-            popen.return_value.wait.return_value = -15
-            server.auth_state.update({"status": "canceled", "login_id": "L1", "canceled_login_id": "L1"})
-            update.side_effect = lambda **kw: None
+            popen.return_value.wait.side_effect = canceled_while_waiting
+            server.auth_state.clear()
+            server.auth_state.update({"status": "queued", "login_id": "L1"})
             server.run_codex_device_login("L1")
+        popen.assert_called_once()
+        self.assertEqual(server.auth_state["status"], "canceled")
         server.notify.assert_not_called()
+
+    def test_a_cancel_before_the_start_runs_no_program(self):
+        for renewed, status in ((False, "canceled"), (True, "queued")):
+            with self.subTest(renewed=renewed), patch.object(server.subprocess, "Popen") as popen:
+                with patch.object(server.threading, "Thread"):
+                    server.start_codex_login_flow()
+                    canceled = server.auth_state["login_id"]
+                    server.cancel_codex_login()
+                    if renewed:  # "Get a new code" came before the canceled sign-in's thread ran
+                        server.start_codex_login_flow()
+                server.run_codex_device_login(canceled)
+                popen.assert_not_called()
+                self.assertEqual(server.auth_state["status"], status)
+                self.assertEqual(server.auth_state["login_id"] != canceled, renewed)
+                server.notify.assert_not_called()
+
+    def test_a_cancel_during_the_start_stops_the_program(self):
+        program = FakeProgram()
+        cancel = server.threading.Thread(target=server.cancel_codex_login, daemon=True)
+
+        def canceled_while_starting(*_args, **_kwargs):
+            cancel.start()
+            cancel.join(timeout=0.2)
+            return program
+        server.auth_state.update({"status": "queued", "login_id": "L1"})
+        with patch.object(server.subprocess, "Popen", side_effect=canceled_while_starting):
+            server.run_codex_device_login("L1")
+        cancel.join(timeout=10)
+        self.assertTrue(program.stopped.is_set())
+        self.assertEqual(server.auth_state["status"], "canceled")
+        server.notify.assert_not_called()
+
+    def test_a_sign_out_during_a_sign_in_gives_no_failure_notice(self):
+        program = FakeProgram()
+        server.auth_state.update({"status": "queued", "login_id": "L1"})
+        sign_in = server.threading.Thread(target=server.run_codex_device_login, args=("L1",), daemon=True)
+
+        def codex_logout(*_args, **_kwargs):
+            sign_in.join(timeout=10)  # the stopped sign-in reports its end before the sign out does
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(server.subprocess, "Popen", return_value=program), \
+                patch.object(server.subprocess, "run", side_effect=codex_logout), \
+                patch.object(server, "forget_default_model"):
+            sign_in.start()
+            self.assertTrue(program.waited_for.wait(10))
+            self.assertTrue(server.logout_codex()["ok"])
+        self.assertTrue(program.stopped.is_set())
+        self.assertEqual(server.auth_state["status"], "logged_out")
+        self.assertNotIn("Codex sign-in failed", [call.args[0] for call in server.notify.call_args_list])
 
     def test_cancel_of_a_real_sign_in_process_raises_no_failure_notice(self):
         """A real child process stands in for `codex login`, so the sign-in thread wakes when Cancel stops it.

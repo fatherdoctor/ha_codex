@@ -29,29 +29,30 @@ RUN apk add --no-cache \
     npm \
     openssh-client-default \
     python3 \
+    py3-pillow \
     py3-pip \
     rsync \
     tar \
+    tmux \
+    ttyd \
     util-linux-misc \
     tzdata
 
-RUN install -D -m 0755 /usr/bin/bwrap /opt/codex-sandbox/bwrap.exec \
-    && install -m 0755 /usr/bin/bwrap /opt/codex-sandbox/relay-bwrap
+RUN install -D -m 0755 /usr/bin/bwrap /opt/codex-sandbox/bwrap.real
 
-COPY relay-launcher /opt/codex-sandbox/relay-launcher
-COPY relay-tool-launcher /opt/codex-sandbox/bwrap.real
 COPY codex-bwrap /opt/codex-sandbox/bwrap
 COPY codex-bwrap-probe.py /opt/codex-sandbox/codex-bwrap-probe.py
 
-RUN chmod 0555 /opt/codex-sandbox/bwrap /opt/codex-sandbox/relay-launcher /opt/codex-sandbox/bwrap.real /opt/codex-sandbox/bwrap.exec /opt/codex-sandbox/relay-bwrap
+RUN chmod 0555 /opt/codex-sandbox/bwrap /opt/codex-sandbox/bwrap.real
 
 ENV PATH="/opt/codex-sandbox:${PATH}"
 
 # The package unpacks to /opt/codex/<version>, root-owned and read-only, so the CLI can never
 # replace itself (self-update is also off in config.toml); a CLI move is a new release of ours.
 # `current` is a relative symlink, so the package resolves inside the image (the lab's installer
-# wrote an absolute one). The package's own bwrap is pointed at the HAOS wrapper above, so every
-# sandbox start goes through the one path the readiness probe checks.
+# wrote an absolute one). The package's own bwrap is a copy of the HAOS wrapper above, so every
+# sandbox start goes through the one path the readiness probe checks. It is a file and not a link:
+# `codex remote-control start` copies the package and refuses a link that leaves it.
 RUN case "${BUILD_ARCH}" in \
         amd64) triple=x86_64-unknown-linux-musl; sum="${CODEX_SHA256_AMD64}" ;; \
         aarch64) triple=aarch64-unknown-linux-musl; sum="${CODEX_SHA256_AARCH64}" ;; \
@@ -64,7 +65,7 @@ RUN case "${BUILD_ARCH}" in \
     && tar -xzf /tmp/codex-package.tar.gz -C "/opt/codex/${CODEX_VERSION}" --no-same-owner \
     && rm -f /tmp/codex-package.tar.gz \
     && test -x "/opt/codex/${CODEX_VERSION}/bin/codex" \
-    && ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap" \
+    && cp --remove-destination /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap" \
     && ln -s "${CODEX_VERSION}" /opt/codex/current \
     && ln -sf /opt/codex/current/bin/codex /usr/local/bin/codex \
     && chmod -R a-w "/opt/codex/${CODEX_VERSION}" \
@@ -99,6 +100,8 @@ WORKDIR /data
 COPY run.sh /
 COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
+COPY exchange_wait.py /
+COPY turn_answer.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
@@ -109,21 +112,27 @@ RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/
 
 # The GitHub sign-in: the worker side, the stdio tool Codex calls, git's askpass helper, and the
 # kit's push guard, read-only in /usr/share/ha_codex. Every push the worker makes for Codex runs that guard first.
-COPY github_access.py github_local.py github_mcp.py /
+COPY github_access.py github_local.py github_options.py github_mcp.py /
+# The device sign-in, the HTTP wrapper and the private store, which github_access.py imports by name.
+COPY github_signin.py /
+# The reading of what a sign-in reaches (account, repositories, permissions), which github_access.py imports by name.
+COPY github_inspect.py /
+# The checked git operations (clone, link, fetch, pull and push), which github_access.py imports by name.
+COPY github_runner.py /
+COPY github_api.py /
 COPY github_askpass.py /usr/local/bin/codex-github-askpass
 COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY app_paths.py ha_client.py old_path_scan.py memory_home.py full_access.py core_address.py hass_mcp.py relay_reads.py relay_reads_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py policy.py remote_control.py relay_diagnostics.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py name_match.py tool_threads.py update_status.py task_store.py /
+COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py core_access.py ban_file.py hass_mcp.py relay_reads.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approval_words.py policy.py remote_host.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py ha_setup.py ha_setup_mcp.py name_match.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
 COPY web /web
+# The app's first skills, which app_paths.py copies to /addon_config/skills once.
+COPY starter_skills /usr/share/ha_codex/starter_skills
 # The Codex integration of the same release, which integration_sync.py installs in /homeassistant at start.
 # The build copies custom_components/codex_cli into integration/ first (see integration/README.md).
 COPY integration /usr/share/ha_codex/integration
 COPY integration_sync.py /
-# The protected permission policy: read-only, outside /homeassistant and every sandbox's writable roots.
-COPY policy/policy.json /usr/share/ha_codex/policy.json
-RUN chmod 0444 /usr/share/ha_codex/policy.json
 
 RUN chmod a+x /run.sh /server.py
 

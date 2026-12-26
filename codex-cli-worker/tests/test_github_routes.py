@@ -9,17 +9,19 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server
-from test_github_access import APP_TOKEN, REPO, FakeHttp, Response, app_answers, listing, repo_item
+from test_github_access import APP_TOKEN, OTHER, REPO, FakeHttp, Response, app_answers, listing, repo_item
+
+import github_access
 
 CONTRACT = {"state", "kind", "account", "client_id_source", "repositories", "expected_repositories", "working", "missing",
             "extra", "permissions", "permission_problem", "expires_at", "connected_at", "last_check", "last_test",
             "revoke_url", "add_repositories_url", "flow", "token_type", "repository_count", "repositories_capped",
-            "usable_repositories", "can_accept", "next_step"}
+            "usable_repositories", "can_accept", "next_step", "options"}
 WRITES = ("/github/connect", "/github/cancel", "/github/token", "/github/test", "/github/check", "/github/accept",
-          "/github/disconnect", "/github/repos/clone", "/github/repos/link")
+          "/github/disconnect", "/github/repos/clone", "/github/repos/link", "/github/options")
 
 
 class GitHubRouteTests(unittest.TestCase):
@@ -220,6 +222,83 @@ class GitHubRouteTests(unittest.TestCase):
         item = self.ingress("GET", "/github/repos/local").json["repositories"][0]
         self.assertTrue(item["linked"])
         self.assertNotIn(APP_TOKEN, json.dumps(item))
+
+    def test_a_read_only_chat_writes_nothing(self):
+        self.http.gets = {
+            **app_answers(permissions={"contents": "write", "metadata": "read", "pull_requests": "write"}),
+            f"{github_access.API}/repos/{REPO}/pulls": Response(200, []),
+        }
+        self.service._complete_app(APP_TOKEN)
+        self.service.set_option("pull_requests", True)
+        writing = {"push": {"path": "/share/house"}, "pull": {"path": "/share/house"}, "clone": {"repository": REPO},
+                   "link": {"repository": REPO, "path": "/share/house"},
+                   "pr_open": {"repository": REPO, "head": "lamp", "base": "main", "title": "Lamp", "body": "Lamp"}}
+        reading = {"repos": {}, "fetch": {"path": "/share/house"}, "pr_list": {"repository": REPO}}
+        done = Mock(return_value=github_access.reply(True, "done"))
+        for name in ("push", "pull", "clone", "link", "fetch"):
+            item = patch.object(self.service.runner, name, done)
+            item.start()
+            self.addCleanup(item.stop)
+
+        def ask(operation, arguments):
+            return self.service.answer(json.dumps(
+                {"operation": operation, "arguments": arguments, "thread_id": "synthetic-thread"}).encode())
+
+        scheduled = {"task_source": "schedule", "background_mode": "read-only"}
+        for task in ({"permission_mode": "read-only"}, scheduled):
+            with self.subTest(task=task), patch.object(self.service, "find_task", return_value="chat"), \
+                    patch.dict(server.tasks, {"chat": task}, clear=True):
+                self.http.calls.clear()
+                done.reset_mock()
+                for operation, arguments in writing.items():
+                    answer = ask(operation, arguments)
+                    self.assertFalse(answer["ok"], operation)
+                    self.assertIn("This chat is Read only.", answer["text"])
+                self.assertEqual((self.http.calls, done.call_count), ([], 0))
+                for operation, arguments in reading.items():
+                    answer = ask(operation, arguments)
+                    self.assertTrue(answer["ok"], answer["text"])
+        with patch.object(self.service, "find_task", return_value="chat"), \
+                patch.dict(server.tasks, {"chat": {"permission_mode": "default"}}, clear=True):
+            self.assertTrue(ask("push", writing["push"])["ok"])
+
+    def test_a_refused_write_names_what_makes_the_chat_read_only(self):
+        self.service._complete_app(APP_TOKEN)
+        request = json.dumps({"operation": "push", "arguments": {"path": "/share/house"},
+                              "thread_id": "synthetic-thread"}).encode()
+        cases = (
+            # the option, the chat's mode, whether the answer names the option
+            ("read-only", "default", True),
+            ("read-only", "auto-review", True),
+            ("read-only", "read-only", True),
+            ("workspace-write", "read-only", False),
+        )
+        for sandbox, mode, named in cases:
+            options = {**server.DEFAULT_OPTIONS, "codex_sandbox": sandbox}
+            (self.root / "options.json").write_text(json.dumps(options), encoding="utf-8")
+            with self.subTest(sandbox=sandbox, mode=mode), \
+                    patch.object(server, "read_options", return_value=options), \
+                    patch.object(self.service, "find_task", return_value="chat"), \
+                    patch.object(self.service.runner, "push") as push, \
+                    patch.dict(server.tasks, {"chat": {"permission_mode": mode}}, clear=True):
+                answer = self.service.answer(request)
+                self.assertFalse(answer["ok"])
+                self.assertEqual("Sandbox mode" in answer["text"], named, answer["text"])
+                self.assertEqual("This chat is Read only" in answer["text"], not named, answer["text"])
+                push.assert_not_called()
+
+    def test_check_stores_an_added_repository_and_accept_makes_it_usable(self):
+        self.service._complete_app(APP_TOKEN)
+        self.http.gets = app_answers((REPO, OTHER))
+        for path, extra, usable in (("/github/check", [OTHER], [REPO]), ("/github/accept", [], [OTHER, REPO])):
+            with self.subTest(path=path):
+                response = self.ingress("POST", path)
+                self.assertEqual(response.status_code, 200, response.json)
+                github, stored = response.json["github"], self.service.store.read_state()
+                self.assertEqual((github["state"], github["extra"], github["can_accept"]), ("ok", extra, bool(extra)))
+                self.assertCountEqual(github["usable_repositories"], usable)
+                self.assertEqual(stored["extra"], extra)
+                self.assertCountEqual([repo["full_name"] for repo in stored["repositories"]], [REPO, OTHER])
 
     def test_a_state_change_notifies_under_its_own_id(self):
         self.service._complete_app(APP_TOKEN)

@@ -12,7 +12,6 @@ import requests
 
 from chat_scripts import chat_source
 from test_server import server
-from remote_unpaused import setUpModule, tearDownModule  # noqa: F401  (Remote Control is paused)
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 
@@ -58,7 +57,7 @@ class RenameRoute(unittest.TestCase):
     def snapshot():
         """The part of the remote-control state the page reads after a rename: the name from options.json."""
         name = server.read_options().get("remote_control_name")
-        return {"configured_name": server.remote_control.machine_name(name)}
+        return {"configured_name": server.remote_host.machine_name(name)}
 
     def rename(self, body, **request):
         return self.client.post("/remote-control/name", json=body, **(request or self.ingress))
@@ -146,15 +145,6 @@ class FirstReplyPrompt(unittest.TestCase):
         self.assertIn("Do not describe this worker", line)
         self.assertIn("do not report that an optional instruction file is absent", line)
         self.assertNotIn("files that were not found", line)
-
-    def test_remote_control_instructions_name_agents_file_only_when_it_exists(self):
-        with tempfile.TemporaryDirectory() as folder:
-            agents = Path(folder) / "AGENTS.md"
-            with patch.object(server, "AGENTS_PATH", agents):
-                self.assertNotIn("Owner workspace instructions", server.remote_control_instructions({}))
-                agents.write_text("Synthetic owner rules")
-                self.assertIn(f"Owner workspace instructions: {agents}. ",
-                              server.remote_control_instructions({}))
 
 
 class PageControls(unittest.TestCase):

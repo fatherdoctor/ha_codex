@@ -20,7 +20,19 @@ SKIPPED = {"app_paths.py"}
 # "/config" as the folder: at the start of a path, not after a name ("api/config", "lovelace/config", ".git/config",
 # "<slug>/config"), and not Home Assistant's frontend address of the app's pages ("/config/app/<slug>/...").
 OLD_FOLDER = re.compile(r"(?<![\w}>.\-/])/config(?![\w-])(?!/app/)")
-SCRIPTS = ("codex-bwrap", "relay-launcher", "relay-tool-launcher", "apparmor.txt", "Dockerfile", "config.yaml")
+SCREEN_DECLARATIONS = {
+    '"/config/integrations/dashboard",',
+    r'"/config/integrations/dashboard/add\\?domain=[a-z0-9_]+",',
+    '"/config/devices/dashboard",',
+    '"/config/automation/dashboard",',
+    '"/config/automation/edit/[A-Za-z0-9_]+",',
+}
+FRONTEND_LINES = {
+    "web/assets/markdown.js": SCREEN_DECLARATIONS,
+    "ha_setup.py": {'"edit_path": f"/config/automation/edit/{automation_id}"}',
+                    'SETUP_SCREEN = "/config/integrations/dashboard"'},
+}
+SCRIPTS = ("codex-bwrap", "apparmor.txt", "Dockerfile", "config.yaml")
 
 
 def checked_files():
@@ -41,9 +53,12 @@ def stray_config_lines():
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
+        relative = path.relative_to(WORKER).as_posix()
         for number, line in enumerate(text.splitlines(), 1):
+            if line.strip() in FRONTEND_LINES.get(relative, ()):
+                continue
             if OLD_FOLDER.search(line):
-                found.append(f"{path.relative_to(WORKER)}:{number}: {line.strip()}")
+                found.append(f"{relative}:{number}: {line.strip()}")
     return found
 
 
@@ -59,7 +74,9 @@ class ConfigRootTests(unittest.TestCase):
             self.assertIn(name, names)
 
     def test_the_check_finds_a_planted_path_and_keeps_the_frontend_address(self):
-        for line in ('cwd="/config"', "ls /config/automations.yaml", "under /share or /config.", "/config/** rix,"):
+        for line in ('cwd="/config"', "ls /config/automations.yaml", "under /share or /config.", "/config/** rix,",
+                     "/config/automation/lights.yaml", "/config/integrations/x",
+                     'cwd="/config/devices/dashboard/backups"', "/config/automation/edit/backups"):
             self.assertRegex(line, OLD_FOLDER)
         for line in ('f"/config/app/{slug}/config"', '"http://supervisor/core/api/config/core/check_config"',
                      '{"type": "lovelace/config"}', "the task's .git/config", "/configuration.yaml"):

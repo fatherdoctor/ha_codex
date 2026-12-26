@@ -85,17 +85,17 @@ class DiagnosticsReviewTests(unittest.TestCase):
             run.assert_called_once()
             release.assert_called_once_with(release='sample')
 
-    def test_f4_relay_reads_group_by_capability_and_keep_running_tasks(self):
-        with patch.object(server, 'diagnostics', self.recorder):
-            self.recorder.begin('long-task', 'addon_page')
-            for index in range(30):
-                server.record_relay_read(
-                    {'operation': 'state', 'domain': 'light', 'session': 'synthetic-session'},
-                    {'ok': True},
-                    None,
-                    self.recorder.clock(),
-                )
-            self.recorder.flush()
+    def test_f4_relay_reads_group_by_session_and_keep_running_tasks(self):
+        # The read tool of the old Remote Control is gone; the recorder still reads the records of older versions.
+        self.recorder.begin('long-task', 'addon_page')
+        for index in range(30):
+            self.recorder.relay_read(
+                'synthetic-session',
+                {'operation': 'state', 'domain': 'light'},
+                None,
+                self.recorder.clock(),
+            )
+        self.recorder.flush()
         rows = self.store.export()['interactions']
         self.assertEqual(len(rows), 2)
         self.assertEqual(sum((row['source'] == 'addon_page' for row in rows)), 1)
@@ -145,17 +145,6 @@ class DiagnosticsReviewTests(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 self.store.configure(value)
-
-    def test_f5_launch_policy_causes_are_not_all_called_full_access(self):
-        self.assertEqual(
-            server.launch_policy_diagnostic_rule('The effective approval policy is "never", which this app refuses.'),
-            'approval_policy_never',
-        )
-        self.assertEqual(server.launch_policy_diagnostic_rule('Permission policy could not be parsed'), 'policy_parse')
-        self.assertEqual(
-            server.launch_policy_diagnostic_rule('The sandbox mode "danger-full-access" is not allowed in this app.'),
-            'full_access',
-        )
 
     def test_settings_are_read_by_an_admin_and_set_by_the_option_only(self):
         # 0.3.5: the number is the interactions_to_keep option; the page reads it and cannot save it.

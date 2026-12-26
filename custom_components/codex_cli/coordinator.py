@@ -24,10 +24,11 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 ISSUE_NOT_SIGNED_IN = "codex_not_signed_in"
-ISSUE_REMOTE_CONTROL_CHANGE = "remote_control_config_change"
+# A repair that earlier versions raised. Nothing raises it any more; setup deletes one that is still there.
+REMOVED_REMOTE_CONTROL_ISSUE = "remote_control_config_change"
 # Every repair issue the coordinator raises. They are not tied to the config entry, so unload and removal delete
 # them: an owner who removes the integration must not keep a "sign in" repair.
-REPAIR_ISSUES = (ISSUE_NOT_SIGNED_IN, ISSUE_REMOTE_CONTROL_CHANGE, ISSUE_GITHUB_ACCESS_LOST)
+REPAIR_ISSUES = (ISSUE_NOT_SIGNED_IN, ISSUE_GITHUB_ACCESS_LOST)
 
 
 def async_delete_repair_issues(hass: HomeAssistant) -> None:
@@ -70,7 +71,10 @@ class CodexCliCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Poll the local Codex CLI Worker."""
 
     def __init__(self, hass: HomeAssistant, client: CodexCliApiClient) -> None:
-        """Set up polling of the worker status through the given client, every DEFAULT_SCAN_INTERVAL_SECONDS."""
+        """Set up polling of the worker status through the given client, every DEFAULT_SCAN_INTERVAL_SECONDS.
+
+        Each setup of the config entry makes one coordinator, so the removed repair is deleted here, once.
+        """
         super().__init__(
             hass,
             logger=_LOGGER,
@@ -79,6 +83,7 @@ class CodexCliCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.client = client
         self._github_state: str | None = None
+        ir.async_delete_issue(hass, DOMAIN, REMOVED_REMOTE_CONTROL_ISSUE)
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch the worker status and update the sign-in repair issue.
@@ -94,7 +99,6 @@ class CodexCliCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(str(exc)) from exc
 
         self._update_repair_issue(data)
-        self._update_remote_control_issue(data)
         self._update_github_issue(data)
         return data
 
@@ -114,30 +118,6 @@ class CodexCliCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key=ISSUE_NOT_SIGNED_IN,
-        )
-
-    def _update_remote_control_issue(self, data: dict[str, Any]) -> None:
-        """Raise a repair while the worker reports config changes made with remote control on, not yet reviewed."""
-        remote = data.get("remote_control") or {}
-        findings = remote.get("config_findings") or []
-        if not findings:
-            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_REMOTE_CONTROL_CHANGE)
-            return
-        first = findings[0] if isinstance(findings[0], dict) else {}
-        where = f"{first.get('file') or 'the config folder'}, line {first.get('line') or '?'}"
-        ir.async_create_issue(
-            self.hass,
-            DOMAIN,
-            ISSUE_REMOTE_CONTROL_CHANGE,
-            is_fixable=False,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key=ISSUE_REMOTE_CONTROL_CHANGE,
-            translation_placeholders={
-                "count": str(remote.get("config_findings_count") or len(findings)),
-                "where": where,
-                "what": str(first.get("reason") or "a refused action"),
-                "text": str(first.get("text") or ""),
-            },
         )
 
     def _update_github_issue(self, data: dict[str, Any]) -> None:

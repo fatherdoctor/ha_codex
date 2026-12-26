@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import approvals
 import full_access
+import github_mcp
 import ha_call
 import tool_threads
 import policy
-import remote_control as rc
 import test_approvals as approval_tests
 import test_attachments as attachments
 import test_cx_pair_f as admin
@@ -79,7 +79,6 @@ class ModeTableTests(unittest.TestCase):
     def test_the_removed_checks_are_gone(self):
         """No add-on check of its own on the mode settings is left (plan section 3)."""
         self.assertFalse(hasattr(approvals, "require_supported_policy"))
-        self.assertFalse(hasattr(rc, "requirements_problem"))
         self.assertFalse(hasattr(policy, "effective_policy"))
         source = (ROOT / "policy.py").read_text(encoding="utf-8")
         self.assertNotIn('must keep approvals_reviewer', source)
@@ -201,6 +200,43 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(settings, EXPECTED_MODES["read-only"])
         self.assertEqual(sandbox_policy, "readOnly")
 
+    def live_session(self):
+        """The chat's real session in a running turn, on a connection that it shares when a thread is open."""
+        proc = type("Process", (), {"stdin": approval_tests.Transport(), "poll": lambda _: None})()
+        server.tasks[self.task_id]["status"] = "running"
+        self.stack.enter_context(patch.object(server.live_codex, "process", proc))
+        session = server.create_approval_session(self.task_id, None, "Explain", self.root / "final", None, {},
+                                                 server.task_options(self.task_id),
+                                                 open_thread=lambda params: (ha_calls.THREAD, proc))
+        session.thread_id, session.turn_id = ha_calls.THREAD, "turn"
+        return session
+
+    def test_a_declined_app_tool_names_the_setting_that_declined_it(self):
+        cases = (("read-only", "workspace-write", False), ("default", "read-only", True), ("read-only", "read-only", True))
+        for mode, option, option_named in cases:
+            with self.subTest(mode=mode, option=option), \
+                    patch.object(server, "read_options", return_value={"codex_sandbox": option}):
+                server.tasks[self.task_id]["permission_mode"] = mode
+                session, events = self.live_session(), []
+                session.on_event = events.append
+                session.receive({"id": 7, "method": "mcpServer/elicitation/request", "params": {
+                    "threadId": ha_calls.THREAD, "turnId": "turn", "serverName": "codex_apps", "mode": "form",
+                    "message": 'Allow GitHub to run tool "create_issue"?',
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}}}})
+                self.assertEqual(session.writer.messages()[-1], {"id": 7, "result": {"action": "decline"}})
+                message = events[-1]["message"]
+                self.assertEqual("Sandbox mode" in message, option_named)
+                self.assertIn(server.PERMISSION_NAMES["default"], message)
+                self.assertNotIn("Default", message)
+
+    def test_the_card_for_the_chat_says_that_a_change_of_mode_does_not_end_the_answer(self):
+        session, saved = self.live_session(), []
+        session.on_approvals = saved.append
+        session.receive({"id": 8, "method": approvals.COMMAND_APPROVAL, "params": {
+            "threadId": ha_calls.THREAD, "turnId": "turn", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
+        self.assertEqual(saved[-1][-1]["chat_span"], "this chat")
+        self.assertIn("change of mode", saved[-1][-1]["chat_scope"])
+
     def test_auto_review_needs_no_administrator_and_no_confirmation(self):
         response = self.choose("auto-review")
         self.assertEqual(response.status_code, 200)
@@ -210,6 +246,18 @@ class LaunchTests(unittest.TestCase):
         response = self.choose("full-access")
         self.assertEqual(response.status_code, 400)
         self.assertIn("Full access is off", response.get_json()["error"])
+
+    def test_a_pick_of_full_access_is_not_kept_for_new_chats(self):
+        """Full access picked in a saved chat or a new one leaves the mode picked before it for new chats."""
+        (self.root / "data").mkdir(exist_ok=True)
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        self.assertEqual(self.choose("read-only").status_code, 200)
+        self.assertEqual(self.choose("full-access").status_code, 200)
+        response = self.client.post("/chat-options/new-chat", json={"permission_mode": "full-access"},
+                                    headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        catalog = self.client.get("/chat-options", headers=self.headers).get_json()
+        self.assertEqual(catalog["new_chat_permission_mode"], "read-only")
 
     def test_a_saved_full_access_chat_runs_as_default_once_the_switch_is_off(self):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
@@ -223,6 +271,64 @@ class LaunchTests(unittest.TestCase):
         server.tasks[self.task_id]["task_source"] = "schedule"
         server.tasks[self.task_id]["permission_mode"] = "auto-review"
         self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
+
+    def run_schedule(self, mode, chat_id=""):
+        """Start a scheduled run in this mode, in a chat of its own or as the next exchange of chat_id."""
+        worker = server.schedule_service.worker
+        with patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)), \
+                patch.object(worker, "start_background_task"), \
+                patch.object(worker, "session_available", return_value=True):
+            placed = server.schedule_service.runner.submit(
+                f"{mode}-run", "Check the porch", mode, "Porch check", "sample-schedule", chat_id=chat_id)
+        self.assertEqual(placed.task_id, chat_id or f"{mode}-run")
+        self.task_id = placed.task_id
+
+    def finish(self):
+        server.update_task(self.task_id, status="completed", session_id=attachments.SESSION_ID)
+        server.active_task_runners.discard(self.task_id)
+
+    def send_in_shown_mode(self):
+        """Send a message as the page does, with the mode the chat shows; return that mode."""
+        shown = self.client.get(f"/tasks/{self.task_id}", headers=self.headers).get_json()["task"]["permission_mode"]
+        with patch.object(server, "session_available", return_value=True):
+            response = self.client.post(f"/tasks/{self.task_id}/continue", headers=self.headers,
+                                        json={"message": "Do this step now", "permission_mode": shown})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return shown
+
+    def test_a_message_in_a_chat_a_schedule_opened_runs_in_the_shown_mode(self):
+        """The person's pick holds for the person's messages, and each scheduled run keeps the schedule's mode."""
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        for schedule_mode in EXPECTED_MODES:
+            for pick in (None, *EXPECTED_MODES):
+                with self.subTest(schedule=schedule_mode, pick=pick):
+                    server.tasks.clear()
+                    server.active_task_runners.clear()
+                    self.run_schedule(schedule_mode)
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES[schedule_mode])
+                    self.finish()
+                    if pick:
+                        self.assertEqual(self.choose(pick).status_code, 200)
+                    shown = self.send_in_shown_mode()
+                    # With no pick, only Read only is carried over from the schedule.
+                    self.assertEqual(shown, pick or ("read-only" if schedule_mode == "read-only" else "default"))
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES[shown])
+                    self.finish()
+                    self.run_schedule(schedule_mode, chat_id=self.task_id)
+                    # A Read only chat narrows a run in Ask for approval; no pick widens a run.
+                    narrowed = schedule_mode == "default" and shown == "read-only"
+                    self.assertEqual(self.launch()[0], EXPECTED_MODES["read-only" if narrowed else schedule_mode])
+
+    def test_full_access_in_a_chat_a_schedule_opened_needs_the_switch(self):
+        self.run_schedule("default")
+        self.finish()
+        self.assertEqual(self.choose("full-access").status_code, 400)
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        self.assertEqual(self.choose("full-access").status_code, 200)
+        self.assertEqual(self.send_in_shown_mode(), "full-access")
+        self.assertEqual(self.launch()[0], EXPECTED_MODES["full-access"])
+        with patch.object(full_access, "is_on", return_value=False):
+            self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
 
     def test_the_switch_needs_an_administrator_and_the_warning(self):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID},
@@ -324,14 +430,14 @@ class ChatStepTests(unittest.TestCase):
 
     def test_the_steps_read_plainly(self):
         cases = (
-            (self.event("inProgress"), "running", "Auto-review is checking a command."),
-            (self.event("approved", risk_level="low"), "done", "Auto-review allowed a command (low risk)."),
+            (self.event("inProgress"), "running", "Approve for me is checking a command."),
+            (self.event("approved", risk_level="low"), "done", "Approve for me allowed a command (low risk)."),
             (self.event("denied", risk_level="critical", rationale="It deletes the configuration."), "failed",
-             "Auto-review did not allow a command (critical risk). It deletes the configuration."),
-            (self.event("timedOut"), "failed", "Auto-review did not allow a command: it took too long."),
+             "Approve for me did not allow a command (critical risk). It deletes the configuration."),
+            (self.event("timedOut"), "failed", "Approve for me did not allow a command: it took too long."),
             (self.event("aborted", action="mcpToolCall"), "failed",
-             "Auto-review did not allow a tool call: the review stopped."),
-            (self.event("approved", action="somethingNew"), "done", "Auto-review allowed a request."),
+             "Approve for me did not allow a tool call: the review stopped."),
+            (self.event("approved", action="somethingNew"), "done", "Approve for me allowed a request."),
         )
         for event, status, text in cases:
             with self.subTest(event=event):
@@ -445,6 +551,7 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()["error"], server.FULL_ACCESS_STILL_ALLOWED)
         self.assertNotIn("It is off", response.get_json()["error"])
+        self.assertIn(server.PERMISSION_NAMES["default"], response.get_json()["error"])
         # Chats on the page are off at once; the requirements file still allows it, as the answer says.
         self.assertFalse(full_access.is_on())
         self.assertTrue(self.allows_full_access())
@@ -517,20 +624,29 @@ class StandInCodex:
     Running the tool is a real request through the worker's call service, so the fake Home Assistant records it.
     """
 
+    # The tool of the home_assistant_call server that is asked about and run: "call", or "app" for a change of an app.
+    tool = "call"
+    server_name = "home_assistant_call"
+    # A tool in the approval mode "auto": the question offers the session answer, and that answer ends the questions
+    # (session_mcp_tool_approval_key and normalize_approval_decision_for_mode, at rust-v0.179.0).
+    auto = remembered = False
+
     def __init__(self, session, transport, calls, key, thread):
         self.session, self.transport, self.calls, self.key, self.thread = session, transport, calls, key, thread
         self.asked = None
 
     def run(self, arguments):
-        return self.calls.dispatch({"thread_id": ha_calls.THREAD, "arguments": arguments})
+        return self.calls.dispatch({"tool": self.tool, "thread_id": ha_calls.THREAD, "arguments": arguments})
 
     def call(self, arguments, review_status=None):
         """Ask to run the tool. Return the tool's result when it ran now, else None."""
         if self.thread["approvalPolicy"] == "never" and self.thread["sandbox"] == "danger-full-access":
             return self.run(arguments)
+        if self.remembered:
+            return self.run(arguments)
         if self.thread["approvalsReviewer"] == "auto_review":
             review = {"threadId": "thread", "turnId": "turn", "reviewId": "review-1", "targetItemId": "call-1",
-                      "action": {"type": "mcpToolCall", "server": "home_assistant_call", "toolName": "call"}}
+                      "action": {"type": "mcpToolCall", "server": self.server_name, "toolName": self.tool}}
             self.session.receive({"method": "item/autoApprovalReview/started",
                                   "params": {**review, "review": {"status": "inProgress"}}})
             self.session.receive({"method": "item/autoApprovalReview/completed",
@@ -538,15 +654,17 @@ class StandInCodex:
             return self.run(arguments) if review_status == "approved" else None
         self.asked = arguments
         self.session.receive({"id": "call-1", "method": "mcpServer/elicitation/request", "params": {
-            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
-            "message": 'Allow the home_assistant_call MCP server to run tool "call"?', "requestedSchema": {},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments}}})
+            "threadId": "thread", "turnId": "turn", "serverName": self.server_name, "mode": "form",
+            "message": f'Allow the {self.server_name} MCP server to run tool "{self.tool}"?', "requestedSchema": {},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments,
+                      **({"persist": ["session", "always"]} if self.auto else {})}}})
         return None
 
     def answered(self):
         """Run the asked call when the client's answer to it is accept; return the tool's result, or None."""
         replies = [message for message in self.transport.messages() if message.get("id") == "call-1"]
         if replies and replies[-1].get("result", {}).get("action") == "accept":
+            self.remembered = self.auto and (replies[-1]["result"].get("_meta") or {}).get("persist") == "session"
             return self.run(self.asked)
         return None
 
@@ -651,6 +769,164 @@ class DeviceCallContractTests(unittest.TestCase):
         self.assertEqual(server.auto_review_step(reviews[-1])["status"], "failed")
 
 
+class AppChangeContractTests(unittest.TestCase):
+    """The same contract for one change of an app: what reaches a stand-in Supervisor in each mode, and when.
+
+    The tool is "app" of the same server, with the launch's own approval mode; the request is the worker's own.
+    """
+
+    setUp_base = attachments.AttachmentTests.setUp
+    setUp_launch = LaunchTests.setUp
+    create = attachments.AttachmentTests.create
+    switch = LaunchTests.switch
+    choose = LaunchTests.choose
+    ingress = admin.AdministratorPairingTests.ingress
+    start_codex = DeviceCallContractTests.codex
+    card = DeviceCallContractTests.card
+    REQUEST: ClassVar[dict] = {"action": "restart", "slug": "example_app"}
+    SENT: ClassVar[list] = [("POST", "/addons/example_app/restart"), ("GET", "/addons/example_app/info")]
+
+    def setUp(self):
+        self.setUp_launch()
+        self.sent = []
+
+        def supervisor(method):
+            def answer(url, **options):
+                self.sent.append((method, url.removeprefix("http://supervisor")))
+                data = {"result": "ok", "data": {"slug": "example_app", "state": "started"}}
+                return Mock(status_code=200, text="", json=Mock(return_value=data))
+            return answer
+
+        for method, name in (("POST", "post"), ("GET", "get")):
+            self.stack.enter_context(patch.object(ha_call.requests, name, supervisor(method)))
+        self.calls = ha_calls.chat_calls()
+        tool_threads.CHATS.bind("t1", ha_calls.THREAD)
+        self.addCleanup(tool_threads.CHATS.release, "t1")
+        self.key = self.calls.begin("t1")
+        self.assertIn('mcp_servers.home_assistant_call.tools.app.approval_mode="prompt"', server.call_mcp_args())
+
+    def codex(self, mode):
+        """The stand-in Codex of the device-call tests, asking about and running the app tool."""
+        codex = self.start_codex(mode)
+        codex.tool = "app"
+        return codex
+
+    def test_the_owner_is_asked_and_nothing_is_sent_before_a_yes(self):
+        for mode in ("default", "read-only"):
+            with self.subTest(mode=mode):
+                self.sent.clear()
+                codex = self.codex(mode)
+                self.assertIsNone(codex.call(self.REQUEST))
+                self.assertEqual((self.card()["status"], self.card()["tool"]), ("pending", "home_assistant_call.app"))
+                self.assertEqual(self.sent, [])
+                self.session.decide(self.card()["approval_id"], "allow")
+                self.assertEqual(codex.answered()["status"], "ok")
+                self.assertEqual(self.sent, self.SENT)
+
+    def test_nothing_is_sent_after_a_denial_or_when_the_exchange_ends_unanswered(self):
+        for ending in ("deny", "close"):
+            with self.subTest(ending=ending):
+                codex = self.codex("default")
+                codex.call(self.REQUEST)
+                if ending == "deny":
+                    self.session.decide(self.card()["approval_id"], "deny")
+                else:
+                    self.session.close()
+                self.assertIsNone(codex.answered())
+                self.assertEqual(self.sent, [])
+
+    def test_full_access_sends_the_request_with_no_question(self):
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        codex = self.codex("full-access")
+        self.assertEqual(codex.call(self.REQUEST)["status"], "ok")
+        self.assertEqual(self.records, [])
+        self.assertEqual(self.sent, self.SENT)
+
+    def test_auto_review_sends_nothing_after_a_denied_review_and_makes_no_card(self):
+        codex = self.codex("auto-review")
+        self.assertIsNone(codex.call(self.REQUEST, review_status="denied"))
+        self.assertEqual(self.records, [])
+        self.assertEqual(self.sent, [])
+
+
+class GitHubPushContractTests(unittest.TestCase):
+    """The same contract for a push and a text for GitHub: what reaches the worker's GitHub service, and when."""
+
+    setUp_base = attachments.AttachmentTests.setUp
+    setUp_launch = LaunchTests.setUp
+    create = attachments.AttachmentTests.create
+    switch = LaunchTests.switch
+    choose = LaunchTests.choose
+    ingress = admin.AdministratorPairingTests.ingress
+    start_codex = DeviceCallContractTests.codex
+    card = DeviceCallContractTests.card
+    # The tool, its arguments, and what its card names.
+    REQUESTS = (
+        ("github_push", {"path": "/share/house", "repository": "example-owner/house", "branch": "porch"},
+         ("Push", "example-owner/house", "porch")),
+        ("github_write", {"operation": "pr_open", "repository": "example-owner/house", "head": "porch", "base": "main",
+                          "title": "Porch", "body": "A lamp."},
+         ("Open a pull request", "example-owner/house", "porch", "main")),
+    )
+
+    def setUp(self):
+        self.setUp_launch()
+        self.calls = self.key = None
+        self.sent = []
+
+        def worker(request, seconds):
+            self.sent.append(request["operation"])
+            return {"ok": True, "text": "done"}
+
+        self.stack.enter_context(patch.object(github_mcp, "ask", worker))
+
+    def codex(self, mode, tool):
+        """The stand-in Codex, asking about a GitHub tool in the launch's own approval mode."""
+        prefix = f"mcp_servers.codex_github.tools.{tool}.approval_mode="
+        modes = [value.removeprefix(prefix) for value in server.build_app_server_args() if value.startswith(prefix)]
+        self.assertEqual(modes, ['"auto"'])
+        self.sent.clear()
+        codex = self.start_codex(mode)
+        codex.server_name, codex.tool, codex.auto = "codex_github", tool, True
+        codex.run = lambda arguments: github_mcp.fetch(tool, arguments, ha_calls.THREAD)
+        return codex
+
+    def test_ask_for_approval_shows_a_card_first_and_one_answer_can_hold_for_the_chat(self):
+        for tool, arguments, named in self.REQUESTS:
+            for decision, asked_again in (("allow", True), ("allow_chat", False), ("deny", True)):
+                with self.subTest(tool=tool, decision=decision):
+                    codex = self.codex("default", tool)
+                    self.assertIsNone(codex.call(arguments))
+                    self.assertEqual((self.card()["status"], self.card()["can_allow_chat"], self.sent), ("pending", True, []))
+                    for text in named:
+                        self.assertIn(text, self.card()["confirmation"]["what"])
+                    self.session.decide(self.card()["approval_id"], decision)
+                    codex.answered()
+                    self.assertEqual(len(self.sent), 0 if decision == "deny" else 1)
+                    self.assertEqual(codex.call(arguments) is None, asked_again)
+
+    def test_the_other_modes_show_no_card(self):
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        cases = (("auto-review", "approved", 1), ("auto-review", "denied", 0), ("full-access", None, 1),
+                 ("read-only", None, 0))
+        for tool, arguments, _ in self.REQUESTS:
+            for mode, review, sent in cases:
+                with self.subTest(tool=tool, mode=mode, review=review):
+                    codex = self.codex(mode, tool)
+                    codex.call(arguments, review_status=review)
+                    self.assertIsNone(codex.answered())
+                    self.assertEqual((self.records, len(self.sent)), ([], sent))
+                    if mode == "read-only":
+                        self.assertEqual(self.transport.messages()[-1]["result"]["action"], "decline")
+
+    def test_the_tool_that_never_asks_takes_no_push_and_no_text(self):
+        for operation in ("push", *github_mcp.WRITING):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                github_mcp.fetch("github_git", {"operation": operation}, ha_calls.THREAD)
+        github_mcp.fetch("github_git", {"operation": "fetch", "path": "/share/house"}, ha_calls.THREAD)
+        self.assertEqual(self.sent, ["fetch"])
+
+
 class ReviewEventTypeTests(unittest.TestCase):
     """A review event whose status or risk is not text reads as unknown and does not stop the turn."""
 
@@ -675,6 +951,26 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("Coming", dialog)
         self.assertIn("It does not ask you.", dialog)
         self.assertNotIn("Administrators only", dialog)
+
+    def test_the_guide_and_the_page_say_what_the_sandbox_hides_and_what_not(self):
+        """Each text names the hidden files first, then the ones that codex-bwrap leaves readable."""
+        wrapper = (ROOT / "codex-bwrap").read_text(encoding="utf-8")
+        hidden = [path for name in ("DIRS", "FILES") for path in wrapper.split(f'HIDDEN_{name}="', 1)[1].split('"', 1)[0].split()]
+        for path in ("/data/github", "/data/options.json", "/data/codex-home/app-server-control"):
+            self.assertIn(path, hidden)
+        for path in ("/data", "/data/codex-home", "/data/codex-home/auth.json", "/data/remote_control.json"):
+            self.assertNotIn(path, hidden)
+        guide = (ROOT / "DOCS.md").read_text(encoding="utf-8").split("## What the sandbox still keeps back", 1)[1]
+        page = (ROOT / "web" / "index.html").read_text(encoding="utf-8").split('id="remote-control-note"', 1)[1]
+        for name, text in (("guide", guide.split("\n## ", 1)[0]), ("page", page.split("</p>", 1)[0])):
+            with self.subTest(text=name):
+                before, marker, after = " ".join(text.split()).partition("not hidden")
+                self.assertTrue(marker)
+                for words in ("GitHub sign-in", "API token", "schedule database"):
+                    self.assertIn(words, before)
+                for words in ("ChatGPT sign-in", "saved state of remote control"):
+                    self.assertNotIn(words, before)
+                    self.assertIn(words, after)
 
     def test_the_button_names_each_mode(self):
         script = (ROOT / "web" / "assets" / "studio.js").read_text(encoding="utf-8")

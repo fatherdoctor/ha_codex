@@ -64,9 +64,6 @@ class SchedulingToolApprovalTests(unittest.TestCase):
             scheduling_settings(server.build_app_server_args()),
         )
 
-    def test_remote_threads_still_get_no_scheduling_tools(self):
-        self.assertNotIn("codex_scheduling", " ".join(server.relay_read_mcp_args()))
-
 
 class ElicitationTests(unittest.TestCase):
     """A tool's own question is declined where the chat shows it, never silently."""

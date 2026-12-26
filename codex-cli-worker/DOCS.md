@@ -5,15 +5,102 @@ Ask Codex, in a chat inside Home Assistant, to explain your setup or change its 
 
 ## Install and sign in
 
-1. Add `https://github.com/fatherdoctor/ha_codex` under **Settings** > **Apps** > **Install app** > menu >
-   **Repositories**, then install and start this app.
-2. Restart Home Assistant when the notification asks, then add **Discovered: Codex** under **Settings** >
-   **Devices & services**.
-3. Open the chat with **Open Web UI**. In ChatGPT, turn on **Enable device code authorization for Codex**
-   (**Settings** > **Security**). In the chat, choose **Settings** > **Sign in**, open the link and enter the
-   one-time code.
+One route, from an empty Home Assistant to a first answer. Every step names the page and the button it uses. The
+detail behind a step is in [the app reference](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).
 
-More: [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in).
+### Before you start
+
+- Home Assistant OS or Supervised, version 2026.5 or later. An app needs one of the two; Home Assistant Core alone
+  has no app store.
+- An architecture this app is published for: `amd64` and `aarch64`. Another one has no image, so nothing installs.
+- A ChatGPT account with Codex access. Your plan and your workspace set the limits.
+- A Home Assistant administrator account: only an administrator can install an app and answer a permission card.
+
+### 1. Add the app repository
+
+Open the [add-repository link](https://my.home-assistant.io/redirect/supervisor_add_addon_repository?repository_url=https%3A%2F%2Fgithub.com%2Ffatherdoctor%2Fha_codex)
+and choose **Add**. Check two things before you do: that the link opens the Home Assistant you mean, and that the
+repository it offers is `https://github.com/fatherdoctor/ha_codex`.
+
+If the link opens nothing, add the repository by hand: **Settings** > **Apps** > **Install app** > menu (top right)
+> **Repositories**, and enter `https://github.com/fatherdoctor/ha_codex`. When the repository is already listed
+there is nothing to add: look for **Codex for Home Assistant** under **Settings** > **Apps**.
+
+### 2. Install the app and start it
+
+Choose **Codex for Home Assistant**, read its options, then choose **Install** and, when that is done, **Start**.
+Wait for **Open Web UI**: it appears when the app has started. On the app's **Info** page you can turn on
+**Show in sidebar**; an app cannot put itself in the sidebar, so without that switch the sidebar has no entry.
+
+- **The install fails.** The image of that version may not be published yet: the store shows a version before its
+  image can be downloaded. Check that version against the published image, and your machine against `amd64` and
+  `aarch64`, then wait and try again.
+- **The app starts and stops again.** Open its **Log** tab and read the last lines. Every start writes one line
+  that begins `Integration install:`, which says what the app did with the integration folder.
+
+To come back to the chat later, open the app from the sidebar, or from **Settings** > **Apps** > **Codex for Home
+Assistant** > **Open Web UI**.
+
+### 3. Sign in to ChatGPT
+
+Choose **Open Web UI**. While you are not signed in and this device has no saved chat, the sign-in page takes the
+place of the chat.
+
+1. **Step 1 of 3, Allow sign-in with a code.** Choose **Open ChatGPT settings** and, under **Security**, turn on
+   **Enable device code authorization for Codex**. If that option is locked, ask your workspace administrator.
+   Come back to this tab and choose **I did this**.
+2. **Step 2 of 3, Enter this code in ChatGPT.** Choose **Copy code and open ChatGPT**, or open the ChatGPT sign-in
+   page yourself and type the code (on a phone-sized window its QR code starts folded away). Approve it there and
+   come back to this tab. Never type the code into the chat. **Back** returns to step 1, and **Get a new code**
+   asks for another code when the countdown ends or the sign-in did not finish.
+3. **Step 3 of 3, Signed in.** After a moment the page gives the chat back.
+
+Choosing the ChatGPT link on its own signs in nothing: the page then waits for the app's sign-in state, so come
+back to this tab and wait for the message box. If the page opens with a greeting and no sign-in page, the first
+read of the sign-in state may be slow, and a message box there does not prove that you are signed in: read the
+ChatGPT status line in **Settings**, or close the page and open the app again. A session of the app page can expire while a phone sleeps; the page then says so and
+offers **Reload**, which is all it takes.
+
+### 4. Ask your first question
+
+**Read only** changes nothing, so it is the quietest first mode; pick it with the **Permissions** button. Copy
+this, and replace the bracketed part first:
+
+> What is the current state of [an entity ID from **Developer Tools** > **States**]? Include its unit if
+> available. Change nothing.
+
+Wait for the reply in that chat, then compare its value with **Developer Tools** > **States** at the same moment.
+A state of `unavailable` or `unknown` is a result too: report it, and never take a value the page does not show.
+
+- A card asks for access you did not expect: choose **Deny**.
+- The entity is not found: check its ID under **States** and ask again.
+- The task fails: read the error the chat shows, check that you are signed in and that your quota is not used up,
+  and try again only once the turn has ended.
+
+For a long message, press the arrow above the **Send** button: the message box becomes tall. The same button makes it
+small again, and after you send the message it is small. On a phone, the box and **Send** stay above the open keyboard,
+and the list of messages stays where you scrolled it.
+
+More about the modes: [Permission modes](#permission-modes).
+
+### 5. Add the integration, when you want it
+
+The chat works without the integration. The integration adds the entities of the Codex device, the `codex_cli.*`
+actions for automations, the repairs and the notification buttons.
+
+At its start the app copies the integration to `custom_components/codex_cli`, and a notification asks you to
+restart Home Assistant. Restart once, then choose **Settings** > **Devices & services** > **Discovered: Codex for
+Home Assistant** > **Add** > **Submit**. There is no address and no token to enter.
+
+If **Discovered: Codex for Home Assistant** is not there, check that the app option **Install the Codex integration**
+is on, read the app's **Log** tab, and look for **Codex for Home Assistant** among the integrations you already have
+under **Devices & services**. Its entry and its device are named **Codex**.
+
+Installing the integration from the Marketplace or HACS is a different route. It needs a GitHub release of this
+repository that holds `codex_cli.zip`, and a version can have an image and no such release; the app's own copy
+needs nothing from GitHub. More: [the integration README](https://github.com/fatherdoctor/ha_codex/blob/main/custom_components/codex_cli/README.md),
+[Integration install](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#integration-install)
+and [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#codex-sign-in).
 
 ## Connect GitHub
 
@@ -73,7 +160,21 @@ What to know:
   can read the app's private storage, the sign-in included.
 - GitHub refuses a push that changes `.github/workflows/` with this access. Change workflow files on GitHub or on
   another computer.
-- If the app refuses a push, stop and read the reason it gives. Do not look for a way around it.
+- Codex is offered the git operations. Pull requests, issues and Actions results on GitHub are off, and the page has
+  no control for them. Only an administrator's request to the app's route `POST /github/options` turns one on. Codex
+  reads the list of operations when its GitHub tool starts, so restart the app after a change.
+- The app checks every commit that was not pushed yet. It refuses the push when one of them adds or changes one of
+  these files:
+  - `secrets.yaml`, or anything in a `.storage/` folder;
+  - a key file: `.key`, `.pem`, `.p12`, `.pfx`, `id_rsa`, `id_ed25519` or `id_ecdsa`;
+  - a sign-in file: `.env`, `.git-credentials`, `.credentials.json`, or anything in a `.claudecode/` folder;
+  - a backup or a database: `.tar`, `.tar.gz`, `.db`, or a file with "emergency kit" in its name;
+  - a photo that holds its location, or a binary file that the check cannot read.
+
+  It also refuses text that looks like a password, a token, a key, a door code or a phone number.
+- If the app refuses a push, stop and read the reason it gives. Do not look for a way around it. A new commit that
+  removes the file or the text does not help, because the earlier commit still holds it. Take it out of the commits
+  that were not pushed yet, then push again.
 - **Sign out** (on the GitHub card) only makes this app forget the sign-in. To revoke it, use the link the card shows on GitHub.
 - A restore from a Home Assistant backup does not bring the sign-in back. Choose **Connect GitHub** again, or make a
   new token and choose **Use a token instead**. Then check that the card lists your repository.
@@ -125,6 +226,7 @@ Each chat uses one of the three modes of the ChatGPT desktop app, and Read only.
 | Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
+A new chat starts in the mode you picked last. Full access is not carried over: pick it again in each chat.
 
 A request shows a card with the full command or change and two buttons, **Allow once** and **Deny**. Only a Home
 Assistant administrator can answer. Read each card before you allow it.
@@ -134,8 +236,63 @@ changes the same files, without a new question. A different command or file stil
 chat is paused or the app restarts; Codex then asks again. The app pauses an idle chat when you use three others. If
 the app runs a message in its own Codex process (warm start off, or the live process could not take it), the button
 reads **Allow for this message** and lasts for that message only. A change of mode does not end the answer: to end
-it, pause the chat or start a new one. A tool request has no such button.
+it, pause the chat or start a new one. Of the tool requests, only the two for GitHub below have this button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
+
+A push to GitHub follows the mode too, and so does a pull request, an issue or a comment that Codex writes there:
+
+- **Ask for approval** shows a card first. It names the repository, the operation, and the branch of a push or a pull
+  request. **Allow for this chat** on a push card covers each later push of that chat, to any branch and any connected
+  repository. On a card for a pull request, an issue or a comment it covers all of those, and no push.
+- **Approve for me** leaves the decision to Codex's own reviewer, and **Full access** does not ask.
+- **Read only** refuses it, with no card.
+
+To list repositories, fetch, pull, clone, link or read on GitHub needs no card.
+
+Codex can also install, update, start, stop and restart apps (add-ons) for you. It asks before each of these, like
+before a change to a device, and it tells you the app's version and state afterwards. For this the app has the
+Supervisor role `manager`. More:
+[Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
+
+## Remote Control from the ChatGPT app
+
+Remote Control lets the ChatGPT app on your phone work with Codex on this Home Assistant. It is off until a Home
+Assistant administrator turns it on. Sign in to ChatGPT here first.
+
+1. **Turn it on.** In the chat's **Settings**, open **Accounts and connections** > **ChatGPT app pairing** and choose
+   **Manage remote connection**. Choose **Turn on** and wait until the window's title says **Ready**. The choice stays
+   on after a restart of the app.
+2. **Pair.** In the same window, choose **New pairing code**. Scan the QR code with your phone, choose **Continue in
+   ChatGPT** if you have this page open on the phone, or type the code in the ChatGPT app.
+3. **Get a new code.** A code works for a short time, and the page removes it when it ends. Choose **New pairing code**
+   again, or **Get a pairing code** under **ChatGPT app pairing**.
+
+- **What the chat page shows:** a chat that you start in the ChatGPT app is not in this page's chat list. If you continue
+  one of this page's chats in the ChatGPT app, the messages from there do not show here. Codex asks for permission in the
+  ChatGPT app, not with a card on this page.
+- **Turn it off:** choose **Turn off** in the same window or under **ChatGPT app pairing**. The ChatGPT app then cannot
+  reach this Home Assistant until you turn Remote Control on again. If the page says that it could not be stopped, turn
+  it on and off again, or restart the app.
+- **End a pairing for good:** this app cannot do that. It has no list of paired phones and no button to remove one, and
+  **Turn off** keeps the pairing. If a paired phone must not reach this Home Assistant, leave Remote Control off.
+
+## Terminal (advanced)
+
+The terminal is the Codex command line in a shell, on the app's page. It is off by default, and you do not need it for
+the chat. To use it, turn on **Terminal (advanced)** on the **Configuration** tab and restart the app. A **Terminal**
+row then shows above **Settings**.
+
+- **Who can open it:** only Home Assistant administrators, through the app's page. The app opens no port for it.
+- **What it can reach:** a command that you type is not sandboxed and shows no card. It can read and change every file
+  the app can reach: your Home Assistant configuration, `/share`, `/media`, and the app's own files with the ChatGPT and
+  GitHub sign-ins. Codex itself starts there in Ask for approval and asks its questions in the terminal.
+- **When you leave:** a closed page leaves the session alive, and you find it again on your next visit. A restart or an
+  update of the app ends it. To open the conversation again, leave Codex and type `codex resume` in the shell. Codex
+  started this way has no Home Assistant tools.
+- **Two windows** share one screen, and both type into the same session.
+
+Turn the option off when you do not use the terminal, and restart the app.
+More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#terminal).
 
 ## Your files
 
@@ -145,7 +302,8 @@ More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
   `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder) without a request. The automatic
   backup leaves `/media` out unless you include it.
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
-  short starter file once. It is yours to change or delete.
+  short starter file once. It is yours to change or delete. **Load starter** in the editor puts the starter text of
+  the installed version there. It asks before it replaces other text, and nothing is written until you save.
 - The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
   them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
@@ -167,7 +325,13 @@ deleted or archived, or cannot continue, the run starts a new chat. For a new ch
 
 - A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
-  it**. **Do it now** sends it as your own message, which asks permission as usual. **Leave it** hides the card.
+  it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
+  you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.
+- A push to GitHub in a run with **Ask for approval** is such a step: it is refused at once, nothing is pushed, and
+  the notification says that a push waits for your answer. When you chose **Allow for this chat** for pushes in the
+  same chat and that answer still lasts, the run pushes without asking.
+- A run that asks you a question ends too, and the next run starts on time. The question stays as text in the chat,
+  and one notification comes. Answer with a message in that chat.
 - Codex can **propose** a schedule. A repeating proposal stays off until an administrator approves it under
   **Settings** > **Scheduled runs**. A one-time wakeup that Codex proposes is on at once: it runs one time, in the
   same chat. Pause or delete it in the same place.
@@ -211,8 +375,9 @@ More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 On the **Configuration** tab, **Model** sets the model for new chats, and **Reasoning effort** sets how much it thinks.
 **Account default** lets Codex choose either one for your account. A chat can also pick its own model and reasoning
 level with the model button. A new chat starts on the model and level you chose last, unless an option above sets
-them; the reset button in that panel returns new chats to the defaults. Which models you see depends on your account. The **minimal** level is listed, but no
-bundled model supports it yet, so it runs as medium.
+them; **Use the default** in that panel returns new chats to the defaults. A new chat also
+starts in the [permission mode](#permission-modes) you picked last, whatever these options say. Which models you see
+depends on your account. The **minimal** level is listed, but no bundled model supports it yet, so it runs as medium.
 
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it
 resets. Plans differ, so some accounts show only the weekly figure.
@@ -231,11 +396,15 @@ More: [Upgrading from an earlier version](https://github.com/fatherdoctor/ha_cod
 
 In Ask for approval and Approve for me, the sandbox keeps only these limits. Read only keeps them too, and also makes every file
 read-only. **Allow once** on a card gets past each of them for that one action.
+The shell of the optional [terminal](#terminal-advanced) has no sandbox, so none of these limits hold for a command you type there.
 
-- **The app's own private files are hidden.** These are `/run/s6` and, in `/data`, the app's settings, its API token,
-  the remote control and GitHub sign-ins and the schedule database. The rest of `/data` is read-only, except the
-  chat's backup and files folders. Why: these tokens can answer the app's own permission cards or call Home
-  Assistant directly, so a task that reads them could get around the cards. They are the app's state, not your files.
+- **Some of the app's own private files are hidden.** These are the container's saved environment (`/run/s6`), the
+  folders of the remote control and terminal sockets, and, in `/data`, the app's settings, its API token, the GitHub
+  sign-in and the schedule database. Why: they are the app's own state and access, not your files, and a task does not
+  need them.
+- **The rest of `/data` is not hidden.** It is read-only, except the chat's backup and files folders. Codex can read it,
+  also the ChatGPT sign-in and the saved state of remote control. In the folder `/data/codex-home`, where Codex keeps
+  its own files, only the subfolder `app-server-control` is hidden.
 - **A `.git`, `.codex` or `.agents` folder directly in `/homeassistant`, `/share` or `/media` is read-only.** For example,
   `/homeassistant/.git` needs a card, but `/share/<repository>/.git` does not. Why: this is Codex's own sandbox rule, not
   the app's. In a project, these folders hold history, settings or skills that Codex loads, so a change there could
@@ -246,7 +415,9 @@ More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-refe
 
 ## Get help
 
-Open the app's **Log** tab, download the integration diagnostics (**Devices & services** > Codex > three-dot menu),
-remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). Steps:
+Open the app's **Log** tab, download the integration diagnostics (**Devices & services** > **Codex for Home
+Assistant** > three-dot menu of the **Codex** entry), remove anything private, and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). When a
+step of [Install and sign in](#install-and-sign-in) stops, say which one it was and what the page or the log said.
+Keep sign-in codes, account details and anything about your household out of the report. Steps:
 [Reporting a bug](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#reporting-a-bug).
 For every option and feature, see [the app reference](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md).

@@ -32,13 +32,14 @@ class LiveCodex:
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
-                 interrupt_delay: float = 0.0) -> None:
+                 interrupt_delay: float = 0.0, refuse_unload: bool = False) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
         self.crash_on_turn = crash_on_turn
         self.deaf = deaf  # Ignore turn/interrupt, as a turn that hangs would.
         self.interrupt_delay = interrupt_delay
+        self.refuse_unload = refuse_unload
         self.error_lines = error_lines
         self.sent: list[dict] = []
         self.lines: queue.Queue[str] = queue.Queue()
@@ -81,6 +82,8 @@ class LiveCodex:
                 threading.Timer(self.interrupt_delay, completed).start()
             else:
                 completed()
+        elif method == "thread/unsubscribe" and self.refuse_unload:
+            self.emit(id=request_id, error={"code": -32000, "message": "Unload refused"})
         elif method == "thread/unsubscribe":
             self.emit(id=request_id, result={})
             self.emit(method="thread/closed", params={"threadId": params["threadId"]})
@@ -99,11 +102,16 @@ class LiveCodex:
         if self.hold:
             self.open_turns[turn["id"]] = thread_id
             return
-        context = {"threadId": thread_id, "turnId": turn["id"]}
-        self.emit(method="item/completed", params={**context, "item": {
+        self.answer(thread_id, turn["id"])
+
+    def answer(self, thread_id: str, turn_id: str) -> None:
+        """End a turn with an answer."""
+        self.open_turns.pop(turn_id, None)
+        self.emit(method="item/completed", params={"threadId": thread_id, "turnId": turn_id, "item": {
             "id": f"answer-{self.turns}", "type": "agentMessage", "phase": "final_answer",
             "text": json.dumps({"status": "completed", "summary": f"Answer {self.turns}"})}})
-        self.emit(method="turn/completed", params={"threadId": thread_id, "turn": {**turn, "status": "completed"}})
+        self.emit(method="turn/completed", params={
+            "threadId": thread_id, "turn": {"id": turn_id, "status": "completed"}})
 
     def crash(self) -> None:
         """Write error_lines to the error output, then end the output once the host has read them.
@@ -185,7 +193,6 @@ class LiveExchangeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "LEGACY_AGENTS_PATH", self.agents))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server.store, "save_index"))
-        self.stack.enter_context(patch.object(server, "build_manifest", return_value={}))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
         self.stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -251,6 +258,65 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertIsNone(live.returncode, "the live process stays up after the exchange")
         self.assertEqual(self.host.live_chats(), ["task"])
         self.assertNotIn("task", server.running_processes)
+
+    def test_remote_control_releases_threads(self):
+        cases = (
+            ("off", False, False, False),
+            ("on", True, False, False),
+            ("unload refused", True, True, False),
+            ("turned on with two loaded chats", False, False, True),
+        )
+        for label, enabled, refuse_unload, turn_on in cases:
+            with self.subTest(label=label), patch.dict(server.tasks, clear=True), patch.object(
+                server.remote_control_supervisor, "enabled", return_value=enabled
+            ) as remote_enabled:
+                self.host.close()
+                self.host = server.make_live_codex(**LIMITS)
+                server.live_codex = self.host
+                self.addCleanup(self.host.close)
+                self.spawned.clear()
+                self.next_live = lambda: LiveCodex(refuse_unload=refuse_unload)
+                first = self.message()
+                self.assertEqual(first["status"], "completed")
+                live = self.spawned[0]
+                session_id = first["session_id"]
+                if turn_on:
+                    working_id = self.host.wake("working", {}, server.live_tool_programs())
+                    try:
+                        with server.lock:
+                            self.host.chat("working").turn_running = True
+
+                        def start():
+                            remote_enabled.return_value = True
+                            return {"state": "starting"}
+
+                        with patch.object(server.remote_control_supervisor, "start", side_effect=start), patch.object(
+                            server, "ingress_admin", return_value=({"user_id": "fixture-admin"}, "")
+                        ):
+                            response = server.app.test_client().post(
+                                "/remote-control/start",
+                                headers={"X-Ingress-Path": "/api/hassio_ingress/test"},
+                                environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP},
+                            )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(self.host.live_chats(), ["working"])
+                        self.assertNotEqual(working_id, session_id)
+                    finally:
+                        with server.lock:
+                            self.host.chat("working").turn_running = False
+                self.assertEqual(
+                    [call["params"]["threadId"] for call in live.methods("thread/unsubscribe")],
+                    [session_id] if enabled or turn_on else [],
+                )
+                self.assertEqual(self.host.restart_due, refuse_unload)
+                second = self.message(session_id)
+                self.assertEqual(second["status"], "completed")
+                self.assertEqual(second["session_id"], session_id)
+                self.assertEqual(self.started_alone, [])
+                if (enabled and not refuse_unload) or turn_on:
+                    self.assertEqual(
+                        [call["params"]["threadId"] for call in live.methods("thread/resume")], [session_id]
+                    )
 
     def test_option_off_starts_codex_for_each_message(self):
         self.options["warm_start"] = False
@@ -352,6 +418,111 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertFalse(self.host.restart_due)
         self.assertEqual(self.host.live_chats(), ["task"])
         self.assertEqual(self.started_alone, [])
+
+    def test_cancel_before_codex_answers_turn_start_interrupts_the_turn(self):
+        held: list[partial] = []  # The turn/start that Codex has not answered yet.
+
+        def next_live():
+            live = LiveCodex(hold=True)
+            start_turn = live.start_turn
+            live.start_turn = lambda *call: held.append(partial(start_turn, *call))
+            return live
+
+        self.next_live = next_live
+        # Shorter than the join below, so a turn that gets no interrupt fails this test and leaves no thread behind.
+        self.stack.enter_context(patch.object(self.host, "cancel", partial(self.host.cancel, timeout=3)))
+        runner = threading.Thread(target=self.message)
+        runner.start()
+        self.wait_for(lambda: held)
+        response = server.app.test_client().post(
+            "/tasks/task/cancel", headers={"Authorization": f"Bearer {server.api_token()}"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        live = self.spawned[0]
+        self.assertEqual(live.methods("turn/interrupt"), [], "the turn has no id yet")
+        held[0]()
+        runner.join(10)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual([call["params"]["turnId"] for call in live.methods("turn/interrupt")], ["live-turn-1"])
+        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertFalse(self.host.restart_due)
+        self.assertEqual(len(self.spawned), 1, "the process stays up for the other chats")
+
+    def stop(self):
+        """Press Stop on the chat."""
+        return server.app.test_client().post(
+            "/tasks/task/cancel", headers={"Authorization": f"Bearer {server.api_token()}"})
+
+    def test_stop_ends_the_turn_when_nothing_can_be_saved(self):
+        self.next_live = lambda: LiveCodex(hold=True)
+        for label, stopped_before in (("the first Stop", False), ("a repeated Stop on a turn that still runs", True)):
+            with self.subTest(label):
+                runner = threading.Thread(target=self.message, daemon=True)
+                runner.start()
+                self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+                with server.lock:
+                    server.tasks["task"]["cancellation_requested"] = stopped_before
+                with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
+                    response = self.stop()
+                    runner.join(10)
+                self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+                self.assertFalse(runner.is_alive(), "the exchange ended")
+                self.assertEqual(self.spawned[0].open_turns, {}, "Codex stopped the turn")
+
+    def test_a_stopped_chat_keeps_its_place_until_its_turn_is_over(self):
+        self.next_live = lambda: LiveCodex(hold=True, deaf=True)
+        self.stack.enter_context(patch.object(self.host, "cancel", partial(self.host.cancel, timeout=0.2)))
+        for number, ending in enumerate(("the turn completes", "the process is gone")):
+            with self.subTest(ending):
+                runner = threading.Thread(target=self.message, daemon=True)
+                runner.start()
+                self.wait_for(lambda: self.spawned and len(self.spawned[-1].open_turns) == 1)
+                live = self.spawned[-1]
+                [(stopped_turn, stopped_thread)] = live.open_turns.items()
+                other_id = f"other-turn-{number}"
+                server.tasks["other"] = {"task_id": "other", "status": "queued", "current_turn_id": other_id,
+                                         "turns": [{"turn_id": other_id, "message": "Check the porch light"}]}
+                other = threading.Thread(target=server.run_task, args=("other", "Check the porch light"), daemon=True)
+                other.start()
+                self.wait_for(lambda: len(live.open_turns) == 2)
+                [(other_turn, other_thread)] = [turn for turn in live.open_turns.items() if turn[0] != stopped_turn]
+                copy = server.get_run_dir("task") / server.BACKUP_DIR / "secrets.yaml"
+                copy.parent.mkdir(parents=True, exist_ok=True)
+
+                self.assertEqual(self.stop().status_code, 200)
+                self.wait_for(lambda: self.host.restart_due)  # The wait for the interrupted turn is over.
+                copy.write_text("invented: value\n", encoding="utf-8")  # The old turn still writes.
+                runner.join(0.5)
+                self.assertTrue(runner.is_alive(), "the chat keeps its place, so no next message can start")
+                self.assertTrue(self.host.chat("task").working)
+                self.assertIsNone(live.returncode, "the other chat goes on")
+
+                if ending == "the turn completes":
+                    live.answer(stopped_thread, stopped_turn)
+                    runner.join(5)
+                    self.assertFalse(runner.is_alive())
+                    self.assertIsNone(live.returncode, "the other chat goes on")
+                live.answer(other_thread, other_turn)
+                other.join(5)
+                runner.join(5)
+                self.assertFalse(runner.is_alive() or other.is_alive())
+                self.assertIsNotNone(live.returncode, "the process was replaced once no other chat worked")
+                self.assertFalse(copy.exists(), "the secret copy is removed after the turn")
+                self.assertEqual(server.tasks["task"]["status"], "cancelled")
+                self.assertEqual(server.tasks["other"]["status"], "completed", server.tasks["other"].get("error"))
+
+    def test_an_old_sign_in_refusal_in_the_log_is_not_about_a_new_sign_in(self):
+        self.stack.enter_context(patch.dict(
+            server.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
+        refusal = "workspace routing discovery unauthorized (401)"
+        self.next_live = lambda: LiveCodex(
+            crash_on_turn=True, error_lines=("invented failure: model gone" if self.spawned else refusal,))
+        self.assertEqual(self.message()["status"], "failed")
+        self.assertEqual(server.sign_in_server_state()["result"], "rejected")
+        self.wait_for(lambda: len(self.spawned) == 2)  # The host starts a new process after the crash.
+        (self.root / "codex" / "auth.json").write_text('{"invented": "a new sign-in"}', encoding="utf-8")
+        self.assertEqual(self.message()["status"], "failed")
+        self.assertIn(refusal, self.log())
+        self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
 
     def test_stall_interrupts_only_the_turn(self):
         self.options["task_stall_seconds"] = 1

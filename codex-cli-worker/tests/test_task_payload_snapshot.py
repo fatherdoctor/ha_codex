@@ -88,7 +88,6 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.json)
         options = {"task_timeout_seconds": timeout, "task_stall_seconds": 0, "auto_save_lovelace": False}
         with (
-            patch.object(server, "build_manifest", return_value={}),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value=options),
             patch.object(server, "validate_changed_files", return_value=[]),
