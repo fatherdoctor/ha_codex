@@ -1,4 +1,4 @@
-// Check that an on-screen keyboard does not cover the message box or the GitHub token field.
+// Check that an on-screen keyboard does not cover the message box or the GitHub token field, and what Enter does.
 // Run against web_fixture.py; browser_smoke.cjs calls it. A browser cannot open a real
 // keyboard, so each case gives a viewport a smaller visible height, the way an iPad does
 // while its keyboard is open, and sends the events that come with it.
@@ -180,8 +180,91 @@ async function checkTallBox(browser, output, errors) {
   await context.close();
 }
 
+// The pointer decides what Enter does, so each kind has a narrow and a wide window.
+const ENTER_SCREENS = [
+  ["phone", { width: 390, height: 844 }, true],
+  ["tablet", { width: 1180, height: 820 }, true],
+  ["narrow desktop window", { width: 600, height: 800 }, false],
+  ["desktop", { width: 1440, height: 950 }, false],
+];
+// A key, or the fields of a key event of a text composition; what it does with a touch pointer, and with a mouse.
+const ENTER_KEYS = [
+  ["Enter", "line", "send"],
+  ["Shift+Enter", "line", "line"],
+  ["Control+Enter", "send", "send"],
+  ["Meta+Enter", "send", "send"],
+  [{ key: "Enter", isComposing: true }, "ignored", "ignored"],
+  [{ key: "Enter", ctrlKey: true, isComposing: true }, "ignored", "ignored"],
+  // Safari: the composition has just ended, and only the key code tells.
+  [{ key: "Enter", keyCode: 229 }, "ignored", "ignored"],
+];
+
+/** What Enter does in the message box and in the editor of a waiting message, for both kinds of pointer. */
+async function checkEnter(browser, errors) {
+  const saved = "preview-01";
+  const isSend = (request) =>
+    request.method() === "POST" && /\/preview\/(tasks|queue\/[^/]+)$/.test(new URL(request.url()).pathname);
+  for (const [name, viewport, touch] of ENTER_SCREENS) {
+    const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch && viewport.width < 800 });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    const sent = [];
+    page.on("request", (request) => { if (isSend(request)) sent.push(request); });
+    // The fixture's worker gets no message, so the checks that run after this one find it as it was.
+    await page.route(/\/preview\/(tasks|queue\/[^/]+)$/, (route) =>
+      isSend(route.request())
+        ? route.fulfill({ status: 400, json: { ok: false, error: "Refused by this check." } })
+        : route.fallback(),
+    );
+    /** Open the page with an empty new chat, or with the editor of a waiting message. */
+    const open = async (id) => {
+      await page.goto(`${ORIGIN}/preview/`);
+      await page.waitForFunction(() => state.catalog && state.chats.length && !state.loading);
+      await page.evaluate((chat) => selectChat(chat), id);
+      if (id) await page.locator("#queued-edit-button").click();
+    };
+    await open(null);
+    // A saved chat of the fixture, shown with an invented waiting message.
+    const chat = await page.evaluate((id) => api(`tasks/${id}`), saved);
+    chat.task.queued_message = { queue_id: "waiting-1", task_id: saved, message: "A waiting line", position: 1 };
+    await page.route(new RegExp(`/preview/tasks/${saved}$`), (route) => route.fulfill({ json: chat }));
+
+    for (const [selector, id, target] of [["#message", null, "/tasks"], ["#queued-edit", saved, "/queue/waiting-1"]]) {
+      await open(id);
+      const box = page.locator(selector);
+      for (const [key, withTouch, withMouse] of ENTER_KEYS) {
+        const expected = touch ? withTouch : withMouse;
+        const label = `${name}, ${selector}, ${JSON.stringify(key)}`;
+        const before = sent.length;
+        await box.fill("One line");
+        if (expected === "send") {
+          await Promise.all([page.waitForResponse((response) => isSend(response.request())), box.press(key)]);
+          assert.equal(sent.length, before + 1, `${label}: sent once`);
+          const request = sent[before];
+          assert(new URL(request.url()).pathname.endsWith(target), `${label}: sent to ${request.url()}`);
+          const body = request.postDataJSON();
+          assert.equal(body.prompt ?? body.message, "One line", label);
+          // The refused send reads the chat again; a fresh page keeps that out of the next case.
+          await open(id);
+          continue;
+        }
+        if (expected === "line") await box.press(key);
+        else {
+          // The page leaves the key to the text composition.
+          assert.equal(await box.evaluate((el, fields) =>
+            el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...fields })), key), true, label);
+        }
+        assert.equal(await box.inputValue(), expected === "line" ? "One line\n" : "One line", label);
+        assert.equal(sent.length, before, `${label}: nothing is sent`);
+      }
+    }
+    await context.close();
+  }
+}
+
 module.exports = async function testKeyboard(browser, output, errors) {
   await checkPage(browser, output, errors);
   await checkTallBox(browser, output, errors);
+  await checkEnter(browser, errors);
   await checkFrame(browser, output, errors);
 };

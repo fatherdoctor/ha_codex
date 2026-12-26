@@ -914,12 +914,7 @@ function renderQueued(area, taskId, entry) {
         event.preventDefault();
         event.stopPropagation();
         cancelEdit();
-      } else if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        !matchMedia("(max-width:700px)").matches
-      ) {
+      } else if (enterSends(event)) {
         event.preventDefault();
         saveEdit();
       }
