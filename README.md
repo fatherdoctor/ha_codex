@@ -187,6 +187,9 @@ and **Deny**. Only a Home Assistant administrator can answer it. A command or fi
 chat**: Codex then repeats that same command, or changes those same files, without asking again until the chat is
 paused or the app restarts.
 
+A question that a tool asks is a card with fields or with a link: only an administrator can answer it, the answer goes
+to the tool and stays in the chat, and a form with a date or a choice of several answers is declined.
+
 ## Safety
 
 Codex's own permission modes and the sandbox are the protection, as in the Claude add-on. The app adds no command

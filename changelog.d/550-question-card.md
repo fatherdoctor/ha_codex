@@ -1,0 +1,1 @@
+**The README and the guide now explain the card that shows a tool's question.** The card has fields or a link, and only an administrator can answer it. The answer goes to the tool and stays in the chat. A form with a date or a choice of several answers is declined.

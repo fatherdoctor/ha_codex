@@ -239,6 +239,9 @@ reads **Allow for this message** and lasts for that message only. A change of mo
 it, pause the chat or start a new one. Of the tool requests, only the two for GitHub below have this button.
 More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#sandbox).
 
+A question that a tool asks is a card with fields or with a link: only an administrator can answer it, the answer goes
+to the tool and stays in the chat, and a form with a date or a choice of several answers is declined.
+
 A push to GitHub follows the mode too, and so does a pull request, an issue or a comment that Codex writes there:
 
 - **Ask for approval** shows a card first. It names the repository, the operation, and the branch of a push or a pull

@@ -60,6 +60,17 @@ on a test install and added here when they exist.
 | `sign-in-notification` | The Home Assistant notification that asks you to sign in, with the code blurred. |
 | `repairs-sign-in` | **Settings** > **Repairs** with the notice that the sign-in has ended. |
 
+This one belongs to the add-on page, and the test fixture can show it. It has one version only: light, on a phone
+(390 pixels wide).
+
+| File | What it shows |
+|---|---|
+| `question-card-phone.png` | A question from a tool that waits for an answer: the tool, the question, the host and the whole address of its link, and **Open link** and **Decline**. |
+
+To take it, start a fresh fixture and send the message "Request permission to open a link". The browser check
+`codex-cli-worker/tests/browser_smoke.cjs` does the same and saves the waiting card as `question-link.png` in the folder
+that `CODEX_CHAT_QA_DIR` names.
+
 ## Refreshing the screenshots
 
 Run the **README screenshots** workflow from the **Actions** tab (it also runs when a release is published). It
