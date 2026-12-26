@@ -375,6 +375,38 @@ class SchedulingApiTests(unittest.TestCase):
                 owner_message()
                 self.assertEqual(self.exchange_settings(chat), read_only)
 
+    def test_a_due_run_waits_only_for_a_message_that_is_ready_to_start(self):
+        """A message held by its chat's question, or one whose chat works, does not stop the schedule of another chat."""
+        self.addCleanup(server.message_queue.clear)
+        server.read_options.return_value['simultaneous_chats'] = 2
+        available = patch.object(self.service.worker, 'session_available', return_value=True)
+        available.start(); self.addCleanup(available.stop)
+        store = self.service.engine().store
+        for what, status, starts in (('held by a question', 'waiting_for_input', True),
+                                     ('its chat works', 'running', True),
+                                     ('ready to start', 'completed', False)):
+            with self.subTest(what):
+                server.tasks.clear(); server.active_task_runners.clear(); server.message_queue.clear()
+                for chat, state in (('message-chat', status), ('schedule-chat', 'completed')):
+                    server.tasks[chat] = {
+                        'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
+                        'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
+                        'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
+                entry = {'queue_id': 'a' * 32, 'task_id': 'message-chat', 'turn_id': 'b' * 32, 'message': 'Next message',
+                         'sent_during_turn_id': 'first'}
+                server.message_queue.append(entry)
+                before = len(store.runs())
+                schedule = store.save(proposal(chat_id='schedule-chat'), owner=True, now=time.time() - 3601)
+                self.service.engine().tick()
+                store.action(schedule['id'], 'delete', time.time())
+                sources = [turn.get('task_source') for turn in server.tasks['schedule-chat']['turns']]
+                self.assertEqual(sources, [None, 'schedule'] if starts else [None])
+                self.assertEqual(len(store.runs()) - before, int(starts), 'a run that waits leaves no line in the run log')
+                self.assertEqual(server.message_queue, [entry])
+                if not starts:
+                    with self.assertRaises(scheduling.Busy):
+                        self.service.runner.submit('new-chat', 'Sample prompt', 'default', 'Sample', schedule['id'])
+
     def test_agent_cannot_answer_native_approval_or_create_bypass_fields(self):
         call = self.agent()
         self.assertEqual(self.client.post('/tasks/sample/approvals/sample', json={'decision': 'allow'}).status_code, 401)

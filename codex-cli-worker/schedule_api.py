@@ -52,6 +52,9 @@ class ScheduleWorker:
     # (task_id) -> whether no turn can start in this chat now: it works, or as many chats work as the owner allows.
     # With an empty task_id only the number counts. Call under the store's lock.
     full_locked: Callable[[str], bool]
+    # () -> whether a queued message waits only for a free place. A message for a chat that works, or one held by
+    # its chat's question, does not count. Call under the store's lock.
+    message_ready_locked: Callable[[], bool]
     # (task_id, still_due) -> (outcome, message).
     delete_chat: Callable[..., tuple[str, str]]
     # (action) -> (the Home Assistant administrator who asks, or None with the refusal).
@@ -92,13 +95,14 @@ class Worker:
         return self.worker.store.lock
 
     def busy(self) -> bool:
-        """Say whether a due run must wait: every place is taken, a message waits, or the run's own chat works.
+        """Say whether a due run must wait: every place is taken, a message is ready to start, or its own chat works.
 
+        A message that a question holds is not ready, so it does not stop the schedules.
         Without the last check the Engine would reserve the run, meet Busy in submit and write a deferred run at
         each pass, for as long as that chat works.
         """
         with self.worker.store.lock:
-            return self.worker.full_locked(self.due_chat()) or bool(self.worker.message_queue)
+            return self.worker.full_locked(self.due_chat()) or self.worker.message_ready_locked()
 
     def snapshot(self, task_id: str) -> dict[str, Any] | None:
         """Return a copy of the task's record, or None when there is no such task."""
@@ -155,7 +159,7 @@ class Worker:
         """
         options = self.worker.read_options()
         with self.worker.store.lock:
-            if self.worker.full_locked(chat_id) or self.worker.message_queue:
+            if self.worker.full_locked(chat_id) or self.worker.message_ready_locked():
                 raise scheduling.Busy('The assistant is busy.')
             settings = dict(self.worker.DEFAULT_CHAT_SETTINGS)
             if model:
