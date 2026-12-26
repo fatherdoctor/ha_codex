@@ -580,6 +580,14 @@ class BridgeAndCardTests(unittest.TestCase):
                 self.assertEqual(response["isError"], is_error)
                 self.assertEqual(json.loads(response["content"][0]["text"])["status"], status)
 
+    def test_bridge_distinguishes_a_read_timeout_from_an_unconfirmed_save(self):
+        for tool, is_error in (("automation", False), ("device", False),
+                               ("automation_read", True), ("device_read", True)):
+            with self.subTest(tool=tool):
+                with patch.object(ha_setup_mcp, "forward", side_effect=TimeoutError):
+                    response = ha_setup_mcp.respond({"method": "tools/call", "params": {"name": tool}})
+                self.assertEqual(response["isError"], is_error)
+
     def test_approval_card_describes_the_editor_action(self):
         for args, verb, detail in (
             (SAVE, "Save", SAVE["sentence"]),
