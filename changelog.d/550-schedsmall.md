@@ -1,0 +1,1 @@
+**The list of schedules says "Daily limit reached" when a schedule waits for the next day, and that day follows the home's time zone.** A schedule for February 29 can be saved and stays on, long prompts in every script are accepted up to 16,000 characters, and a refused change names the right reason.

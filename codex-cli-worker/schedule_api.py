@@ -453,7 +453,7 @@ def owner(worker: ScheduleWorker, func: Callable[..., ResponseReturnValue]) -> C
     @worker.require_auth
     @wraps(func)
     def run(*args: Any, **kwargs: Any) -> ResponseReturnValue:
-        admin, refusal = worker.ingress_admin()
+        admin, refusal = worker.ingress_admin('manage schedules')
         if admin is None:
             return jsonify(ok=False, error=refusal), 403
         return func(*args, **kwargs)
@@ -488,15 +488,20 @@ def owner_schedule(worker: ScheduleWorker, service: Service, data: dict[str, Any
 
 
 def state(worker: ScheduleWorker, service: Service) -> ResponseReturnValue:
-    """Return the page's view: the switch, schedules, runs, time zone and limits."""
+    """Return the page's view: the switch, schedules, runs, time zone and limits.
+
+    A schedule's `daily_limit` is true when its next run waits for the home's next day because a daily limit is reached.
+    """
     engine = service.engine()
     # A scheduler tick owns this lock while reserving and saving a task. A page
     # refresh must not mark that tiny in-flight gap interrupted.
     with engine.tick_lock:
         engine.reconcile()
         shown = scheduling.SCHEDULED_RUNS
+        limited = engine.store.waiting_for_next_day(time.time()) if shown else set()
         return jsonify(ok=True, scheduled_runs=shown,
-                       schedules=[schedule_payload(worker, row) for row in engine.store.schedules()] if shown else [],
+                       schedules=[{**schedule_payload(worker, row), 'daily_limit': row['id'] in limited}
+                                  for row in engine.store.schedules()] if shown else [],
                        runs=clean(worker, engine.store.runs()) if shown else [],
                        timezone=engine.store.timezone,
                        timezone_error='' if engine.store.timezone else 'Home Assistant time zone unavailable; schedule entry and dispatch are paused.',
