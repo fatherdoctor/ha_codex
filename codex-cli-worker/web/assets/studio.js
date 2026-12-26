@@ -161,7 +161,7 @@ retryConnection.hidden = true;
 retryConnection.onclick = async () => {
   retryConnection.disabled = true;
   try {
-    await api("remote-control/stop", {});
+    // The worker's start ends an earlier host itself, and it keeps the owner's choice on.
     const data = await api("remote-control/start", {});
     renderRemoteControl(data.remote_control);
   } catch (error) { $("connection-result").textContent = error.message; }
@@ -172,7 +172,7 @@ let connectionTimer;
 let lastRemoteState = null;
 function connectionLabel(rc) {
   if (!rc.available) return {state: "error", text: rc.blocked_reason || "Unavailable"};
-  if (!rc.enabled) return {state: "off", text: "Off"};
+  if (!rc.enabled && !remoteStopFailed(rc)) return {state: "off", text: "Off"};
   if (rc.state === "starting") return {state: "starting", text: "Starting"};
   if (["ready", "pairing"].includes(rc.state))
     return {state: "ready", text: `Ready as ${rc.machine_name || rc.configured_name || "Home Assistant"}`};
@@ -184,7 +184,7 @@ function remoteFootRow(rc, label) {
   if (!rc.available) return ["off", "Unavailable"];
   if (label.state === "ready") return ["ready", "Ready"];
   if (label.state === "reconnecting") return ["needs-owner", "Reconnecting"];
-  if (label.state === "error") return ["error", "Connection error"];
+  if (label.state === "error") return ["error", remoteStopFailed(rc) ? "Not stopped" : "Connection error"];
   return [label.state, label.text];
 }
 function renderStudioRemote(rc) {

@@ -320,7 +320,31 @@ class CheckTests(unittest.TestCase):
                 shown = house.host.snapshot()
                 self.assertEqual((shown["state"], shown["down_since"], shown["down_reason"]), ("ready", "", ""))
                 self.assertNotIn("can't reach", shown["message"])
-                self.assertEqual(set(house.ran), {"version"}, "a check changes nothing")
+                self.assertEqual(set(house.ran), {"version", "start"}, "a check stops and replaces nothing")
+
+    def test_a_host_that_runs_is_ready_only_while_it_is_connected(self):
+        rows = (
+            ("connecting", WAITING),
+            ("connected, but too late", (0, {"status": "connected", "timedOut": True})),
+            ("errored", (0, {"status": "errored"})),
+            ("exit code 1", DOWN),
+            ("no JSON", (0, CODEX_TEXT)),
+        )
+        for case, answer in rows:
+            for first, state in ((GOOD, "ready"), (WAITING, "error")):
+                with self.subTest(case=case, first=state):
+                    house = House(self)
+                    house.answers["start"] = [first]
+                    self.assertEqual(house.started()["state"], state)
+                    house.ran.clear()
+                    house.answers["start"] = [answer]
+                    self.assertTrue(house.host.check())
+                    shown = house.host.snapshot()
+                    self.assertEqual((shown["state"], shown["down_reason"]), ("error", "start_failed"))
+                    house.answers["start"] = [GOOD]
+                    self.assertTrue(house.host.check())
+                    self.assertEqual(house.host.snapshot()["state"], "ready")
+                    self.assertEqual(house.ran, ["version", "start"] * 2, "the host that runs is not stopped")
 
     def test_the_day_becomes_a_date_and_needs_a_zone(self):
         house = House(self)
@@ -340,7 +364,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(house.ran, [])
 
     def test_the_loop_checks_each_day_and_each_hour_while_down(self):
-        for answer, checks in ((RUNS, 2), (DOWN, 25)):
+        # A check of a host that is gone does not start one.
+        for answer, commands in ((RUNS, ["version", "start"] * 2), (DOWN, ["version"] * 25)):
             with self.subTest(answer=answer):
                 house = House(self, enabled=True)
                 house.answers["version"] = [answer]
@@ -352,7 +377,7 @@ class CheckTests(unittest.TestCase):
 
                 house.host.pause = pause
                 house.host.watch(ended)
-                self.assertEqual(house.ran, ["version"] * checks)
+                self.assertEqual(house.ran, commands)
                 self.assertEqual(house.kept, 24 * 60 + 1)
 
 
