@@ -5,6 +5,7 @@ A model asked list_schedules for 50 schedules and got only the generic
 itself. A limit outside 1-20 is now clamped, and every refusal on this path
 says its reason.
 """
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -19,8 +20,34 @@ GENERIC = 'Invalid, refused or expired scheduling request.'
 ROWS = 25          # more than one full page of 20
 
 
+class ServiceSocket:
+    """A connection of the MCP tool that hands the request line to the service without a real socket."""
+
+    def __init__(self, service):
+        self.service = service; self.reply = b''
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        return False
+
+    def settimeout(self, _seconds):
+        pass
+
+    def connect(self, _path):
+        pass
+
+    def sendall(self, data):
+        self.reply = json.dumps(self.service.answer(data)).encode() + b'\n'
+
+    def makefile(self, _mode):
+        return io.BytesIO(self.reply)
+
+
 class ScheduleLimitTests(unittest.TestCase):
     setUp = test_scheduling.SchedulingApiTests.setUp
+    request_owner = test_scheduling.SchedulingApiTests.request_owner
 
     def begin_turn(self):
         task_id = 'synthetic-task'
@@ -112,6 +139,32 @@ class ScheduleLimitTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual(result['error'], 'The text holds a character that cannot be stored.')
 
+    def test_a_full_length_prompt_is_accepted_in_every_script(self):
+        _, thread = self.begin_turn()
+        store = self.service.engine().store
+        request = {'method': 'tools/call', 'params': {'name': 'propose_schedule', '_meta': {'threadId': thread}}}
+        for what, letter in (('Latin', 'a'), ('Greek', '\u03b1'), ('Russian', '\u0436'), ('emoji', '\U0001f600')):
+            for length, accepted in ((16000, True), (16001, False)):
+                with self.subTest(what, length=length), \
+                        patch.object(scheduling_mcp.socket, 'socket', return_value=ServiceSocket(self.service)):
+                    request['params']['arguments'] = test_scheduling.proposal(prompt=letter * length)
+                    result = json.loads(scheduling_mcp.respond(request)['content'][0]['text'])
+                    self.assertEqual(result['ok'], accepted, result)
+                    if accepted:
+                        saved = {row['id']: row['prompt'] for row in store.schedules()}
+                        self.assertEqual(saved[result['schedule_id']], letter * length)
+                    else:
+                        self.assertIn('16000 characters', result['error'])
+
+    def test_a_refused_person_reads_about_schedules(self):
+        with patch.object(server, 'lookup_ha_users', return_value=[]):
+            for method, path in (('GET', '/schedules'), ('POST', '/schedules'), ('POST', '/schedules/sample/pause')):
+                with self.subTest(method=method, path=path):
+                    answer = self.request_owner(method, path, {})
+                    self.assertEqual(answer.status_code, 403)
+                    self.assertIn('schedules', answer.json['error'])
+                    self.assertNotIn('permission requests', answer.json['error'])
+
     def test_an_unexpected_error_stays_generic(self):
         _, thread = self.begin_turn()
         for error in (KeyError('synthetic-task'), RuntimeError('internal detail')):
@@ -149,6 +202,10 @@ class SchedulingToolTests(unittest.TestCase):
         no_params = {'ok': False, 'error': 'A tool call needs params with a name and an arguments object.'}
         self.assertEqual(scheduling_mcp.respond({'method': 'tools/call', 'params': []})['content'][0]['text'],
                          json.dumps(no_params))
+
+    def test_the_tool_refuses_a_character_that_cannot_be_encoded(self):
+        answer = self.call('propose_schedule', test_scheduling.proposal(prompt='Sample \ud800 text.'))
+        self.assertEqual(answer, {'ok': False, 'error': 'The text holds a character that cannot be stored.'})
 
     def test_service_reason_reaches_the_model(self):
         refused = {'ok': False, 'error': 'offset must be a whole number from 0 to 120.'}

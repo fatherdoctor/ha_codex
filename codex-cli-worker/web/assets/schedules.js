@@ -92,11 +92,12 @@
     const [count, unit] = spec.seconds % 86400 === 0 ? [spec.seconds / 86400, "day"] : [Number(shown.value), shown.kind.slice(0, -1)];
     return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
   }
-  /** What comes next for a saved schedule: the worker's next run, a pause, or your approval. */
+  /** What comes next for a saved schedule: the worker's next run, a wait for the next day, a pause, or your approval. */
   function nextLine(schedule) {
     if (!schedule.approved) return "Needs your approval";
     if (schedule.next_due == null) return "No next run";
-    return schedule.enabled ? `Next run: ${when(schedule.next_due)}` : "Paused";
+    if (!schedule.enabled) return "Paused";
+    return schedule.daily_limit ? "Daily limit reached" : `Next run: ${when(schedule.next_due)}`;
   }
   const RUN_WORDS = {
     reserved: "Starting", queued: "Starting", running: "Working", waiting_for_approval: "Waiting for your approval",
