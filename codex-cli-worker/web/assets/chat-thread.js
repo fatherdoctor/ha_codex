@@ -388,11 +388,9 @@ function renderTask(force = false) {
     // Chats the removed lead channel started keep their limits but show no lead label.
     if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
     const sent = messageAttachments(turn.prompt_attachments);
-    if (sent.length)
-      exchange.append(
-        renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
-    if (turn.message)
-      exchange.append(renderMarkdown(turn.message, "message user"));
+    if (sent.length) exchange.append(
+      renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
+    if (turn.message) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
     const hasAnswer =
@@ -434,6 +432,10 @@ function renderTask(force = false) {
       // No visible "Codex" label above the reply; a screen reader still hears whose reply it is.
       answer.setAttribute("role", "group");
       answer.setAttribute("aria-label", "Codex reply");
+      // A picture that Codex made before it wrote stands above the text; any other one stays below it.
+      const first = attachments.filter(item => item.place === "before_answer");
+      const later = attachments.filter(item => item.place !== "before_answer");
+      if (first.length) answer.append(renderAttachments(task.task_id, first, undefined, "attachments attachments-first"));
       const fileLinks = chatFileLinks(task);
       if (turn.summary) answer.append(renderMarkdown(turn.summary, "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
@@ -446,14 +448,12 @@ function renderTask(force = false) {
       if (check) answer.append(check);
       const counts = turnCheckCounts(turn);
       if (counts.failed || counts.unconfirmed) answer.append(failedChecksLine(counts, openChecks));
-      if (attachments.length)
-        answer.append(renderAttachments(task.task_id, attachments));
+      if (later.length) answer.append(renderAttachments(task.task_id, later));
       const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
       exchange.append(answer);
     } else if (["queued", "running"].includes(turn.status)) {
-      const pending = textNode(
-        "p",
+      const pending = textNode("p",
         turn.status === "queued"
           ? "Getting started…"
           : task.permission_required ? "Waiting for your permission…" : "Working on your request…",
