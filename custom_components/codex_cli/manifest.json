@@ -1,6 +1,6 @@
 {
   "domain": "codex_cli",
-  "name": "Codex",
+  "name": "Codex for Home Assistant",
   "codeowners": [
     "@fatherdoctor"
   ],

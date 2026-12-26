@@ -33,7 +33,7 @@ on a test Home Assistant first.
    **Repositories**.
 2. Install and start **Codex for Home Assistant**.
 3. Restart Home Assistant when the notification asks.
-4. Add **Discovered: Codex** under **Settings** > **Devices & services**.
+4. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**.
 5. Open the chat and [sign in](#sign-in).
 
 Start with the app (step 1). The Marketplace and HACS install only the integration, which does nothing without the
@@ -70,9 +70,9 @@ and workspace access vary. See [OpenAI's current availability](https://help.open
 2. **Install and start the app.** Install **Codex for Home Assistant**, read its options and start it. At start, the
    app installs the Codex integration of the same version in `/homeassistant/custom_components/codex_cli`.
 3. **Restart Home Assistant once.** A notification asks for it: **Settings** > **System** > restart.
-4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex**. Choose **Add**. It
-   finds the app by itself; there is no address or token to enter. If nothing is shown, choose **Add integration** >
-   **Codex**.
+4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex for Home Assistant**.
+   Choose **Add**. It finds the app by itself; there is no address or token to enter. If nothing is shown, choose
+   **Add integration** > **Codex for Home Assistant**.
 5. **Sign in.** Choose **Open Web UI** on the app page to open the chat. You can turn on **Show in sidebar** there.
    Then follow [Sign-in](#sign-in).
 
@@ -83,8 +83,8 @@ notification buttons. The web page opens only through Home Assistant Ingress; th
 (`install_integration`) first. Then do one of these, and restart Home Assistant:
 
 - Home Assistant 2026.11 or later: in the **Marketplace**, add `https://github.com/fatherdoctor/ha_codex` as a
-  custom repository with the category **Integration**, and install **Codex**. The Marketplace takes the integration
-  only; it does not list apps, so install the app first from **Settings** > **Apps**.
+  custom repository with the category **Integration**, and install **Codex for Home Assistant**. The Marketplace
+  takes the integration only; it does not list apps, so install the app first from **Settings** > **Apps**.
 - Older releases: add the same custom repository in HACS as an **Integration**.
 - By hand: copy `custom_components/codex_cli` to `/config/custom_components/codex_cli`.
 
@@ -98,9 +98,9 @@ The app's own install of the integration (steps 2 to 4) needs nothing else.
 
 - **The app does not install or update.** The image for that version is not published yet. Wait and try again, or
   [report it](#reporting-a-problem-and-testing).
-- **Marketplace or HACS does not offer Codex, or the download fails.** That route needs a GitHub release of this
-  repository that holds `codex_cli.zip`, and a version can have an image and no such release. Let the app install the
-  integration, or copy the folder by hand.
+- **Marketplace or HACS does not offer Codex for Home Assistant, or the download fails.** That route needs a
+  GitHub release of this repository that holds `codex_cli.zip`, and a version can have an image and no such release.
+  Let the app install the integration, or copy the folder by hand.
 
 Every app option is in [docs/app-reference.md](docs/app-reference.md).
 
@@ -121,10 +121,10 @@ How releases are tested and how a bad release is undone: [docs/updates-and-rollb
 
 ## Uninstalling
 
-1. **Settings** > **Devices & services** > **Codex**. Delete the integration entry.
+1. **Settings** > **Devices & services** > **Codex for Home Assistant**. Delete the integration entry, **Codex**.
 2. Uninstall **Codex for Home Assistant** under **Settings** > **Apps**.
 3. Uninstalling the app does not remove the integration. Delete `/config/custom_components/codex_cli` (or remove
-   **Codex** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
+   **Codex for Home Assistant** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
 
 The chats and their logs are in the app's private folder (`/data/codex_tasks`), which uninstalling the app removes.
 
@@ -262,7 +262,7 @@ starter Assist script is in [examples/scripts.yaml](examples/scripts.yaml).
 
 | What you see | What to do |
 |---|---|
-| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
+| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex for Home Assistant** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
 | A banner offers **Sign in** | The sign-in is missing, ended or rejected. Sign in again. |
 | A request waits and nothing moves | A permission card is open. Open the chat and answer it. |
 | A task stops with no output for 10 minutes | The stall limit (`task_stall_seconds`) ended it. A quiet long command can trigger it. Raise the limit. |
