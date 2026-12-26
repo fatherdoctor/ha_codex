@@ -40,12 +40,14 @@ const GITHUB_CODE_WORDS = {
   "no repo scope": "The token has no repo scope; add it on GitHub",
   "the App is not installed on any repository": "The App is not installed on any repository; install it on GitHub",
   "no repository is reached": "GitHub shared no repository with the sign-in; choose one on GitHub",
-  "repositories removed": "The repositories this sign-in reached are no longer there",
+  "repositories removed": "A repository in use is no longer reached by this sign-in",
   "unreachable": "The last check did not reach GitHub",
 };
 /** The sentence for one code in the worker's state; a code the map does not know shows as it is. */
-function githubCodeWords(code) {
+function githubCodeWords(code, state) {
   const text = String(code ?? "");
+  // In a state that still works, "read only" is about one repository in use, not about the whole sign-in.
+  if (text === "read only" && state === "ok") return "A repository in use is now read only";
   return GITHUB_CODE_WORDS[text] || text;
 }
 // The order in which requests were sent, so a late reply never replaces the status of a newer one.
@@ -312,7 +314,7 @@ function renderGithub(github, reached = true) {
       : github.permissions ? "At least Contents read and write, Metadata read"
         : kind === "token" ? "Shown for each repository" : "Unknown"]);
     if (github.last_check?.at)
-      rows.push(["Last check", `${dateLabel(github.last_check.at, true)}${github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason)}` : ""}`]);
+      rows.push(["Last check", `${dateLabel(github.last_check.at, true)}${github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason, github.last_check.state)}` : ""}`]);
   }
   showNodesOrHide("github-details", detailNodes(rows));
   showNodesOrHide("github-repositories", connected ? githubRepositoryItems(github) : []);

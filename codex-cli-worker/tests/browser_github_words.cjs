@@ -32,7 +32,7 @@ const WORDS = [
   ['no repo scope', 'The token has no repo scope; add it on GitHub'],
   ['the App is not installed on any repository', 'The App is not installed on any repository; install it on GitHub'],
   ['no repository is reached', 'GitHub shared no repository with the sign-in; choose one on GitHub'],
-  ['repositories removed', 'The repositories this sign-in reached are no longer there'],
+  ['repositories removed', 'A repository in use is no longer reached by this sign-in'],
 ];
 
 (async () => {
@@ -69,6 +69,13 @@ const WORDS = [
     assert.ok(seen.status.includes('The last test did not reach GitHub.'),
       `unreachable: the card's own sentence, got "${seen.status}"`);
     assert.ok(seen.details.includes('The last check did not reach GitHub'), 'unreachable: Last check shows the sentence');
+
+    // One repository in use turned read only while the sign-in still works: the words are about that repository.
+    github = status('ok', {last_check: {at: '2026-11-16T13:00:00Z', state: 'ok', reason: 'read only'}});
+    await reread();
+    seen = await shown();
+    assert.ok(seen.details.includes('A repository in use is now read only'), 'a lost repository: Last check names it so');
+    assert.ok(!seen.details.includes('This sign-in is read only'), 'a lost repository: the sign-in still writes');
 
     // A code the map does not know shows as it is, so a newer worker's words reach the card unchanged.
     github = status('failed', {last_check: {at: '2026-11-16T13:00:00Z', state: 'failed', reason: 'a code from a newer worker'}});

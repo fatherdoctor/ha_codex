@@ -627,7 +627,7 @@ class PageWordsTests(unittest.TestCase):
             ('"no repo scope"', "The token has no repo scope; add it on GitHub"),
             ('"the App is not installed on any repository"', "The App is not installed on any repository; install it on GitHub"),
             ('"no repository is reached"', "GitHub shared no repository with the sign-in; choose one on GitHub"),
-            ('"repositories removed"', "The repositories this sign-in reached are no longer there"),
+            ('"repositories removed"', "A repository in use is no longer reached by this sign-in"),
             ('"unreachable"', "The last check did not reach GitHub"),
         ]
         for code, sentence in entries:
@@ -638,7 +638,7 @@ class PageWordsTests(unittest.TestCase):
             ("an unknown code falls back to itself", "return GITHUB_CODE_WORDS[text] || text;"),
             ("Reason shows the mapped sentence", 'const reason = githubCodeWords(github.last_check.reason).replace(/\\.$/, "");'),
             ("Access shows the mapped sentence", "? githubCodeWords(github.permission_problem)"),
-            ("Last check shows the mapped sentence", "github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason)}`"),
+            ("Last check shows the mapped sentence", "github.last_check.reason ? `: ${githubCodeWords(github.last_check.reason, github.last_check.state)}`"),
         ]
         for what, line in uses:
             with self.subTest(what=what):
