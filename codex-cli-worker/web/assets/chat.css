@@ -672,6 +672,46 @@ h1 {
   font-size: calc(12px * var(--text-scale));
   color: var(--muted);
 }
+/* A save request: Home Assistant's pill buttons, Save filled and the others plain. chat-accounts.css and studio.css
+   load later, so each rule here names two classes or more and wins over theirs. */
+.save-card .permission-action,
+.save-card .save-toggle {
+  min-height: 40px;
+  padding: 0 16px;
+  border-color: transparent;
+  border-radius: 9999px;
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+  color: var(--accent);
+}
+.save-card .permission-action:not(.subtle) {
+  background: var(--ha-color-fill-primary-loud-resting, var(--accent));
+  color: var(--ha-color-on-primary-loud, var(--on-accent));
+}
+.save-card .subtle:hover:not(:disabled) {
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.save-card .save-toggle {
+  min-height: 32px;
+  margin-top: 8px;
+  padding: 0 12px;
+}
+details.permission-card.save-card.is-answered > summary .permission-headline {
+  font-family: inherit;
+}
+@media (pointer: coarse), (max-width: 700px) {
+  /* The pills stay 40 and 32 px high; the area that takes a tap is 44 px. */
+  .save-card .permission-action,
+  .save-card .save-toggle {
+    min-height: 44px;
+    border-width: 2px 1px;
+    background-clip: padding-box;
+  }
+  .save-card .save-toggle {
+    border-width: 6px 1px;
+  }
+}
 .choices {
   display: flex;
   flex-wrap: wrap;

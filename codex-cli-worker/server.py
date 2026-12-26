@@ -5552,6 +5552,11 @@ def is_live_summary_update(event: dict[str, Any]) -> bool:
     return event.get("type") == "item.updated" and isinstance(item, dict) and item.get("type") == "reasoning"
 
 
+# The tools whose requests the page draws as a save card. An allowed request of theirs keeps "tool_result": "running",
+# then "done" or "failed" when its call ends.
+SETUP_SAVE_TOOLS = frozenset(f"{ha_setup_mcp.SERVER_NAME}.{tool}" for tool in ha_setup_mcp.PROMPT_TOOLS)
+
+
 def create_approval_session(
     task_id: str, proc: subprocess.Popen | None, prompt: str, final_file: Path,
     session_id: str | None, session_holder: dict[str, str], options: dict[str, Any],
@@ -5628,6 +5633,8 @@ def create_approval_session(
             item["requested_at"] = older.get("requested_at") or utc_now()
             if item["status"] != "pending":
                 item["resolved_at"] = older.get("resolved_at") or utc_now()
+                if item["status"] == "allowed" and item.get("tool") in SETUP_SAVE_TOOLS:
+                    item["tool_result"] = older.get("tool_result") or "running"
                 if item["status"] in {"allowed", "approved"} and older.get("status") in {None, "pending"}:
                     approved_now = True
         note_activity_approvals(task_id, turn_id, records, approved_now)
@@ -5644,6 +5651,29 @@ def create_approval_session(
                 alerts[item["approval_id"]] = threading.Event()
                 notify_permission_async(task_id, item, alerts[item["approval_id"]])
 
+    def note_save_result(item: Any) -> None:
+        """Keep on an allowed save request whether its tool call finished ("done") or failed, for the card's line.
+
+        The call is found by its tool and arguments: Codex's request names no item. A request that can be allowed
+        holds its arguments unchanged (approvals._display), so the same JSON text means the same call.
+        """
+        if not isinstance(item, dict) or item.get("type") != "mcp_tool_call":
+            return
+        tool = f"{item.get('server')}.{item.get('tool')}"
+        task = tasks.get(task_id, {})
+        if tool not in SETUP_SAVE_TOOLS or str(task.get("current_turn_id") or "") != turn_id:
+            return
+        arguments = json.dumps(item.get("arguments"), indent=2, sort_keys=True, ensure_ascii=False)
+        records = copy.deepcopy(task.get("approvals") or [])
+        for record in records:
+            if (record.get("tool_result") == "running" and record.get("tool") == tool
+                    and record.get("arguments") == arguments):
+                # Codex ends a call whose answer is an error as "failed" too (mcp_tool_call.rs at rust-v0.166.0).
+                done = item.get("status") == "completed" and not item.get("error")
+                record["tool_result"] = "done" if done else "failed"
+                update_task(task_id, approvals=records)
+                return
+
     def event(event: dict[str, Any]) -> None:
         """Record one event in the task log and the chat's steps, without logging raw RPC requests.
 
@@ -5655,6 +5685,8 @@ def create_approval_session(
             if str(task.get("current_turn_id") or "") == turn_id:
                 task["token_usage"] = {key: event[key] for key in ("last_tokens", "total_tokens", "context_window")}
             return
+        if event.get("type") == "item.completed":
+            note_save_result(event.get("item"))
         event = redact_event(event)
         if not is_live_summary_update(event):
             write_task_log(task_id, "stdout", json.dumps(event))
