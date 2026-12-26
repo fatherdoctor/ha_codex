@@ -23,6 +23,7 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 )
 
 import github_access as gh  # noqa: E402
+from github_transfer import TransferFolder  # noqa: E402
 
 # The name of the key a planted line carries (PushTests); the value behind it is invented and made at run time.
 PLANTED_NAME = "api_password"
@@ -757,6 +758,34 @@ class PushTests(GitRunnerCase):
             f"refs/tags/mine {first}", f"refs/tags/v1 {second}"])
         self.assertEqual(git(self.repo, "status", "--porcelain").stdout, "")
         self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_source_only_fetch_updates_fetch_head(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        git(self.repo, "config", "remote.origin.fetch", "refs/heads/main")
+        result = self.runner.fetch(str(self.repo))
+        self.assertTrue(result["ok"], result["text"])
+        self.assertEqual(git(self.repo, "rev-parse", "FETCH_HEAD").stdout.strip(), head)
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/remotes").stdout, "")
+
+    def test_fetch_preserves_a_tracking_ref_changed_during_transfer(self):
+        self.assertTrue(self.runner.push(str(self.repo))["ok"])
+        self.commit("remote.md", "remote\n")
+        git(self.repo, "push", self.remote.as_uri(), "HEAD:refs/heads/main")
+        self.commit("local.md", "local\n")
+        local = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        tracking = "refs/remotes/origin/main"
+        save = TransferFolder.save
+
+        def save_after_local_update(folder):
+            git(self.repo, "update-ref", tracking, local)
+            return save(folder)
+
+        with patch.object(TransferFolder, "save", save_after_local_update):
+            result = self.runner.fetch(str(self.repo))
+        self.assertFalse(result["ok"], result["text"])
+        self.assertEqual(git(self.repo, "rev-parse", tracking).stdout.strip(), local)
 
     def test_a_shallow_repository_still_fetches_and_pushes(self):
         self.commit("second.md", "second\n")

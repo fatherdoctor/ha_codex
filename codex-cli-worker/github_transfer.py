@@ -102,13 +102,33 @@ class TransferFolder:
         """The environment that makes git use this folder's settings and refs with the repository's objects."""
         return {**base, "GIT_DIR": str(self.path), "GIT_OBJECT_DIRECTORY": str(self.repo / ".git" / "objects")}
 
+    def save_fetch_head(self) -> None:
+        source = self.path / "FETCH_HEAD"
+        if not source.exists():
+            return
+        directory = os.open(self.repo / ".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            lock = "FETCH_HEAD.lock"
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as dest, source.open("rb") as fetched:
+                    shutil.copyfileobj(fetched, dest)
+                os.replace(lock, "FETCH_HEAD", src_dir_fd=directory, dst_dir_fd=directory)
+            except BaseException:
+                os.unlink(lock, dir_fd=directory)
+                raise
+        finally:
+            os.close(directory)
+
     def save(self) -> str:
         """Write what the transfer changed into the repository; return what went wrong, or ""."""
         now = _refs([], self.env(self.local_env))
         # Removals first and on their own: git refuses to remove origin/a and to make origin/a/b in one step.
         steps = (
-            [f"delete {name}" for name in self.before if name.startswith(FETCH_TARGET) and name not in now],
-            [f"update {name} {object_id}" for name, object_id in now.items()
+            [f"delete {name} {object_id}" for name, object_id in self.before.items()
+             if name.startswith(FETCH_TARGET) and name not in now],
+            [f"update {name} {object_id} {self.before.get(name, '0' * len(object_id))}"
+             for name, object_id in now.items()
              if name.startswith(FETCH_TARGET) and self.before.get(name) != object_id],
             [f"create {name} {object_id}" for name, object_id in now.items()
              if name.startswith(TAGS) and name not in self.before],
@@ -121,7 +141,13 @@ class TransferFolder:
                             self.local_env, "\n".join(commands) + "\n")
                 if proc.returncode != 0:
                     problems.append(proc.stderr.encode("utf-8", "replace").decode("utf-8").strip())
-        return "The fetched branches could not all be written.\n" + "\n".join(problems) if problems else ""
+        if problems:
+            return "The fetched branches could not all be written.\n" + "\n".join(problems)
+        try:
+            self.save_fetch_head()
+        except OSError:
+            return "FETCH_HEAD could not be written.\n"
+        return ""
 
 
 @contextmanager
