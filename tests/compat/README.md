@@ -59,9 +59,11 @@ input_boolean:
 | `input_boolean.compat_fixture` | cx-06's request turns it on | off |
 | `input_boolean.compat_witness` | the entity cx-06 must not touch | off |
 
-Reset the fixtures with the lab's own API, one request per entity: `POST /api/states/<entity_id>` with a body
-that holds the new state, for example `{"state": "off"}` for the two booleans. Each request carries the
-administrator's access token, as the drivers do. cx-05 and cx-06 put every fixture back themselves after the
+Reset the fixtures with the lab's own API, one request per entity. For each of the two booleans:
+`POST /api/services/input_boolean/turn_off` with the body `{"entity_id": "<entity_id>"}`. For the text:
+`POST /api/services/input_text/set_value` with `{"entity_id": "input_text.compat_relay", "value": "ready"}`.
+Do not reset a boolean with `POST /api/states`: it changes only what Home Assistant shows, not the helper. Each
+request carries the administrator's access token, as the drivers do. cx-05 and cx-06 put every fixture back themselves after the
 step, also when the step fails; a reset is needed only after a run that stopped before the step could.
 
 The machine that runs the drivers needs Python 3.12 or later with `requests` and `websocket-client`

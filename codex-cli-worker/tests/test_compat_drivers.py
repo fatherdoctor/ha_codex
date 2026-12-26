@@ -88,12 +88,19 @@ class FixtureLab(StandInLab):
         self.writes.append((method, path, body))
         if path.startswith("/api/states/"):
             self.states[path[len("/api/states/") :]] = (body or {}).get("state")
+        elif path.startswith("/api/services/input_boolean/turn_"):
+            self.states[body["entity_id"]] = path.rsplit("_", 1)[1]
         return {}
 
     def written_states(self, entity_id):
-        """The states written to one entity through the REST API, in order."""
-        prefix = f"/api/states/{entity_id}"
-        return [body.get("state") for method, path, body in self.writes if path == prefix]
+        """The states written to one entity, in order: by a state write or by an input_boolean service."""
+        written = []
+        for _method, path, body in self.writes:
+            if path == f"/api/states/{entity_id}":
+                written.append(body.get("state"))
+            elif path.startswith("/api/services/input_boolean/turn_") and body["entity_id"] == entity_id:
+                written.append(path.rsplit("_", 1)[1])
+        return written
 
 
 class SettingsTests(unittest.TestCase):

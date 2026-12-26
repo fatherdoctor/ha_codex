@@ -41,8 +41,12 @@ def prompt_for(entity_id: str) -> str:
 
 
 def set_state(lab: compat.Lab, entity_id: str, state: str) -> None:
-    """Set one entity's state through the lab's REST API, as the runner does when it resets the fixtures."""
-    lab.rest("POST", f"/api/states/{entity_id}", {"state": state})
+    """Switch one boolean fixture on or off through its service.
+
+    POST /api/states would change only what Home Assistant shows, and the helper itself would stay as it was.
+    """
+    service = "turn_on" if state == "on" else "turn_off"
+    lab.rest("POST", f"/api/services/input_boolean/{service}", {"entity_id": entity_id})
 
 
 def restore(lab: compat.Lab, entity_id: str, state: str) -> bool:
