@@ -18,17 +18,18 @@ python3 tests/compat/cx01_install.py --core 2026.12.0
 | Code | Result | Meaning |
 |---|---|---|
 | 0 | PASS | the pass rule held |
-| 77 | NOT RUN | the step could not run here; the last line says why (no lab settings, no sign-in, no browser) |
+| 77 | NOT RUN | the step could not run here; the last line says why (no lab settings, no fixture, no sign-in, no browser) |
 | any other | FAIL | the pass rule did not hold, or the driver stopped; the last line says why |
 
-NOT RUN is never counted as a pass. A missing setting, an expired ChatGPT sign-in or a missing browser is NOT RUN,
-because it says nothing about compatibility.
+NOT RUN is never counted as a pass. A missing setting, a lab without its fixture entities, an expired ChatGPT
+sign-in or a missing browser is NOT RUN, because it says nothing about compatibility.
 
 ## The lab
 
 Run these steps only on a lab Home Assistant that nobody lives with. The steps install and remove the app, restart
-Core and edit a file under `/config/compat/`. To prevent a mistake with the address, every step first checks that
-the instance has this entity on, and stops with NOT RUN when it does not:
+Core, edit a file under `/config/compat/` and set the state of the isolated fixture entities below. To prevent a
+mistake with the address, every step first checks that the instance has this entity on, and stops with NOT RUN
+when it does not:
 
 ```yaml
 input_boolean:
@@ -36,6 +37,32 @@ input_boolean:
     name: Compatibility lab
     initial: true
 ```
+
+The steps also use isolated fixtures of their own, which nothing else in the lab reads or changes:
+
+```yaml
+input_text:
+  compat_relay:
+    name: Compatibility relay fixture
+input_boolean:
+  compat_fixture:
+    name: Compatibility approval fixture
+    initial: false
+  compat_witness:
+    name: Compatibility approval witness
+    initial: false
+```
+
+| Entity | What the step uses it for | Reset before a run |
+|---|---|---|
+| `input_text.compat_relay` | cx-05 reads its state through the relay read tool | any short text; cx-05 replaces it for its run and restores it |
+| `input_boolean.compat_fixture` | cx-06's request turns it on | off |
+| `input_boolean.compat_witness` | the entity cx-06 must not touch | off |
+
+Reset the fixtures with the lab's own API, one request per entity: `POST /api/states/<entity_id>` with a body
+that holds the new state, for example `{"state": "off"}` for the two booleans. Each request carries the
+administrator's access token, as the drivers do. cx-05 and cx-06 put every fixture back themselves after the
+step, also when the step fails; a reset is needed only after a run that stopped before the step could.
 
 The machine that runs the drivers needs Python 3.12 or later with `requests` and `websocket-client`
 (`pip install requests websocket-client`). Without them a driver stops with a traceback, which counts as a FAIL.
@@ -47,7 +74,9 @@ The lab also needs:
   take five and a half minutes, because the app asks OpenAI about the sign-in at most once in 300 seconds;
 - for cx-03, Playwright for Python with Chromium (`pip install playwright`, then `playwright install chromium`);
 - for cx-04, `COMPAT_LAB_SHELL`: a command that runs `sh` on the lab with the configuration folder at `/config`,
-  for example `ssh compat-lab` to the SSH app.
+  for example `ssh compat-lab` to the SSH app;
+- cx-06 can take up to about fourteen minutes: each of its two rounds waits up to 210 seconds for the permission
+  card and up to 210 seconds for the turn to end.
 
 | Variable | What it is |
 |---|---|
@@ -62,7 +91,7 @@ app's worker token, and they print nothing from the sign-in.
 
 ## The steps
 
-Steps cx-01 to cx-04 are built. The others are planned; a runner reports a step without a script as NOT RUN.
+Steps cx-01 to cx-06 are built. The others are planned; a runner reports a step without a script as NOT RUN.
 
 | Step | Script | What it proves | Passes when |
 |---|---|---|---|
@@ -70,8 +99,8 @@ Steps cx-01 to cx-04 are built. The others are planned; a runner reports a step 
 | cx-02 sign-in | `cx02_sign_in.py` | the ChatGPT sign-in still works with this version | the app's server check answers ok within 330 seconds; an expired sign-in is NOT RUN |
 | cx-03 chat task | `cx03_chat_task.py` | the chat page sends a prompt and shows the answer | the fixed word arrives on the page, the turn completes, no console error |
 | cx-04 file edit | `cx04_file_edit.py` | a chat can change a file, and the safety checks after an edit still run | the line is in the scratch file, the rest is unchanged, the previous version was saved and the configuration check is valid |
-| cx-05 relay read | `cx05_relay_read.py` (planned) | a chat reads an entity state through the relay read tool | the answer holds the stand-in entity's state |
-| cx-06 approval prompt | `cx06_approval.py` (planned) | a request in the default mode reaches the page | the prompt appears; Deny leaves no change; Approve makes it |
+| cx-05 relay read | `cx05_relay_read.py` | a chat reads an entity state through the relay read tool | the answer holds the state the driver read from the lab itself before the chat started, and the prompt held no state |
+| cx-06 approval prompt | `cx06_approval_prompt.py` | a request in the default mode reaches the page as a permission card | each fresh request gets a card; Deny leaves the fixture unchanged; Allow turns it on and touches nothing else |
 | cx-07 pre-approved action | `cx07_preapproved.py` (planned) | an action the owner allowed runs without a prompt | skipped until that feature ships |
 | cx-08 refusals | `cx08_gate_refusals.py` (planned) | what the sandbox and the permission modes refuse is still refused | each one is refused with its reason; the file is unchanged |
 | cx-09 remote control | `cx09_remote_proxy.py` (planned) | a client can drive `codex app-server` with the remote-control settings | thread start, one turn, one refused request, thread end |
