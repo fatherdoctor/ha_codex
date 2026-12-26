@@ -70,15 +70,22 @@ async function openChat(browser, size, errors) {
 
 /** Select one paragraph in the middle of the view, and wait until the page knows it. */
 async function select(page, place, index) {
-  await page.locator(place).nth(index).evaluate((node) => new Promise((done) => {
-    document.getElementById("messages").focus({ preventScroll: true });
-    node.scrollIntoView({ block: "center" });
-    document.addEventListener("selectionchange", () => done(), { once: true });
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-  }));
+  // A redraw can replace the paragraph between finding and selecting it. A node that left the page gives no
+  // selectionchange, so find it again instead of waiting for an event that cannot come.
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const selected = await page.locator(place).nth(index).evaluate((node) => new Promise((done) => {
+      if (!node.isConnected) return done(false);
+      document.getElementById("messages").focus({ preventScroll: true });
+      node.scrollIntoView({ block: "center" });
+      document.addEventListener("selectionchange", () => done(true), { once: true });
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }));
+    if (selected) return;
+  }
+  assert.fail(`no paragraph ${index} of ${place} stayed long enough to select`);
 }
 
 /** The selected text and how far down the screen it is. */
