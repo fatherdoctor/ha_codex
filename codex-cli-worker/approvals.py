@@ -322,7 +322,7 @@ class AppServerSession:
         # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
         self.child_threads: set[str] = set()
         self._stopped_helpers: set[str] = set()  # Those that this session already asked Codex to stop.
-        self._closed =self._turn_ended = self._turn_requested = False
+        self._closed = self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}

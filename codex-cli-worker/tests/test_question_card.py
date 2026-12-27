@@ -238,7 +238,7 @@ class QuestionCardTests(unittest.TestCase):
             "a direction mark in an option": question_params(**one(type="string", enum=[f"a{MARK}b"])),
             "a direction mark in an option's title": question_params(
                 **one(type="string", oneOf=[{"const": "r", "title": f"a{MARK}b"}])),
-            "a text that is cut":question_params(message="x" * (approvals.DISPLAY_LIMIT + 1)),
+            "a text that is cut": question_params(message="x" * (approvals.DISPLAY_LIMIT + 1)),
             "a link with http": link_params("http://example.test/"),
             "a link with a user part": link_params("https://user@example.test/"),
             "a link that is too long": link_params("https://example.test/" + "x" * 2000),

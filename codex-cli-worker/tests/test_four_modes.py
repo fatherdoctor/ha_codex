@@ -160,8 +160,7 @@ class LaunchTests(unittest.TestCase):
         server.active_task_runners.clear()
 
     def choose(self, mode):
-        return self.client.post(f"/tasks/{self.task_id}/settings", json={"permission_mode": mode},
-                                headers=self.headers)
+        return self.client.post(f"/tasks/{self.task_id}/settings", json={"permission_mode": mode}, headers=self.headers)
 
     def switch(self, body, user="admin-fixture"):
         request = self.ingress(user)
