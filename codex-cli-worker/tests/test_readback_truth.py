@@ -537,13 +537,7 @@ class ReplayOfficeLightTests(unittest.TestCase):
             server.run_task(self.task_id, "turn on the office overhead light")
         return outcomes, dict(server.tasks[self.task_id])
 
-    def line(self, text):
-        return f"Readback: {FRIENDLY_NAME} ({ENTITY_ID}) {text}."
-
-    def note(self, text):
-        return "\n\n" + self.line(text)
-
-    def test_delayed_flip_after_400ms_polls_until_on_and_reports_on(self):
+    def test_legacy_call_polls_until_on_and_the_summary_is_preserved(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=0.4)
         outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.")
         self.assertGreaterEqual(outcomes["call_elapsed"], 0.35)
@@ -555,13 +549,10 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.assertEqual(mock_ha.state_reads[0][1], "off")
         self.assertEqual(mock_ha.state_reads[-1][1], "on")
         self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["summary"], "The office overhead light is on." + self.note("is on"))
+        self.assertEqual(task["summary"], "The office overhead light is on.")
         self.assertEqual(task["turns"][-1]["summary"], task["summary"])
 
-    def line_first(self, text, summary):
-        return f"{self.line(text)}\n\n{summary}"
-
-    def test_never_flips_polls_about_3s_and_the_answer_starts_with_the_real_state(self):
+    def test_legacy_call_reports_unconfirmed_state_without_rewriting_the_summary(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
         # The product limit is 3 s (READBACK_TIMEOUT_SECONDS); this run uses 0.3 s and the same
         # bounds in proportion: the wait lasts the whole limit and not much longer.
@@ -574,31 +565,23 @@ class ReplayOfficeLightTests(unittest.TestCase):
         self.assertEqual(outcomes["call"]["readback"][0]["state"], "off")
         self.assertIn("did not confirm the requested state", outcomes["call"]["message"])
         self.assertEqual(task["status"], "completed")
-        # The answer said on; the light stayed off, so the real state comes first.
-        self.assertEqual(task["summary"],
-                         self.line_first("is off, not on as requested", "The office overhead light is on."))
+        self.assertEqual(task["summary"], "The office overhead light is on.")
         self.assertEqual(task["turns"][-1]["summary"], task["summary"])
 
-    def test_an_answer_that_names_both_states_still_gets_the_real_one(self):
-        # The light stayed off; "from off to on" mentions "off" only as the state it started in.
-        mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
-        with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
-             patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
-            _outcomes, task = self._run_turn(mock_ha, "I switched the light from off to on.")
-        self.assertEqual(task["summary"],
-                         self.line_first("is off, not on as requested", "I switched the light from off to on."))
+    def test_the_worker_keeps_the_final_answer_even_when_call_readback_differs(self):
+        cases = (
+            (None, "I switched the light from off to on.", "off"),
+            (0.1, "The light is still off.", "on"),
+            (0.1, "The lamp is not on.", "on"),
+        )
+        for delay, summary, state in cases:
+            with self.subTest(summary=summary), patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.2), \
+                    patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
+                outcomes, task = self._run_turn(_MockHomeAssistant(flip_delay_seconds=delay), summary)
+                self.assertEqual(outcomes["call"]["readback"][0]["state"], state)
+                self.assertEqual(task["summary"], summary)
 
-    def test_an_answer_that_says_off_after_the_light_came_on_gets_the_real_state(self):
-        mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
-        _outcomes, task = self._run_turn(mock_ha, "The light is still off.")
-        self.assertEqual(task["summary"], self.line_first("is on", "The light is still off."))
-
-    def test_an_answer_that_denies_the_state_the_light_came_on_to_gets_the_real_state(self):
-        mock_ha = _MockHomeAssistant(flip_delay_seconds=0.1)
-        _outcomes, task = self._run_turn(mock_ha, "The lamp is not on.")
-        self.assertEqual(task["summary"], self.line_first("is on", "The lamp is not on."))
-
-    def test_checks_before_and_after_the_call_do_not_change_the_note(self):
+    def test_checks_before_and_after_the_legacy_call_do_not_change_the_summary(self):
         mock_ha = _MockHomeAssistant(flip_delay_seconds=None)
 
         def after_call(outcomes):
@@ -609,17 +592,6 @@ class ReplayOfficeLightTests(unittest.TestCase):
         with patch.object(ha_call, "READBACK_TIMEOUT_SECONDS", 0.08), \
              patch.object(ha_call, "READBACK_POLL_INTERVAL_SECONDS", 0.02):
             _outcomes, task = self._run_turn(mock_ha, "The office overhead light is on.", extra_steps=after_call)
-        self.assertEqual(task["summary"],
-                         self.line_first("is off, not on as requested", "The office overhead light is on."))
+        self.assertEqual(task["summary"], "The office overhead light is on.")
         # The call's readback is not stored among the exchange's checks.
         self.assertFalse(any(check.get("expected_state") for check in task.get("verification") or []))
-
-
-class ReadbackInstructionTests(unittest.TestCase):
-    """The instructions say the call waits for the readback and the answer must match it."""
-
-    def test_page_instructions_state_readback_honesty(self):
-        page_text = server.build_page_instructions()
-        self.assertIn("3 s", page_text)
-        self.assertIn("must match the readback", page_text)
-        self.assertIn("adds the last readback", page_text)

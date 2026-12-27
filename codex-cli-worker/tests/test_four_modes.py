@@ -670,12 +670,7 @@ class StandInCodex:
 
 
 class DeviceCallContractTests(unittest.TestCase):
-    """Plan sections 3 and 6: in each mode, what reaches a fake Home Assistant from one device call, and when.
-
-    The mode's settings are the ones the page starts Codex with, the tool's approval mode is the launch's own,
-    the exchange is the worker's AppServerSession, and the request is the worker's call service; only Codex is a
-    stand-in (StandInCodex).
-    """
+    """A Home Assistant MCP device write follows the page's permission mode."""
 
     setUp_base = attachments.AttachmentTests.setUp
     setUp_launch = LaunchTests.setUp
@@ -683,21 +678,27 @@ class DeviceCallContractTests(unittest.TestCase):
     switch = LaunchTests.switch
     choose = LaunchTests.choose
     ingress = admin.AdministratorPairingTests.ingress
-    REQUEST: ClassVar[dict] = {"service": "light.turn_off", "target": {"entity_id": "light.kitchen_ceiling"}}
+    REQUEST: ClassVar[dict] = {"domain": "light", "service": "turn_off",
+                               "data": {"entity_id": "light.kitchen_ceiling"}}
 
     def setUp(self):
         self.setUp_launch()
-        self.fake = ha_calls.FakeHomeAssistant(answer=[])
-        self.stack.enter_context(patch.object(ha_call.requests, "post", self.fake.post))
-        self.stack.enter_context(patch.object(ha_call, "fetch_states", lambda path, token, timeout=None: {
-            "entity_id": path[8:], "state": "off", "attributes": {}}))
-        self.calls = ha_calls.chat_calls()
-        tool_threads.CHATS.bind("t1", ha_calls.THREAD)
-        self.addCleanup(tool_threads.CHATS.release, "t1")
-        self.key = self.calls.begin("t1")
-        prefix = "mcp_servers.home_assistant_call.tools.call.approval_mode="
-        modes = [value.removeprefix(prefix) for value in server.call_mcp_args() if value.startswith(prefix)]
-        self.assertEqual(modes, ['"prompt"'])
+        self.calls = self.key = None
+        self.requests = []
+        self.assertIn('mcp_servers.home_assistant_mcp.tools.call_service_tool.approval_mode="prompt"',
+                      server.build_app_server_args())
+
+    def hass_codex(self, mode):
+        codex = self.codex(mode)
+        codex.server_name = "home_assistant_mcp"
+        codex.tool = "call_service_tool"
+
+        def run(arguments):
+            self.requests.append((f"/api/services/{arguments['domain']}/{arguments['service']}", arguments["data"]))
+            return {"status": "ok"}
+
+        codex.run = run
+        return codex
 
     def codex(self, mode):
         """Start the chat's exchange in this mode as the page does, with a stand-in Codex in front of it."""
@@ -722,51 +723,48 @@ class DeviceCallContractTests(unittest.TestCase):
         return StandInCodex(session, self.transport, self.calls, self.key, kwargs["thread_params"])
 
     def sent(self):
-        """Return (path, body) of each request the fake Home Assistant received."""
-        return [(item["url"].removeprefix("http://supervisor/core"), item["json"]) for item in self.fake.requests]
+        return self.requests
 
     def card(self):
         return self.records[-1][-1]
 
-    def test_read_only_sends_nothing_while_the_question_waits(self):
-        codex = self.codex("read-only")
-        self.assertIsNone(codex.call(self.REQUEST))
-        self.assertEqual(self.card()["status"], "pending")
-        self.assertEqual(self.sent(), [])
-        self.session.close()  # The exchange ends with no answer, so the request expires.
-        self.assertIsNone(codex.answered())
-        self.assertEqual(self.sent(), [])
-
-    def test_read_only_sends_nothing_after_a_denial(self):
-        codex = self.codex("read-only")
-        codex.call(self.REQUEST)
-        self.session.decide(self.card()["approval_id"], "deny")
-        self.assertIsNone(codex.answered())
-        self.assertEqual(self.sent(), [])
-
-    def test_read_only_sends_the_exact_request_after_a_yes(self):
-        codex = self.codex("read-only")
-        codex.call(self.REQUEST)
-        self.assertEqual(self.sent(), [])
-        self.session.decide(self.card()["approval_id"], "allow")
-        self.assertEqual(codex.answered()["status"], "ok")
-        self.assertEqual(self.sent(), [("/api/services/light/turn_off", {"entity_id": "light.kitchen_ceiling"})])
-
-    def test_full_access_sends_the_exact_request_with_no_question(self):
+    def test_hass_mcp_write_runs_only_after_the_mode_allows_it(self):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
-        codex = self.codex("full-access")
-        self.assertEqual(codex.call(self.REQUEST)["status"], "ok")
-        self.assertEqual(self.records, [])
-        self.assertEqual(self.sent(), [("/api/services/light/turn_off", {"entity_id": "light.kitchen_ceiling"})])
-
-    def test_auto_review_sends_nothing_after_a_denied_review(self):
-        codex = self.codex("auto-review")
-        self.assertIsNone(codex.call(self.REQUEST, review_status="denied"))
-        self.assertEqual(self.records, [])
-        self.assertEqual(self.sent(), [])
-        reviews = [event for event in self.events if event["type"] == "auto_review"]
-        self.assertEqual([event["status"] for event in reviews], ["inProgress", "denied"])
-        self.assertEqual(server.auto_review_step(reviews[-1])["status"], "failed")
+        cases = (
+            ("default", "allow", True, True),
+            ("default", "deny", True, False),
+            ("read-only", "allow", True, True),
+            ("read-only", "deny", True, False),
+            ("read-only", "close", True, False),
+            ("auto-review", "approved", False, True),
+            ("auto-review", "denied", False, False),
+            ("full-access", None, False, True),
+        )
+        for mode, decision, asks, runs in cases:
+            with self.subTest(mode=mode, decision=decision):
+                self.requests.clear()
+                codex = self.hass_codex(mode)
+                result = codex.call(self.REQUEST, review_status=decision)
+                if asks:
+                    self.assertIsNone(result)
+                    self.assertEqual(self.sent(), [])
+                    self.assertEqual(self.card()["status"], "pending")
+                    self.assertEqual(self.card()["tool"], "home_assistant_mcp.call_service_tool")
+                    if decision == "close":
+                        self.session.close()
+                    else:
+                        self.session.decide(self.card()["approval_id"], decision)
+                    result = codex.answered()
+                else:
+                    self.assertEqual(self.records, [])
+                if mode == "auto-review":
+                    reviews = [event for event in self.events if event["type"] == "auto_review"]
+                    self.assertEqual([event["status"] for event in reviews], ["inProgress", decision])
+                    if decision == "denied":
+                        self.assertEqual(server.auto_review_step(reviews[-1])["status"], "failed")
+                self.assertEqual(result, {"status": "ok"} if runs else None)
+                expected = [("/api/services/light/turn_off", {"entity_id": "light.kitchen_ceiling"})]
+                self.assertEqual(self.sent(), expected if runs else [])
 
 
 class AppChangeContractTests(unittest.TestCase):

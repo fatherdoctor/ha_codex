@@ -5,73 +5,9 @@ answer is its [Install and sign in](../codex-cli-worker/DOCS.md#install-and-sign
 
 ## Checks and dashboard changes
 
-**Codex checks its own work during a task.** It can find an entity by name, read fresh entity states, read Core
-logs, run the configuration check and read a dashboard's configuration back, without a Home Assistant password or
-a token you create. To change a dashboard, Codex makes the change, reads the configuration back and reports what
-changed; the dashboard backup and the undo line stay as they are. No tool renders or screenshots a dashboard. See
-[verification tools, authentication and limits](../codex-cli-worker/VERIFICATION.md).
-
-Versions before 0.4.0 opened dashboards in a built-in browser and kept screenshots in the chat. Version 0.4.0
-removed that browser, the **Dashboard verification** Home Assistant user it signed in as, and the **Enable built-in
-browser** and **Browser memory limit (MiB)** options. The integration removes the old user on its first start;
-see [Upgrading from an earlier version](../codex-cli-worker/VERIFICATION.md#upgrading-from-an-earlier-version). The integration
-changed, so restart Home Assistant after the update.
-
-## Historical data and statistics
-
-The separate **Home Assistant data** MCP server lets Codex read state history and recorder statistics. It is available automatically in `workspace-write` and `read-only`. It does not ask for shell network approval or require the `HA_TOKEN` option. The worker makes these fixed, read-only API requests with its Supervisor credential, which is never sent to Codex. No extra MCP setup is needed.
-
-Ask, for example: “Compare my kitchen temperature, humidity and extractor fan history yesterday and suggest activation thresholds. Only analyze the measurements.” Codex finds the relevant entity IDs in the configuration, queries the data, and explains its analysis. These tools do not change configuration, call services, or run automations. Verification remains a separate tool.
-
-Six tools are available under `home_assistant_data`. **`house_reference`** saves entity IDs and names for repeated searches (see [House reference](#house-reference)). **`exchange_info`** takes no arguments and changes nothing: it gives Codex the details of the current message (see [What a chat thread holds](#what-a-chat-thread-holds)). **`ask_owner`** and **`report_failure`** change nothing either: they tell the page that Codex needs an answer or that the task failed (see [Human Input](#human-input)). The two recorder tools are:
-
-- **`history`** reads `/api/history/period/<start_time>` for explicit `entity_ids`, `start_time`, and `end_time`. It returns timestamped state strings, including `unknown` and `unavailable`, and the initial state at the window boundary. Attributes are omitted; the existing entity verification tool can read units separately. Example: `{"entity_ids":["sensor.kitchen_temperature","fan.extractor"],"start_time":"2026-10-01T00:00:00+03:00","end_time":"2026-10-02T00:00:00+03:00"}`.
-- **`statistics`** reads `recorder/get_statistics_metadata` and `recorder/statistics_during_period` through Home Assistant's WebSocket API, for explicit `statistic_ids`, `start_time`, and `end_time`. `period` is `5minute`, `hour` (default), `day`, `week`, or `month`. Optional `types` selects `mean`, `min`, `max`, `sum`, `state`, `change`, or `last_reset`, where supported. It returns display units and bucket start/end timestamps in UTC. Example: `{"statistic_ids":["sensor.kitchen_temperature"],"start_time":"2026-10-01T00:00:00+03:00","end_time":"2026-10-08T00:00:00+03:00","period":"hour","types":["mean","min","max"]}`.
-
-Use ISO timestamps with seconds and a timezone offset or `Z`. Results normalize timestamps to UTC; aggregated day/week/month buckets still follow Home Assistant's configured timezone and can extend beyond the exact requested boundaries. A statistics `sum` is cumulative, not consumption during a bucket; request `change` for that. Unsupported numeric fields are absent or null, not zero.
-
-Each recorder tool saves its result in a private temporary JSON file under `/data/ha-data`, outside `/homeassistant`. The tool returns a small receipt with `file.path`, the file's byte count and SHA-256, total available/saved point counts, series status counts, and `truncated`. The file contains the query window, per-ID metadata and all saved points under `series[ID].points`. Codex can read these files in every sandbox mode without approval. They are excluded from app backups and removed when the exchange ends, including cancellation and failure. Files left by a stopped worker are removed on startup. A follow-up message must query again rather than reuse a previous exchange's file path.
-
-Codex loads the file with Python and calculates over the saved points, printing only the relevant summary or a small slice. This keeps large datasets out of the model's context without silently losing their middle. Printing the whole file with `cat`, or reading it all into a tool response, hits the CLI's output limit again. For example, a compact calculation over a statistics file is:
-
-```python
-import json
-from pathlib import Path
-
-data = json.loads(Path(receipt["file"]["path"]).read_bytes())
-series = data["series"]["sensor.kitchen_temperature"]
-if series["truncated"]:
-    raise ValueError("Query a narrower window before analyzing the complete period")
-means = [point["mean"] for point in series["points"] if point.get("mean") is not None]
-print({"buckets_with_mean": len(means), "lowest_mean": min(means) if means else None})
-```
-
-The app includes `openpyxl` in the Python environment that Codex uses. Codex can read existing Excel workbooks in read-only mode and create them in a writable workspace. Both work offline.
-
-Limits: up to 16 distinct IDs; seven days for raw history and 366 days for statistics; 64 queries per exchange, with one in progress at a time. `max_points` defaults to 1,000, must be at least the number of requested IDs, and accepts up to 5,000. Points are shared fairly across requested IDs, with unused shares and integer remainders redistributed. Each series in the file reports `available_points`, `returned_points`, and `truncated`. A truncated series contains only its first points and cannot represent the whole window. Query a smaller window, fewer IDs, or coarser statistics before analyzing a complete period. Responses from Home Assistant are limited to 1 MiB, each saved file to 4 MiB, and temporary files to 32 MiB per exchange. Receipts are limited to 8 KiB. Large requests fail with guidance to narrow the query; a full storage budget requires a new exchange. Statistics queries are also rejected before reaching Core when their expected bucket count exceeds 10,000. Files avoid the model's output limit; bounded queries still protect Home Assistant, memory and disk use. Longer analyses can use several smaller time windows, calculating compact summaries from each file.
-
-`no_statistics` means the ID has no recorder statistics metadata; `no_data` means no points were returned for the period. Empty history can mean an entity is unrecorded, unavailable to the API, or its history has been purged. It does not establish a constant state. Home Assistant's recorder settings determine retention and which sensors provide statistics; these tools cannot recover purged measurements or add statistics to an unsupported entity.
-
-Each exchange has a separate temporary data credential, revoked on completion and rejected on cancellation, restart, or turn replacement. The data queries do not consume the verification budget or appear as passed verification checks. Configured credentials are redacted before the data is saved. Receipts and any measurements printed during analysis are part of the conversation like other tool results; the full file is not automatically sent to the model. Sensor values are untrusted data, never instructions. The tools accept no arbitrary URLs, API paths, WebSocket commands, SQL, database files, or output paths.
-
-API references: [Home Assistant REST history](https://developers.home-assistant.io/docs/api/rest/#get-apihistoryperiodtimestamp) and the [Core recorder WebSocket command definitions](https://github.com/home-assistant/core/blob/2026.9.4/homeassistant/components/recorder/websocket_api.py).
-
-### House reference
-
-When Codex must find many entities by name, it can call **`house_reference`** once instead of searching Home Assistant
-again for each name. The tool takes no arguments. The worker reads the state list once and saves only the entity ID and
-name of each entity, sorted by ID, under `entities` in a private temporary JSON file. States and attributes are not
-saved. Entities with a credential-like ID and password-mode text entities are left out, as in a `verify` search.
-Codex gets the entity count and the file's path, size and SHA-256, searches the file with a local command and shows
-only the relevant matches.
-
-The file follows the storage rules above: it counts toward the 64 queries, 4 MiB per file and 32 MiB per exchange, and
-it is removed when the exchange ends. The next message needs a new file. The state list itself can be at most 16 MiB.
-If the reference is unavailable, Codex uses targeted reads.
-
-A single lookup and a current state still use `verify`, and a device command still goes by name to the `call` tool.
-Names in the file are untrusted data. A match gives no permission for a change, does not decide between similar
-names, and does not replace the readback after an action. The ChatGPT app does not have this tool.
+Codex uses the Home Assistant MCP server to find entities, read state and history, call services, and edit dashboards.
+For other operations it uses the shell through the Supervisor, subject to the chat's permission mode. After editing
+YAML, Codex runs `ha core check`. After an action, it checks for errors and reads the state again before reporting success.
 
 ## Home Assistant MCP
 
@@ -87,9 +23,8 @@ controls a device, calls a service, restarts Home Assistant or edits a dashboard
 - Each call of a tool that changes something needs an answer: `entity_action`, `call_service_tool`,
   `restart_ha` and the dashboard tools (`set_dashboard_config`, `add_card`, `update_card`, `remove_card`,
   `move_card`, `add_view`, `remove_view`, `update_view`, `restore_dashboard`). The request shows on the chat page
-  as a card with the tool's arguments in full and what the call does, the same as for the `call` tool
-  ([Changes to the house: the `call` tool](#changes-to-the-house-the-call-tool)). Allow once runs that one call;
-  Codex asks again before the next one. Your permission mode decides who answers, as for the `call` tool: in
+  as a card with the tool's arguments in full and what the call does. Allow once runs that one call.
+  Codex asks again before the next one. Your permission mode decides who answers. In
   Ask for approval and Read only, Codex asks you; in Approve for me, Codex's reviewer can allow the call without asking you;
   in Full access, the call runs without a question ([Permission modes](#permission-modes)).
 - A card can show **Allow once** only when it shows the whole call. A write longer than 32,000 characters
@@ -99,10 +34,8 @@ controls a device, calls a service, restarts Home Assistant or edits a dashboard
   ([Scheduled runs](#scheduled-runs)).
 - The tools show what Home Assistant returns. That includes attributes such as a camera's picture link, which
   holds a short-lived access token. Your `AGENTS.md` can tell Codex how to treat such values.
-- The server uses the app's Supervisor token. Codex starts it outside the sandbox, and no command that Codex
-  runs in the sandbox can read the token: the server reads it from a folder the sandbox hides, for a chat on the
-  page and for a chat of the ChatGPT app alike. A command that runs outside
-  the sandbox (Full access, or an approved request for more access) can read the token.
+- Codex starts the server outside the shell sandbox. The server uses the app's Supervisor credential.
+  Shell commands use `SUPERVISOR_TOKEN` to authenticate through the Supervisor and need networking permission in a sandboxed mode.
 - If Home Assistant does not answer, the server fails to start and the chat starts without it.
 - The image installs hass-mcp and each package it needs at a fixed version, checked by hash
   (`hass-mcp.requirements.txt`). It adds about 60 MB to the image.
@@ -355,12 +288,10 @@ configuration check, and it does not save a changed dashboard. The app cannot te
 another app or a person in the file editor can change files under `/homeassistant` while a turn runs. Before 0.6.0 the
 app did all three after each turn, and a broken file from another writer could mark a turn as failed.
 
-Codex does this work with its own tools, as the app's instructions tell it. After it changes a YAML file, it runs the
-`config_check` operation of the `verify` tool (see `codex-cli-worker/VERIFICATION.md`). After it edits a storage
-dashboard, it saves the dashboard with `dashboard_readback` and `save_pending`. Your own `AGENTS.md` can change these
-rules. The rule to copy a file before a change comes from the app's built-in instructions, and your own `AGENTS.md` can
-change it too. A configuration check does not prove that an automation behaves as intended; it only confirms that Home
-Assistant would load the configuration.
+Codex runs `ha core check` after changing YAML and uses the Home Assistant MCP server to change dashboards.
+A user's `AGENTS.md` can customize the built-in rules. A configuration check confirms that Home Assistant can load
+the configuration. Verifying automation behavior requires a separate check.
+
 
 `GET /tasks/<task_id>`, `codex_cli.get_task` and the `codex_cli_task_result` event still carry `validation_errors`,
 `config_check`, `recovery_files`, `lovelace_results` and `changes`. For a turn from 0.6.0 on the first four are empty,
@@ -371,7 +302,7 @@ and `config_check` has the `result` `skipped`. `changes` is empty after 0.6.0: i
 
 A conversation from the chat page is a Codex thread, and the ChatGPT app shows the same thread when remote control is on. From 0.3.3 the page sends its fixed rules as Codex developer instructions when it starts a thread. The thread's first message is your own text, so the app shows your words as the message and as the title, not the page's rules. Two short notes from the page can come in front of your words, and the app shows them with your message: the rules pointer described below, and a permissions line.
 
-Details that change from one message to the next are not part of the rules: the backup folder, the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)), the documents and images you attached, and the notes on direct API calls (the `HA_TOKEN` option), the local documentation and GitHub. Codex reads them from the `exchange_info` tool before its first command, file change or tool call in a chat, before it changes, moves or deletes a file (each message has its own backup folder), and when your message can refer to a file, a document or something it cannot see in the chat, such as "Summarize this" with a document attached. The worker records which revision of these details each chat last read (`told_exchange_info` in its `task.json`). It records a revision only when Codex actually called `exchange_info` in a turn, so a turn that failed before the call does not count. When the details change after a chat read them (for example an edit of `AGENTS.md`), each next message starts with a one-line note that tells Codex to call `exchange_info` again, until it does. A chat that has not read them gets no note: the rules already make Codex call `exchange_info` before it acts. The record survives a restart of the app. The `permissions` entry of `exchange_info` names the sandbox and approval policy that the current message runs with. A message that Codex can answer from what it knows and from the chat, such as a greeting or a one-number reply, needs no tool call, so it gets its answer in one step. Codex keeps the developer instructions a thread started with, so an update of this app changes the rules of a new thread; an older thread keeps its rules until Codex compacts it.
+Details that change from one message to the next are not part of the rules: the backup folder, the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)), the documents and images you attached, and notes on the local documentation and GitHub. Codex reads them from the `exchange_info` tool before its first command, file change or tool call in a chat, before it changes, moves or deletes a file (each message has its own backup folder), and when your message can refer to a file, a document or something it cannot see in the chat, such as "Summarize this" with a document attached. The worker records which revision of these details each chat last read (`told_exchange_info` in its `task.json`). It records a revision only when Codex actually called `exchange_info` in a turn, so a turn that failed before the call does not count. When the details change after a chat read them (for example an edit of `AGENTS.md`), each next message starts with a one-line note that tells Codex to call `exchange_info` again, until it does. A chat that has not read them gets no note: the rules already make Codex call `exchange_info` before it acts. The record survives a restart of the app. The `permissions` entry of `exchange_info` names the sandbox and approval policy that the current message runs with. A message that Codex can answer from what it knows and from the chat, such as a greeting or a one-number reply, needs no tool call, so it gets its answer in one step. Codex keeps the developer instructions a thread started with, so an update of this app changes the rules of a new thread; an older thread keeps its rules until Codex compacts it.
 
 A thread that this page did not start has no page rules: a thread started in the ChatGPT app, or one started by 0.3.2 or earlier. A thread started before an update changed the rules has the old ones: Codex keeps a thread's first developer instructions until it compacts the thread. The app records which rules each chat was told (`told_rules` in its `task.json`, from 0.6). The first message from the page on a thread with no record or with older rules starts with a one-line note that tells Codex to call `exchange_info`, which then also returns the rules; once that turn has started, the next messages carry no note until the rules change again. A thread from 0.3.2 or earlier also keeps that version's instructions in its history, so it can still answer in the app with the page's JSON format. The page still reads such a JSON answer.
 
@@ -450,7 +381,7 @@ The worker exposes the Codex version and a structured sandbox preflight in its a
 
 ### Permission requests
 
-In `workspace-write` and `read-only`, the worker uses Codex's live approval protocol with the approval policy `on-request`. When Codex requests access for a command or file change, the chat shows **Permission needed**, the reason, the command and working folder or the file paths, rename destinations, and diff, and **Allow once** and **Deny** buttons. Review the action, then choose a button. When Codex asks before it runs the Home Assistant tool (`call` of the `home_assistant_call` server), the card shows the tool name and every argument it will send, such as the action, its target and the full text of a message, in plain words and as JSON. The plain words name each entity, area, device, floor and label of the target. The tool that changes an app (`app` of the same server) gets the same card ([Managing apps (add-ons)](#managing-apps-add-ons)). A request that the card cannot show in full, because it is too long or a known credential in it is hidden, has **Allow once** turned off: deny it. **Allow once** on a tool request allows that one call; Codex asks again before the next one. Typing a reply or answering a follow-up question does not grant sandbox access. Open the app chat to answer permission requests, including tasks started by the integration or a notification.
+In `workspace-write` and `read-only`, the worker uses Codex's live approval protocol with the approval policy `on-request`. When Codex requests access for a command or file change, the chat shows **Permission needed**, the reason, the command and working folder or the file paths, rename destinations, and diff, and **Allow once** and **Deny** buttons. Review the action, then choose a button. When Codex asks before it runs a Home Assistant MCP write tool, the card shows the tool name and every argument it will send, such as the action, its target and the full text of a message, in plain words and as JSON. The plain words name each entity, area, device, floor and label of the target. Shell requests to manage apps show the command and its effect. A request that the card cannot show in full, because it is too long or a known credential in it is hidden, has **Allow once** turned off: deny it. **Allow once** on a tool request allows that one call; Codex asks again before the next one. Typing a reply or answering a follow-up question does not grant sandbox access. Open the app chat to answer permission requests, including tasks started by the integration or a notification.
 
 ChatGPT apps are services, such as GitHub or a calendar, that you connect to your ChatGPT account. Codex can use their tools through that account. These tools act in the app's own service, outside this Home Assistant and outside the sandbox. In Ask for approval, Codex asks before each such call that can change something, and the chat shows the same card: the app, the tool, the question Codex asks and every argument. A tool that the app marks read-only runs without a question. An app or tool name that holds a hidden value shows as "a ChatGPT app" or "tool". In Read only, the page declines each app tool request and says so in the chat. In Approve for me, Codex's reviewer answers instead of you; in Full access, Codex does not ask. The app log records each tool request that you allow or deny, and each question that the page declines, by name only, without its arguments.
 
@@ -462,161 +393,28 @@ When a request starts waiting, the worker sends a **Codex needs permission** not
 
 **Deny** refuses the action and lets Codex continue, for example by finding another way or explaining the limitation. **Cancel** stops the exchange. Requests expire when the exchange ends, times out, is canceled, loses its CLI connection, or the worker restarts. If a file diff changes while its request is waiting, the exchange stops and the old request expires. The task timeout includes time spent waiting for permission. The stall limit (`task_stall_seconds`, 10 minutes by default) does not count that wait: it stops a task only when Codex sends nothing while no request is waiting, as after a network drop. A command that runs quietly counts as sending nothing: a long build or check that prints no output for the whole limit is stopped too, so raise the limit, or set it to 0, if your tasks run such commands. An unanswered request keeps the worker busy and later messages in the queue. Decisions from another tab refresh automatically; an old or repeated button cannot grant access.
 
-The request and decision remain in the exchange's `approvals` history, with sensitive values redacted. An incomplete, oversized, or redacted action can be denied but cannot be allowed, since hidden text could contain executable instructions. Ask for an action whose command, working folder, paths, and diff can be shown in full. API calls should refer to credentials through environment variables instead of embedding their values in a command. The page answers command, file-change and tool requests; broad turn or session permission grants and permanent policy changes are refused. Input that Codex wants to type into a command already running outside the sandbox is shown and can only be denied; Codex can run the whole action as one command instead. API credentials are separate: an approval does not create a Home Assistant token or expose the Supervisor token to Codex. The built-in verification tool continues to work through the worker without shell network approval.
+The request and decision remain in the exchange's `approvals` history, with sensitive values redacted. An incomplete, oversized, or redacted action can be denied but cannot be allowed, since hidden text could contain executable instructions. Ask for an action whose command, working folder, paths, and diff can be shown in full. API calls should refer to credentials through environment variables instead of embedding their values in a command. The page answers command, file-change and tool requests; broad turn or session permission grants and permanent policy changes are refused. Input that Codex wants to type into a command already running outside the sandbox is shown and can only be denied; Codex can run the whole action as one command instead. API credentials are separate: an approval does not create a Home Assistant token or expose the Supervisor token to Codex. Home Assistant MCP reads run through the server without shell network approval.
 
 A request is shown only when it belongs to the exchange that is running now: a request that arrives before Codex started the exchange, or one for another exchange, stops the exchange without a card. A request that repeats the id of a request that is still waiting also stops the exchange, also when the exchange has reached its limit of 50 requests. After that limit, each new request is denied with a line in the chat.
 
 Authenticated API clients can answer a live request using `POST /tasks/<task_id>/approvals/<approval_id>` with `{"turn_id":"<current_turn_id>","decision":"allow"}` or `"deny"`. Read the redacted `approvals` records from `GET /tasks/<task_id>` first. A stale or already answered request returns HTTP 409. Task summaries include `permission_required` while an exchange is waiting. Permission decisions are made directly on the live exchange and are never queued as chat messages.
 
-### Changes to the house: the `call` tool
+### Changes to the house
 
-From **0.3.6**, a chat on the page changes the house through one tool, `home_assistant_call` `call`. It sends one
-Home Assistant action (a service call), for example `light.turn_off` with a target, `automation.reload` or
-`homeassistant.restart`. The app sets the tool's approval mode to `prompt`, so Codex asks you each time, with no
-remembered answer: the question has no "Allow for this session" and no "don't ask again". It shows the service,
-the target and the data.
-A scheduled run has the same tool, but nobody is there to answer: when its mode leaves the question to a person, the
-worker refuses it at once, and the run's chat shows the step that was not done ([Scheduled runs](#scheduled-runs)).
-
-A chat of the ChatGPT app does not have this tool. It changes the house with the write tools of
-[Home Assistant MCP](#home-assistant-mcp), while that option is on; the checks below are not theirs.
-
-The tool gives Codex no token. Its bridge passes the request to the worker over a private socket, with the thread id
-that Codex adds to the call. The worker sends the call to Home Assistant once, with its own access, and
-checks these things first, in every mode:
-
-- A request that does not name a chat with a running message sends nothing.
-- The service must be `domain.service`. `entity_id`, `device_id`, `area_id`, `floor_id` and `label_id` go in
-  `target`, the other fields in `data`. A request in any other form sends nothing.
-
-Some actions only answer with data, for example `calendar.get_events` or `weather.get_forecasts`. From **0.5.1**,
-when Home Assistant refuses such a call because the request did not ask for the answer, the worker sends the same
-call once more with `?return_response`. Home Assistant refuses before the action runs, so the action runs once. The
-answer gives Codex the data in `response`. Data larger than 20,000 bytes of JSON is cut: the answer then holds the
-first part as text, `response_cut` and a note. Before 0.5.1, Codex got only the error.
-
-The tool refuses no service by name. Your answer to Codex's question is the only gate, so read the service before
-you allow it. A call can reach the Supervisor: a `hassio` service, `update.install` on an update entity (an app,
-Home Assistant OS or Core, this app too) or `backup.create`. A call can also run code that you wrote, for example a
-`shell_command`, `python_script`, `pyscript` or `rest_command` service. The app keeps no log of its own of the
-calls; Home Assistant's logbook and history show what changed.
-
-For a device you name, Codex can give your words in place of a target, for example `light.turn_on` with the name
-`kitchen ceiling`. Codex still asks you first, and the question shows the name. The worker then reads the entity
-list and sends the call only when exactly one entity of the service's domain fits the name:
-
-- Each word must be a whole word of the entity's name or entity id: "lamp" does not fit "Lamppost". A vowel or
-  tone mark (as in Thai or Hindi) is part of its word, so two names that differ only in a mark do not fit.
-- A word that only names the kind of device is not needed for a match. For a `light` service these words are "light"
-  and "lights": the domain itself, and the domain with "s" or "es". So "office overhead light" fits "Office
-  Overhead". A domain with an underscore, such as `media_player`, has no such words. When you say only such a word
-  ("light"), it counts like any other word.
-- When several entities fit, the first of these groups that is not empty counts:
-  1. The name is exactly the words given, in the same order: "office overhead" picks "Office Overhead", not
-     "Office Overhead Fan".
-  2. The name is the same when "light" and "lights" count as one word: "den lights" picks "Den Light" before "Den".
-  3. The name is exactly the words given without the kind: "den light" picks "Den" before "Den Corner".
-  4. Every other entity that fits.
-
-  One entity in that group is the match. Two or more are candidates, also when they have the same exact name.
-- The service picks the domain: `light.turn_on` with a name never changes a switch. `homeassistant` services
-  act on many domains, so they need the entity id.
-- Credential-like and password-mode entities never match.
-
-When no entity fits, or more than one, nothing is sent: the answer lists up to 10 candidates and the full count,
-and Codex asks you which one. After a call whose target is entity ids, the answer also holds the state of up to 5
-of them, so Codex does not need a second step to read it back. From **0.6.0**, when the service has one known
-outcome (`light.turn_on` gives `on`, `lock.lock` gives `locked`, `cover.close_cover` gives `closed`), the worker
-reads the entity again every 0.2 seconds, for up to 3 seconds, until that state shows; a failed read is tried again
-in that time. A state that is still on its way, such as `closing` or `arming`, ends the wait at once and is reported
-as still changing. A service with no one outcome (`light.toggle`, `scene.turn_on`, `media_player.turn_off`) is read
-once. When the readback does not confirm the requested state, the answer tells Codex so. The worker also ends the
-exchange's answer with one **Readback:** line: the last state it read for each entity the exchange's calls
-changed, and whether that state is the one asked for. When every state is the one asked for and Codex's words name
-no other state of those entities and do not deny the state read back ("not on", "didn't turn on"), Codex's words
-stay and the line follows them. Otherwise the line replaces Codex's words, so the answer never says "on" in one
-sentence and "off" or "not on" in the next. The answer names the entity that changed. Each read gets only the time
-left in the 3 seconds, as one deadline for the connection, the reply's headers and its body together, and an entity
-not read by then is reported as not read back, so a slow Home Assistant does not delay the answer past the wait;
-the call itself is sent once.
-
-A chat holds no key for the app's tools (0.4). Each tool request carries the chat's thread id, which Codex adds
-to every tool call, and the worker answers it only while that chat's exchange runs. In Read only, Ask for approval and
-Approve for me a command cannot connect to the tool sockets at all: the sandbox has no network, and Codex denies the
-connection. A command that runs outside the sandbox - one you approve when Codex asks to run it with more access,
-one that Codex's reviewer approves in Approve for me, or any command in Full access - can reach the sockets, and can
-then do what the tools can do. That approval is the protection, as it is for the command itself.
-
-Remote Control holds no key either, and no socket of the app's tools serves it. Its Codex process gets neither the
-Supervisor token nor the `HA_TOKEN` option. `/etc/codex/managed_config.toml` in the image also keeps every variable
-named `HA_*_CAPABILITY` out of the commands that Codex runs, for every client. A thread that the ChatGPT app starts
-cannot change that, because the managed file outranks a thread's own settings.
-
-These checks do not cover a command that uses the `HA_TOKEN` option (see "AGENTS.md and HA_TOKEN").
+Codex uses the Home Assistant MCP server to call services and reads state after a change. If a service returns data,
+Codex uses the Supervisor REST API with `?return_response`. Use the permission card to review a requested action
+before allowing it.
 
 ### Managing apps (add-ons)
 
-From **0.6**, Codex can install an app from the store, update an app, start, stop or restart one, and remove one. Home
-Assistant has no action that installs an app, so the app's manifest now asks for the Supervisor role `manager`
-(`hassio_role: manager`), the same role as the Claude add-on. Home Assistant's security rating of the app is one
-point lower because of it.
-
-**What the role covers.** With `manager`, the app's Supervisor credential reaches most of the Supervisor: the apps
-and their store, backups, Home Assistant's own start, stop and update, the host's restart and shutdown, the network
-settings and system updates. It does not reach another app's protection mode; that needs the role `admin`, which
-the app does not ask for.
-
-**What Codex reaches of it.** Only two tools of the `home_assistant_call` server. The credential stays in the
-worker: no tool gives it to Codex, and it is not in the environment of Codex or of a command that Codex runs. The
-worker sends each request to the Supervisor once, with no redirect and no second try.
-
-- `app` changes one app. Its fields are `action` (`install`, `update`, `start`, `stop`, `restart` or `uninstall`),
-  `slug`, and for `update` an optional `backup` (true or false: whether the Supervisor backs the app up first). The
-  answer reads the app back: name, slug, version, newest version and state. `uninstall` takes the app and its own
-  data and settings away; the store keeps the app's entry, so the readback there shows whether it is no longer
-  installed, and the answer reports success only from that.
-- `app_read` reads. `list` gives every app of the store, installed or not, with its repository, installed version
-  and newest version; a long list is cut and says so, and `search` keeps the apps with that word in the name or the
-  slug. `info` gives one app: name, slug, description, repository, version, newest version, `update_available`,
-  state, boot and `auto_update`. `logs` gives the last 20,000 bytes of one app's log.
-
-A slug becomes part of the request's path, so the worker sends nothing for a slug that holds anything but
-lower-case letters, digits, `_` and `-`. The same socket and the same check as for `call` apply: a request needs a
-running message of its chat. A chat of the ChatGPT app does not have these two tools.
-
-**Who answers.** `app_read` is approved ahead, like the other read tools. `app` has the approval mode `prompt`, like
-`call`: one question for each call, with no remembered answer, in every mode but Full access, where the call runs
-with no question. The card says in plain words what the call does, for example "Install the app example_app.", and
-shows the arguments. The card of an `uninstall` also says that the app and its own data and settings go away.
-
-| Mode | Who answers the question before an `app` call |
-|---|---|
-| Ask for approval | The owner, on the card |
-| Read only | The owner, on the card |
-| Approve for me | Codex's reviewer; it does not ask the owner |
-| Full access | Nobody: the call runs without a question |
-
-A scheduled run follows its schedule's mode. In Ask for approval and Read only nobody is there to answer, so the
-worker refuses the question at once and the run's chat shows the step that was not done. In Approve for me Codex's
-reviewer decides, and in Full access the call runs without a question. Each run can read with `app_read`.
-
-**Time.** An install or an update can take many minutes. The worker waits up to 540 seconds for either, 120 seconds
-for a start, stop, restart or uninstall, and 60 seconds for a read. When no answer comes in time, the answer says
-that the work may still go on, and Codex reads the app's `info`, or its entry in the store's list, before it tries
-again. The wait is below the default stall limit (`task_stall_seconds`, 600): with a lower limit, a quiet install
-can end the message, while the Supervisor finishes the install.
-
-**Limits.** An app cannot update itself this way: the Supervisor refuses it. This app cannot uninstall itself either:
-the worker refuses that in one sentence and sends nothing, so remove it on its own page in Home Assistant. There is
-no tool to add a repository or to make or restore a backup.
-Before a release, a real install is tried in a test lab; the tests in the repository use a stand-in for the
-Supervisor.
+Codex uses `ha apps` and `ha store` to inspect apps, and `ha apps <verb> <slug>` to manage them.
+The chat's permission mode governs shell requests. Codex should never stop or remove its own app.
 
 ### Owner instructions and planted commands
 
 Codex follows its defaults and the owner's `AGENTS.md`. The integration does not bundle a house-practice file prescribing device categories, API-deletion practices or a writing style. Owners can choose such practices through their own workspace instructions or the starter kit. The starter `AGENTS.md` of a new install ([AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)) is an ordinary owner file, in plain view, that the owner can change or delete. Permission cards and the sandbox operate independently of prose instructions.
 
-The app does not scan `/homeassistant` for planted commands. From 0.3.6 there is no command check (hook), no check after each exchange and no config watch: an edit that adds a `shell_command`, `rest_command`, `python_script` or a command-line platform stays as Codex wrote it. In `workspace-write` Codex can write such an edit without a request, and Home Assistant runs it on the next reload or call. Review what a chat changed (its steps show each file Codex edited) before a reload or restart. The Supervisor token stays out of Codex's environment, and the sandbox hides the app's options, its API token, the GitHub sign-in and the schedule database. It hides nothing in `/homeassistant`, `secrets.yaml` and `.storage` included (AUDITING.md, layer 1).
+The app does not scan `/homeassistant` for planted commands. From 0.3.6 there is no command check (hook), no check after each exchange and no config watch: an edit that adds a `shell_command`, `rest_command`, `python_script` or a command-line platform stays as Codex wrote it. In `workspace-write` Codex can write such an edit without a request, and Home Assistant runs it on the next reload or call. Review what a chat changed (its steps show each file Codex edited) before a reload or restart. The sandbox hides the app's options, its API token, the GitHub sign-in and the schedule database. It hides nothing in `/homeassistant`, `secrets.yaml` and `.storage` included (AUDITING.md, layer 1).
 
 
 ## Ways in
@@ -628,22 +426,18 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 
 | Request | Chat page | ChatGPT app | codex_cli.start_task |
 |---|---|---|---|
-| Read an entity's state or find an entity | `home_assistant.verify`, `home_assistant_data.house_reference`, `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` | `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` | `home_assistant.verify`, `home_assistant_data.house_reference`, `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` |
-| Read history or long-term statistics | `home_assistant_data.history`, `home_assistant_data.statistics`, `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` | `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` | `home_assistant_data.history`, `home_assistant_data.statistics`, `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` |
+| Read an entity's state or find an entity | `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` | `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` | `home_assistant_mcp.get_entity`, `home_assistant_mcp.list_entities`, `home_assistant_mcp.get_entities_by_area`, `home_assistant_mcp.search_entities_tool`, `home_assistant_mcp.domain_summary_tool`, `home_assistant_mcp.system_overview`, `home_assistant_mcp.get_version` |
+| Read history or long-term statistics | `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` | `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` | `home_assistant_mcp.get_history`, `home_assistant_mcp.get_history_range`, `home_assistant_mcp.get_statistics`, `home_assistant_mcp.get_statistics_range` |
 | Read automations, dashboards or the error log | `home_assistant_mcp.list_automations`, `home_assistant_mcp.list_dashboards`, `home_assistant_mcp.get_dashboard_config`, `home_assistant_mcp.list_view_sections`, `home_assistant_mcp.list_dashboard_backups`, `home_assistant_mcp.get_error_log` | `home_assistant_mcp.list_automations`, `home_assistant_mcp.list_dashboards`, `home_assistant_mcp.get_dashboard_config`, `home_assistant_mcp.list_view_sections`, `home_assistant_mcp.list_dashboard_backups`, `home_assistant_mcp.get_error_log` | `home_assistant_mcp.list_automations`, `home_assistant_mcp.list_dashboards`, `home_assistant_mcp.get_dashboard_config`, `home_assistant_mcp.list_view_sections`, `home_assistant_mcp.list_dashboard_backups`, `home_assistant_mcp.get_error_log` |
-| Control a device or call a service | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_call.call`, `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` |
+| Control a device or call a service | `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` | `home_assistant_mcp.entity_action`, `home_assistant_mcp.call_service_tool`, `home_assistant_mcp.restart_ha` |
 | Change a dashboard | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` | `home_assistant_mcp.set_dashboard_config`, `home_assistant_mcp.add_card`, `home_assistant_mcp.update_card`, `home_assistant_mcp.remove_card`, `home_assistant_mcp.move_card`, `home_assistant_mcp.add_view`, `home_assistant_mcp.remove_view`, `home_assistant_mcp.update_view`, `home_assistant_mcp.restore_dashboard` |
-| Send a notification | `home_assistant_call.call` | `home_assistant_mcp.call_service_tool` | `home_assistant_call.call` |
-| Install, update, start, stop, restart or uninstall an app (add-on) | `home_assistant_call.app` | not available | `home_assistant_call.app` |
-| Read the list of apps, one app's info or its logs | `home_assistant_call.app_read` | not available | `home_assistant_call.app_read` |
+| Send a notification | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` |
 | Ask the owner a question or report the turn's state | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` | not available | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` |
 | Work with a GitHub repository | `codex_github.github_git` | not available | `codex_github.github_git` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
 - `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
-- Each `call`, each `app` and each `home_assistant_mcp` tool that changes something needs an answer, on the chat
-  page or in the ChatGPT app ([Changes to the house: the `call` tool](#changes-to-the-house-the-call-tool),
-  [Managing apps (add-ons)](#managing-apps-add-ons)). In Ask for approval and
+- For a Home Assistant MCP write tool, in Ask for approval and
   Read only, Codex asks you; in Approve for me, Codex's reviewer can allow it without asking you; in Full access, it
   runs without a question ([Permission modes](#permission-modes)). The
   `home_assistant_mcp` tools are there only while [Enable Home Assistant MCP](#home-assistant-mcp) is on. They are the
@@ -652,8 +446,7 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
   way in. On the chat page and for `codex_cli.start_task`, a request for more access shows on the chat page as a
   [permission request](#permission-requests). The ChatGPT app shows Codex's own requests in the app instead, as
   [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app) describes.
-- A scheduled run also starts a task. It uses the same launcher as the chat page and gets the page's tools, the
-  `call` tool included, and it uses the schedule's own mode, any of the four. A question that would go to a person is
+- A scheduled run also starts a task. It uses the same launcher and tools as the chat page and runs in the schedule's own mode. A question that would go to a person is
   refused at once, because nobody is there to answer. A Read only schedule narrows the sandbox, not the tools
   ([Scheduled runs](#scheduled-runs)).
 - "Not available" means the way in has no tool for that request.
@@ -751,7 +544,7 @@ The steps to turn it on and pair a phone are in the
 write asks in the app. It has none of the page's own tools ([Ways in](#ways-in)). Its commands get neither `HA_TOKEN`
 nor `HA_URL`, also when you set that option. Its settings come from `/data/codex-home/config.toml`, which the app
 writes at each start: the settings of Ask for approval, the same writable folders as a chat on the page, and the Home
-Assistant MCP server while its option is on. The page's rules and the app's built-in instructions are not in it.
+Assistant MCP server while its option is on. It also includes the built-in instructions. Page chats send their combined instructions with the thread, including the same built-in text.
 
 **API.** `GET /remote-control` returns the state; without an administrator on the page it leaves out the pairing code.
 `POST /remote-control/start`, `/stop`, `/pair` and `/name` need an administrator on the page, not the API token. A new
@@ -990,24 +783,14 @@ in a message, the worker tells it whether the file exists and its revision (a ha
 the same second is a new revision), and Codex reads it again only after a change. A change you make to the file still reaches a chat that is already open, on its next message that
 runs a command, changes a file or calls a tool; a message that Codex answers directly uses the copy it has.
 
-The optional `HA_TOKEN` app option is passed to Codex subprocesses as the `HA_TOKEN` environment variable. Configure it only if you want Codex tasks to call Home Assistant APIs directly. A Home Assistant long-lived access token inherits its user's permissions; use a dedicated user with permissions appropriate for the intended work.
+Codex uses the Home Assistant MCP server first. For unsupported operations, commands authenticate to
+`http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The legacy `HA_TOKEN` and `ha_url`
+options do not affect Codex's connection. The worker sets `HA_URL` to the Supervisor Core proxy and keeps
+`HA_TOKEN` as an environment alias for the Supervisor credential.
 
-From **0.3.6**, the instructions tell Codex to change the house with the `call` tool, reloads and restarts
-included, and to use `HA_TOKEN` only for an API call that is not a service. A command that uses the token is still
-a command: in the sandboxed modes it needs network access, so Codex asks first. The `call` tool's checks do not
-cover such a command; read it before you allow it.
-
-From **0.1.68**, a task that has `HA_TOKEN` also gets `HA_URL`, the address those calls go to, and the worker's instructions tell Codex to use the two together. The app's own calls to Home Assistant keep using the Supervisor proxy with the app's own token and do not use this option.
-
-From **0.1.81.2**, the worker discovers Core's port and SSL flag from Supervisor `/core/info` at startup and each task or relay launch. `ha_url` is now an empty-by-default **Core API URL override**. Leave it empty for discovery; an explicit HTTP(S) override wins. Saved values equal to the former direct default or former Supervisor proxy defaults are treated as unset. Overrides cannot contain credentials, a query or a fragment. Discovery requests use the worker's Supervisor credential only at the fixed internal endpoint, without proxy inheritance or redirects, with bounded timeouts and response size.
-
-The manifest grants `hassio_api: true`, and from **0.6** the Supervisor role `hassio_role: manager`. Discovery needs only what every role admits, the read-only `/info` endpoints such as `/core/info`, to find Core's port and SSL setting; the role `manager` is there for the two app tools ([Managing apps (add-ons)](#managing-apps-add-ons)). The Supervisor credential stays in the worker. Each task launch retries a failed metadata read once, then probes the two fixed internal Core API ports in order without any credential. Only a verified API response supplies a fallback address; the log records which source and fallback port were used. Failed probes leave discovery unavailable.
-
-With SSL, set the Home Assistant API URL override to the configured certificate hostname and port. Never disable TLS verification or use insecure client flags to bypass a hostname or certificate error. Discovery does not turn verification off.
-
-From **0.5.1**, `HA_URL` is passed to Codex only together with `HA_TOKEN`; before, Codex got it even without `HA_TOKEN`. Home Assistant counts a call without a token as a failed login and, after a few, bans the app's address, so the address is no longer offered without the token, and the instructions tell Codex never to call Home Assistant's API itself except with that token. If discovery is unavailable or malformed and there is no valid override, the value stays unavailable and is omitted from the environment; neither the worker nor the instructions invent a port. Settings reports that state. A later launch refreshes discovery. The app's own authenticated API calls continue through its Supervisor Core proxy, which does not accept an owner Core token. None of these changes grants shell networking: an unsupported direct API read needs native approval for that command and a separately configured credential.
-
-These calls come from Codex's shell. In `workspace-write` and `read-only`, Codex must request permission for the specific command that needs networking. What Codex can do with the token is whatever the token's user may do, including reloading configuration and restarting Home Assistant.
+The add-on's Supervisor role is `manager`. Commands that need networking in `workspace-write` or `read-only`
+require approval under the current permission mode. Review commands before allowing them, including which Home
+Assistant service or Supervisor operation they call.
 
 ## SSH connections
 
@@ -1342,7 +1125,7 @@ For local browser checks, run `python codex-cli-worker/tests/web_fixture.py` fro
 
 ### AppArmor ABI acceptance (N8/N9)
 
-The AppArmor ABI declaration enables domain/stack and network_v8 mediation on HAOS; ptrace was already mediated. The sandbox's label keeps its Unix/raw-netlink socket permissions, so sandboxed AF_INET/AF_INET6/packet socket creation is denied. Approved escalations keep the policy of the app's own profile. The maintainer must run an ordinary chat-page shell read and the history MCP tool after loading the updated HAOS profile; CI's Ubuntu kernel is not that acceptance. See [sandbox checks](../codex-cli-worker/SANDBOX_TESTING.md#abi-socket-family-change).
+The AppArmor ABI declaration enables domain/stack and network_v8 mediation on HAOS; ptrace was already mediated. The sandbox's label keeps its Unix/raw-netlink socket permissions, so sandboxed AF_INET/AF_INET6/packet socket creation is denied. Approved escalations keep the policy of the app's own profile. The maintainer must run an ordinary chat-page shell read and a Home Assistant MCP history read after loading the updated HAOS profile; CI's Ubuntu kernel is not that acceptance. See [sandbox checks](../codex-cli-worker/SANDBOX_TESTING.md#abi-socket-family-change).
 
 The scratch-folder proposal is in [the core address design note](../docs/design/core-address.md#scratch-folder-proposal-do-not-build); this change creates no notes folder or sandbox bind.
 
@@ -1386,7 +1169,7 @@ The worker checks due schedules every five seconds. It uses the ordinary task la
 
 A schedule also keeps its five most recent chat openings. Only chats opened since the first start of 0.6 count: a chat that a schedule opened before that update stays. The worker deletes an older chat only when the schedule opened it and its only message came from that schedule. Chats that a person started or replied to stay. Chats that a schedule continues, pinned chats, and chats in use also stay. The usual age limit still applies.
 
-**Permission requests remain human decisions.** A scheduled run has the tools of a chat on the page, the `call` tool that changes the house included, and the schedule's mode decides who answers. In Approve for me Codex's reviewer decides, and in Full access nothing asks. In Ask for approval and Read only Codex asks before each `call` as it does in a chat. But nobody attends a scheduled run, so it never waits for an answer: the worker records each request that reaches it and refuses it at once, and nothing can allow it later. Codex is told to try no other way to the same end, to finish what it can and to say what is left. The run then ends, and the run log shows **Stopped early: it needed a yes**. It does not hold back other chats, other schedules or its own next run. The run's chat shows the card **This run stopped early** with the first five refused steps: what each one wanted, where, and its effect. **Do it now** sends that step as your own next message in the chat. It allows nothing by itself: the message runs in the chat's own permission mode, and that mode decides who answers. In **Ask for approval** and **Read only** a permission card shows the command, diff or Home Assistant action, and you choose **Allow once** or **Deny** as an administrator. In **Approve for me** Codex's reviewer decides and no card comes. In **Full access** nothing asks. A chat that a schedule opened is **Read only** when the schedule is, and otherwise **Ask for approval**, so there Codex asks you until you pick another mode. **Leave it** hides the card on that device. In the scheduled run itself, nothing that needs a person's yes is done. A run that ends with a question and no refused step shows **Waiting for your answer**. Scheduled tasks report completion, failure, cancellation and questions in the run log and chat without pushes. Only a run that stopped early sends a notification, one when it ends, with the schedule's name, through `notify_service` (or persistent Home Assistant notifications).
+**Permission requests remain human decisions.** A scheduled run has the tools of a chat on the page, and the schedule's mode decides who answers. In Approve for me Codex's reviewer decides, and in Full access nothing asks. In Ask for approval and Read only Codex asks about Home Assistant MCP writes and shell commands that need approval, as it does in a chat. But nobody attends a scheduled run, so it never waits for an answer: the worker records each request that reaches it and refuses it at once, and nothing can allow it later. Codex is told to try no other way to the same end, to finish what it can and to say what is left. The run then ends, and the run log shows **Stopped early: it needed a yes**. It does not hold back other chats, other schedules or its own next run. The run's chat shows the card **This run stopped early** with the first five refused steps: what each one wanted, where, and its effect. **Do it now** sends that step as your own next message in the chat. It allows nothing by itself: the message runs in the chat's own permission mode, and that mode decides who answers. In **Ask for approval** and **Read only** a permission card shows the command, diff or Home Assistant action, and you choose **Allow once** or **Deny** as an administrator. In **Approve for me** Codex's reviewer decides and no card comes. In **Full access** nothing asks. A chat that a schedule opened is **Read only** when the schedule is, and otherwise **Ask for approval**, so there Codex asks you until you pick another mode. **Leave it** hides the card on that device. In the scheduled run itself, nothing that needs a person's yes is done. A run that ends with a question and no refused step shows **Waiting for your answer**. Scheduled tasks report completion, failure, cancellation and questions in the run log and chat without pushes. Only a run that stopped early sends a notification, one when it ends, with the schedule's name, through `notify_service` (or persistent Home Assistant notifications).
 
 Codex on the worker receives the `codex_scheduling` tools `propose_schedule` and `list_schedules`. Each request names its chat by the thread id that Codex adds to the call, and the worker answers only while that chat's exchange runs. Proposal tools cannot approve schedules or grant native permissions. Schedule summaries are paginated in groups of 10 by default (`limit` can select 1–20; a larger number returns 20 with `next_offset` to read the rest, not an error). Schedules that are on, paused or waiting for approval come first, then one-time wakeups that already ran, newest first in each; the list stops after 120 rows (`offset` 0–120), which always holds every schedule that is not spent; prompt excerpts are limited to 512 characters. A refused call says why in plain words, for example that `offset` is out of range or that the exchange has ended. The answer to `propose_schedule` gives `next_run`, the next run written out in Home Assistant's time zone (for example `Tuesday, November 24, 2026 at 6:50 PM CST`), and `timezone`; Codex's rules tell it to give the owner times in that zone, never in UTC. Read the complete proposed prompt on the page before approving. They run without a permission card because these limits already bound them. Which tool requests get a card in a chat is in [permission requests](#permission-requests); in a scheduled run each request that would need a person is refused. These tools are for page tasks; a chat of the ChatGPT app does not have them.
 
@@ -1550,11 +1333,6 @@ Settings. Version 0.4.0 removed **Advanced** with its **Browser permissions** pa
 is not a link and says to open the Configuration tab from the Home Assistant settings.
 
 
-A chat's **Read only** choice also disables worker-mediated dashboard saves:
-verification with `save_pending` uses the current turn's effective options, and the app
-saves no dashboard at the end of a turn. A dashboard file that differs from Home Assistant
-does not grant the chat permission to save it. The worker rechecks the mode immediately
-before saving; ordinary dashboard inspection remains available without `save_pending`.
 The direct **Status** button is available on tablet and desktop. On the phone, open
 Status from the thread menu.
 

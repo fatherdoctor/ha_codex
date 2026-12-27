@@ -759,12 +759,8 @@ class DataMcpTests(unittest.TestCase):
                 self.assertEqual(engine.capabilities, {})
                 self.assertFalse(export.exists())
 
-    def test_app_server_registers_automatically_approved_data_tools(self):
-        """Register the required bridge with automatic approval, so changing the sandbox mode cannot hide it."""
+    def test_the_exchange_bridge_is_required_and_gets_no_supervisor_credential(self):
         args = server.build_app_server_args()
-        self.assertIn('mcp_servers.home_assistant_data.tools.history.approval_mode="approve"', args)
-        self.assertIn('mcp_servers.home_assistant_data.tools.statistics.approval_mode="approve"', args)
-        self.assertIn('mcp_servers.home_assistant_data.tools.house_reference.approval_mode="approve"', args)
         self.assertIn('mcp_servers.home_assistant_data.required=true', args)
         self.assertNotIn("SUPERVISOR_TOKEN", " ".join(args))
 
