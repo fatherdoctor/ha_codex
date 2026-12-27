@@ -40,6 +40,7 @@ CA_DIR = "/etc/ssl/certs"
 # Where the chat page has Clone, Link and Accept, as the refusals name it.
 GITHUB_CARD = "Settings > Accounts and connections > GitHub"
 FOLDER_EXISTS = "That folder already exists; choose a new folder name."
+COPY_PREFIX = ".codex-clone-"  # an unfinished copy in /share; valid_folder() takes no name with a leading dot
 # GitHub's refusal of the push itself; a rejected branch or workflow file does not match.
 PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
                              r"|requested URL returned error: 403")
@@ -173,35 +174,46 @@ def copy_into(source: Path, folder: int) -> None:
                     shutil.copyfileobj(content, dest)
 
 
-def move_new(source: Path, target: Path) -> None:
-    """Move a finished folder to a target that must not exist. Across mounts this is a copy; after a failure what was
-    made at the target is removed."""
-    failed = "The finished clone could not be written to its new folder."
+def rename_new(source: Path, target: Path) -> None:
+    """Rename a folder to a target on the same mount that must not exist. The target appears complete or not at all."""
     try:
         os.mkdir(target)  # makes it or refuses, in one step
     except FileExistsError:
         raise GitHubError(FOLDER_EXISTS) from None
-    except OSError:
-        raise GitHubError(failed) from None
     try:
-        os.rename(source, target)  # takes the place of the empty folder
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            with suppress(OSError):
-                os.rmdir(target)  # only while it is empty: what is in it is not from here
-            raise GitHubError(failed) from None
-    try:
-        folder = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            copy_into(source, folder)
-        finally:
-            os.close(folder)
+        os.rename(source, target)  # takes the place of the empty folder, and of nothing else
     except BaseException as exc:
-        shutil.rmtree(target, ignore_errors=True)
-        if isinstance(exc, OSError):
-            raise GitHubError(failed) from None
+        with suppress(OSError):
+            os.rmdir(target)  # only while it is empty: what is in it is not from here
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+            raise GitHubError(FOLDER_EXISTS) from None
         raise
+
+
+def move_new(source: Path, target: Path) -> None:
+    """Move a finished folder to a target that must not exist. Across mounts it is first copied to a new folder beside
+    the target, and that copy is renamed when it is complete; after a failure only that copy is removed."""
+    try:
+        try:
+            rename_new(source, target)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+        beside = Path(tempfile.mkdtemp(prefix=COPY_PREFIX, dir=target.parent))
+        try:
+            folder = os.open(beside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                copy_into(source, folder)
+                os.fchmod(folder, source.stat().st_mode & 0o777)  # mkdtemp opens it for the worker only
+            finally:
+                os.close(folder)
+            rename_new(beside, target)
+        except BaseException:
+            shutil.rmtree(beside, ignore_errors=True)
+            raise
+    except OSError:
+        raise GitHubError("The finished clone could not be written to its new folder.") from None
 
 
 def _plain_env() -> dict[str, str]:
