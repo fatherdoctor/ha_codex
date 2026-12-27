@@ -293,8 +293,8 @@ Codex has a guide for each of these two jobs. Both work in a chat on this page.
 
 1. Codex looks up the devices by their names in your Home Assistant. It asks two questions at most, with short answers
    as buttons.
-2. It writes the automation into `automations.yaml`, after keeping a copy of the file. A write in your
-   configuration folder needs no card.
+2. It writes the automation into `automations.yaml`. In Ask for approval and Approve for me it keeps a copy of the
+   file first, and the write needs no card. In Read only a card asks before the write.
 3. It runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those steps.
 4. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
    test runs the actions and skips the conditions.

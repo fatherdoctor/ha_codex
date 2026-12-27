@@ -376,7 +376,7 @@ A command allowed once runs outside the sandbox. The card does not refuse any co
 
 **Prompt counts.** Each conversation keeps a count of the permission requests it raised, by kind (`command`, `command_input`, `file_change`, `other`). The integration's **Permission prompts** sensor shows the latest conversation's total, with the counts by kind as attributes.
 
-The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and verification tools that Codex uses to check states, the configuration and dashboards. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
+The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and checks that Codex makes with the Home Assistant MCP server and `ha core check`. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
 
 The worker exposes the Codex version and a structured sandbox preflight in its authenticated `/health` response. Sandboxed tasks fail with an actionable error before launch if namespace isolation is unavailable.
 

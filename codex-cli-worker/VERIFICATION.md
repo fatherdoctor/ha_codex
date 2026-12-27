@@ -16,50 +16,21 @@ version](#upgrading-from-an-earlier-version)).
 
 - The configuration check runs Home Assistant's own check, the same as **Developer tools**. Codex runs it after it
   changes a YAML file; the app runs no check of its own after the turn.
-- Entity checks fetch fresh state and up to ten explicitly named attributes. An
-  expected state can be compared exactly. Run checks after any authorized reload;
-  matching state does not prove automation triggers, conditions, or actions work.
-- The last 100 lines of Core logs are available, capped
-  at 32 KiB. Known credential patterns are redacted before persistence/model access.
-  Logs can still contain personal information or unrecognized secrets. Other apps'
-  logs are not accessible through this check.
-- A dashboard readback compares Home Assistant's loaded configuration with the edited one, or reports it when
-  there is nothing to compare. The app saves no dashboard on its own.
+- A matching state does not prove that an automation's triggers, conditions or actions work.
+- From 0.7 no tool of the app runs these checks, so the old tool's bounds do not apply. Log text that a command
+  prints reaches the model as it is, other apps' logs included, and can hold personal information or secrets.
+- The app saves no dashboard on its own.
 
-API results are `observed`, `passed` or `failed`; a check that could not run is `unavailable`. Problems stay
-visible even when the edit itself completes. Each turn retains `verification` in the task API,
-`codex_cli.get_task` and normal task-result events, and the chat shows the results under the answer. Every check
-is one Codex ran during the turn; the app runs none of its own after the final answer.
+The `verification` field stays in the task API, `codex_cli.get_task` and task-result events, and is empty.
 
 ## Task tools
 
 From 0.7 the worker registers no tool server of its own that checks Home Assistant: the `home_assistant` server and
-its `verify` tool are gone, like the add-on's call and app tools and the automation editor tools. Codex runs these
-checks with the Home Assistant MCP server and the shell, with the key in its environment, and in Ask for approval
-each command that uses the key shows a card before it runs. The rest of the section describes the checks as the old
-tool ran them; what they check, their bounds and the credential rules still tell what Codex checks now.
-
-```json
-{"operation":"find","name":"kitchen ceiling","domain":"light"}
-{"operation":"entity","entity_id":"light.kitchen","expected_state":"on","attributes":["brightness"]}
-{"operation":"config_check"}
-{"operation":"logs"}
-{"operation":"dashboard_readback","path":"/lovelace/lights"}
-{"operation":"dashboard_readback","path":"/lovelace/lights","save_pending":true}
-```
-
-`find` looks an entity up by the words a person uses for it, so a device command needs no search of the files
-under `/homeassistant`. An entity matches when its friendly name or entity id holds every word; `domain` is optional.
-The answer holds at most 10 matches, each with its entity id, friendly name and state, the closest name first,
-and says how many matched in all. Entities with a credential-like name and password-mode text entities are left
-out. It is a read: it changes nothing and counts toward the message's check limit like any other check.
-
-`dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
-`save_pending: true` the worker first saves the dashboard's storage file to Home Assistant when the two differ, and
-compares the readback with the file; this needs a writable permission mode. Without it, the readback reads the
-dashboard Home Assistant has loaded, and the edit stays unsaved. The app cannot tell who edited the file, so leave
-`save_pending` out for a dashboard that this turn did not edit. Perform reloads/device actions only with the user's authorization,
-then use a fresh readback. Do not equate an accepted command with a verified outcome.
+its `verify` tool are gone, like the add-on's call and app tools and the automation editor tools. Codex finds
+entities, reads states and reads a dashboard back with the Home Assistant MCP server, whose reads need no card, and
+runs `ha core check` and `ha core logs` in the shell, with the key in its environment. In Ask for approval each
+command that uses the key shows a card before it runs. An accepted command is not a verified outcome: read the
+state again.
 
 ## Authentication
 
@@ -67,11 +38,6 @@ From 0.7 Codex reads entities, runs the configuration check and reads dashboards
 as in the Claude Code add-on, not with a role of its own. The app does have the Supervisor role `manager` from 0.6,
 and from 0.7 a command of Codex can use it with the key in its environment, for example with `ha` to manage apps
 (add-ons); see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
-
-Log reads use one narrow integration endpoint, `/api/codex_cli/diagnostic_logs`. It needs a Home Assistant
-administrator token (the Supervisor proxy's) and the paired worker token in the JSON body, because a custom header
-would not survive the Supervisor proxy's header allowlist. It reads only Core's logs, with Core's Supervisor token,
-and refuses every other target, so it does not allow other installed apps' logs.
 
 ## Upgrading from an earlier version
 
@@ -84,12 +50,6 @@ A person's account is never removed, even if the file names it. Removing the int
 The **Enable built-in browser** and **Browser memory limit (MiB)** options are no longer on the Configuration tab.
 A value saved by an earlier version is ignored. Screenshots that earlier versions saved in a chat are deleted on
 their old schedule, seven days after they were taken, and the chat no longer shows them.
-
-## Limits
-
-- At most 24 checks per turn, one at a time.
-- Requests and answers are bounded: a request of at most 16 KiB, a Core answer of at most 256 KiB, a dashboard
-  answer of at most 1 MiB.
 
 ## Credential and recovery boundaries
 
