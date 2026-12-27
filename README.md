@@ -17,8 +17,7 @@ on a test Home Assistant first.
 
 - A chat page in Home Assistant, with saved conversations. Two chats can work at the same time, and further messages
   wait in a queue. Codex works in a sandbox.
-- Two guides: Codex helps you [build an automation or add a device](codex-cli-worker/DOCS.md#build-an-automation-or-add-a-device),
-  one question or step at a time.
+- Codex can help you [build an automation or add a device](codex-cli-worker/DOCS.md#build-an-automation-or-add-a-device).
 - [Slash commands](codex-cli-worker/DOCS.md#slash-commands) in the message box, such as `/compact` to shorten a long
   chat, and [your own skills](codex-cli-worker/DOCS.md#skills) in a folder that is in the app's backup.
 - [Pictures](codex-cli-worker/DOCS.md#pictures): attach one, let Codex make one, or have one cropped, resized or converted.
@@ -29,6 +28,10 @@ on a test Home Assistant first.
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
+- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
+  `HA_TOKEN`) is in the environment of its commands, it uses the Home Assistant MCP server first, and for the rest
+  the shell with `ha`, `curl` and `ha-ws`. In Ask for approval each command that uses the key shows a card
+  ([How Codex works with Home Assistant](codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant)).
 - Codex is told to save the earlier copy of a file before it changes it, and the chat lists the copies it saved. A
   copy can be missing, and `secrets.yaml` and the files under `.storage` (dashboards kept there too) are never
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
@@ -144,25 +147,21 @@ You ask: "Turn the porch light on at sunset and off at 11 pm."
 ```mermaid
 flowchart LR
     A[You write in the chat] --> B[Codex looks up the porch light]
-    B --> C[Codex asks to save the automation]
-    C --> D[Permission needed card: Allow once or Deny]
-    D -- Allow once --> E[Home Assistant saves the automation]
-    D -- Deny --> F[Nothing changes]
-    E --> G[Chat gives its name, its state and a link]
-    G --> H[Codex offers one test]
+    B --> C[Codex edits the automation in automations.yaml]
+    C --> D[Card for the check and the reload]
+    D -- Allow once --> E[The check runs and the automation reloads]
+    D -- Deny --> F[The step does not run; Codex says so]
+    E --> G[Codex reports the result]
 ```
 
 These are the steps in Ask for approval, the default mode.
 
-1. You write the request. Codex looks up the light by its name in Home Assistant. It may ask a question and offer two
-   or three short answers as buttons.
-2. Codex asks to save the automation. The permission card names it, and you choose **Allow once** or **Deny**.
-3. Codex saves it in Home Assistant's own automation editor, so you can change it there too. If Home Assistant does not
-   accept it, nothing changes, and Codex says so.
-4. The answer gives the automation's name, whether it is on, and a link to it. Codex offers one test, which runs the
-   actions and skips the conditions.
-5. If you do not like it, ask Codex to undo it. It puts the earlier version back, or turns a new automation off. It
-   does not delete it.
+1. You write the request. Codex looks up the light by its name in Home Assistant and asks if the name is ambiguous.
+2. Codex keeps a copy of `automations.yaml` and edits the automation in it. A write in your configuration folder
+   needs no card.
+3. Codex runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those
+   steps; **Deny** stops that step, and Codex says so.
+4. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
 
 For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
 After a YAML change, Codex runs Home Assistant's configuration check. The app runs no check of its own when the turn ends.
@@ -297,6 +296,8 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.7.0-beta.3 | A test build of 0.7: Stop also ends the helpers that Codex started in a chat. |
+| 0.7.0-beta.2 | A test build of 0.7: Codex works with Home Assistant as in the Claude Code add-on, through the Home Assistant MCP server and the shell. |
 | 0.7.0-beta.1 | A test build of 0.7: what 0.6.1-beta.1 had, a card for questions with choices, a dot on answers not yet seen, a line when the connection is lost, and Remote Control back. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.1-beta.1 | A test build with parts of 0.7: a terminal with the Codex command line, your own skills, slash commands, a choice of working folder, two chats at once, guides for a new automation or device, and picture editing. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on a touch screen; a schedule in three choices, and scheduled runs that never wait for a permission; GitHub in three steps. Turn on the backup in the update window, and restart Home Assistant once after the update. |

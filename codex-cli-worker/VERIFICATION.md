@@ -1,8 +1,10 @@
 # Home Assistant verification
 
 **Codex can check its own work in Home Assistant during a task:** find an entity by name, read fresh entity state,
-run the configuration check, read Core logs and read a dashboard's configuration back. These checks run through
-the worker, so they need no Home Assistant password, no long-lived token and no `HA_TOKEN` setting.
+run the configuration check, read Core logs and read a dashboard's configuration back. From 0.7 these checks run
+with the app's own access to Home Assistant, as in the Claude Code add-on: the key is in the environment of the
+commands Codex runs, so they need no Home Assistant password and no long-lived token, and the `HA_TOKEN` option has
+no effect (see [Credential and recovery boundaries](#credential-and-recovery-boundaries)).
 
 To change a dashboard, Codex makes the change, reads the configuration back and reports what changed, as the
 Codex CLI does. No tool renders or screenshots a dashboard. Before version 0.4.0 the app opened dashboards in a
@@ -14,65 +16,28 @@ version](#upgrading-from-an-earlier-version)).
 
 - The configuration check runs Home Assistant's own check, the same as **Developer tools**. Codex runs it after it
   changes a YAML file; the app runs no check of its own after the turn.
-- Entity checks fetch fresh state and up to ten explicitly named attributes. An
-  expected state can be compared exactly. Run checks after any authorized reload;
-  matching state does not prove automation triggers, conditions, or actions work.
-- The last 100 lines of Core logs are available, capped
-  at 32 KiB. Known credential patterns are redacted before persistence/model access.
-  Logs can still contain personal information or unrecognized secrets. Other apps'
-  logs are not accessible through this tool.
-- A dashboard readback compares Home Assistant's loaded configuration with the edited one, or reports it when
-  there is nothing to compare. The app saves no dashboard on its own: Codex saves a storage dashboard it edited
-  with `save_pending` (below).
+- A matching state does not prove that an automation's triggers, conditions or actions work.
+- From 0.7 no tool of the app runs these checks, so the old tool's bounds do not apply. Log text that a command
+  prints reaches the model as it is, other apps' logs included, and can hold personal information or secrets.
+- The app saves no dashboard on its own.
 
-API results are `observed`, `passed` or `failed`; a check that could not run is `unavailable`. Problems stay
-visible even when the edit itself completes. Each turn retains `verification` in the task API,
-`codex_cli.get_task` and normal task-result events, and the chat shows the results under the answer. Every check
-is one Codex ran during the turn; the app runs none of its own after the final answer.
+The `verification` field stays in the task API, `codex_cli.get_task` and task-result events, and is empty.
 
 ## Task tools
 
-The worker registers a trusted `home_assistant` stdio MCP server for each task.
-Its `verify` tool accepts the following JSON argument objects. The bridge connects
-to the private worker socket outside the shell sandbox, so `workspace-write` and
-`read-only` keep their existing network restrictions. The temporary capability is
-forwarded to this process through an environment variable, never stored in config.
-This bounded tool is approved for non-interactive calls; it does not grant general
-shell network access, service calls, reloads or arbitrary URLs.
-
-```json
-{"operation":"find","name":"kitchen ceiling","domain":"light"}
-{"operation":"entity","entity_id":"light.kitchen","expected_state":"on","attributes":["brightness"]}
-{"operation":"config_check"}
-{"operation":"logs"}
-{"operation":"dashboard_readback","path":"/lovelace/lights"}
-{"operation":"dashboard_readback","path":"/lovelace/lights","save_pending":true}
-```
-
-`find` looks an entity up by the words a person uses for it, so a device command needs no search of the files
-under `/homeassistant`. An entity matches when its friendly name or entity id holds every word; `domain` is optional.
-The answer holds at most 10 matches, each with its entity id, friendly name and state, the closest name first,
-and says how many matched in all. Entities with a credential-like name and password-mode text entities are left
-out. It is a read: it changes nothing and counts toward the message's check limit like any other check.
-
-`dashboard_readback` reads a dashboard's configuration from Home Assistant over its WebSocket API. With
-`save_pending: true` the worker first saves the dashboard's storage file to Home Assistant when the two differ, and
-compares the readback with the file; this needs a writable permission mode. Without it, the readback reads the
-dashboard Home Assistant has loaded, and the edit stays unsaved. The app cannot tell who edited the file, so leave
-`save_pending` out for a dashboard that this turn did not edit. Perform reloads/device actions only with the user's authorization,
-then use a fresh readback. Do not equate an accepted command with a verified outcome.
+From 0.7 the worker registers no tool server of its own that checks Home Assistant: the `home_assistant` server and
+its `verify` tool are gone, like the add-on's call and app tools and the automation editor tools. Codex finds
+entities, reads states and reads a dashboard back with the Home Assistant MCP server, whose reads need no card, and
+runs `ha core check` and `ha core logs` in the shell, with the key in its environment. In Ask for approval each
+command that uses the key shows a card before it runs. An accepted command is not a verified outcome: read the
+state again.
 
 ## Authentication
 
-The worker reads entities, the configuration check and dashboards with its automatic Supervisor token and its
-existing `homeassistant_api` permission. These checks need no Supervisor role beyond the default one. The app does
-have the Supervisor role `manager` from 0.6, for the two tools that manage apps (add-ons), not for verification;
-see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
-
-Log reads use one narrow integration endpoint, `/api/codex_cli/diagnostic_logs`. It needs a Home Assistant
-administrator token (the Supervisor proxy's) and the paired worker token in the JSON body, because a custom header
-would not survive the Supervisor proxy's header allowlist. It reads only Core's logs, with Core's Supervisor token,
-and refuses every other target, so it does not allow other installed apps' logs.
+From 0.7 Codex reads entities, runs the configuration check and reads dashboards with the key in its environment,
+as in the Claude Code add-on, not with a role of its own. The app does have the Supervisor role `manager` from 0.6,
+and from 0.7 a command of Codex can use it with the key in its environment, for example with `ha` to manage apps
+(add-ons); see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
 
 ## Upgrading from an earlier version
 
@@ -86,16 +51,13 @@ The **Enable built-in browser** and **Browser memory limit (MiB)** options are n
 A value saved by an earlier version is ignored. Screenshots that earlier versions saved in a chat are deleted on
 their old schedule, seven days after they were taken, and the chat no longer shows them.
 
-## Limits
-
-- At most 24 checks per turn, one at a time.
-- Requests and answers are bounded: a request of at most 16 KiB, a Core answer of at most 256 KiB, a dashboard
-  answer of at most 1 MiB.
-
 ## Credential and recovery boundaries
 
-Supervisor credentials are removed from AI subprocess environments. An explicitly
-configured `HA_TOKEN` retains its opt-in behavior. Secret files, which are every
+From 0.7 the key to Home Assistant **is** in the environment of every command Codex runs, as in the Claude Code
+add-on: `SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and `HA_URL` (`http://supervisor/core`). The app hides
+the key's value in logs, steps and permission cards; the options `HA_TOKEN` and `ha_url` have no effect, and a
+value an earlier version saved can stay. The sandbox has no network, so in Ask for approval a user is asked before
+a command that uses the key. Secret files, which are every
 `secrets.yaml` and every file under `.storage` (dashboards kept in storage included),
 are excluded from per-file backups and full snapshots. Snapshots made before
 0.1.58 are not rewritten; like all backups they are deleted after the retention

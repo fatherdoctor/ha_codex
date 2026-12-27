@@ -242,38 +242,25 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(archive.getnames(), ["automations.yaml"])
         self.assertEqual(snapshot["file_count"], 1)
 
-    def test_supervisor_token_is_not_in_subprocess_environment(self):
-        """Keep the Supervisor tokens out of the environment Codex runs in."""
-        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "private", "HASSIO_TOKEN": "private"}):
+    def test_the_supervisor_key_is_in_the_codex_environment_and_masked_in_the_log(self):
+        """Codex runs with the key, under both names; the worker still hides its value in what it writes."""
+        value = "x" * 40
+        with patch.dict(os.environ, dict.fromkeys(("SUPERVISOR_TOKEN", "HASSIO_TOKEN"), value)):
             environment = server.codex_env()
-        self.assertNotIn("SUPERVISOR_TOKEN", environment)
+            self.assertNotIn(value, server.redact(f"the command printed {value}"))
+        self.assertEqual((environment["SUPERVISOR_TOKEN"], environment["HA_TOKEN"]), (value, value))
         self.assertNotIn("HASSIO_TOKEN", environment)
 
-    def test_token_option_comes_with_the_address_it_works_at(self):
-        """With the HA_TOKEN option Codex also gets HA_URL: Core's own address, or the ha_url option when it names another."""
-        with patch.object(server, "core_address", server.CoreAddress()), patch.dict(os.environ, {"HA_URL": "http://stale.example.test", "HA_TOKEN": "inherited"}):
-            # Before discovery, neither stale inherited variable reaches Codex.
-            environment = server.codex_env()
-            self.assertNotIn("HA_TOKEN", environment)
-            self.assertNotIn("HA_URL", environment)
-            server.core_address.refresh({}, 'synthetic', fetch=lambda _: {'result': 'ok', 'data': {'port': 8123, 'ssl': False}})
-            # Without the HA_TOKEN option there is no HA_URL either: an unauthenticated call gets the app banned.
-            self.assertNotIn('HA_URL', server.codex_env())
-            with patch.dict(self.options, {"HA_TOKEN": "token"}):
-                self.assertIn('HA_URL', server.codex_env())
-            addresses = {
-                None: "http://homeassistant:8123",
-                "  ": "http://homeassistant:8123",
-                # The option's earlier default, which rejects a Home Assistant token.
-                "http://supervisor/core": "http://homeassistant:8123",
-                "http://supervisor/core/api/": "http://homeassistant:8123",
-                "http://homeassistant:8123/": "http://homeassistant:8123",
-                "https://ha.example.test:8443/": "https://ha.example.test:8443",
-            }
-            for value, expected in addresses.items():
-                with self.subTest(ha_url=value), patch.dict(self.options, {"HA_TOKEN": " token ", "ha_url": value}):
+    def test_without_a_supervisor_key_no_other_value_takes_its_place(self):
+        """An inherited HA_TOKEN or HA_URL never reaches Codex, and neither does a saved option, whatever it holds."""
+        option = "HA_TOKEN"
+        inherited = {"SUPERVISOR_TOKEN": "", option: "inherited", "HA_URL": "http://stale.example.test"}
+        with patch.dict(os.environ, inherited):
+            for address in (None, "  ", "http://homeassistant:8123/", "https://ha.example.test:8443/"):
+                with self.subTest(ha_url=address), patch.dict(self.options, {option: "y" * 40, "ha_url": address}):
                     environment = server.codex_env()
-                    self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
+                    self.assertNotIn(option, environment)
+                    self.assertEqual(environment["HA_URL"], "http://supervisor/core")
 
     def test_save_pending_saves_only_the_named_dashboard_and_only_when_it_differs(self):
         """A save needs no file list from before the turn: it compares the dashboard's own file with Home Assistant,

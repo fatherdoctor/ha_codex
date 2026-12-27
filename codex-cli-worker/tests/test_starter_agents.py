@@ -193,8 +193,7 @@ class StarterAgentsText(unittest.TestCase):
         # They ship with the app now (test_builtin_instructions.py checks their words), so an update reaches them.
         self.assertNotIn("## Secrets", self.text)
         self.assertNotIn("## Git and GitHub", self.text)
-        self.assertIn("## Secrets", server.BUILTIN_INSTRUCTIONS)
-        self.assertIn("## Git and GitHub", server.BUILTIN_INSTRUCTIONS)
+        self.assertIn("## Secrets and Git", server.BUILTIN_INSTRUCTIONS)
 
     def test_it_does_not_ask_for_backup_copies_inside_the_config_folder(self):
         # The worker gives each message its own backup folder and tells Codex to leave no other copies in /config.

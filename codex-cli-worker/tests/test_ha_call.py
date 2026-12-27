@@ -553,36 +553,6 @@ class LaunchTests(unittest.TestCase):
         with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
             return {"page": server.build_app_server_args()}
 
-    def test_the_chat_launch_gets_the_tool_without_a_key(self):
-        call_values = [value for value in configured(self.launches()["page"])
-                       if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertTrue(call_values)
-        self.assertFalse([value for value in call_values if ".env_vars=" in value])
-
-    def test_no_launch_hands_the_bridge_the_apps_socket(self):
-        for name, args in self.launches().items():
-            with self.subTest(launch=name):
-                self.assertFalse([value for value in configured(args) if "env_vars" in value
-                                  and value.startswith("mcp_servers.home_assistant_call.")])
-
-    def test_the_page_launch_asks_for_each_call(self):
-        call_values = [value for value in configured(self.launches()["page"])
-                       if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertIn('mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"', call_values)
-
-    def test_no_launch_approves_the_tool_ahead(self):
-        for name, args in self.launches().items():
-            with self.subTest(launch=name):
-                for value in configured(args):
-                    if value.startswith("mcp_servers.home_assistant_call."):
-                        self.assertNotIn("default_tools_approval_mode", value)
-                modes = {value for value in configured(args)
-                         if value.startswith("mcp_servers.home_assistant_call.") and "approval_mode" in value}
-                # The two tools that change something ask each time; only app_read, which reads, is approved ahead.
-                self.assertEqual(modes, {'mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"',
-                                         'mcp_servers.home_assistant_call.tools.app.approval_mode="prompt"',
-                                         'mcp_servers.home_assistant_call.tools.app_read.approval_mode="approve"'})
-
     def test_no_read_tool_holds_the_call_key(self):
         for value in configured(self.launches()["page"]):
             if ".env_vars=" in value and not value.startswith("mcp_servers.home_assistant_call."):
@@ -645,12 +615,12 @@ class RunTaskLaunchTests(unittest.TestCase):
             started["begun"] = "t" in server.ha_call.begun
         return started
 
-    def test_every_exchange_gets_the_tool_and_is_begun(self):
+    def test_every_exchange_launches_without_the_call_tool(self):
         """A scheduled run starts like a chat on the page; so does a chat that the removed lead channel started."""
         for source in ("page", None, "schedule", "lead"):
             with self.subTest(task_source=source):
                 started = self.launch(source)
-                self.assertTrue([value for value in configured(started["args"])
+                self.assertFalse([value for value in configured(started["args"])
                                  if value.startswith("mcp_servers.home_assistant_call.")])
                 self.assertFalse([value for value in configured(started["args"]) if "HA_CALL_CAPABILITY" in value])
                 self.assertNotIn("HA_CALL_CAPABILITY", started["env"])
@@ -667,45 +637,6 @@ class RunTaskLaunchTests(unittest.TestCase):
                 patch.object(server, "running_processes", {}):
             server._run_background_task("t", "Turn off the kitchen ceiling.", None, None)
         self.assertNotIn("t", calls.begun)
-
-
-    def test_every_exchange_is_told_to_use_the_tool(self):
-        for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
-            task = {"task_id": "t", "turns": [], "task_source": source}
-            with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "read_options", return_value={"HA_TOKEN": "invented-token"}):
-                text = server.exchange_info("t", None)["home_assistant_api"]
-            self.assertEqual("home_assistant_call" in text, has_tool)
-
-
-class InstructionTests(unittest.TestCase):
-
-    def test_the_page_rules_send_a_change_through_the_tool(self):
-        self.assertIn("home_assistant_call call tool", server.PAGE_INSTRUCTIONS)
-
-    def test_every_chat_is_told_how_to_manage_apps(self):
-        """The page names the two app tools; the rules for them come with the built-in text."""
-        text = server.build_page_instructions()
-        self.assertIn("home_assistant_call tools app_read (list, info, logs) and app", text)
-        rules = " ".join(text.split("## Apps (Add-ons)", 1)[1].split("\n## ", 1)[0].split())
-        for words in ("which repository", "readback shows the version and the state",
-                      "only when the user asked", "cannot update itself",
-                      "or the store's list after a removal"):  # What to read after a timeout of each action.
-            self.assertIn(words, rules)
-
-    def test_the_token_text_points_changes_to_the_tool(self):
-        text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
-        self.assertEqual(server.home_assistant_api_instructions({}), "")
-
-    def test_the_rules_forbid_calling_home_assistant_directly(self):
-        """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
-        rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
-        text = server.build_page_instructions()
-        self.assertIn(rule, text)
-        self.assertIn("If they cannot do it, say so and stop.", text)
-        self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
 
 
 if __name__ == "__main__":
