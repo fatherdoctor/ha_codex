@@ -253,11 +253,37 @@ A push to GitHub follows the mode too, and so does a pull request, an issue or a
 
 To list repositories, fetch, pull, clone, link or read on GitHub needs no card.
 
-Codex can also install, update, start, stop, restart and uninstall apps (add-ons) for you. It asks before each of
-these, like before a change to a device, and after a change it tells you the app's version and state. An uninstall
-takes the app and its own data and settings away, and Codex reports it only after the readback shows the app is
-gone: there is no version to tell. For this the app has the Supervisor role `manager`. More:
+Codex can also install, update, start, stop, restart and uninstall apps (add-ons) for you, with the `ha` command in
+the shell. In Ask for approval each of those commands shows a card before it runs, because the sandbox has no
+network. An uninstall takes the app and its own data and settings away. For this the app has the Supervisor role
+`manager`. More:
 [Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
+
+## How Codex works with Home Assistant
+
+Codex has the app's own access to Home Assistant, as in the Claude Code add-on. The key to Home Assistant is in the
+environment of every command Codex runs, in a chat, in a scheduled run, under remote control and in the terminal:
+`SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and the address as `HA_URL` (`http://supervisor/core`). The app
+hides the key's value in logs, steps and permission cards. The options **Home Assistant access token** and
+**Home Assistant API URL** have no effect; a value an earlier version saved can stay.
+
+Codex uses the Home Assistant MCP tools first, while the option **Enable Home Assistant MCP** is on: they find
+entities by name, read states, history and the error log, call services and edit dashboards. For the rest it uses
+the shell, with the key in its environment:
+
+- `ha`, the Supervisor's command line: `ha core check`, `ha core logs`, `ha core restart`, `ha apps`, `ha store`.
+- `curl` to `http://supervisor` with the key as a bearer token: the Core API, the Supervisor API and the apps.
+- `ha-ws`, which sends one WebSocket message to Home Assistant, for what neither `ha` nor REST can do.
+
+The sandbox of a chat has no network, so a command that uses the key cannot reach Home Assistant from inside it. In
+Ask for approval a user is asked before such a command: each one shows a card with the full command first. The
+add-on adds no limit of its own. An allowed command runs outside the sandbox and can do with the key all that the
+app may do in Home Assistant and in the Supervisor.
+
+Since 0.7 the add-on has no tools of its own for Home Assistant: the call tool, the app tools and the tools that
+saved an automation in Home Assistant's editor are gone, and with them the card that asked before a save. Codex
+edits an automation in its YAML file like the rest of your configuration, and manages apps with `ha`.
+More: [Home Assistant MCP](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#home-assistant-mcp).
 
 ## Build an automation or add a device
 
@@ -267,12 +293,14 @@ Codex has a guide for each of these two jobs. Both work in a chat on this page.
 
 1. Codex looks up the devices by their names in your Home Assistant. It asks two questions at most, with short answers
    as buttons.
-2. It saves the automation in Home Assistant's own editor. In Ask for approval and Read only, a card asks you first.
-3. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
+2. It writes the automation into `automations.yaml`, after keeping a copy of the file. A write in your
+   configuration folder needs no card.
+3. It runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those steps.
+4. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
    test runs the actions and skips the conditions.
 
-Codex can also change an automation from that editor. To undo a save, ask in the chat that made it: Codex puts the
-earlier version back, or turns a new automation off. It does not delete it.
+Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. To undo a
+change, ask in the chat that made it: Codex puts the earlier copy of the file back, then checks and reloads.
 
 **A new device.** Say what you have, or attach a photo of its label. Codex checks what Home Assistant has found and gives
 you one step at a time, with a link to the right Home Assistant screen. You do the setup on that screen. Then Codex asks

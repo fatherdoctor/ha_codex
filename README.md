@@ -29,6 +29,10 @@ on a test Home Assistant first.
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
+- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
+  `HA_TOKEN`) is in the environment of its commands, it uses the Home Assistant MCP server first, and for the rest
+  the shell with `ha`, `curl` and `ha-ws`. In Ask for approval each command that uses the key shows a card
+  ([How Codex works with Home Assistant](codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant)).
 - Codex is told to save the earlier copy of a file before it changes it, and the chat lists the copies it saved. A
   copy can be missing, and `secrets.yaml` and the files under `.storage` (dashboards kept there too) are never
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
@@ -144,10 +148,10 @@ You ask: "Turn the porch light on at sunset and off at 11 pm."
 ```mermaid
 flowchart LR
     A[You write in the chat] --> B[Codex looks up the porch light]
-    B --> C[Codex asks to save the automation]
-    C --> D[Permission needed card: Allow once or Deny]
-    D -- Allow once --> E[Home Assistant saves the automation]
-    D -- Deny --> F[Nothing changes]
+    B --> C[Codex edits the automation in automations.yaml]
+    C --> D[Card for the check and the reload]
+    D -- Allow once --> E[The check runs and the automation reloads]
+    D -- Deny --> F[The step does not run; Codex says so]
     E --> G[Chat gives its name, its state and a link]
     G --> H[Codex offers one test]
 ```
@@ -156,13 +160,13 @@ These are the steps in Ask for approval, the default mode.
 
 1. You write the request. Codex looks up the light by its name in Home Assistant. It may ask a question and offer two
    or three short answers as buttons.
-2. Codex asks to save the automation. The permission card names it, and you choose **Allow once** or **Deny**.
-3. Codex saves it in Home Assistant's own automation editor, so you can change it there too. If Home Assistant does not
-   accept it, nothing changes, and Codex says so.
+2. Codex keeps a copy of `automations.yaml` and edits the automation in it. A write in your configuration folder
+   needs no card.
+3. Codex runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those
+   steps; **Deny** stops that step, and Codex says so.
 4. The answer gives the automation's name, whether it is on, and a link to it. Codex offers one test, which runs the
    actions and skips the conditions.
-5. If you do not like it, ask Codex to undo it. It puts the earlier version back, or turns a new automation off. It
-   does not delete it.
+5. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
 
 For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
 After a YAML change, Codex runs Home Assistant's configuration check. The app runs no check of its own when the turn ends.

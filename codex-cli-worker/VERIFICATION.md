@@ -1,8 +1,10 @@
 # Home Assistant verification
 
 **Codex can check its own work in Home Assistant during a task:** find an entity by name, read fresh entity state,
-run the configuration check, read Core logs and read a dashboard's configuration back. These checks run through
-the worker, so they need no Home Assistant password, no long-lived token and no `HA_TOKEN` setting.
+run the configuration check, read Core logs and read a dashboard's configuration back. From 0.7 these checks run
+with the app's own access to Home Assistant, as in the Claude Code add-on: the key is in the environment of the
+commands Codex runs, so they need no Home Assistant password and no long-lived token, and the `HA_TOKEN` option has
+no effect (see [Credential and recovery boundaries](#credential-and-recovery-boundaries)).
 
 To change a dashboard, Codex makes the change, reads the configuration back and reports what changed, as the
 Codex CLI does. No tool renders or screenshots a dashboard. Before version 0.4.0 the app opened dashboards in a
@@ -20,10 +22,9 @@ version](#upgrading-from-an-earlier-version)).
 - The last 100 lines of Core logs are available, capped
   at 32 KiB. Known credential patterns are redacted before persistence/model access.
   Logs can still contain personal information or unrecognized secrets. Other apps'
-  logs are not accessible through this tool.
+  logs are not accessible through this check.
 - A dashboard readback compares Home Assistant's loaded configuration with the edited one, or reports it when
-  there is nothing to compare. The app saves no dashboard on its own: Codex saves a storage dashboard it edited
-  with `save_pending` (below).
+  there is nothing to compare. The app saves no dashboard on its own.
 
 API results are `observed`, `passed` or `failed`; a check that could not run is `unavailable`. Problems stay
 visible even when the edit itself completes. Each turn retains `verification` in the task API,
@@ -32,13 +33,11 @@ is one Codex ran during the turn; the app runs none of its own after the final a
 
 ## Task tools
 
-The worker registers a trusted `home_assistant` stdio MCP server for each task.
-Its `verify` tool accepts the following JSON argument objects. The bridge connects
-to the private worker socket outside the shell sandbox, so `workspace-write` and
-`read-only` keep their existing network restrictions. The temporary capability is
-forwarded to this process through an environment variable, never stored in config.
-This bounded tool is approved for non-interactive calls; it does not grant general
-shell network access, service calls, reloads or arbitrary URLs.
+From 0.7 the worker registers no tool server of its own that checks Home Assistant: the `home_assistant` server and
+its `verify` tool are gone, like the add-on's call and app tools and the automation editor tools. Codex runs these
+checks with the Home Assistant MCP server and the shell, with the key in its environment, and in Ask for approval
+each command that uses the key shows a card before it runs. The rest of the section describes the checks as the old
+tool ran them; what they check, their bounds and the credential rules still tell what Codex checks now.
 
 ```json
 {"operation":"find","name":"kitchen ceiling","domain":"light"}
@@ -64,10 +63,10 @@ then use a fresh readback. Do not equate an accepted command with a verified out
 
 ## Authentication
 
-The worker reads entities, the configuration check and dashboards with its automatic Supervisor token and its
-existing `homeassistant_api` permission. These checks need no Supervisor role beyond the default one. The app does
-have the Supervisor role `manager` from 0.6, for the two tools that manage apps (add-ons), not for verification;
-see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
+From 0.7 Codex reads entities, runs the configuration check and reads dashboards with the key in its environment,
+as in the Claude Code add-on, not with a role of its own. The app does have the Supervisor role `manager` from 0.6,
+and from 0.7 a command of Codex can use it with the key in its environment, for example with `ha` to manage apps
+(add-ons); see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
 
 Log reads use one narrow integration endpoint, `/api/codex_cli/diagnostic_logs`. It needs a Home Assistant
 administrator token (the Supervisor proxy's) and the paired worker token in the JSON body, because a custom header
@@ -94,8 +93,11 @@ their old schedule, seven days after they were taken, and the chat no longer sho
 
 ## Credential and recovery boundaries
 
-Supervisor credentials are removed from AI subprocess environments. An explicitly
-configured `HA_TOKEN` retains its opt-in behavior. Secret files, which are every
+From 0.7 the key to Home Assistant **is** in the environment of every command Codex runs, as in the Claude Code
+add-on: `SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and `HA_URL` (`http://supervisor/core`). The app hides
+the key's value in logs, steps and permission cards; the options `HA_TOKEN` and `ha_url` have no effect, and a
+value an earlier version saved can stay. The sandbox has no network, so in Ask for approval a user is asked before
+a command that uses the key. Secret files, which are every
 `secrets.yaml` and every file under `.storage` (dashboards kept in storage included),
 are excluded from per-file backups and full snapshots. Snapshots made before
 0.1.58 are not rewritten; like all backups they are deleted after the retention
