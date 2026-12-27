@@ -19,6 +19,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -196,6 +197,31 @@ class StopEndsHelpers(HostTest):
         self.later("chat-a", parent, children)
         self.assertTrue(self.host.cancel("chat-a", timeout=WAIT))
         self.assertEqual(self.sent_turns(), [(parent, "turn-chat-a"), *children])
+
+    def test_stop_ends_a_nested_helper_announced_before_its_parent(self) -> None:
+        self.start()
+        _, parent = self.exchange("chat-a")
+        self.codex.emit(turn_started("child", "turn-child"))
+        self.codex.emit(turn_started("nested", "turn-nested"))
+        self.codex.emit(spawn_line("child", "nested"))
+        self.codex.emit(spawn_line(parent, "child"))
+        children = [("child", "turn-child"), ("nested", "turn-nested")]
+        self.assertTrue(wait_until(lambda: len(self.host.chat("chat-a").child_turns) == 2))
+        self.later("chat-a", parent, children)
+        self.assertTrue(self.host.cancel("chat-a", timeout=WAIT))
+        self.assertCountEqual(self.sent_turns(), [(parent, "turn-chat-a"), *children])
+
+    def test_a_helper_that_starts_after_cancel_returns_can_trigger_restart(self) -> None:
+        self.start()
+        _, parent = self.exchange("chat-a")
+        self.later("chat-a", parent, [])
+        self.assertTrue(self.host.cancel("chat-a", timeout=WAIT))
+        self.host.detach("chat-a")
+        with patch("codex_host.INTERRUPT_TIMEOUT", 0.1):
+            self.codex.emit(spawn_line(parent, "child"))
+            self.codex.emit(turn_started("child", "turn-child"))
+            self.assertTrue(wait_until(lambda: self.processes[0].reaped))
+        self.assertIn(("child", "turn-child"), self.sent_turns())
 
     def test_a_helper_that_starts_after_the_session_closed_ends_and_is_waited_for(self) -> None:
         """The Stop route closes the session before the exchange's own thread calls cancel."""

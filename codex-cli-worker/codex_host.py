@@ -136,7 +136,7 @@ class Chat:
     @property
     def working(self) -> bool:
         """A chat works while an exchange is attached or its turn has not completed."""
-        return self.session is not None or self.turn_running or self.overdue
+        return self.session is not None or self.turn_running or self.overdue or (self.stopping and bool(self.child_turns))
 
 
 @dataclass
@@ -201,6 +201,7 @@ class CodexHost:
         self._fingerprint: dict[str, str] = {}
         self._threads: dict[str, str] = {}  # thread id -> chat id, for each chat's thread and its sub-agents
         self._early_turns: dict[str, Any] = {}  # thread id -> turn id, of a helper that no spawn item has named yet
+        self._early_children: dict[str, set[str]] = {}
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
         self._next_id = 0
@@ -388,6 +389,7 @@ class CodexHost:
             chat.child_turns.clear()
             chat.stopping = False
         self._early_turns.clear()
+        self._early_children.clear()
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -908,13 +910,13 @@ class CodexHost:
                     for child in receivers:
                         if isinstance(child, str) and child and child not in self._threads:
                             self._threads[child] = owner
-                            if child in self._early_turns:
-                                turn = {"id": self._early_turns.pop(child)}
-                                self._helper_turn(self.chats[owner], child, "turn/started", {"turn": turn})
-                chat = self.chats.get(owner)
-                if chat is not None:
-                    # Here too, not only in the session: a helper can start a helper between two messages.
-                    chat.child_threads.update(spawned_threads(method, item, (chat.thread_id, *chat.child_threads)))
+                sender = item.get("senderThreadId")
+                if isinstance(sender, str):
+                    children = spawned_threads(method, item, (sender,))
+                    if owner:
+                        self._register_helpers(self.chats[owner], children)
+                    elif children:
+                        self._early_children.setdefault(sender, set()).update(children)
         elif method in ("turn/started", "turn/completed"):
             chat = self.chats.get(self.chat_for_thread(thread_id))
             if chat is not None and chat.thread_id == thread_id:
@@ -922,7 +924,7 @@ class CodexHost:
                 if method == "turn/completed":
                     chat.overdue = chat.overdue and bool(chat.child_turns)  # A helper's turn can still need the restart.
                     chat.turn_done.set()
-            elif chat is not None and isinstance(thread_id, str):
+            elif chat is not None and isinstance(thread_id, str) and thread_id in chat.child_threads:
                 self._helper_turn(chat, thread_id, method, params)
             elif isinstance(thread_id, str):
                 # A helper's turn can start before the completed spawn item names its thread: keep the id until then.
@@ -931,12 +933,21 @@ class CodexHost:
                     self._early_turns[thread_id] = params["turn"].get("id")
         self._notice.notify_all()
 
-    def _helper_turn(self, chat: Chat, thread_id: str, method: Any, params: dict[str, Any]) -> None:
-        """Follow one turn of a helper of a chat: keep its id, and end at once a turn that a stop caught starting.
+    def _register_helpers(self, chat: Chat, children: list[str]) -> None:
+        """Recover spawn notices that arrived before their sender was mapped. Lock held."""
+        pending = list(children)
+        while pending:
+            child = pending.pop()
+            if child == chat.thread_id or child in chat.child_threads or self._threads.get(child, chat.chat_id) != chat.chat_id:
+                continue
+            self._threads[child] = chat.chat_id
+            chat.child_threads.add(child)
+            turn_id = self._early_turns.pop(child, None)
+            self._helper_turn(chat, child, "turn/started", {"turn": {"id": turn_id}})
+            pending.extend(self._early_children.pop(child, ()))
 
-        The host sees every turn/started, so it keeps the turn of each helper here and the session of the chat reads
-        the same dict when it sends the interrupts at a stop. Lock held.
-        """
+    def _helper_turn(self, chat: Chat, thread_id: str, method: Any, params: dict[str, Any]) -> None:
+        """Track a helper turn in the session's shared map and interrupt it if the chat is stopping. Lock held."""
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
         turn_id = turn.get("id")
         if method == "turn/completed":
@@ -945,6 +956,20 @@ class CodexHost:
             chat.child_turns[thread_id] = turn_id
             if chat.stopping or getattr(chat.session, "stopped", False):  # The Stop route closes the session first.
                 self._interrupt_thread(thread_id, turn_id)
+                timer = threading.Timer(INTERRUPT_TIMEOUT, self._late_interrupt_expired,
+                                        args=(chat, thread_id, turn_id, self._generation))
+                timer.daemon = True
+                timer.start()
+
+    def _late_interrupt_expired(self, chat: Chat, thread_id: str, turn_id: str, generation: int) -> None:
+        """Use the normal restart path if a late helper ignores its interrupt."""
+        with self.lock:
+            if self._generation != generation or chat.child_turns.get(thread_id) != turn_id:
+                return
+            chat.overdue = self.restart_due = True
+            taken = self._take_process() if not self._anyone_working() else None
+        if taken is not None:
+            self._finish_stop(taken, "a stopped helper turn did not end")
 
 
 class _HostReply:
