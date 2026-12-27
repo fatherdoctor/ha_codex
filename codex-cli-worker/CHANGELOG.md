@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0-beta.2 - 2026-12-27
+
+A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.1 are listed here.
+
+### Before you update
+
+- **Turn on the backup in the update window.** To go back, restore that backup.
+- **Codex now gets the app's own access to Home Assistant, as in the Claude Code add-on.**
+- **If your own AGENTS.md names `verify config_check`, replace that paragraph with "run `ha core check`".**
+
+### All changes
+
+- **Codex uses the Home Assistant MCP server first and the shell for other Home Assistant tasks.**
+
+- **A failed Home Assistant action is now reported as failed.**
+
+- **Codex now has the app's own access to Home Assistant, as in the Claude Code add-on.**
+
 ## 0.7.0-beta.1 - 2026-12-26
 
 A test build of the whole of 0.7 for the maintainer. The changes since 0.6.1-beta.1 are listed here.
