@@ -616,21 +616,6 @@ class ConversationTests(unittest.TestCase):
         """The text of a follow-up message is that message only, not the chat's original request."""
         self.assertEqual(server.page_message("ORIGINAL_REQUEST", reply="CURRENT_MESSAGE"), "CURRENT_MESSAGE")
 
-    def test_api_instructions_depend_on_the_supervisor_credential(self):
-        value = "x" * 40
-        self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
-        self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
-        for credential in ("", value):
-            with self.subTest(has_credential=bool(credential)), patch.object(server, "ha_token", return_value=credential):
-                instructions = server.exchange_info("task", None)
-            self.assertEqual("home_assistant_api" in instructions, bool(credential))
-            if credential:
-                prompt = instructions["home_assistant_api"]
-                for reference in ("home_assistant_call", "$HA_URL/api/template", "Authorization: Bearer $HA_TOKEN", "ha-ws"):
-                    self.assertIn(reference, prompt)
-                self.assertNotIn("automation/reload", prompt)
-                self.assertNotIn(value, prompt)
-
     def test_runs_keep_separate_artifacts(self):
         """Each exchange keeps Codex's output in its own folder; the list of changes is empty."""
         task_id = self.create()

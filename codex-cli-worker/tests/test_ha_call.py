@@ -669,14 +669,27 @@ class RunTaskLaunchTests(unittest.TestCase):
         self.assertNotIn("t", calls.begun)
 
 
-    def test_every_exchange_is_told_to_use_the_tool(self):
+    def test_api_instructions_follow_the_supervisor_credential(self):
+        value = "x" * 40
+        self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
+        self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
         for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
             task = {"task_id": "t", "turns": [], "task_source": source}
-            with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "read_options", return_value={}), \
-                    patch.object(server, "ha_token", return_value="x" * 40):
-                text = server.exchange_info("t", None)["home_assistant_api"]
-            self.assertEqual("home_assistant_call" in text, has_tool)
+            for credential in ("", value):
+                with self.subTest(task_source=source, has_credential=bool(credential)), \
+                        patch.dict(server.tasks, {"t": task}, clear=True), \
+                        patch.object(server, "read_options", return_value={}), \
+                        patch.object(server, "ha_token", return_value=credential):
+                    instructions = server.exchange_info("t", None)
+                self.assertEqual("home_assistant_api" in instructions, bool(credential))
+                if credential:
+                    prompt = instructions["home_assistant_api"]
+                    self.assertEqual("home_assistant_call" in prompt, has_tool)
+                    for reference in ("$HA_URL/api/template", "Authorization: Bearer $HA_TOKEN",
+                                      "ha-ws", "ha core info"):
+                        self.assertIn(reference, prompt)
+                    self.assertNotIn("automation/reload", prompt)
+                    self.assertNotIn(value, prompt)
 
 
 class InstructionTests(unittest.TestCase):
