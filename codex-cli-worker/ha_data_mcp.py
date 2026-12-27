@@ -93,10 +93,12 @@ TOOLS = [
 STATUS_TOOLS = [
     {
         "name": "ask_owner",
-        "description": "Ask the user of the Home Assistant page one question and stop. Use it when you need a "
-                       "decision or a fact before you can go on. Give up to three choices when the answer is one of "
-                       "a few options, each a few words of plain text. After the call, end your turn and write the "
-                       "same question, with its choices, as your answer. Changes nothing.",
+        "description": "Ask the user of the Home Assistant page one question and stop. Use it only when something is "
+                       "missing (a name that fits two devices, a real choice) or when the step would do more than "
+                       "was asked. A clear request is the yes: do the work, then say what you did in your answer. "
+                       "Give up to three choices when the answer is one of a few options, each a few words of plain "
+                       "text. After the call, end your turn and write the same question, with its choices, as your "
+                       "answer. Changes nothing.",
         "inputSchema": {"type": "object", "additionalProperties": False,
                         "properties": {"question": {"type": "string", "minLength": 1, "maxLength": QUESTION_MAX_LENGTH},
                                        "choices": {"type": "array", "maxItems": CHOICES_MAX, "items": {

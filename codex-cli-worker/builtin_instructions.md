@@ -25,8 +25,8 @@ The owner's AGENTS.md takes priority over anything here.
 
 ## Automations, scripts and scenes
 - Edit the YAML files (`automations.yaml`, `scripts.yaml`, `scenes.yaml`); give each new automation a unique `id`.
-- First say in one plain sentence what it will do and with which devices. Ask when a name fits more than one device.
-- Back up the file as `exchange_info` says, edit, run `ha core check`, then reload with the `reload` service of that domain.
+- A clear request is the yes: do it, then say in one plain sentence what you did and with which devices. Ask only when something is missing (a name that fits more than one device, a real choice) or a step would do more than was asked.
+- Back up the file as `exchange_info` says, edit, then run `ha core check` and the reload with the `reload` service of that domain as one command joined with `&&`, so the reload waits for a passing check and one approval card covers both.
 - Undo: put the backup copy back, check and reload.
 
 ## Secrets and Git

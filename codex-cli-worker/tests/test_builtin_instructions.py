@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+from ha_data_mcp import STATUS_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILTIN = ROOT / "builtin_instructions.md"
@@ -124,6 +125,47 @@ class ManagedConfigTests(unittest.TestCase):
     def test_the_image_installs_it_where_codex_reads_managed_config(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertRegex(dockerfile, r"COPY gate/requirements\.toml gate/managed_config\.toml /etc/codex/")
+
+
+class ClearRequestIsTheYes(unittest.TestCase):
+    """The shipped texts treat a clear request as the yes and ask only for a missing thing or a real choice."""
+
+    def ask_owner_description(self):
+        return next(tool["description"] for tool in STATUS_TOOLS if tool["name"] == "ask_owner")
+
+    def test_one_table_of_like_cases(self):
+        # Each row: the text, every phrase of the new promise it must hold, and the phrases of the old
+        # ask-first text it must not. Taking any new phrase out of any text turns its row red.
+        table = {
+            "page rules": (server.build_page_instructions(),
+                           ("A clear request is the yes",
+                            "do the work, then say in your answer what you did",
+                            "Ask only when something is missing (a name that fits two devices, a real choice) "
+                            "or when the step does more than was asked (it would also delete or change something else)",
+                            '"Front porch" and "Back porch"'),
+                           ("Go ahead", "Don't change anything", "whether to go ahead", "exactly what you would change")),
+            "built-in text": (server.builtin_instructions(),
+                              ("A clear request is the yes",
+                               "do it, then say in one plain sentence what you did and with which devices",
+                               "Ask only when something is missing (a name that fits more than one device, a real "
+                               "choice) or a step would do more than was asked",
+                               "run `ha core check` and the reload with the `reload` service of that domain as one "
+                               "command joined with `&&`, so the reload waits for a passing check and one approval "
+                               "card covers both"),
+                              ("Go ahead", "Don't change anything", "First say in one plain sentence")),
+            "ask_owner description": (self.ask_owner_description(),
+                                      ("A clear request is the yes",
+                                       "Use it only when something is missing (a name that fits two devices, a real "
+                                       "choice) or when the step would do more than was asked",
+                                       "do the work, then say what you did in your answer"),
+                                      ("Go ahead", "Don't change anything", "decision or a fact")),
+        }
+        for name, (text, kept, gone) in table.items():
+            with self.subTest(text=name):
+                for phrase in kept:
+                    self.assertIn(phrase, text)
+                for phrase in gone:
+                    self.assertNotIn(phrase, text)
 
 
 if __name__ == "__main__":
