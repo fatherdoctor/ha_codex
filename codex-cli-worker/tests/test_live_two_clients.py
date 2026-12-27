@@ -310,7 +310,10 @@ class TwoClientsOneHost(unittest.TestCase):
                 finish(client, turn)
                 execution = client.saw(lambda frame: event("item/completed", thread, turn)(frame)
                                        and frame["params"]["item"]["type"] == "commandExecution")
-                assert execution and "ran" in execution["params"]["item"]["aggregatedOutput"], execution
+                # A blocked command can report only the sandbox's refusal; the file proves what each later turn may do.
+                assert execution, "the write probe did not run"
+                if script == "baseline":
+                    assert "ran" in execution["params"]["item"]["aggregatedOutput"], execution
                 probes.append(target.exists())
             assert probes[:2] == [True, False], probes
             print(f"Mode: A's default allowed writing and A's read-only turn blocked it. "
