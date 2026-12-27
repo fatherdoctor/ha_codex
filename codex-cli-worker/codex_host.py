@@ -95,6 +95,35 @@ def spawned_threads(method: Any, item: Any, parents: tuple[str, ...]) -> list[st
     return [child for child in receivers if isinstance(child, str) and child and child not in parents]
 
 
+# Codex's reviewer reports each review it makes in an Auto-review chat (app-server-protocol common.rs at
+# rust-v0.166.0). It sends no request: it allows or denies in place of the person.
+AUTO_REVIEW_EVENTS = {"item/autoApprovalReview/started", "item/autoApprovalReview/completed"}
+AUTO_REVIEW_STATUSES = {"inProgress", "approved", "denied", "timedOut", "aborted"}
+AUTO_REVIEW_RISKS = {"low", "medium", "high", "critical"}
+AUTO_REVIEW_RATIONALE_LIMIT = 500
+
+
+def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
+    """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
+
+    Only known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is
+    model text, so it is redacted and clipped like any other text the chat shows.
+    """
+    review = params.get("review") if isinstance(params.get("review"), dict) else {}
+    action = params.get("action") if isinstance(params.get("action"), dict) else {}
+    # A list or an object is not a word, and a set lookup of it would raise, so only text is looked up.
+    status = review.get("status") if isinstance(review.get("status"), str) else None
+    if method.endswith("/started"):
+        status = "inProgress"
+    elif status not in AUTO_REVIEW_STATUSES - {"inProgress"}:
+        status = "unknown"
+    risk = review.get("riskLevel") if isinstance(review.get("riskLevel"), str) else ""
+    rationale = review.get("rationale") if isinstance(review.get("rationale"), str) else ""
+    return {"type": "auto_review", "review_id": str(params.get("reviewId") or "")[:128], "status": status,
+            "risk_level": risk if risk in AUTO_REVIEW_RISKS else "", "action": str(action.get("type") or "")[:40],
+            "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT]}
+
+
 def file_signature(path: Path | None) -> tuple[int, int] | None:
     """Return the size and change time of a file, or None when there is no file."""
     if path is None:
@@ -712,8 +741,8 @@ class CodexHost:
         """Stop the running exchange of one chat; the other chats go on.
 
         The session's close sends turn/interrupt for this chat's thread and for each of its helpers' threads. Only
-        the chat's own turn is waited for. When its turn/completed does not arrive in time, a restart is due and the chat keeps working (False): the caller then calls wait_ended before it lets
-        the chat go.
+        the chat's own turn is waited for. When its turn/completed does not arrive in time, a restart is due and the
+        chat keeps working (False): the caller then calls wait_ended before it lets the chat go.
 
         The session stays with the chat until its turn has ended: when close came before the reply to turn/start,
         that reply must still reach the session, which then sends the interrupt.
