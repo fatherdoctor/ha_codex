@@ -83,10 +83,10 @@ class LaunchParityTests(unittest.TestCase):
         self.assertNotIn("CAPABILITY", " ".join(started["args"]))
 
     def test_a_scheduled_run_is_told_to_change_the_house_through_the_tool(self):
-        options = {"HA_TOKEN": "invented-token"}
         texts = {}
         for name, task in (("schedule", scheduled_task()), ("page", page_task())):
-            with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value=options):
+            with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}), \
+                    patch.object(server, "ha_token", return_value="x" * 40):
                 texts[name] = server.exchange_info("t", None)["home_assistant_api"]
         self.assertIn("home_assistant_call call tool", texts["schedule"])
         self.assertEqual(texts["schedule"], texts["page"])

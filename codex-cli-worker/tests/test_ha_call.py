@@ -673,7 +673,8 @@ class RunTaskLaunchTests(unittest.TestCase):
         for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
             task = {"task_id": "t", "turns": [], "task_source": source}
             with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "read_options", return_value={"HA_TOKEN": "invented-token"}):
+                    patch.object(server, "read_options", return_value={}), \
+                    patch.object(server, "ha_token", return_value="x" * 40):
                 text = server.exchange_info("t", None)["home_assistant_api"]
             self.assertEqual("home_assistant_call" in text, has_tool)
 
@@ -694,10 +695,14 @@ class InstructionTests(unittest.TestCase):
             self.assertIn(words, rules)
 
     def test_the_token_text_points_changes_to_the_tool(self):
-        text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})
+        value = "x" * 40
+        with patch.object(server, "ha_token", return_value=value):
+            text = server.home_assistant_api_instructions()
         self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
         self.assertNotIn("automation/reload", text)
-        self.assertEqual(server.home_assistant_api_instructions({}), "")
+        self.assertNotIn(value, text)
+        with patch.object(server, "ha_token", return_value=""):
+            self.assertEqual(server.home_assistant_api_instructions(), "")
 
     def test_the_rules_forbid_calling_home_assistant_directly(self):
         """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""

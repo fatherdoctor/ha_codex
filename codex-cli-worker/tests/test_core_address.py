@@ -146,31 +146,28 @@ class AddressTests(unittest.TestCase):
             core_address.get_json('http://supervisor/core/api/states/light.sample', 'synthetic-supervisor',
                                   4096, (0.5, 1.0))
 
-    def test_address_export_needs_the_core_token_and_strips_inherited_credentials(self):
-        """Without the HA_TOKEN option Codex gets neither HA_TOKEN nor HA_URL; with it, both.
+    def test_codex_gets_the_supervisor_key_and_address_whatever_the_options_say(self):
+        """SUPERVISOR_TOKEN stays, HA_TOKEN has its value and HA_URL is the Supervisor's address of Core.
 
-        A call to HA_URL without a token counts as a failed login, and Home Assistant bans the app after a few.
+        The options HA_TOKEN and ha_url, and inherited values under those names, have no effect.
         """
-        options = {**server.DEFAULT_OPTIONS, 'HA_TOKEN': ''}
-        with patch.object(server, 'core_address', core_address.CoreAddress()), \
-             patch.object(server, 'read_options', return_value=options), \
-             patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
-             patch.object(core_address, 'get_json', return_value=info(80)), \
-             patch.object(server, 'check_core_access'), \
-             patch.dict(os.environ, {'SUPERVISOR_TOKEN': 'synthetic-supervisor', 'HA_TOKEN': 'inherited',
-                                     'HA_URL': 'http://stale.example.test', 'HA_RELAY_CAPABILITY': 'stale'}):
-            server.refresh_core_address(); env = server.codex_env()
-            for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL', 'HA_RELAY_CAPABILITY'):
-                self.assertNotIn(name, env)
-            relay_env = server.relay_env()
-            for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL', 'HA_RELAY_CAPABILITY'):
-                self.assertNotIn(name, relay_env)
-            options['HA_TOKEN'] = ' synthetic-core '
-            env, relay_env = server.codex_env(), server.relay_env()
-            for environment in (env, relay_env):
-                self.assertEqual((environment['HA_TOKEN'], environment['HA_URL']),
-                                 ('synthetic-core', 'http://homeassistant:80'))
-                self.assertNotIn('SUPERVISOR_TOKEN', environment); self.assertNotIn('HA_RELAY_CAPABILITY', environment)
+        option = 'HA_TOKEN'
+        value = 'x' * 40
+        for saved in ({option: '', 'ha_url': ''}, {option: 'y' * 40, 'ha_url': 'https://ha.example.test:8443'}):
+            with self.subTest(options_set=bool(saved[option])), \
+                 patch.object(server, 'core_address', core_address.CoreAddress()), \
+                 patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, **saved}), \
+                 patch.object(core_address, 'get_json', return_value=info(80)), \
+                 patch.object(server, 'check_core_access'), \
+                 patch.dict(os.environ, {'SUPERVISOR_TOKEN': value, option: 'inherited',
+                                         'HA_URL': 'http://stale.example.test', 'HA_RELAY_CAPABILITY': 'stale'}):
+                # The worker's own reading of Core's address ignores the option too.
+                self.assertEqual(server.refresh_core_address()['url'], 'http://homeassistant:80')
+                self.assertEqual(server.codex_ha_url(server.read_options()), 'http://homeassistant:80')
+                for environment in (server.codex_env(), server.relay_env()):
+                    self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', option, 'HA_URL')],
+                                     [value, value, 'http://supervisor/core'])
+                    self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
     def test_task_launch_refreshes_before_the_snapshot_and_process_start(self):
         class Boundary(BaseException):
@@ -187,32 +184,25 @@ class AddressTests(unittest.TestCase):
                 server.run_task('sample-task', 'Inspect the sample configuration.')
             refresh.assert_called_once()
 
-    def test_a_remote_host_command_gets_no_address_and_no_credential(self):
+    def test_a_remote_host_command_gets_the_key_and_the_address(self):
         """Run a real command as the Remote Control host does, with Python in the place of Codex.
 
-        The host needs no fresh address: it never gets one, also when the option gives the chats both values.
+        It gets what a chat's command gets, and no tool capability of a parent process.
         """
-        option = 'HA_TOKEN'
-        private = ('SUPERVISOR_TOKEN', option, 'HA_URL', 'HA_RELAY_CAPABILITY')
+        value = 'x' * 40
         program = 'import json, os; print(json.dumps(dict(os.environ)))'
-        for value in ('', 'value'):
-            with self.subTest(option_set=bool(value)), tempfile.TemporaryDirectory() as temp, \
-                 patch.object(server, 'core_address', core_address.CoreAddress()), \
-                 patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, option: value}), \
-                 patch.object(server, 'ha_token', return_value='synthetic-supervisor'), \
-                 patch.object(core_address, 'get_json', return_value=info(80)), \
-                 patch.object(server, 'check_core_access'), \
-                 patch.object(server, 'CODEX_BINARY', sys.executable), \
-                 patch.dict(os.environ, dict.fromkeys(private, 'inherited')):
-                server.refresh_core_address()
-                self.assertEqual('HA_URL' in server.codex_env(), bool(value))
-                code, text = server.make_remote_host().run(['-c', program], cwd=temp, timeout=30,
-                                                           cancelled=threading.Event())
-                self.assertEqual(code, 0)
-                environment = json.loads(text)
-                self.assertEqual(environment['CODEX_HOME'], str(server.CODEX_HOME))
-                for name in private:
-                    self.assertNotIn(name, environment)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(server, 'read_options', return_value=dict(server.DEFAULT_OPTIONS)), \
+             patch.object(server, 'CODEX_BINARY', sys.executable), \
+             patch.dict(os.environ, {'SUPERVISOR_TOKEN': value, 'HA_RELAY_CAPABILITY': 'inherited'}):
+            code, text = server.make_remote_host().run(['-c', program], cwd=temp, timeout=30,
+                                                       cancelled=threading.Event())
+        self.assertEqual(code, 0)
+        environment = json.loads(text)
+        self.assertEqual(environment['CODEX_HOME'], str(server.CODEX_HOME))
+        self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL')],
+                         [value, value, 'http://supervisor/core'])
+        self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
 
 class StateReadTests(unittest.TestCase):

@@ -81,6 +81,7 @@ schema:
   chat_retention_days: int(1,365)
   local_docs: bool
   warm_start: bool
+  # The next two have no effect since 0.7: Codex gets the app's own key and address.
   ha_url: str?
   HA_TOKEN: password?
   remote_control_name: str?

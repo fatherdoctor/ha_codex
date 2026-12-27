@@ -617,19 +617,21 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(server.page_message("ORIGINAL_REQUEST", reply="CURRENT_MESSAGE"), "CURRENT_MESSAGE")
 
     def test_prompt_names_the_api_address_only_when_codex_has_a_token(self):
-        """With the HA_TOKEN option exchange_info tells Codex to call Home Assistant at HA_URL; without it, nothing is said."""
-        self.assertNotIn("home_assistant_api", server.exchange_info("task", None))
+        """With the app's key exchange_info tells Codex how its commands reach Home Assistant; without it, nothing is said."""
+        with patch.object(server, "ha_token", return_value=""):
+            self.assertNotIn("home_assistant_api", server.exchange_info("task", None))
         # The fixed rules name HA_URL only to forbid calling it; the address and the token header come with the token.
         self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
         self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
-        with patch.object(server, "read_options", return_value={"HA_TOKEN": "token-value"}):
+        value = "x" * 40
+        with patch.object(server, "ha_token", return_value=value):
             prompt = server.exchange_info("task", None)["home_assistant_api"]
-        # From 0.3.6 a reload goes through the call tool; the token is only for an API call that is not a service.
+        # From 0.3.6 a reload goes through the call tool; a command is for what the tools do not cover.
         self.assertIn("a reload and a restart included, use the home_assistant_call call tool", prompt)
         self.assertIn('$HA_URL/api/template, with the header "Authorization: Bearer $HA_TOKEN"', prompt)
-        self.assertIn("Do not use http://supervisor/core, which does not accept this token", prompt)
+        self.assertIn("ha-ws", prompt)
         # The token itself is never written into the prompt.
-        self.assertNotIn("token-value", prompt)
+        self.assertNotIn(value, prompt)
 
     def test_runs_keep_separate_artifacts(self):
         """Each exchange keeps Codex's output in its own folder; the list of changes is empty."""

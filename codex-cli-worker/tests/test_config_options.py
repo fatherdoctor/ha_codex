@@ -29,8 +29,9 @@ OPTIONS = {
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),
     "local_docs": ("local copy of the Home Assistant documentation", "server.py", "test_local_docs.py"),
     "warm_start": ("keep Codex running between messages", "server.py", "test_live_exchange.py"),
-    "ha_url": ("address for Codex's own Home Assistant API calls", "core_address.py", "test_ha_url_review.py"),
-    "HA_TOKEN": ("token for Codex's own Home Assistant API calls", "server.py", "test_ha_data.py"),
+    # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
+    "ha_url": ("none: Codex gets the Supervisor's address", "core_address.py", "test_core_address.py"),
+    "HA_TOKEN": ("only the mask of a value that is still saved", "server.py", "test_ha_data.py"),
     "remote_control_name": ("machine name in the ChatGPT app", "server.py", "test_remote_name_and_first_reply.py"),
     "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
@@ -49,6 +50,7 @@ def read_form(key: str, text: str) -> re.Pattern:
 MAX_DESCRIPTION_WORDS = 25
 # One description is longer: it must also say what the choice does to the size of Home Assistant's backup.
 LONGER_DESCRIPTIONS = {"working_folder": 33}
+NO_EFFECT = ("ha_url", "HA_TOKEN")
 CODE_WORDS = ("HA_TOKEN", "HA_URL", "_seconds", "_mib", "_days")
 
 
@@ -83,6 +85,12 @@ class ConfigurationOptionsTests(unittest.TestCase):
             with self.subTest(option=key):
                 self.assertTrue(entry.get("name", "").strip())
                 self.assertTrue(entry.get("description", "").strip())
+
+    def test_an_option_without_effect_keeps_its_name_and_says_so(self):
+        for key in NO_EFFECT:
+            with self.subTest(option=key):
+                self.assertIn(key, self.config["schema"])
+                self.assertIn("no effect", self.translations[key]["description"])
 
     def test_labels_are_plain_and_descriptions_stay_short(self):
         for key, entry in self.translations.items():
