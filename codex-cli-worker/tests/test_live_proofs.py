@@ -819,8 +819,9 @@ class AddedTextIntoARunningTurn(unittest.TestCase):
         (self.root / "workspace").mkdir()
         self.model = ScriptedModel()
         self.apps: list[AppServer] = []
+        self.addCleanup(self.close_resources)
 
-    def tearDown(self) -> None:
+    def close_resources(self) -> None:
         for app in self.apps:
             app.close()
         self.model.close()
@@ -858,9 +859,11 @@ class AddedTextIntoARunningTurn(unittest.TestCase):
         reader.start()
 
         def end_reader() -> None:
-            session.close()
             stop.set()
-            reader.join(5)
+            try:
+                session.close()
+            finally:
+                reader.join()
 
         self.addCleanup(end_reader)
         deadline = time.monotonic() + WAIT
