@@ -1,0 +1,2 @@
+**Stop also ends the helpers that Codex started in a chat.** Stop interrupts the running turn of the chat and each
+running turn of its helpers, and a helper that starts after the stop ends at once. The other chats go on.

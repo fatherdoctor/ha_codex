@@ -301,9 +301,9 @@ class AppServerSession:
       thread_params["threadId"] is already loaded. The session sends only turn/start, as the caller built it; the
       caller names the chat's model in turn_params, because no thread request carries it to a loaded thread. Its
       request IDs are unique to the session, so a reader of the shared output can give each reply to its session
-      (owns_request). Close interrupts a running turn and leaves the input open for the other chats. The caller routes
-      each message of the shared output by thread id and request ID; read is for an owned connection only, because on
-      a shared output it would take the lines of the other chats.
+      (owns_request). Close interrupts a running turn and each running turn of the chat's helpers (child_turns), and
+      leaves the input open for the other chats. The caller routes each message of the shared output by thread id and
+      request ID; read is for an owned connection only, because on a shared output it would take the lines of the others.
 
     With unattended=True nobody is there to answer (a scheduled run). Each request is recorded as "needs_yes" and
     refused at once. It never waits, so it can never be allowed later.
@@ -343,11 +343,10 @@ class AppServerSession:
         self.last_activity = time.monotonic()
         self.error = ""
         self.returncode = 1
-        self.thread_id = ""
-        self.turn_id = ""
-        # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
-        # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
+        self.thread_id = self.turn_id = ""
+        # The helpers this chat started, and theirs, with the turn each runs now; the host fills both on attach.
         self.child_threads: set[str] = set()
+        self.child_turns: dict[str, str] = {}
         self._closed =self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
@@ -414,10 +413,11 @@ class AppServerSession:
         self._request(self._turn_method, params)
 
     def _interrupt(self) -> None:
-        """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
-        with suppress(OSError, ValueError):
-            self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
-                         "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+        """Ask Codex to stop this chat's turn and each running turn of its helpers; a failed write means the process is gone."""
+        for count, (thread_id, turn_id) in enumerate([t for t in [(self.thread_id, self.turn_id), *self.child_turns.items()] if t[0] and t[1]]):
+            with suppress(OSError, ValueError):
+                self._write({"id": f"{self.request_prefix}-stop" + (f"-{count}" if count else ""), "method": "turn/interrupt",
+                             "params": {"threadId": thread_id, "turnId": turn_id}})
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -444,7 +444,7 @@ class AppServerSession:
             if self._closed:
                 return
             self._closed = True
-            if self.thread_id and self.turn_id and not self._turn_ended:
+            if not self._turn_ended:  # _interrupt skips a turn whose id the reply has not named yet.
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
