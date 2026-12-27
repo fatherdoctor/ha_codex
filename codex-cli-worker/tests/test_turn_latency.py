@@ -1,8 +1,8 @@
 """Turn latency and per-session exchange_info caching tests.
 
 Replays a two-turn device command ("Turn on the office overhead light") with per-step timings
-recorded for exchange_info, verify, call, and checking changes, verifying that exchange_info is
-cached once per session and that post-approval execution stays well under five seconds.
+recorded for exchange_info, verifying that exchange_info is cached once per session and that
+post-approval execution stays well under five seconds.
 """
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ import itertools
 import json
 import re
 import os
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -22,10 +20,7 @@ from unittest.mock import Mock, patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
-from chat_stores import fresh_data, fresh_verification
-import relay_reads
 import tool_threads
-import verification
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1aaaa"
 OTHER_SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1bbbb"
@@ -168,9 +163,7 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
 
     def _finish_exchange(self, task_id: str) -> None:
-        server.verification.end(task_id)
         server.ha_data.end(task_id)
-        server.ha_call.end(task_id)
         tool_threads.CHATS.release(task_id)
         server.finish_activity(task_id)
         server.active_task_runners.discard(task_id)
@@ -313,11 +306,11 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertNotIn(task_id, server.exchange_info_cache)
 
     def test_replay_turn_records_timings_under_five_seconds_without_adding_readback(self):
-        """Replay the two-turn light request with real tool dispatch and approval."""
+        """Replay the two-turn light request with the page's own tools and a real approval."""
         task_id = self._create_chat("Turn on the office overhead light")
         turn1_id = server.tasks[task_id]["current_turn_id"]
         exchange_info_results: list[dict] = []
-        call_results: list[dict] = []
+        writes: list[tuple[str, dict]] = []
         ticks = itertools.count()
         wait_offset = 0.0
         self.stack.enter_context(patch.object(server, "time", Mock(
@@ -329,51 +322,32 @@ class TurnLatencyTests(unittest.TestCase):
                 server.ha_data.dispatch({"operation": "exchange_info", "thread_id": SESSION_ID})
             )
 
-        def do_verify_find():
-            time.sleep(0.01)
-
-        def do_call_service():
-            with (
-                patch.object(server.ha_call, "send", return_value={
-                    "status": "ok", "service": "light.turn_on", "changed_entities": ["light.office_overhead"],
-                }),
-                patch.object(server.ha_call, "read_back", return_value=[
-                    {"entity_id": "light.office_overhead", "state": "on", "name": "Office Overhead"},
-                ]),
-            ):
-                call_results.append(server.ha_call.dispatch({
-                    "thread_id": SESSION_ID,
-                    "arguments": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-                }))
+        def do_write_service():
+            """What a write tool of the bundled Home Assistant MCP server sends when it runs."""
+            writes.append(("/api/services/light/turn_on", {"entity_id": "light.office_overhead"}))
 
         turn1_stub = ReplayAppServer(
             SESSION_ID,
             steps=[
                 {"id": "ei-1", "server": "home_assistant_data", "tool": "exchange_info", "action": do_exchange_info},
-                {"id": "vf-1", "server": "home_assistant", "tool": "verify",
-                 "arguments": {"operation": "find", "name": "office overhead light", "domain": "light"},
-                 "action": do_verify_find},
                 {"id": "ask-1", "server": "home_assistant_data", "tool": "ask_owner",
                  "arguments": {"question": "Turn on light.office_overhead?", "choices": ["Yes", "No"]}},
             ],
             final_text="Turn on light.office_overhead?",
         )
 
+        arguments = {"domain": "light", "service": "turn_on", "data": {"entity_id": "light.office_overhead"}}
         approval_params = {
-            "serverName": "home_assistant_call",
+            "serverName": "home_assistant_mcp",
             "mode": "form",
-            "message": 'Allow the home_assistant_call MCP server to run tool "call"?',
-            "_meta": {
-                "codex_approval_kind": "mcp_tool_call",
-                "tool_params": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-            },
+            "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments},
         }
         turn2_stub = ReplayAppServer(
             SESSION_ID,
             steps=[
-                {"id": "call-1", "server": "home_assistant_call", "tool": "call",
-                 "arguments": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-                 "approval": True, "action": do_call_service},
+                {"id": "write-1", "server": "home_assistant_mcp", "tool": "call_service_tool",
+                 "arguments": arguments, "approval": True, "action": do_write_service},
             ],
             final_text="**The office overhead light is on.**",
             approval_params=approval_params,
@@ -391,12 +365,10 @@ class TurnLatencyTests(unittest.TestCase):
             self.assertIsNotNone(turn1_activity)
             turn1_timings = turn1_activity["timings"]
             self.assertEqual(turn1_timings["steps"]["exchange_info"]["count"], 1)
-            self.assertEqual(turn1_timings["steps"]["verify"]["count"], 1)
-            self.assertEqual(turn1_timings["steps"]["call"]["count"], 0)
             self.assertEqual(turn1_timings["steps"]["checking_changes"]["count"], 1)
             self.assertIsNone(turn1_timings["approval_to_answer_ms"])
 
-            # Turn 2: confirm and approve the service call without calling exchange_info again.
+            # Turn 2: confirm and approve the write tool without calling exchange_info again.
             self._queue_reply(task_id, "Yes", route="reply")
             turn2_id = server.tasks[task_id]["current_turn_id"]
             admin_id = "a" * 32
@@ -426,7 +398,7 @@ class TurnLatencyTests(unittest.TestCase):
                             approval_id = pending[0]["approval_id"]
                             break
                         time.sleep(0.01)
-                    self.assertTrue(approval_id, "expected pending home_assistant_call approval")
+                    self.assertTrue(approval_id, "expected a pending approval of the bundled write tool")
                     # The tool is already open. Advance only the worker clock while permission is pending.
                     wait_offset += 0.25
                     approved_at = time.monotonic()
@@ -445,8 +417,7 @@ class TurnLatencyTests(unittest.TestCase):
 
         # exchange_info was built once and invoked once for the entire session.
         self.assertEqual(info_spy.call_count, 1)
-        self.assertEqual(len(call_results), 1)
-        self.assertEqual(call_results[0]["status"], "ok")
+        self.assertEqual(writes, [("/api/services/light/turn_on", {"entity_id": "light.office_overhead"})])
         self.assertEqual(server.tasks[task_id]["status"], "completed")
         self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
 
@@ -454,9 +425,6 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertIsNotNone(turn2_activity)
         turn2_timings = turn2_activity["timings"]
         self.assertEqual(turn2_timings["steps"]["exchange_info"]["count"], 0)
-        self.assertEqual(turn2_timings["steps"]["verify"]["count"], 0)
-        self.assertEqual(turn2_timings["steps"]["call"]["count"], 1)
-        self.assertIn("after_approval_ms", turn2_timings["steps"]["call"])
         self.assertEqual(turn2_timings["steps"]["checking_changes"]["count"], 1)
         self.assertIsInstance(turn2_timings["approval_to_answer_ms"], int)
         self.assertGreaterEqual(turn2_timings["approval_to_answer_ms"], 0)
@@ -467,7 +435,6 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertEqual(len(timing_lines), 2)
         self.assertIn("approval_to_answer=", timing_lines[1])
         self.assertIn("exchange_info=0x/", timing_lines[1])
-        self.assertIn("call=1x/", timing_lines[1])
         self.assertIn("checking_changes=1x/", timing_lines[1])
 
         for turn_id, timing_line, expected in zip(
@@ -487,7 +454,6 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertGreaterEqual(turn2_timings["phases_ms"]["approval_wait"], 250)
         self.assertGreater(turn2_timings["phases_ms"]["execution"], 0)
         self.assertLess(turn2_timings["phases_ms"]["execution"], 250)
-        self.assertGreaterEqual(turn2_timings["steps"]["call"]["duration_ms"], 250)
 
     def test_phase_boundaries(self):
         task_id = self._create_chat("Check the worker clock")
@@ -555,10 +521,10 @@ class TurnLatencyTests(unittest.TestCase):
                 self.assertEqual(timings["phases_ms"], phases)
                 self.assertEqual(sum(phases.values()), timings["total_ms"])
 
-    def test_repeated_completion_keeps_the_first_post_approval_duration(self):
-        task_id = self._create_chat("Check the call duration")
+    def test_a_repeated_completion_keeps_the_first_duration(self):
+        task_id = self._create_chat("Check the duration of one step")
         turn_id = server.tasks[task_id]["current_turn_id"]
-        item = {"id": "call", "type": "mcp_tool_call", "server": "home_assistant_call", "tool": "call"}
+        item = {"id": "info", "type": "mcp_tool_call", "server": "home_assistant_data", "tool": "exchange_info"}
         with patch.object(server.time, "monotonic", return_value=0) as clock:
             server.start_activity(task_id, turn_id)
             server.start_phase(task_id, "launch", "")
@@ -566,8 +532,6 @@ class TurnLatencyTests(unittest.TestCase):
             server.record_activity_event(task_id, {
                 "type": "item.started", "item": {**item, "status": "in_progress"},
             })
-            clock.return_value = 0.25
-            server.note_activity_approvals(task_id, turn_id, [{"status": "allowed"}], True)
             for instant in (0.5, 1):
                 clock.return_value = instant
                 server.record_activity_event(task_id, {
@@ -575,87 +539,8 @@ class TurnLatencyTests(unittest.TestCase):
                 })
             server.finish_activity(task_id)
         timings = server.load_stored_activity(task_id, turn_id)["timings"]
-        self.assertEqual(timings["steps"]["call"], {"count": 1, "duration_ms": 500, "after_approval_ms": 250})
+        self.assertEqual(timings["steps"]["exchange_info"], {"count": 1, "duration_ms": 500})
         self.assertEqual(timings["phases_ms"]["execution"], 500)
-
-    def test_one_house_reference_replaces_repeated_full_reads(self):
-        """The same three searches find the same IDs with one full read, and local command time counts as execution.
-
-        The clock is scripted: a full state read takes 500 ms and a local search 125 ms. The totals show what the
-        worker counts for each way, not how fast a real home answers.
-        """
-        task_id = self._create_chat("Which lights and fans do I have?")
-        turn_id = server.tasks[task_id]["current_turn_id"]
-        searches = ("kitchen ceiling", "desk lamp", "hall fan")
-        house = [{"entity_id": entity_id, "state": "on", "attributes": {"friendly_name": name}} for entity_id, name in (
-            ("light.kitchen_ceiling", "Kitchen Ceiling"), ("light.desk", "Desk Lamp"), ("switch.desk", "Desk Lamp"),
-            ("fan.hall", "Hall Fan"), ("sensor.porch", "Porch"))]
-        script = ("import json, sys\n"
-                  "for row in json.load(open(sys.argv[1], encoding='utf-8'))['entities']:\n"
-                  "    text = (row['name'] + ' ' + row['entity_id']).lower()\n"
-                  "    if all(word in text for word in sys.argv[2].split()):\n"
-                  "        print(row['entity_id'])\n")
-        checks = fresh_verification(server)
-        data = fresh_data(server, self.root / "exports")
-        checks.ha_token = data.ha_token = lambda: "synthetic"
-        server.tasks[task_id]["status"] = "running"
-        checks.begin(task_id)
-        data.begin(task_id)
-        self.addCleanup(data.end, task_id)
-        tool_threads.CHATS.bind(task_id, SESSION_ID)
-        clock = self.stack.enter_context(patch.object(server.time, "monotonic", return_value=0))
-
-        def read_house(*_args):
-            clock.return_value += 0.5
-            return house
-
-        reads = Mock(side_effect=read_house)
-        self.stack.enter_context(patch.object(verification, "fetch_states", reads))
-        self.stack.enter_context(patch.object(relay_reads, "fetch_states", reads))
-
-        def step(kind, text, action, *args):
-            item = {"id": f"{text} {args}", "kind": kind, "text": text}
-            server.append_activity_step(task_id, {**item, "status": "running"})
-            result = action(*args)
-            server.append_activity_step(task_id, {**item, "status": "done"})
-            return result
-
-        def find(name):
-            answer = checks.dispatch({"operation": "find", "name": name, "thread_id": SESSION_ID})
-            return sorted(row["entity_id"] for row in answer["matches"])
-
-        def search_file(path, name):
-            clock.return_value += 0.125
-            output = subprocess.run([sys.executable, "-c", script, path, name], capture_output=True, text=True, check=True)
-            return sorted(output.stdout.split())
-
-        def before():
-            return [step("tool_call", "home_assistant · verify", find, name) for name in searches]
-
-        def after():
-            receipt = step("tool_call", "home_assistant_data · house_reference", data.dispatch,
-                           {"operation": "house_reference", "thread_id": SESSION_ID})
-            return [step("command", "search", search_file, receipt["file"]["path"], name) for name in searches]
-
-        found, counts, phases = {}, {}, {}
-        for way, run in (("before", before), ("after", after)):
-            reads.reset_mock()
-            server.tasks[task_id]["status"] = "running"
-            server.start_activity(task_id, turn_id)
-            server.start_phase(task_id, "launch", "")
-            server.record_activity_event(task_id, {"type": "turn.started"})
-            found[way] = run()
-            server.tasks[task_id]["status"] = "completed"
-            server.finish_activity(task_id)
-            timings = server.load_stored_activity(task_id, turn_id)["timings"]
-            self.assertEqual(sum(timings["phases_ms"].values()), timings["total_ms"])
-            counts[way] = {"full_reads": reads.call_count, "verify": timings["steps"]["verify"]["count"]}
-            phases[way] = timings["phases_ms"]["execution"]
-
-        self.assertEqual(found["before"], [["light.kitchen_ceiling"], ["light.desk", "switch.desk"], ["fan.hall"]])
-        self.assertEqual(found["after"], found["before"])
-        self.assertEqual(counts, {"before": {"full_reads": 3, "verify": 3}, "after": {"full_reads": 1, "verify": 0}})
-        self.assertEqual(phases, {"before": 1500, "after": 875})
 
     def test_capped_activity_flags_partial_phase_coverage(self):
         task_id = self._create_chat("Check the activity limit")
