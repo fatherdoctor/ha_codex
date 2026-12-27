@@ -1,1 +1,0 @@
-**Text that a user typed but did not send stays after a reload of the page.** Each chat, and a new chat, keeps its own text until it is sent or emptied. The text stays in this browser tab and goes away when the tab is closed. Attached files are not kept, so add them again after a reload.

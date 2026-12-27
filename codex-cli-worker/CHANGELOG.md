@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.7.0-beta.1 - 2026-12-26
+
+A test build of the whole of 0.7 for the maintainer. The changes since 0.6.1-beta.1 are listed here.
+
+### Before you update
+
+- **Turn on the backup in the update window.** To go back, restore that backup.
+- **Remote Control is back, and if it was on before 0.5.0 it starts again by itself.**
+
+### All changes
+
+- **A question with choices now stands in a card, and the answer buttons of every waiting card have a frame.**
+
+- **Git settings of a repository are no longer read during a clone.**
+
+- **The chat page says when the connection is lost.**
+
+- **The README and the guide now describe the features that came after 0.6.0.**
+
+- **Text that a user typed but did not send stays after a reload of the page.**
+
+- **Enter makes a new line on a touch device and sends everywhere else.**
+
+- **Git settings of a repository are no longer read during a transfer.**
+
+- **The note that asks for workspace instructions stays away while a question or a permission request waits for an answer.**
+
+- **Pasting from a table or a document gives the text.**
+
+- **The README and the guide now explain the card that shows a tool's question.**
+
+- **Remote Control no longer runs while the app option "Sandbox mode" is read-only.**
+
+
+- **A chat that waits for an answer or a permission decision is not deleted by the retention time.**
+
+- **A change to an existing automation, a restore, and a new device name or room work again.**
+
+- **A dashboard edit is not sent after Stop.**
+
+- **Most requests that get no answer end after 15 seconds.**
+
+- **Stop says whether it worked.**
+
+- **A chat shows a dot when an answer came that a user has not seen.**
+
 ## 0.6.1-beta.1 - 2026-12-26
 
 A test build for the maintainer. Features of the coming 0.7 that are already in it are listed first.
