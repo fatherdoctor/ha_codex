@@ -92,18 +92,16 @@ class CloneLinkTests(GitRunnerCase):
         target, marker = self.share / "house", self.markers / "read"
         settings = f'[filter "local"]\n\tsmudge = "touch \'{marker}\'; cat"\n'
         (self.markers / "settings").write_text(settings)
-        # The stand-in for GitHub writes the setting before it answers, so it is there while the clone runs.
-        steps = self.markers / "steps"
-        steps.write_text(f"mkdir -p '{target}/.git'\ncat '{self.markers / 'settings'}' >> '{target}/.git/config'\n")
+        # The stand-in for GitHub writes the setting before it sends the files, so it is there while the clone runs. Its
+        # side of the clone gets no GIT_CONFIG_COUNT settings from git, so it has a settings file.
+        steps, serving = self.markers / "steps", self.markers / "serving"
+        steps.write_text(f"mkdir -p '{target}/.git'\ncat '{self.markers / 'settings'}' >> '{target}/.git/config'\n"
+                         'exec "$@"\n')
+        serving.write_text(f'[uploadpack]\n\tpackObjectsHook = "sh \'{steps}\'"\n')
 
         class Answering(gh.GitRunner):
             def env(self, credentialed=True):
-                env = super().env(credentialed)
-                count = int(env["GIT_CONFIG_COUNT"])
-                env[f"GIT_CONFIG_KEY_{count}"] = "remote.origin.uploadpack"
-                env[f"GIT_CONFIG_VALUE_{count}"] = f"sh '{steps}'; git-upload-pack"
-                env["GIT_CONFIG_COUNT"] = str(count + 1)
-                return env
+                return {**super().env(credentialed), "GIT_CONFIG_GLOBAL": str(serving)}
 
         self.runner = self.make_runner(Answering)
         hidden = self.hidden_folder()
