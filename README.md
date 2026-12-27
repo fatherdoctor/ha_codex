@@ -248,7 +248,8 @@ or a custom interval, cron rule or single time, in your Home Assistant time zone
 - Nobody attends a scheduled run, so a step that needs a permission is refused at once. The run finishes what it can,
   and its chat shows the refused step with **Do it now**. For a job that changes the house with nobody there, see
   [Unattended jobs](docs/unattended-jobs.md).
-- Limits: 100 approved schedules, 24 runs per schedule per UTC day, and 64 scheduled runs per UTC day.
+- Limits: 100 approved schedules, 24 runs per schedule per day, and 64 scheduled runs in all per day. The day is the
+  day in Home Assistant's time zone.
 
 Details: [Scheduled runs](docs/app-reference.md#scheduled-runs).
 
