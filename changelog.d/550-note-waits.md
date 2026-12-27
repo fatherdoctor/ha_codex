@@ -1,1 +1,0 @@
-**The note that asks for workspace instructions stays away while a question or a permission request waits for an answer.** On a phone the note took the room where the answer buttons stand. While a card waits the note is hidden, and when nothing waits any more it is back, unless a user dismissed it. The note's two buttons take the pill shape of the other card buttons.

@@ -297,6 +297,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.7.0-beta.1 | A test build of 0.7: what 0.6.1-beta.1 had, a card for questions with choices, a dot on answers not yet seen, a line when the connection is lost, and Remote Control back. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.1-beta.1 | A test build with parts of 0.7: a terminal with the Codex command line, your own skills, slash commands, a choice of working folder, two chats at once, guides for a new automation or device, and picture editing. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on a touch screen; a schedule in three choices, and scheduled runs that never wait for a permission; GitHub in three steps. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.5.1 | Codex works from `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex does not call Home Assistant's own address itself, except for the API call that the Home Assistant access token option allows; settings polish. |
