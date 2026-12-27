@@ -17,8 +17,7 @@ on a test Home Assistant first.
 
 - A chat page in Home Assistant, with saved conversations. Two chats can work at the same time, and further messages
   wait in a queue. Codex works in a sandbox.
-- Two guides: Codex helps you [build an automation or add a device](codex-cli-worker/DOCS.md#build-an-automation-or-add-a-device),
-  one question or step at a time.
+- Codex can help you [build an automation or add a device](codex-cli-worker/DOCS.md#build-an-automation-or-add-a-device).
 - [Slash commands](codex-cli-worker/DOCS.md#slash-commands) in the message box, such as `/compact` to shorten a long
   chat, and [your own skills](codex-cli-worker/DOCS.md#skills) in a folder that is in the app's backup.
 - [Pictures](codex-cli-worker/DOCS.md#pictures): attach one, let Codex make one, or have one cropped, resized or converted.
@@ -152,21 +151,17 @@ flowchart LR
     C --> D[Card for the check and the reload]
     D -- Allow once --> E[The check runs and the automation reloads]
     D -- Deny --> F[The step does not run; Codex says so]
-    E --> G[Chat gives its name, its state and a link]
-    G --> H[Codex offers one test]
+    E --> G[Codex reports the result]
 ```
 
 These are the steps in Ask for approval, the default mode.
 
-1. You write the request. Codex looks up the light by its name in Home Assistant. It may ask a question and offer two
-   or three short answers as buttons.
+1. You write the request. Codex looks up the light by its name in Home Assistant and asks if the name is ambiguous.
 2. Codex keeps a copy of `automations.yaml` and edits the automation in it. A write in your configuration folder
    needs no card.
 3. Codex runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those
    steps; **Deny** stops that step, and Codex says so.
-4. The answer gives the automation's name, whether it is on, and a link to it. Codex offers one test, which runs the
-   actions and skips the conditions.
-5. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
+4. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
 
 For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
 After a YAML change, Codex runs Home Assistant's configuration check. The app runs no check of its own when the turn ends.

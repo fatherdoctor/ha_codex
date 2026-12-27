@@ -287,24 +287,19 @@ More: [Home Assistant MCP](https://github.com/fatherdoctor/ha_codex/blob/main/do
 
 ## Build an automation or add a device
 
-Codex has a guide for each of these two jobs. Both work in a chat on this page.
+You can ask Codex to help with either job in a chat on this page.
 
 **A new automation.** Say what you want, for example "Turn the porch light on at sunset."
 
-1. Codex looks up the devices by their names in your Home Assistant. It asks two questions at most, with short answers
-   as buttons.
+1. Codex looks up the devices by their names in your Home Assistant and asks if a name is ambiguous.
 2. It writes the automation into `automations.yaml`. In Ask for approval and Approve for me it keeps a copy of the
    file first, and the write needs no card. In Read only a card asks before the write.
 3. It runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those steps.
-4. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
-   test runs the actions and skips the conditions.
 
 Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. To undo a
 change, ask in the chat that made it: Codex puts the earlier copy of the file back, then checks and reloads.
 
-**A new device.** Say what you have, or attach a photo of its label. Codex checks what Home Assistant has found and gives
-you one step at a time, with a link to the right Home Assistant screen. You do the setup on that screen. Then Codex asks
-for the device's name and room, and sets them.
+**A new device.** Ask Codex for help with the device, or attach a photo of its label.
 
 Type a password, a Wi-Fi key or a pairing code only on the Home Assistant screen, never in the chat.
 
