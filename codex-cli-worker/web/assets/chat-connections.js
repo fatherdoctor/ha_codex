@@ -661,6 +661,8 @@ async function loadAddonConfiguration() {
     description.textContent = ADDON_CONFIGURATION_UNKNOWN;
   }
 }
+// The worker answers these two when Codex's own command ends; a start answers at once and keeps the default limit.
+const REMOTE_ACTION_LIMITS = { pair: REMOTE_PAIR_TIMEOUT_MS, stop: REMOTE_STOP_TIMEOUT_MS };
 // Turn on saves a typed name first, since Codex reads the name when it starts; a failed save keeps it off.
 for (const [id, action, prepare] of [
   ["remote-control-start", "start", () => !$("remote-control-name").dataset.edited || saveRemoteControlName()],
@@ -668,7 +670,7 @@ for (const [id, action, prepare] of [
   $(id).onclick = async () => {
     await busyAction($(id), async () => {
       if (prepare && !(await prepare())) return;
-      const data = await api(`remote-control/${action}`, {});
+      const data = await api(`remote-control/${action}`, {}, "POST", { limitMs: REMOTE_ACTION_LIMITS[action] });
       renderRemoteControl(data.remote_control);
       $("settings-result").textContent = "";
     }, settingsError);
