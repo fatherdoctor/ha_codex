@@ -27,8 +27,8 @@ def chat(task_id: str, days: float, **extra) -> dict:
 
 
 def due(chats, scheduled=None, days=14, active=()):
-    """Run one pass over chats that have all shown their warning for long enough."""
-    chats = [{**item, retention.WARNED_SINCE: ago(60)} for item in chats]
+    """Run one pass over chats that have shown their warning for four days, or since the time a chat brings itself."""
+    chats = [{retention.WARNED_SINCE: ago(4), **item} for item in chats]
     return retention.expired_ids(chats, NOW.timestamp(), days, scheduled or {}, active)
 
 
@@ -100,7 +100,9 @@ class ExpiryTests(unittest.TestCase):
         self.assertEqual(due([naive]), ["n"])
 
     def test_the_oldest_deletion_comes_first(self):
-        self.assertEqual(due([chat("a", 20), chat("b", 40)]), ["b", "a"])
+        # Each warning began three days before the end of the chat's time.
+        chats = [chat(name, days, **{retention.WARNED_SINCE: ago(days - 11)}) for name, days in (("a", 20), ("b", 40))]
+        self.assertEqual(due(chats), ["b", "a"])
 
     def test_a_chat_that_ages_normally_goes_on_its_day_and_a_message_starts_over(self):
         task = chat("n", 10)
