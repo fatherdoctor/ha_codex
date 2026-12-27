@@ -5,8 +5,9 @@ answer is its [Install and sign in](../codex-cli-worker/DOCS.md#install-and-sign
 
 ## Checks and dashboard changes
 
-Codex uses the Home Assistant MCP server to find entities, read state and history, call services, and edit dashboards.
-For other operations it uses the shell through the Supervisor, subject to the chat's permission mode. After editing
+Codex uses the Home Assistant MCP server first to find entities, read state and history, call services, and edit dashboards.
+For other operations it uses the shell through the Supervisor, with the `ha` command, `curl` against
+`http://supervisor` and `ha-ws` for one WebSocket message, subject to the chat's permission mode. After editing
 YAML, Codex runs `ha core check`. After an action, it checks for errors and reads the state again before reporting success.
 
 ## Home Assistant MCP
@@ -375,7 +376,7 @@ A command allowed once runs outside the sandbox. The card does not refuse any co
 
 **Prompt counts.** Each conversation keeps a count of the permission requests it raised, by kind (`command`, `command_input`, `file_change`, `other`). The integration's **Permission prompts** sensor shows the latest conversation's total, with the counts by kind as attributes.
 
-The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and verification tools that Codex uses to check states, the configuration and dashboards. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
+The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and checks that Codex makes with the Home Assistant MCP server and `ha core check`. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
 
 The worker exposes the Codex version and a structured sandbox preflight in its authenticated `/health` response. Sandboxed tasks fail with an actionable error before launch if namespace isolation is unavailable.
 
@@ -393,7 +394,7 @@ When a request starts waiting, the worker sends a **Codex needs permission** not
 
 **Deny** refuses the action and lets Codex continue, for example by finding another way or explaining the limitation. **Cancel** stops the exchange. Requests expire when the exchange ends, times out, is canceled, loses its CLI connection, or the worker restarts. If a file diff changes while its request is waiting, the exchange stops and the old request expires. The task timeout includes time spent waiting for permission. The stall limit (`task_stall_seconds`, 10 minutes by default) does not count that wait: it stops a task only when Codex sends nothing while no request is waiting, as after a network drop. A command that runs quietly counts as sending nothing: a long build or check that prints no output for the whole limit is stopped too, so raise the limit, or set it to 0, if your tasks run such commands. An unanswered request keeps the worker busy and later messages in the queue. Decisions from another tab refresh automatically; an old or repeated button cannot grant access.
 
-The request and decision remain in the exchange's `approvals` history, with sensitive values redacted. An incomplete, oversized, or redacted action can be denied but cannot be allowed, since hidden text could contain executable instructions. Ask for an action whose command, working folder, paths, and diff can be shown in full. API calls should refer to credentials through environment variables instead of embedding their values in a command. The page answers command, file-change and tool requests; broad turn or session permission grants and permanent policy changes are refused. Input that Codex wants to type into a command already running outside the sandbox is shown and can only be denied; Codex can run the whole action as one command instead. API credentials are separate: an approval does not create a Home Assistant token or expose the Supervisor token to Codex. Home Assistant MCP reads run through the server without shell network approval.
+The request and decision remain in the exchange's `approvals` history, with sensitive values redacted. An incomplete, oversized, or redacted action can be denied but cannot be allowed, since hidden text could contain executable instructions. Ask for an action whose command, working folder, paths, and diff can be shown in full. API calls should refer to credentials through environment variables instead of embedding their values in a command. The page answers command, file-change and tool requests; broad turn or session permission grants and permanent policy changes are refused. Input that Codex wants to type into a command already running outside the sandbox is shown and can only be denied; Codex can run the whole action as one command instead. API credentials are separate: an approval does not create a Home Assistant token. Since 0.7 the key to Home Assistant is in the environment of every command Codex runs (see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), so an approval adds no credential a command did not already hold. Home Assistant MCP reads run through the server without shell network approval.
 
 A request is shown only when it belongs to the exchange that is running now: a request that arrives before Codex started the exchange, or one for another exchange, stops the exchange without a card. A request that repeats the id of a request that is still waiting also stops the exchange, also when the exchange has reached its limit of 50 requests. After that limit, each new request is denied with a line in the chat.
 
@@ -403,7 +404,10 @@ Authenticated API clients can answer a live request using `POST /tasks/<task_id>
 
 Codex uses the Home Assistant MCP server to call services and reads state after a change. If a service returns data,
 Codex uses the Supervisor REST API with `?return_response`. Use the permission card to review a requested action
-before allowing it.
+before allowing it. Since 0.7 the add-on has no tools of its own for Home Assistant: the call tool, the app
+tools and the tools that saved an automation in Home Assistant's editor are gone, and Codex uses the MCP server and
+the shell instead. An automation is edited in its YAML file, checked with `ha core check` and reloaded with the
+`reload` service of its domain.
 
 ### Managing apps (add-ons)
 
@@ -468,8 +472,8 @@ administrator loses it within about two minutes. With the option off, every addr
 
 **What it can reach.** A command that you type in the shell runs as root in the app's container, with no sandbox and no
 permission card. It can read and change every file the app can reach: `/homeassistant`, `/share`, `/media`, and the app's
-own `/data` with the ChatGPT and GitHub sign-ins. The Supervisor token is not in the shell's environment, but the shell
-can read the file that holds it. Codex in the terminal starts with the settings of Ask for approval, also when the
+own `/data` with the ChatGPT and GitHub sign-ins. Since 0.7 the Supervisor token **is** in the shell's environment,
+as `SUPERVISOR_TOKEN` and `HA_TOKEN`, and in no command argument. Codex in the terminal starts with the settings of Ask for approval, also when the
 **Sandbox mode** option is `read-only`. It asks its questions in the terminal and runs its commands in the
 [sandbox](#sandbox). The chat page's permission cards and modes do not cover it.
 
@@ -786,7 +790,11 @@ runs a command, changes a file or calls a tool; a message that Codex answers dir
 Codex uses the Home Assistant MCP server first. For unsupported operations, commands authenticate to
 `http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The `HA_TOKEN` and `ha_url` options have
 no effect. The worker sets `HA_URL` to `http://supervisor/core` and gives the environment variable `HA_TOKEN` the same
-value as `SUPERVISOR_TOKEN`.
+value as `SUPERVISOR_TOKEN`. From 0.7 the key is in the environment as in the Claude Code add-on, for a chat on the
+page, a scheduled run, the ChatGPT app and the terminal. The sandbox has no network, so in Ask for approval a user is
+asked before a command that uses the key: each such command shows a card with the full command. The add-on's own
+Home Assistant tools are gone: Codex uses the MCP server and the shell, with `ha`, `curl` and `ha-ws`, and edits an
+automation in its YAML file, checks it with `ha core check` and reloads it.
 
 This route needs no certificate. A script of your own that calls Home Assistant at an `https` address must use the
 certificate hostname in that address, not an IP address or another name. Never disable TLS verification to get past a
