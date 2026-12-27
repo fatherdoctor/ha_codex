@@ -1,4 +1,4 @@
-"""Core discovery, the paths a state read may take, and launch integration."""
+"""Core discovery, the Supervisor transport under it, and launch integration."""
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 
 from test_server import server
 import core_address
-import relay_reads
 
 
 def info(port=8123, ssl=False):
@@ -164,21 +163,21 @@ class AddressTests(unittest.TestCase):
                 # The worker's own reading of Core's address ignores the option too.
                 self.assertEqual(server.refresh_core_address()['url'], 'http://homeassistant:80')
                 self.assertEqual(server.codex_ha_url(server.read_options()), 'http://homeassistant:80')
-                for environment in (server.codex_env(), server.relay_env()):
-                    self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', option, 'HA_URL')],
-                                     [value, value, 'http://supervisor/core'])
-                    self.assertNotIn('HA_RELAY_CAPABILITY', environment)
+                environment = server.codex_env()
+                self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', option, 'HA_URL')],
+                                 [value, value, 'http://supervisor/core'])
+                self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
     def test_task_launch_refreshes_before_the_snapshot_and_process_start(self):
         class Boundary(BaseException):
             pass
+        # This test is about the order of the launch, not about the tools an exchange opens at its start. A stand-in
+        # for that one step stays whatever the tools are, and it keeps the test off the disk and off Home Assistant.
         with tempfile.TemporaryDirectory() as temp, \
              patch.object(server, 'task_cancellation_requested', return_value=False), \
              patch.object(server, 'get_run_dir', return_value=Path(temp)), \
-             patch.object(server, 'update_task'), patch.object(server, 'note_task_sign_in'), \
-             patch.object(server.verification, 'begin', return_value='synthetic'), \
-             patch.object(server.ha_data, 'begin', return_value='synthetic'), \
-             patch.object(server, 'start_activity'), patch.object(server, 'refresh_core_address') as refresh, \
+             patch.object(server, 'begin_exchange'), \
+             patch.object(server, 'refresh_core_address') as refresh, \
              patch.object(server, 'record_before_state', side_effect=Boundary):
             with self.assertRaises(Boundary):
                 server.run_task('sample-task', 'Inspect the sample configuration.')
@@ -203,22 +202,3 @@ class AddressTests(unittest.TestCase):
         self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL')],
                          [value, value, 'http://supervisor/core'])
         self.assertNotIn('HA_RELAY_CAPABILITY', environment)
-
-
-class StateReadTests(unittest.TestCase):
-    """fetch_states, the read that the worker's own tools share."""
-
-    def test_only_a_state_path_reaches_core(self):
-        cases = (('/states', True), ('/states/light.sample', True), ('/states/', False), ('/states/../auth', False),
-                 ('/states/light.sample?x=1', False), ('/services/light/turn_on', False), ('/config', False),
-                 ('http://elsewhere.example.test/states', False))
-        for path, allowed in cases:
-            with self.subTest(path=path), patch.object(relay_reads, 'get_json', return_value=[]) as get:
-                if allowed:
-                    self.assertEqual(relay_reads.fetch_states(path, 'synthetic-supervisor'), [])
-                    self.assertEqual(get.call_args.args[:3], ('http://supervisor/core/api' + path, 'synthetic-supervisor',
-                                                              16 * 1024 * 1024))
-                else:
-                    with self.assertRaises(relay_reads.ReadError):
-                        relay_reads.fetch_states(path, 'synthetic-supervisor')
-                    get.assert_not_called()
