@@ -1,0 +1,1 @@
+**Codex uses the Home Assistant MCP server first and the shell for other Home Assistant tasks.** A user's AGENTS.md may still name `verify config_check`. Replace that paragraph with “run `ha core check`”.

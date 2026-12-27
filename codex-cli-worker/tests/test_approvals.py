@@ -109,6 +109,25 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.writer.messages()[-1], {"id": "another", "result": {"decision": "decline"}})
         self.assertEqual([item["status"] for item in self.records], ["allowed", "denied"])
 
+    def test_home_assistant_cli_cards_describe_plain_commands(self):
+        cases = (
+            ("ha apps restart example_app", ("restart", "example_app"), "unavailable"),
+            ("ha core check", ("check", "configuration"), "without applying"),
+            ("ha core restart", ("restart", "home assistant"), "unavailable"),
+            ("ha core restart && ha apps stop example_app", (), "network"),
+        )
+        for index, (command, action, effect) in enumerate(cases):
+            with self.subTest(command=command):
+                request_id = self.request(request_id=index, command=command)
+                record = self.records[-1]
+                self.assertEqual(record["command"], command)
+                self.assertTrue(record["can_allow"])
+                confirmation = record["confirmation"]
+                for word in action:
+                    self.assertIn(word, confirmation["what"].lower())
+                self.assertIn(effect, confirmation["effect"].lower())
+                self.session.decide(request_id, "deny")
+
     def test_simultaneous_decisions_send_exactly_one_reply(self):
         """Two browser tabs racing the same request cannot both authorize it."""
         approval_id = self.request()

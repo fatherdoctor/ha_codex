@@ -199,6 +199,10 @@ class ConfigTests(RemoteCase):
             _, config = self.written()
         self.assertEqual(config["sandbox_workspace_write"]["writable_roots"][0], folder)
 
+    def test_remote_chats_get_the_built_in_instructions(self) -> None:
+        _, config = self.written()
+        self.assertEqual(config["developer_instructions"], server.builtin_instructions())
+
     def test_the_home_assistant_tools_follow_the_option(self) -> None:
         _, config = self.written(home_assistant_mcp=True)
         block = config["mcp_servers"].pop(hass_mcp.SERVER_NAME)
@@ -206,9 +210,8 @@ class ConfigTests(RemoteCase):
         found = {**block, **{f"tools.{tool}.{key}": value for tool, values in tools.items() for key, value in values.items()}}
         self.assertEqual(found, hass_mcp.settings(sys.executable))
         self.assertEqual(config["mcp_servers"], {})
-        text, config = self.written(home_assistant_mcp=False)
+        _, config = self.written(home_assistant_mcp=False)
         self.assertNotIn("mcp_servers", config)
-        self.assertNotIn(hass_mcp.SERVER_NAME, text)
 
     def test_the_file_holds_no_credential(self) -> None:
         option, supervisor, worker = (secrets.token_hex(16) for _ in range(3))
