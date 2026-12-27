@@ -1,4 +1,4 @@
-# hass-mcp 0.6.0 and every package it needs, pinned with the SHA-256 of each wheel for amd64 and aarch64
+# hass-mcp 0.6.4 and every package it needs, pinned with the SHA-256 of each wheel for amd64 and aarch64
 # (Alpine musl, CPython 3.14). The Dockerfile installs it with --require-hashes --only-binary=:all:.
 # Regenerate it in one pull request that also moves HASS_MCP_VERSION and reviews the tool list in hass_mcp.py.
 annotated-doc==0.0.7 \
@@ -21,8 +21,8 @@ cryptography==50.0.2 \
     --hash=sha256:85d0d9a31b9098e98534226d5686b47264b95e62ce459dc2e62fdfc809f9fe93
 h11==0.16.0 \
     --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
-hass-mcp==0.6.0 \
-    --hash=sha256:37ad047c7e8f01c711bc1af5887fd3decfea525eae4db8a0bd4c26d6f26b0be8
+hass-mcp==0.6.4 \
+    --hash=sha256:5800d127bd5cf89a5027d541c4371875ab4d7fd663e1907564b97ad682a4436f
 httpcore==1.0.9 \
     --hash=sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
 httpx==0.28.1 \
