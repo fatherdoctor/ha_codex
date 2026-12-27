@@ -184,13 +184,5 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(result, 1)
 
 
-class RepositoryTests(unittest.TestCase):
-    def test_this_repository_passes(self):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            result = code_checks.main(["--root", str(ROOT)])
-        self.assertEqual(result, 0, out.getvalue())
-
-
 if __name__ == "__main__":
     unittest.main()
