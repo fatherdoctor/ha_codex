@@ -53,6 +53,11 @@ class HassMcpConfigurationTests(unittest.TestCase):
         self.assertEqual(modes["entity_action"], "prompt")
         self.assertEqual(modes["set_dashboard_config"], "prompt")
 
+    def test_the_pinned_version_is_one_that_reports_a_failed_action_as_failed(self):
+        """Before 0.6.3, call_service_tool answered "success" also when Home Assistant refused or did not answer."""
+        pinned = tuple(int(part) for part in hass_mcp.VERSION.split("."))
+        self.assertGreaterEqual(pinned, (0, 6, 3))
+
     def test_disabled_option_omits_all_config_arguments(self):
         args = hass_mcp.mcp_args({"home_assistant_mcp": False}, "/sample/bin/python3")
         self.assertEqual(args, [])
