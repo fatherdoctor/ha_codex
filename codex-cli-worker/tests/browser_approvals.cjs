@@ -5,6 +5,27 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 
+/** Check an answered approval starts collapsed to its summary and reopens to reveal its details. */
+async function checkAnsweredCollapsed(page, status) {
+  await page.waitForFunction(() => state.task?.status === "completed" && !state.busy);
+  const card = page.locator("details.permission-card.is-answered");
+  await card.waitFor();
+  assert.equal(await card.evaluate(el => el.open), false, `${status}: answered approval starts collapsed`);
+  assert.equal(await card.locator(".permission-command").isVisible(), false, `${status}: collapsed approval hides command`);
+  assert.equal(await card.locator(".permission-plain").first().isVisible(), false, `${status}: collapsed approval hides details`);
+  assert.ok((await card.locator("summary").textContent()).startsWith(`${status}:`), `${status}: summary names decision and headline`);
+  await card.locator("summary").click();
+  assert.equal(await card.evaluate(el => el.open), true, `${status}: clicking summary reopens answered approval`);
+  assert.equal(await card.locator(".permission-command").isVisible(), true, `${status}: reopened approval reveals command`);
+  assert.equal(await card.locator(".permission-scope").isVisible(), true, `${status}: reopened approval reveals scope`);
+  assert.equal(await card.locator(".permission-plain").first().isVisible(), true, `${status}: reopened approval reveals details`);
+  assert.equal(await card.locator("img").count(), 0, `${status}: reopened approval keeps command as text`);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${status}: reopened approval fits screen`);
+  await card.locator("summary").click();
+  assert.equal(await card.evaluate(el => el.open), false, `${status}: clicking summary collapses answered approval`);
+  assert.equal(await card.locator(".permission-command").isVisible(), false, `${status}: re-collapsed approval hides command`);
+}
+
 /** Check allow, deny, stale replies, cancellation, safe text, drafts, and narrow screens. */
 async function testApprovals(browser, output, errors) {
   // Native permission decisions stay inside the live exchange and preserve drafts.
@@ -65,6 +86,7 @@ async function testApprovals(browser, output, errors) {
     data: {turn_id: permissionRecord.turn_id, decision: "allow"},
   });
   assert.equal(replayed.status(), 409);
+  await checkAnsweredCollapsed(approvalPage, "Allowed once");
   await approvalPage.locator("#new-chat").click();
   await approvalPage.locator("#message").fill("Request permission to test a denial");
   await approvalPage.getByRole("button", {name: "Send message", exact: true}).click();
@@ -84,6 +106,7 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Deny", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Denied$/}).waitFor();
   assert.equal(await approvalPage.locator(".permission-action").count(), 0);
+  await checkAnsweredCollapsed(approvalPage, "Denied");
   await approvalPage.setViewportSize({width: 1440, height: 950});
   await approvalPage.locator("#new-chat").click();
   await approvalPage.locator("#message").fill("Request permission then cancel");
