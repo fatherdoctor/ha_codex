@@ -4987,7 +4987,7 @@ def codex_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     # The *_CAPABILITY names are no longer set for a chat; they are still removed in case a parent process has them.
-    for key in ("HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
+    for key in ("WERKZEUG_SERVER_FD", "HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
                 "HA_CALL_CAPABILITY", "HA_CALL_SOCKET", "HA_MCP_CAPABILITY"):
         env.pop(key, None)
     env["CODEX_HOME"] = str(CODEX_HOME)
@@ -6249,13 +6249,10 @@ def live_fingerprint_rows() -> dict[str, Any]:
     """Return what reaches the live process or a new thread at its start; codex_host hashes each row.
 
     A change in any row makes a restart due before the next message (design section 4.1). AGENTS.md is a row
-    because it is the owner's tool for rules, so an edit reaches the next message. The environment row leaves
-    HA_TOKEN out: codex_env() writes it as a copy of SUPERVISOR_TOKEN, so it moves with the container's key and
-    not with a setting, and nothing the app starts reads it (hass_mcp_launch.py takes the key from s6's file, the
-    instructions name SUPERVISOR_TOKEN). codex_env() gives the copy to Codex as before.
+    because it is the owner's tool for rules, so an edit reaches the next message.
     """
     return {
-        "environment": {name: value for name, value in codex_env().items() if name != "HA_TOKEN"},
+        "environment": codex_env(),
         "arguments": build_app_server_args(),
         "sign_in": _auth_signature(),
         "versions": [os.environ.get("ADDON_VERSION", ""), os.environ.get("CODEX_VERSION", "")],

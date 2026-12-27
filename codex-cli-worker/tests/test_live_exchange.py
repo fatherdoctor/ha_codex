@@ -642,16 +642,17 @@ class EnvironmentRowTests(unittest.TestCase):
               patch.object(server, "_auth_signature", return_value=(1, 2))):
             return server.live_fingerprint_rows()["environment"]
 
-    def test_the_row_is_the_environment_without_the_apps_copy_of_the_key(self):
-        """One table: the row keeps every name of codex_env() but the copy of the key, and Codex still gets it."""
-        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "x" * 40}):
-            environment = server.codex_env()
-            self.assertEqual(environment["HA_TOKEN"], "x" * 40, "codex_env() is unchanged: Codex gets the copy")
-            row = self.row()
-        for name, kept in (("SUPERVISOR_TOKEN", True), ("HA_TOKEN", False), ("HA_URL", True)):
-            with self.subTest(name=name):
-                self.assertEqual(name in row, kept, "the environment row")
-        self.assertEqual(set(row), set(environment) - {"HA_TOKEN"}, "the row keeps every other name")
+    def test_web_server_start_does_not_change_the_environment_row(self):
+        """Werkzeug adds its listening descriptor after the warm process can start."""
+        name = "WERKZEUG_SERVER_FD"
+        with patch.dict(os.environ):
+            os.environ.pop(name, None)
+            before = self.row()
+            os.environ[name] = str(12)
+            self.assertNotIn(name, server.codex_env())
+            self.assertEqual(before, self.row())
+            os.environ["OTHER_SETTING"] = "changed"
+            self.assertNotEqual(before, self.row())
 
 
 if __name__ == "__main__":
