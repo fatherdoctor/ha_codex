@@ -296,15 +296,36 @@ class AuditingRowsTests(unittest.TestCase):
                 self.assertNotIn(call, script)
 
     def test_the_paused_row_names_every_part_the_page_hides(self):
-        rows = self.rows("mark_remote_paused")
+        """Kept under its original name. The paused row is gone and the page now shows every data-remote
+        part; the row that is there instead names each one, so it claims nothing the page does not show."""
+        rows = self.rows("remote_host.py")
         self.assertEqual(len(rows), 1)
         page = (WEB / "index.html").read_text(encoding="utf-8")
         tags = [tag for tag in re.findall(r"<[^>]*>", page) if re.search(r"\bdata-remote(?![\w-])", tag)]
         ids = [name for tag in tags for name in re.findall(r'\bid="([\w-]+)"', tag)]
-        self.assertGreaterEqual(len(ids), 4, "the page hides at least these parts")
+        self.assertGreaterEqual(len(ids), 4, "the page shows at least these parts")
         for name in ids:
             with self.subTest(part=name):
                 self.assertIn(name, rows[0])
+
+    def test_the_remote_row_names_the_host_that_runs_now(self):
+        """Remote Control is back: the row names the host that runs, and no paused code that is gone."""
+        rows = self.rows("remote_host.py")
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("PAUSED", rows[0])
+        self.assertIn("read-only", rows[0])
+        self.assertNotIn("mark_remote_paused", self.page)
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("data-remote-paused", page)
+        for part in ("remote-status-row", "app-pairing-section", "connection-dialog", "remote-control-section"):
+            with self.subTest(part=part):
+                self.assertIn(f'id="{part}"', page)
+
+    def test_the_tool_row_says_that_a_tool_question_gets_its_own_card(self):
+        self.assertNotIn("any other tool question is declined", self.page)
+        rows = self.rows("QUESTION_CARDS")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("tests/test_question_card.py", rows[0])
 
 
 class PairingURLPrivacyTests(unittest.TestCase):

@@ -9,7 +9,8 @@ const AUTOMATION = "Request permission to call the automation editor";
 const DEVICE = "Request permission to call the device editor";
 const PORCH = "Porch light at sunset";
 const PLUG = "Reading lamp plug";
-const PORCH_CARD = { tool: "automation", shows: [PORCH, "Turns on the porch light when the sun sets."] };
+const PORCH_CARD = { tool: "automation", shows: [PORCH, "Turns on the porch light when the sun sets.",
+                                                 "Does: light.turn_on on light.porch"] };
 const PLUG_CARD = { tool: "device", shows: [`Name: ${PLUG}`, "Room: Living room"] };
 const NOT_OUTSIDE = /YAML|entity|service|sandbox|tool|MCP/i;
 const HINT = "What should be different?";
@@ -31,6 +32,9 @@ const CASES = [
 // Invented requests that the fixture does not send: the lines of the save card, or null for today's card.
 const DRAWN = [
   { name: "a change", tool: "automation", lines: ["Codex says: Turns on the light.", "Changes an automation you have."],
+    args: { operation: "save", title: "Porch", sentence: "Turns on the light.", request: "Light", config: {}, id: "1" } },
+  { name: "a change with the worker's line", tool: "automation", confirmation: { does: "Does: lock.unlock on lock.front" },
+    lines: ["Codex says: Turns on the light.", "Does: lock.unlock on lock.front", "Changes an automation you have."],
     args: { operation: "save", title: "Porch", sentence: "Turns on the light.", request: "Light", config: {}, id: "1" } },
   { name: "a restore", tool: "automation", lines: ["Puts back the earlier version."],
     args: { operation: "restore", title: "Porch", id: "1" } },
@@ -71,13 +75,16 @@ async function waitForLine(page, line) {
 /** A waiting save card: its words and buttons, and today's card folded below them. */
 async function checkSaveCard(page, card, item, size, label) {
   assert.deepEqual(await card.locator(".permission-action").allTextContents(), ["Save", "Change", "Cancel"], label);
-  const outside = await card.evaluate(node => {
+  const words = await card.evaluate(node => {
     const copy = node.cloneNode(true);
     copy.querySelector(".save-details").remove();
-    return copy.textContent;
+    // The word check is for the words Codex wrote; the worker's own "Does:" line may name services and entities.
+    const codex = copy.cloneNode(true);
+    for (const line of codex.querySelectorAll(":scope > p")) if (line.textContent.startsWith("Does: ")) line.remove();
+    return { all: copy.textContent, codex: codex.textContent };
   });
-  for (const text of item.shows) assert.ok(outside.includes(text), `${label}: ${text}`);
-  assert.doesNotMatch(outside, NOT_OUTSIDE, label);
+  for (const text of item.shows) assert.ok(words.all.includes(text), `${label}: ${text}`);
+  assert.doesNotMatch(words.codex, NOT_OUTSIDE, label);
   const least = size.width <= 700 ? 44 : 40;
   for (const button of await card.locator(".permission-action").all())
     assert.ok((await button.boundingBox()).height >= least, `${label}: a button is at least ${least} px high`);
@@ -152,14 +159,14 @@ async function checkCase(page, output, size, item) {
 
 /** Draw the invented requests with the page's own function. */
 async function checkDrawn(page) {
-  for (const { name, tool, args, lines, now } of DRAWN) {
-    const drawn = await page.evaluate(({ tool, args, now }) => {
+  for (const { name, tool, args, lines, now, confirmation } of DRAWN) {
+    const drawn = await page.evaluate(({ tool, args, now, confirmation }) => {
       const card = renderApproval({
         approval_id: "invented", status: "pending", can_allow: true, tool: `home_assistant_setup.${tool}`,
-        arguments: JSON.stringify(args), present_name: now,
+        arguments: JSON.stringify(args), present_name: now, confirmation,
       }, "chat", "turn", true);
       return card.matches(".save-card") ? [...card.querySelectorAll(":scope > p")].map(node => node.textContent) : null;
-    }, { tool, args, now });
+    }, { tool, args, now, confirmation });
     assert.deepEqual(drawn, lines, name);
   }
   for (const [result, active, word] of ENDED) {

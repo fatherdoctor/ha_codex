@@ -526,7 +526,8 @@ function saveRequest(approval) {
   const { title, sentence, id, name, area } = fields;
   const now = approval.present_name && `Now: ${approval.present_name}`;
   if (title) {
-    const lines = operation === "restore" ? ["Puts back the earlier version."] : [`Codex says: ${sentence}`, id && "Changes an automation you have."];
+    // The "does" line is the worker's own, made from the configuration; the other words are Codex's.
+    const lines = operation === "restore" ? ["Puts back the earlier version."] : [`Codex says: ${sentence}`, approval.confirmation?.does, id && "Changes an automation you have."];
     return { title, lines: [now, ...lines].filter(Boolean), headline: title };
   }
   if (!name && !area) return null;

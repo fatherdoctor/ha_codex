@@ -562,6 +562,64 @@ class BridgeAndCardTests(unittest.TestCase):
                 self.assertEqual(words, {"what": what, "where": "Settings > Devices & services, this one device.",
                                          "effect": "Its entities keep their ids. Nothing else changes."})
 
+    def test_the_save_card_line_names_what_the_configuration_does(self):
+        for label, config, line in (
+            ("one action on one entity",
+             {"actions": [{"action": "lock.unlock", "target": {"entity_id": "lock.front"}}]},
+             "Does: lock.unlock on lock.front"),
+            ("a trigger entity and a list of targets",
+             {"triggers": [{"trigger": "state", "entity_id": "sensor.motion"}],
+              "actions": [{"service": "light.turn_on", "target": {"entity_id": "light.a, light.b"}}]},
+             "Does: light.turn_on on sensor.motion, light.a, light.b"),
+            ("an action without an entity",
+             {"actions": [{"action": "homeassistant.restart"}]},
+             "Does: homeassistant.restart"),
+            ("one action twice",
+             {"actions": [{"action": "light.turn_on"}, {"action": "light.turn_on"}]},
+             "Does: light.turn_on"),
+            ("the same entity twice",
+             {"actions": [{"action": "light.turn_on", "target": {"entity_id": "light.porch"}},
+                          {"action": "light.turn_on", "target": {"entity_id": "light.porch"}}]},
+             "Does: light.turn_on on light.porch"),
+            ("a valid and an invalid action",
+             {"actions": [{"action": "light.turn_on"}, {"action": "Turn on"}]},
+             "Does: see the details"),
+            ("a sequence action beside a plain one",
+             {"actions": [{"action": "light.turn_on", "target": {"entity_id": "light.porch"}},
+                          {"choose": [{"conditions": [], "sequence": [
+                              {"action": "lock.unlock", "target": {"entity_id": "lock.front"}}]}]}]},
+             "Does: see the details"),
+            ("only a sequence action",
+             {"actions": [{"if": [{"condition": "state", "entity_id": "sensor.motion", "state": "on"}],
+                           "then": [{"action": "lock.lock", "target": {"entity_id": "lock.front"}}]}]},
+             "Does: see the details"),
+            ("an entry that is no action object",
+             {"actions": [{"action": "light.turn_on"}, "delay"]},
+             "Does: see the details"),
+            ("a template", {"actions": [{"action": "light.turn_on",
+                                         "target": {"entity_id": "{{ states('light.x') }}"}}]},
+             "Does: see the details"),
+            ("a device", {"triggers": [{"trigger": "device", "device_id": "abc"}], "actions": []},
+             "Does: see the details"),
+            ("an area", {"conditions": [{"area_id": "hall"}], "actions": []},
+             "Does: see the details"),
+            ("no action", {"triggers": [], "conditions": [], "actions": [], "mode": "single"},
+             "Does: see the details"),
+            ("an action name of another form", {"actions": [{"action": "Turn on"}]},
+             "Does: see the details"),
+        ):
+            with self.subTest(label=label):
+                # does_line is the builder the save card's line comes from; the old card had no such line.
+                self.assertEqual(ha_setup.does_line(config), line)
+                words = ha_setup.card_words("automation", json.dumps({**SAVE, "config": config}), "")
+                self.assertIn("does", words)
+                self.assertEqual(words["does"], line)
+        restore = {"operation": "restore", "id": AUTOMATION_ID, "title": SAVE["title"]}
+        device = {"operation": "name_room", "device_id": "one", "name": "Desk plug"}
+        for tool, args in (("automation", restore), ("device", device)):
+            with self.subTest(tool=tool):
+                self.assertNotIn("does", ha_setup.card_words(tool, json.dumps(args), ""))
+
     def test_bridge_discovery_and_forwarding(self):
         listing = ha_setup_mcp.respond({"method": "tools/list"})
         self.assertEqual([tool["name"] for tool in listing["tools"]],

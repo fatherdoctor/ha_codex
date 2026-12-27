@@ -398,8 +398,58 @@ def present_name(tool, args):
     return name if isinstance(name, str) else ""
 
 
+TEMPLATES = ("{{", "{%", "{#")
+# The id fields that name a device or an area; the card's line cannot name them, so it says to see the details.
+TARGET_FIELDS = ("device_id", "area_id")
+
+
+def does_line(config):
+    """Return the save card's line that the worker makes from the configuration: its action names and entity ids.
+
+    A template, a device or an area is no id the line can name. An action the line cannot name — a sequence action
+    such as choose, if, repeat or parallel, an entry that is no action object, or a name of another form — cannot be
+    shown either, so the line then says to see the details, where the configuration is shown in full, rather than
+    name some of the actions and not the rest.
+    """
+    whole = True
+
+    def walk(value):
+        nonlocal whole
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in TARGET_FIELDS:
+                    whole = False
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, str) and any(marker in value for marker in TEMPLATES):
+            whole = False
+
+    walk(config)
+    names = []
+    actions = config.get("actions") if isinstance(config, dict) else None
+    for entry in actions if isinstance(actions, list) else []:
+        value = entry.get("action", entry.get("service")) if isinstance(entry, dict) else None
+        # Only a plain action with a name of its own can be listed. A sequence action (if/then/else, choose,
+        # repeat, parallel), an entry that is no action object, or a name of another form cannot, so the line
+        # falls back to the details rather than name some of the actions and not the rest.
+        if isinstance(value, str) and ENTITY.fullmatch(value):
+            names.append(value)
+        else:
+            whole = False
+    ids = list(dict.fromkeys(entity_ids(config)))
+    if not whole or not names:
+        return "Does: see the details"
+    return "Does: " + ", ".join(dict.fromkeys(names)) + (" on " + ", ".join(ids) if ids else "")
+
+
 def card_words(tool, arguments, present):
-    """Return the plain words of a save card, or None for invalid arguments; present is the target's name now, or ""."""
+    """Return the plain words of a save card, or None for invalid arguments; present is the target's name now, or "".
+
+    A save or a change of an automation also carries "does": the line the card shows outside its fold, which the
+    worker makes from the configuration.
+    """
     try:
         args = json.loads(arguments)
         validate(tool, args)
@@ -421,9 +471,12 @@ def card_words(tool, arguments, present):
     else:
         verb = "Change" if "id" in args else "Save"
         effect = "Home Assistant updates this automation. Codex describes it: " + _one_line(args["sentence"])
-    return {"what": f'{verb} the automation "{title}".{now}',
-            "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
-            "effect": effect}
+    words = {"what": f'{verb} the automation "{title}".{now}',
+             "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
+             "effect": effect}
+    if args["operation"] != "restore":
+        words["does"] = does_line(args["config"])
+    return words
 
 
 def short(value):
