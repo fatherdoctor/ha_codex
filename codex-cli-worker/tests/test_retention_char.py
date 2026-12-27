@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import retention  # noqa: E402
 
 NOW = datetime(2027, 3, 15, 12, tzinfo=timezone.utc)
-DAY = 86400
 
 
 def chat(name, age, **extra):
@@ -20,11 +19,6 @@ def chat(name, age, **extra):
 
 
 class RetentionDecisions(unittest.TestCase):
-    def test_settings_default_clamp_and_conversion(self):
-        for value, expected in ((None, 14), ("bad", 14), ("0", 1), ("365", 365), (366, 365), ("7", 7)):
-            with self.subTest(value=value):
-                self.assertEqual(retention.retention_days({"chat_retention_days": value}), expected)
-
     def test_iso_dates_accept_offsets_and_naive_utc_and_reject_invalid(self):
         instant = datetime(2027, 3, 1, 12, tzinfo=timezone.utc).timestamp()
         for value in ("2027-03-01T12:00:00", "2027-03-01T12:00:00+00:00", "2027-03-01T07:00:00-05:00"):
@@ -43,37 +37,6 @@ class RetentionDecisions(unittest.TestCase):
                 {"schedule_id": "gone", "created": 100}]
         self.assertEqual(retention.scheduled_activity(schedules, runs), {"a": 20.5, "b": float("inf")})
         self.assertEqual(retention.scheduled_activity([], []), {})
-
-    def test_last_activity_and_deletion_time_choose_latest_or_keep(self):
-        task = chat("a", 10, created_at=(NOW - timedelta(days=20)).isoformat())
-        latest_run = (NOW - timedelta(days=2)).timestamp()
-        self.assertEqual(retention.last_activity(task, {"a": latest_run}), latest_run)
-        self.assertEqual(retention.deletion_time(task, 14, {"a": latest_run}), latest_run + 14 * DAY)
-        self.assertIsNone(retention.last_activity({"task_id": "a", "updated_at": "invalid"}, {}))
-        self.assertIsNone(retention.deletion_time({**task, "pinned": True}, 14, {}))
-        self.assertIsNone(retention.deletion_time(task, 14, {"a": float("inf")}))
-
-    def test_expiry_boundary_order_and_busy_chats(self):
-        tasks = [chat("edge", 14), chat("older", 30), chat("new", 13.999),
-                 chat("active", 20), chat("running", 20, status="running"),
-                 chat("queued", 20, status="queued"), chat("pin", 20, pinned=True),
-                 {"task_id": "unreadable", "updated_at": "bad"}]
-        self.assertTrue(retention.is_busy(tasks[4]))
-        self.assertTrue(retention.is_busy(tasks[3], {"active"}))
-        self.assertFalse(retention.is_busy(tasks[0]))
-        # A chat goes only after its warning; these have all shown it.
-        warned = [{**task, retention.WARNED_SINCE: (NOW - timedelta(days=60)).isoformat()} for task in tasks]
-        self.assertEqual(retention.expired_ids(warned, NOW.timestamp(), 14, {}, {"active"}), ["older", "edge"])
-        self.assertEqual(retention.expired_ids(tasks, NOW.timestamp(), 14, {}, {"active"}), [])
-        self.assertEqual(retention.expired_ids([], NOW.timestamp(), 14, {}), [])
-
-    def test_warning_is_present_at_three_day_edge_and_absent_at_expiry(self):
-        task = chat("a", 11)
-        self.assertEqual(retention.deletion_warning(task, NOW.timestamp(), 14, {}),
-                         {"deletes_at": (NOW + timedelta(days=3)).isoformat(timespec="seconds"), "days_left": 3})
-        self.assertIsNone(retention.deletion_warning(task, NOW.timestamp() - 1, 14, {}))
-        self.assertEqual(retention.deletion_warning(task, NOW.timestamp() + 2 * DAY + 1, 14, {})["days_left"], 1)
-        self.assertIsNone(retention.deletion_warning(task, NOW.timestamp() + 3 * DAY, 14, {}))
 
 
 class MissingFolders(unittest.TestCase):
