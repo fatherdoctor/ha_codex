@@ -13,6 +13,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # unittest in the built image does not add this folder
 from test_live_proofs import (
     CODEX, MODEL, NO_NETWORK_NAMESPACE, WAIT, ScriptedModel, allow_local_sockets,
     end_processes, needs_cli, pid_alive, process_group, process_tree, tool_processes,
