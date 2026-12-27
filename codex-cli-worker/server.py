@@ -6828,6 +6828,8 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     status = str(final.get("status") or "failed")
 
     task_status = "waiting_for_input" if status == "needs_input" else status
+    # A question leaves the chat waiting: it keeps no completed_at, so the turn's updated_at is its end, as
+    # ended_before and the answer's own line read it (workedLabel in the chat page).
     completed_at = utc_now() if status != "needs_input" else ""
     choices = clean_choices(final.get("choices")) if status == "needs_input" else []
     # The task's error names why it failed, and is empty for every other outcome.

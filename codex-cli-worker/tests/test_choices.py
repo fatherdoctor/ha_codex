@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
+from chat_scripts import chat_source
 from chat_stores import own_runners
 
 
@@ -121,6 +122,51 @@ class ChoiceTests(unittest.TestCase):
         question.assert_called_once_with(task_id, turn_id, "Remove the duplicate?", choices)
         latest = self.client.get("/status", headers=self.headers).json["latest_task"]
         self.assertEqual((latest["choices"], latest["current_turn_id"]), (choices, turn_id))
+
+    def test_the_turn_carries_the_times_the_page_reads_for_its_line(self):
+        """Every exchange keeps a start and an end on its turn, which is what the page's "Worked for" line reads.
+
+        The page takes an exchange's end as completed_at, or, for a question that leaves the chat waiting and keeps no
+        completed_at, the time its result was written (workedLabel in web/assets/chat-thread.js). This holds that record
+        for each of the three endings, and that a question's end comes before the answer to it begins.
+        """
+        answer = {"status": "completed", "summary": "Removed it.", "question": "", "details": "", "choices": []}
+        question = {"status": "needs_input", "summary": "Two are duplicates.", "question": "Remove one?",
+                    "details": "", "choices": ["Go ahead"]}
+        ends = (("an answer", answer), ("a question", question),
+                ("a failure", {"status": "failed", "summary": "The file is locked", "question": "", "details": ""}))
+        for name, final in ends:
+            with self.subTest(name):
+                task_id = self.create()
+                self.run_codex(task_id, final)
+                turn = server.tasks[task_id]["turns"][0]
+                self.assertTrue(turn.get("started_at"), name)
+                end = turn.get("completed_at") or turn.get("updated_at")
+                self.assertTrue(end, f"{name} keeps an end time: completed_at, or the time it was written")
+                self.assertGreaterEqual(end, turn["started_at"], name)
+                self.assertEqual(bool(turn.get("completed_at")), final["status"] != "needs_input", name)
+        task_id = self.create()
+        self.run_codex(task_id, question)
+        asked_end = server.tasks[task_id]["turns"][0]["updated_at"]
+        asked_turn = server.tasks[task_id]["current_turn_id"]
+        # The reply opens the second exchange; a run alone would write the answer over the question's turn.
+        reply = self.post(f"/tasks/{task_id}/reply", {"reply": "Go ahead", "turn_id": asked_turn})
+        self.assertEqual(reply.status_code, 200, reply.json)
+        self.run_codex(task_id, answer, reply="Go ahead")
+        turns = server.tasks[task_id]["turns"]
+        self.assertEqual(len(turns), 2)
+        self.assertTrue(turns[1].get("completed_at"))
+        self.assertLessEqual(asked_end, turns[1]["started_at"])
+
+    def test_the_page_reads_the_end_of_an_exchange_that_ends_with_a_question(self):
+        """The page's reader of an exchange's time takes completed_at, or the time its result was written.
+
+        A question leaves the chat waiting and keeps no completed_at, so a reader that takes only that field gives the
+        exchange neither its time nor its "Worked for" line. tests/browser_worked_earlier.cjs checks the page in a
+        browser; this reads the script as text, so a run of the worker tests holds the line as well.
+        """
+        reader = chat_source().split("function workedLabel(turn) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("turn?.completed_at || turn?.updated_at", reader)
 
     def test_choices_are_kept_only_for_a_question(self):
         """An answer that asks nothing has no choices, whatever Codex put in the list."""
