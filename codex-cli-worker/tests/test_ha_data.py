@@ -707,13 +707,18 @@ class DataMcpTests(unittest.TestCase):
         self.assertNotIn("private", json.dumps(result))
 
     def test_worker_strips_inherited_credentials_and_redacts_tool_capabilities(self):
-        """Keep Supervisor credentials out of subprocess environments and data capabilities out of worker logs."""
-        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "supervisor", "HASSIO_TOKEN": "supervisor-legacy",
+        """Keep inherited tool access and a saved HA_TOKEN option out of Codex's environment, and capabilities out of logs."""
+        value, saved = "x" * 40, "y" * 40
+        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": value, "HASSIO_TOKEN": "supervisor-legacy",
                                    "HA_DATA_CAPABILITY": "inherited", "HA_DATA_SOCKET": "/untrusted.sock"}), \
-             patch.object(server, "read_options", return_value={"HA_TOKEN": ""}):
+             patch.object(server, "read_options", return_value={"HA_TOKEN": saved}):
             environment = server.codex_env()
-        for key in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_TOKEN"):
+            # The option has no effect, but a value that is still saved stays hidden in what the worker writes.
+            self.assertNotIn(saved, server.redact(f"saved {saved}"))
+        for key in ("HASSIO_TOKEN", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET"):
             self.assertNotIn(key, environment)
+        self.assertNotIn(saved, environment.values())
+        self.assertEqual({environment["SUPERVISOR_TOKEN"], environment["HA_TOKEN"]}, {value})
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         engine = data_engine(Path(temporary.name) / "exports")

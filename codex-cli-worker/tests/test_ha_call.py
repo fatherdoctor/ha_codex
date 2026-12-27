@@ -669,13 +669,27 @@ class RunTaskLaunchTests(unittest.TestCase):
         self.assertNotIn("t", calls.begun)
 
 
-    def test_every_exchange_is_told_to_use_the_tool(self):
+    def test_api_instructions_follow_the_supervisor_credential(self):
+        value = "x" * 40
+        self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
+        self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
         for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
             task = {"task_id": "t", "turns": [], "task_source": source}
-            with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "read_options", return_value={"HA_TOKEN": "invented-token"}):
-                text = server.exchange_info("t", None)["home_assistant_api"]
-            self.assertEqual("home_assistant_call" in text, has_tool)
+            for credential in ("", value):
+                with self.subTest(task_source=source, has_credential=bool(credential)), \
+                        patch.dict(server.tasks, {"t": task}, clear=True), \
+                        patch.object(server, "read_options", return_value={}), \
+                        patch.object(server, "ha_token", return_value=credential):
+                    instructions = server.exchange_info("t", None)
+                self.assertEqual("home_assistant_api" in instructions, bool(credential))
+                if credential:
+                    prompt = instructions["home_assistant_api"]
+                    self.assertEqual("home_assistant_call" in prompt, has_tool)
+                    for reference in ("$HA_URL/api/template", "Authorization: Bearer $HA_TOKEN",
+                                      "ha-ws", "ha core info"):
+                        self.assertIn(reference, prompt)
+                    self.assertNotIn("automation/reload", prompt)
+                    self.assertNotIn(value, prompt)
 
 
 class InstructionTests(unittest.TestCase):
@@ -693,19 +707,14 @@ class InstructionTests(unittest.TestCase):
                       "or the store's list after a removal"):  # What to read after a timeout of each action.
             self.assertIn(words, rules)
 
-    def test_the_token_text_points_changes_to_the_tool(self):
-        text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
-        self.assertEqual(server.home_assistant_api_instructions({}), "")
-
-    def test_the_rules_forbid_calling_home_assistant_directly(self):
-        """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
-        rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
+    def test_the_rules_allow_authenticated_calls_through_supervisor(self):
+        """Direct calls use the Supervisor and authentication to avoid failed logins."""
         text = server.build_page_instructions()
-        self.assertIn(rule, text)
-        self.assertIn("If they cannot do it, say so and stop.", text)
-        self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
+        for guidance in ("only through $HA_URL with the key", "never to port 8123",
+                         "unauthenticated call counts as a failed login",
+                         "home_assistant_call.call"):
+            with self.subTest(guidance=guidance):
+                self.assertIn(guidance, text)
 
 
 if __name__ == "__main__":

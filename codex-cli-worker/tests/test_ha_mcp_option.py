@@ -3,7 +3,7 @@
 The server reads Home Assistant with the Supervisor token, which has full rights. These tests check that
 Codex is offered hass-mcp's read tools approved ahead and its write tools on prompt, each write with a page
 card; that a tool not sorted into a list is never offered; that a scheduled run gets the same server as a page chat; that the option turns all of it off; and that the token
-reaches the server without a place a command Codex runs could read it. All data here is invented.
+reaches the server and is on no command line. All data here is invented.
 """
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ class LaunchTests(unittest.TestCase):
 
 
 class TokenTests(unittest.TestCase):
-    """The token reaches hass-mcp, and no launch line, chat environment or shell command holds it."""
+    """The token reaches hass-mcp and a chat's environment, and no launch line holds it."""
 
     def test_no_launch_line_holds_the_token(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN}), \
@@ -140,12 +140,12 @@ class TokenTests(unittest.TestCase):
             args = server.build_app_server_args()
             self.assertFalse([value for value in args if FAKE_TOKEN in value])
 
-    def test_a_chat_environment_holds_no_token(self):
+    def test_a_chat_environment_holds_the_token_under_its_two_names_only(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN, hass_mcp.KEY_ENV: FAKE_TOKEN}), \
                 patch.object(server, "read_options", return_value={}):
             env = server.codex_env()
         self.assertNotIn(hass_mcp.KEY_ENV, env)
-        self.assertFalse([name for name, value in env.items() if FAKE_TOKEN in value])
+        self.assertEqual({name for name, value in env.items() if FAKE_TOKEN in value}, {"SUPERVISOR_TOKEN", "HA_TOKEN"})
 
     def test_every_shell_exclude_covers_the_key_name(self):
         managed = tomllib.loads((WORKER / "gate" / "managed_config.toml").read_text(encoding="utf-8"))

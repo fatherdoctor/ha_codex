@@ -123,7 +123,8 @@ class ReviewTests(unittest.TestCase):
             env=server.relay_env()
         self.assertEqual((env['CODEX_HOME'],env['HOME']),(str(server.CODEX_HOME),str(server.DATA_ROOT)))
         self.assertEqual(env['CODEX_MARK'],'invented')  # the worker's own environment, not a bare dict
-        for name in ('HA_CALL_SOCKET','HA_RELAY_SOCKET','SUPERVISOR_TOKEN'):
+        self.assertEqual((env['SUPERVISOR_TOKEN'],env['HA_URL']),('inherited','http://supervisor/core'))
+        for name in ('HA_CALL_SOCKET','HA_RELAY_SOCKET'):
             self.assertNotIn(name,env)
 
     def test_ssl_override_preserves_certificate_verification_guidance(self):

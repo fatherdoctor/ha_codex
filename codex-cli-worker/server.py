@@ -4726,7 +4726,8 @@ def ha_docs_info(root: Path) -> dict[str, Any] | None:
 def _ha_docs_git(*args: str) -> str:
     """Run one Git command without Home Assistant credentials or prompts and return its output."""
     env = codex_env()
-    for key in ("HA_TOKEN", "HA_URL"):
+    # This Git talks to the internet, so it gets no access to Home Assistant.
+    for key in ("SUPERVISOR_TOKEN", "HA_TOKEN", "HA_URL"):
         env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     # Git settings saved under the app's home folder, such as credentials, do not apply.
@@ -4952,7 +4953,8 @@ def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any
     """Read Supervisor metadata at startup and each actual task or relay launch."""
     opts = read_options() if options is None else options
     token = ha_token()
-    value = core_address.refresh(opts, token,
+    # No options: the ha_url option has no effect since 0.7.
+    value = core_address.refresh({}, token,
                                  probe=probe_core if token else None,
                                  retry_wait=(lambda: time.sleep(1)) if token else None)
     source = value['source']
@@ -4965,22 +4967,26 @@ def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any
 
 
 def codex_ha_url(options: dict[str, Any]) -> str | None:
-    """Use an explicit override or the latest verified Supervisor discovery."""
-    return core_address.snapshot(options)['url']
+    """Return Core's own address from the latest verified Supervisor discovery, for the check of a blocked address.
+
+    Codex does not get it: its HA_URL is the Supervisor proxy (codex_env). options are not read, because the ha_url
+    option has no effect since 0.7.
+    """
+    return core_address.snapshot({})['url']
 
 
 def codex_env() -> dict[str, str]:
     """Return the environment Codex processes run in.
 
-    The Supervisor tokens and inherited tool capabilities are removed, HOME and
-    CODEX_HOME point into the add-on's data folder, and HA_TOKEN is set only
-    from the add-on option, together with HA_URL, the address it works at.
-    Without the option HA_URL is not set either: a call to it without a token
-    counts as a failed login, and Home Assistant bans the app after a few.
+    As in the Claude add-on, the key to Home Assistant is in it: SUPERVISOR_TOKEN
+    stays, HA_TOKEN has the same value, and HA_URL is the Supervisor proxy, the
+    address the key works at. The options HA_TOKEN and ha_url have no effect.
+    Inherited tool capabilities are removed, and HOME and CODEX_HOME point into
+    the add-on's data folder.
     """
     env = dict(os.environ)
     # The *_CAPABILITY names are no longer set for a chat; they are still removed in case a parent process has them.
-    for key in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN", "HA_URL", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
+    for key in ("HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
                 "HA_CALL_CAPABILITY", "HA_CALL_SOCKET", "HA_MCP_CAPABILITY"):
         env.pop(key, None)
     env["CODEX_HOME"] = str(CODEX_HOME)
@@ -4989,13 +4995,9 @@ def codex_env() -> dict[str, str]:
     for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         env.pop(key, None)
     env["GIT_CONFIG_SYSTEM"] = str(DATA_ROOT / "codex-git-defaults")
-    options = read_options()
-    token = str(options.get("HA_TOKEN") or "").strip()
-    if token:
-        env["HA_TOKEN"] = token
-        url = codex_ha_url(options)
-        if url:
-            env["HA_URL"] = url
+    env["HA_URL"] = "http://supervisor/core"
+    if env.get("SUPERVISOR_TOKEN"):
+        env["HA_TOKEN"] = env["SUPERVISOR_TOKEN"]
     return env
 
 
@@ -5060,20 +5062,22 @@ def backup_instructions(backup_dir: Path | None) -> str:
     )
 
 
-def home_assistant_api_instructions(options: dict[str, Any]) -> str:
-    """Tell Codex where its own Home Assistant API calls go; empty when the add-on gives it no token for them.
+def home_assistant_api_instructions() -> str:
+    """Tell Codex how its own commands reach Home Assistant; empty when the worker has no key (codex_env).
 
-    Every launch has the home_assistant_call tool (a chat on the page, a scheduled run and the ChatGPT app), so
-    the text sends every change to the house through it.
+    A chat on the page and a scheduled run have the home_assistant_call tool, so the text names it first.
     """
-    if not str(options.get("HA_TOKEN") or "").strip():
+    if not ha_token():
         return ""
     return (
-        "To change the house, a reload and a restart included, use the home_assistant_call call tool, never a "
-        "command. The HA_URL and HA_TOKEN environment variables are only for a Home Assistant API call that is not "
-        "a service, for example a template render: send it to $HA_URL, for example $HA_URL/api/template, with the "
-        'header "Authorization: Bearer $HA_TOKEN". Do not use http://supervisor/core, which does not accept this '
-        "token, and never print the token.\n\n"
+        "To change the house, a reload and a restart included, use the home_assistant_call call tool. For what the "
+        "Home Assistant tools do not cover, for example a template render or a new area, use a command. Its "
+        "environment holds the key, as SUPERVISOR_TOKEN and as HA_TOKEN, and HA_URL, the Supervisor's address of Home "
+        "Assistant. REST: send the request to $HA_URL, for example $HA_URL/api/template, with the header "
+        '"Authorization: Bearer $HA_TOKEN". WebSocket: ha-ws sends one message and prints the answer, for example '
+        """ha-ws '{"type":"config/area_registry/list"}'. The Supervisor: the ha command, for example ha core info. """
+        "The sandbox has no network, so in a sandboxed mode request approval to run such a command outside it. "
+        "Never print the key.\n\n"
     )
 
 
@@ -5109,8 +5113,8 @@ Use the home_assistant MCP verify tool for authenticated Home Assistant checks, 
   {"operation":"config_check"}
   {"operation":"logs"}
   {"operation":"dashboard_readback","path":"/lovelace/0"}
-The MCP tool runs through the worker outside the shell network sandbox. Use it for supported verification instead of shell socket commands. If the user's task needs a different API or shell networking in a sandboxed mode, request approval for that specific command. Approval does not supply API credentials. Logs are limited to Core.
-Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token. Use the Home Assistant tools. For an action that answers with data (calendar.get_events, weather.get_forecasts, todo.get_items), use home_assistant_call.call: home_assistant_mcp's call_service_tool cannot return that data. If they cannot do it, say so and stop. An unauthenticated call counts as a failed login and gets the app banned. The only exception is an API call that exchange_info's home_assistant_api text allows, with HA_TOKEN.
+The MCP tool runs through the worker outside the shell network sandbox. Use it for supported verification instead of shell socket commands. If the user's task needs a different API or shell networking in a sandboxed mode, request approval for that specific command. Logs are limited to Core.
+Send a Home Assistant API call only through $HA_URL with the key, never without it and never to port 8123: an unauthenticated call counts as a failed login and gets the app banned. For an action that answers with data (calendar.get_events, weather.get_forecasts, todo.get_items), use home_assistant_call.call: home_assistant_mcp's call_service_tool cannot return that data.
 Use fresh entity readback after any user-authorized reload or change. These read tools do not perform reloads or device actions; the home_assistant_call call tool does, and only when the user asked for the change. A matching state does not prove automation behavior. Do not expose credentials or try to obtain the user's login. Verification results are attached to this exchange automatically.
 To change a dashboard, make the change, read its configuration back with dashboard_readback, and report what changed. After a storage-dashboard edit, add "save_pending":true to the dashboard_readback request: the worker saves that turn's edit to Home Assistant first and compares the readback with it. The worker saves no dashboard on its own: save every storage dashboard you edit this way. Without save_pending, the readback reads the dashboard currently loaded in Home Assistant. No tool renders or screenshots a dashboard.
 
@@ -5261,7 +5265,7 @@ def exchange_info(task_id: str, backup_dir: Path | None, include_rules: bool = F
         "owner_instructions": owner_instructions_note(),
         "attachments": attached_image_note(task_id).strip(),
         "files": chat_files_note(task_id),
-        "home_assistant_api": home_assistant_api_instructions(read_options()).strip(),
+        "home_assistant_api": home_assistant_api_instructions().strip(),
         "home_assistant_block": home_assistant_block_note(core_access_state or core_access.snapshot()["state"]),
         "documentation": ha_docs_note().strip(),
         "github": github_service.prompt_note().strip(),
@@ -5306,9 +5310,7 @@ def _stat_sig(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
-def _exchange_info_env_signature(
-    task_id: str, options: dict[str, Any], permissions: str, core_access_state: str,
-) -> tuple[Any, ...]:
+def _exchange_info_env_signature(task_id: str, permissions: str, core_access_state: str) -> tuple[Any, ...]:
     """Cheap fingerprint of the inputs behind session-scoped exchange_info entries."""
     with lock:
         created_at = str(tasks.get(task_id, {}).get("created_at") or "")
@@ -5325,7 +5327,7 @@ def _exchange_info_env_signature(
         owner_instructions_revision(),
         created_at,
         permissions,
-        str(options.get("HA_TOKEN") or "").strip(),
+        bool(ha_token()),
         bool(private_writable_root(chat_files_dir(task_id))),
         docs_sig,
         github_service.current_state(),
@@ -5339,13 +5341,10 @@ def cached_exchange_info(
     *,
     include_rules: bool = False,
     permissions: str = "",
-    options: dict[str, Any] | None = None,
 ) -> SessionDetails:
     """Return this message's exchange_info, building its session-level part again only when its inputs changed."""
     core_access_state = core_access.snapshot()["state"]
-    sig = _exchange_info_env_signature(
-        task_id, read_options() if options is None else options, permissions, core_access_state,
-    )
+    sig = _exchange_info_env_signature(task_id, permissions, core_access_state)
     with lock:
         entry = exchange_info_cache.get(task_id)
     if entry is not None and entry["sig"] == sig and not include_rules:
@@ -6587,7 +6586,7 @@ def write_exchange_message(task_id: str, prepared: PreparedExchange, prompt: str
     point_to_rules = bool(session_id) and told_rules != prepared.rules
     changed_permissions = permissions if session_id and told_permissions != permissions else ""
     details = cached_exchange_info(task_id, backup_dir, include_rules=point_to_rules,
-                                   permissions=permissions, options=prepared.options)
+                                   permissions=permissions)
     ha_data.set_exchange_info(task_id, details.info)
     # The record is the revision Codex last read (record_exchange_info_read), kept in task.json across restarts. A
     # thread with no record has read no details: the rules already make it call exchange_info before it acts, and a
@@ -8708,11 +8707,11 @@ def relay_writable_roots_args() -> list[str]:
 
 
 def remote_host_env() -> dict[str, str]:
-    """Return the environment of the host's commands: codex_env without Home Assistant's address and access.
+    """Return the environment of the host's commands: the same as a chat's, the key to Home Assistant included.
 
-    A command from the ChatGPT app inherits it, so it cannot call Home Assistant's API.
+    A command from the ChatGPT app inherits it.
     """
-    return {name: value for name, value in codex_env().items() if name not in ("HA_TOKEN", "HA_URL")}
+    return codex_env()
 
 
 def house_zone() -> ZoneInfo | None:
@@ -8792,7 +8791,7 @@ def get_remote_control() -> Response:
     token. Nobody else gets the pairing code.
     """
     state = dict(remote_control_supervisor.snapshot())
-    state["core_address"] = core_address.snapshot(read_options())
+    state["core_address"] = core_address.snapshot({})  # The ha_url option has no effect.
     state["read_tools"] = REMOTE_CHAT_TOOLS
     state["policy_warning"] = remote_control_refusal()
     if state["policy_warning"] and state["enabled"]:

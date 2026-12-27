@@ -238,14 +238,15 @@ def test_a_folder_that_is_not_private_starts_nothing_and_the_log_says_why(runnin
     assert running.starts() == []
 
 
-def test_ttyd_gets_codex_and_no_supervisor_token(running, monkeypatch):
+def test_ttyd_gets_codex_and_the_key_in_its_environment_only(running, monkeypatch):
     value = secrets.token_hex(16)
     for name in SUPERVISOR_NAMES:
         monkeypatch.setenv(name, value)
     assert running.request("/terminal/", {**ADMIN, **SAME})[0] == 200
     (start,) = running.starts()
-    assert not set(SUPERVISOR_NAMES) & set(start["env"])
-    assert value not in json.dumps(start)
+    assert {name for name, item in start["env"].items() if item == value} == {"SUPERVISOR_TOKEN", "HA_TOKEN"}
+    assert start["env"]["HA_URL"] == "http://supervisor/core"
+    assert value not in json.dumps(start["args"])
     assert start["env"]["CODEX_HOME"] == str(server.CODEX_HOME)
     assert start["args"][start["args"].index("-c") + 1] == server.codex_workdir()
     assert server.CODEX_BINARY in start["args"][-1]

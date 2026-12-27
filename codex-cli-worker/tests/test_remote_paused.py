@@ -221,11 +221,14 @@ class ConfigTests(RemoteCase):
 
 
 class EnvironmentTests(RemoteCase):
-    """The host holds no access to Home Assistant's API, and no other app-server of the worker offers the house."""
+    """The host gets what a chat gets, and no other app-server of the worker offers the house."""
 
-    def test_the_host_gets_codex_env_without_home_assistant(self) -> None:
-        with patch.object(server, "codex_env", return_value={**dict.fromkeys(HOUSE_ACCESS, "value"), "HOME": "/data"}):
-            self.assertEqual(server.remote_host_env(), {"HOME": "/data"})
+    def test_the_host_gets_the_environment_of_a_chat(self) -> None:
+        value = "x" * 40
+        with patch.dict(server.os.environ, {"SUPERVISOR_TOKEN": value}):
+            environment = server.remote_host_env()
+            self.assertEqual(environment, server.codex_env())
+        self.assertEqual([environment[name] for name in HOUSE_ACCESS], [value, "http://supervisor/core"])
         self.assertNotIn(server.NO_REMOTE_CONTROL_ENV, server.codex_env())
 
     def test_each_app_server_of_the_worker_keeps_remote_control_out(self) -> None:
