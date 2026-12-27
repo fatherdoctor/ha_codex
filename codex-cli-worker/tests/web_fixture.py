@@ -525,6 +525,27 @@ def main():
             server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
 
+        # A chat whose thread the phone holds, opened one by one by a browser check of Take back.
+        held_chats = iter(range(1, 100))
+
+        @server.app.post("/fixture/phone-holds")
+        @server.require_auth
+        def fixture_phone_holds():
+            """Open a chat whose thread the phone holds, as the worker records it: the sentence in place of the
+            raw active-writer error, the message kept, and the saved choice still on."""
+            index = next(held_chats)
+            task_id = f"preview-held-{index:02}"
+            task_session = f"{session_id[:-4]}{0x60 + index:04x}"
+            (sessions / f"rollout-preview-{task_session}.jsonl").write_text("{}\n")
+            message = f"Turn on the reading lamp from my phone ({index})."
+            turn = server.new_turn(message)
+            server.update_task(
+                task_id, title=f"The phone holds this chat {index}", prompt=message,
+                created_at=server.utc_now(), turns=[turn], current_turn_id=turn["turn_id"],
+                status="failed", session_id=task_session, summary=server.PHONE_HAS_CHAT,
+                question="", details="", error="", completed_at=server.utc_now(), phone_holds_chat=True)
+            return {"ok": True, "task_id": task_id, "message": message}
+
         # CODEX_FIXTURE_TERMINAL names the first mode of the terminal's stand-in; POST fixture/terminal changes it.
         # Without the variable the app's own routes answer 404, because the option is off, and the page has no row.
         terminal_mode = os.environ.get("CODEX_FIXTURE_TERMINAL")

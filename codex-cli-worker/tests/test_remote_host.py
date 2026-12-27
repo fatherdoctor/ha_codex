@@ -191,13 +191,17 @@ class StartTests(unittest.TestCase):
 
 class StopAndBusyTests(unittest.TestCase):
     def test_both_stops_end_the_host_and_only_one_keeps_the_choice(self):
-        for name, choice in (("stop", False), ("stop_for_sign_out", True)):
+        # The words each stop leaves in the state: the plain off line, and the general line that says the choice stays.
+        cases = (("stop", False, "Remote Control is off."),
+                 ("stop_keeping_choice", True, "Remote Control stopped; the saved choice stays."))
+        for name, choice, message in cases:
             with self.subTest(name=name):
                 house = House(self)
                 house.started()
-                stop = house.host.stop if name == "stop" else house.host.stop_for_sign_out
+                stop = house.host.stop if name == "stop" else house.host.stop_keeping_choice
                 shown = stop()
                 self.assertEqual((shown["state"], shown["enabled"], shown["down_since"]), ("off", choice, ""))
+                self.assertEqual(shown["message"], message)
                 self.assertEqual((house.ran[-1], house.limits["stop"], house.limits["start"]), ("stop", 30, 90))
 
     def test_a_stop_ends_a_start_that_still_runs(self):
