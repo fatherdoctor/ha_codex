@@ -180,7 +180,7 @@ function renderVerification(turn) {
   }
   return section;
 }
-/** Return "Worked for 1m 21s" from the exchange's times, or "" when one is missing (a chat of an older version). */
+/** Format the exchange's duration, or return "" when its start or end was not saved. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
   const completed = Date.parse(turn?.completed_at || "");

@@ -22,8 +22,7 @@ from typing import Any, Callable, TypedDict
 # A turn's id: 32 lower-case hex digits (uuid4().hex).
 TURN_ID_RE = re.compile(r"[0-9a-f]{32}")
 
-# The result of an exchange. The turn owns these fields; the task-level fields of the same names copy what was written
-# to the latest turn.
+# The result of an exchange. The task copies these fields, except that a waiting chat has no completion time.
 TURN_RESULT_FIELDS = (
     "status", "summary", "details", "question", "choices", "started_at", "completed_at",
     "returncode", "changes", "validation_errors", "lovelace_results", "error",
@@ -131,14 +130,15 @@ def current_turn(task: Task) -> Turn | None:
 
 
 def record_result(task: Task, result: TurnResult, updated_at: str) -> None:
-    """Write an exchange's result to the current turn, and a copy of the same fields to the task-level fields.
+    """Write the result to the current turn and mirror it at task level.
 
-    Nothing goes from the task-level fields to the turn. updated_at stamps the turn even when result is empty. A record
-    with no current turn keeps the result at task level only, where versions before chat history kept it.
+    A question ends the exchange while the chat waits. Stamp that end once, even if later updates move updated_at.
     """
     turn = current_turn(task)
     if turn is not None:
         turn.update(copy.deepcopy(result))
+        if result.get("status") == "waiting_for_input" and not turn.get("completed_at"):
+            turn["completed_at"] = updated_at
         turn["updated_at"] = updated_at
     task.update(result)
 

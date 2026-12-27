@@ -6828,6 +6828,7 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     status = str(final.get("status") or "failed")
 
     task_status = "waiting_for_input" if status == "needs_input" else status
+    # The store stamps the question's turn. The waiting chat and its result event keep an empty completed_at.
     completed_at = utc_now() if status != "needs_input" else ""
     choices = clean_choices(final.get("choices")) if status == "needs_input" else []
     # The task's error names why it failed, and is empty for every other outcome.

@@ -122,6 +122,36 @@ class ChoiceTests(unittest.TestCase):
         latest = self.client.get("/status", headers=self.headers).json["latest_task"]
         self.assertEqual((latest["choices"], latest["current_turn_id"]), (choices, turn_id))
 
+    def test_the_turn_carries_the_times_the_page_reads_for_its_line(self):
+        """Each exchange keeps its own duration, including one that ends with a question."""
+        answer = {"status": "completed", "summary": "Removed it.", "question": "", "details": "", "choices": []}
+        question = {"status": "needs_input", "summary": "Two are duplicates.", "question": "Remove one?",
+                    "details": "", "choices": ["Go ahead"]}
+        ends = (("an answer", answer), ("a question", question),
+                ("a failure", {"status": "failed", "summary": "The file is locked", "question": "", "details": ""}))
+        for name, final in ends:
+            with self.subTest(name):
+                task_id = self.create()
+                self.run_codex(task_id, final)
+                turn = server.tasks[task_id]["turns"][0]
+                self.assertTrue(turn.get("started_at"), name)
+                self.assertGreaterEqual(turn["completed_at"], turn["started_at"], name)
+                self.assertEqual(bool(server.tasks[task_id]["completed_at"]), final["status"] != "needs_input", name)
+        task_id = self.create()
+        self.run_codex(task_id, question)
+        asked_end = server.tasks[task_id]["turns"][0]["completed_at"]
+        server.update_task(task_id, title="Duplicate automations")
+        asked_turn = server.tasks[task_id]["current_turn_id"]
+        # The reply opens the second exchange; a run alone would write the answer over the question's turn.
+        reply = self.post(f"/tasks/{task_id}/reply", {"reply": "Go ahead", "turn_id": asked_turn})
+        self.assertEqual(reply.status_code, 200, reply.json)
+        self.run_codex(task_id, answer, reply="Go ahead")
+        turns = server.tasks[task_id]["turns"]
+        self.assertEqual(len(turns), 2)
+        self.assertTrue(turns[1].get("completed_at"))
+        self.assertEqual(turns[0]["completed_at"], asked_end)
+        self.assertLessEqual(asked_end, turns[1]["started_at"])
+
     def test_choices_are_kept_only_for_a_question(self):
         """An answer that asks nothing has no choices, whatever Codex put in the list."""
         task_id = self.create()
