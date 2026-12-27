@@ -5,14 +5,19 @@ no test runs twice. Every token, code and account here is invented; no test reac
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -23,6 +28,7 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 
 import github_access as gh  # noqa: E402
 import github_mcp  # noqa: E402
+import github_runner  # noqa: E402
 
 
 class CloneLinkTests(GitRunnerCase):
@@ -67,6 +73,114 @@ class CloneLinkTests(GitRunnerCase):
             with self.subTest(repository=repository, folder=folder), self.assertRaises(gh.GitHubError):
                 self.runner.clone(repository, folder)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def publish(self, *names):
+        """Commit these files and put main on the stand-in for GitHub."""
+        git(self.repo, "add", *names)
+        git(self.repo, "commit", "-q", "-m", "more files")
+        git(self.repo, "push", "-q", self.remote.as_uri(), "HEAD:refs/heads/main")
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    def hidden_folder(self):
+        folder = Path(self.temp.name) / "hidden"
+        folder.mkdir()
+        self.runner.scratch = lambda: folder
+        return folder
+
+    def test_a_setting_in_the_target_folder_has_no_effect_while_a_clone_runs(self):
+        self.published()
+        target, hidden = self.share / "house", self.hidden_folder()
+        real_run = github_runner.run_group
+        reads = []
+
+        def run(args, env, timeout):
+            (target / ".git").mkdir(parents=True)
+            (target / ".git" / "config").write_text("[user]\n\tname = target\n")
+            (target / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            (target / ".git" / "objects").mkdir()
+            (target / ".git" / "refs").mkdir()
+            result = real_run(args, env, timeout)
+            clone = Path(args[2]) / args[-1]
+            self.assertTrue(clone.is_relative_to(hidden))
+            read_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(hidden),
+                        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            for folder in (clone, target):
+                reads.append(subprocess.run(["git", "-C", str(folder), "config", "user.name"],
+                                            env=read_env, capture_output=True, text=True).stdout.strip())
+            shutil.rmtree(target)
+            return result
+
+        with patch.object(github_runner, "run_group", side_effect=run):
+            result = self.runner.clone(REPO)
+        self.assertTrue(result["ok"], result["text"])
+        self.assertEqual(reads, ["", "target"])
+        self.assertEqual((target / "README.md").read_text(), "house\n")
+        self.assertNotIn("name = target", (target / ".git" / "config").read_text())
+
+    def test_a_clone_arrives_complete_or_leaves_nothing(self):
+        script = self.repo / "run.sh"
+        script.write_text("exit 0\n")
+        script.chmod(0o755)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "first.md").symlink_to("../README.md")
+        self.publish("run.sh", "docs")
+        target, hidden = self.share / "house", self.hidden_folder()
+        (hidden / "transfer-left").mkdir()  # by a worker that was stopped
+        broken, real_rename, real_copy = OSError(errno.EIO, "synthetic error"), os.rename, shutil.copyfileobj
+
+        def across(source, dest):  # /share is another mount than the worker's folder
+            if hidden.resolve() in Path(source).parents:
+                raise OSError(errno.EXDEV, "another mount")
+            real_rename(source, dest)
+
+        def last_step_fails(source, dest):
+            if hidden.resolve() not in Path(source).parents:
+                raise broken
+            across(source, dest)
+
+        def copy_fails_late(source, dest):
+            real_copy(source, dest)
+            raise broken
+
+        def a_user_makes_the_target(source, dest):
+            self.assertFalse((target / ".git").exists(), "an unfinished clone is at the target")
+            target.mkdir(exist_ok=True)
+            (target / "notes.txt").write_text("notes\n")
+            real_copy(source, dest)
+
+        def target_before_move(source, dest):
+            target.mkdir(exist_ok=True)
+            (target / "notes.txt").write_text("notes\n")
+            real_rename(source, dest)
+
+        for name, rename, copy, arrives, stays in (
+                ("same mount", real_rename, real_copy, True, []),
+                ("another mount", across, real_copy, True, []),
+                ("the move fails", broken, real_copy, False, []),
+                ("the copy fails", across, copy_fails_late, False, []),
+                ("the finished copy cannot be renamed", last_step_fails, real_copy, False, []),
+                ("the target is made during the copy", across, a_user_makes_the_target, False, ["house"]),
+                ("the target is made at the move", target_before_move, real_copy, False, ["house"])):
+            with self.subTest(name=name), patch.object(os, "rename", side_effect=rename), \
+                    patch.object(shutil, "copyfileobj", side_effect=copy):
+                if arrives:
+                    result = self.runner.clone(REPO)
+                    self.assertTrue(result["ok"], result["text"])
+                    self.assertEqual([path.name for path in self.share.iterdir()], ["house"])
+                    self.assertEqual(target.stat().st_mode & 0o777, self.repo.stat().st_mode & 0o777)
+                    self.assertEqual(git(target, "status", "--porcelain").stdout, "")
+                    self.assertTrue((target / "run.sh").stat().st_mode & 0o100)
+                    self.assertEqual(os.readlink(target / "docs" / "first.md"), "../README.md")
+                    git(target, "fsck", "--strict")
+                    shutil.rmtree(target)
+                else:
+                    with self.assertRaises(gh.GitHubError):
+                        self.runner.clone(REPO)
+                    self.assertEqual([path.name for path in self.share.iterdir()], stays)
+                    if stays:  # what a user made there is not changed
+                        self.assertEqual([path.name for path in target.iterdir()], ["notes.txt"])
+                        shutil.rmtree(target)
+                self.assertEqual(list(hidden.iterdir()), [])
 
     def test_link_sets_origin_and_writes_no_credential(self):
         real = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO, OTHER], config_root=self.config, share_root=self.share)

@@ -223,7 +223,7 @@ Each chat uses one of the three modes of the ChatGPT desktop app, and Read only.
 | Ask for approval | Codex edits Home Assistant's files. It asks you before anything that needs more access. |
 | Approve for me | Like Ask for approval, but Codex's own reviewer decides the requests. It does not ask you. |
 | Read only | Codex looks at your files. It asks you before every change. |
-| Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
+| Full access | Codex works without its sandbox and does not ask you first. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
 A new chat starts in the mode you picked last. Full access is not carried over: pick it again in each chat.
@@ -253,30 +253,53 @@ A push to GitHub follows the mode too, and so does a pull request, an issue or a
 
 To list repositories, fetch, pull, clone, link or read on GitHub needs no card.
 
-Codex can also install, update, start, stop, restart and uninstall apps (add-ons) for you. It asks before each of
-these, like before a change to a device, and after a change it tells you the app's version and state. An uninstall
-takes the app and its own data and settings away, and Codex reports it only after the readback shows the app is
-gone: there is no version to tell. For this the app has the Supervisor role `manager`. More:
+Codex can also install, update, start, stop, restart and uninstall apps (add-ons) for you, with the `ha` command in
+the shell. In Ask for approval each of those commands shows a card before it runs, because the sandbox has no
+network. An uninstall takes the app and its own data and settings away. For this the app has the Supervisor role
+`manager`. More:
 [Managing apps](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#managing-apps-add-ons).
+
+## How Codex works with Home Assistant
+
+Codex has the app's own access to Home Assistant, as in the Claude Code add-on. The key to Home Assistant is in the
+environment of every command Codex runs, in a chat, in a scheduled run, under remote control and in the terminal:
+`SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and the address as `HA_URL` (`http://supervisor/core`). The app
+hides the key's value in logs, steps and permission cards. The options **Home Assistant access token** and
+**Home Assistant API URL** have no effect; a value an earlier version saved can stay.
+
+Codex uses the Home Assistant MCP tools first, while the option **Enable Home Assistant MCP** is on: they find
+entities by name, read states, history and the error log, call services and edit dashboards. For the rest it uses
+the shell, with the key in its environment:
+
+- `ha`, the Supervisor's command line: `ha core check`, `ha core logs`, `ha core restart`, `ha apps`, `ha store`.
+- `curl` to `http://supervisor` with the key as a bearer token: the Core API, the Supervisor API and the apps.
+- `ha-ws`, which sends one WebSocket message to Home Assistant, for what neither `ha` nor REST can do.
+
+The sandbox of a chat has no network, so a command that uses the key cannot reach Home Assistant from inside it. In
+Ask for approval a user is asked before such a command: each one shows a card with the full command first. The
+add-on adds no limit of its own. An allowed command runs outside the sandbox and can do with the key all that the
+app may do in Home Assistant and in the Supervisor.
+
+Since 0.7 the add-on has no tools of its own for Home Assistant: the call tool, the app tools and the tools that
+saved an automation in Home Assistant's editor are gone, and with them the card that asked before a save. Codex
+edits an automation in its YAML file like the rest of your configuration, and manages apps with `ha`.
+More: [Home Assistant MCP](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-reference.md#home-assistant-mcp).
 
 ## Build an automation or add a device
 
-Codex has a guide for each of these two jobs. Both work in a chat on this page.
+You can ask Codex to help with either job in a chat on this page.
 
 **A new automation.** Say what you want, for example "Turn the porch light on at sunset."
 
-1. Codex looks up the devices by their names in your Home Assistant. It asks two questions at most, with short answers
-   as buttons.
-2. It saves the automation in Home Assistant's own editor. In Ask for approval and Read only, a card asks you first.
-3. The answer gives the automation's name, whether it is on, and a link to it. If it is on, Codex offers one test. The
-   test runs the actions and skips the conditions.
+1. Codex looks up the devices by their names in your Home Assistant and asks if a name is ambiguous.
+2. It writes the automation into `automations.yaml`. In Ask for approval and Approve for me it keeps a copy of the
+   file first, and the write needs no card. In Read only a card asks before the write.
+3. It runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those steps.
 
-Codex can also change an automation from that editor. To undo a save, ask in the chat that made it: Codex puts the
-earlier version back, or turns a new automation off. It does not delete it.
+Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. To undo a
+change, ask in the chat that made it: Codex puts the earlier copy of the file back, then checks and reloads.
 
-**A new device.** Say what you have, or attach a photo of its label. Codex checks what Home Assistant has found and gives
-you one step at a time, with a link to the right Home Assistant screen. You do the setup on that screen. Then Codex asks
-for the device's name and room, and sets them.
+**A new device.** Ask Codex for help with the device, or attach a photo of its label.
 
 Type a password, a Wi-Fi key or a pairing code only on the Home Assistant screen, never in the chat.
 
@@ -378,7 +401,7 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
   short starter file once. It is yours to change or delete. **Load starter** in the editor puts the starter text of
   the installed version there. It asks before it replaces other text, and nothing is written until you save.
-- The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
+- The app also sends built-in instructions with every chat on this page: folders, tools, logs, secrets and GitHub. Settings shows
   them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
   `/homeassistant`. Attachments are removed after 7 days or with the chat.
@@ -422,7 +445,10 @@ under **More options**. Each run is the next message in that chat, so Codex reme
 deleted or archived, or cannot continue, the run starts a new chat. For a new chat every time, set **Runs in** to
 **A new chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own.
 
-- A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
+- **Permissions**, under **More options**, is one of the four [permission modes](#permission-modes). A run with **Full
+  access** uses Ask for approval while the **Full access** switch in **Settings** is off.
+- A schedule runs up to 24 times per day, and all schedules together up to 64 times, in Home Assistant's time zone.
+- A run never waits for you. A step that needs your yes is refused at once, and the run finishes what it can. The run
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
   it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
   you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.

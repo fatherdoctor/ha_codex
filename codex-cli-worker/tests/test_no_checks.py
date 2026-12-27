@@ -82,19 +82,18 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         self.assertEqual(task["config_check"], server.EMPTY_CONFIG_CHECK)
         self.assertEqual(self.events[-1]["validation_errors"], [])
 
-    def test_codex_is_told_to_check_and_save_its_own_work(self):
+    def test_codex_checks_yaml_with_the_cli(self):
         """The options for the app's own check and save are gone; the instructions give both jobs to Codex."""
         for option in ("config_check", "auto_save_lovelace"):
             self.assertNotIn(option, server.DEFAULT_OPTIONS)
             self.assertNotIn(f"  {option}:", (WORKER / "config.yaml").read_text(encoding="utf-8"))
         instructions = server.build_page_instructions()
         self.assertIn("The worker checks nothing after you finish", instructions)
-        self.assertIn("run the home_assistant verify config_check operation", instructions)
-        self.assertIn("The worker saves no dashboard on its own", instructions)
+        self.assertIn("`ha core check`", instructions)
         self.assertNotIn("auto_save_lovelace", instructions)
 
-    def test_a_new_install_gets_both_jobs_in_its_editable_starter_file(self):
-        """The first-start writer puts the check and the save rules in AGENTS.md, where the owner can change them."""
+    def test_a_new_install_gets_cli_check_guidance_in_its_editable_starter_file(self):
+        """A new AGENTS.md points to the CLI check and the Home Assistant MCP server."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             agents = root / "addon_config" / "AGENTS.md"
@@ -103,10 +102,8 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(server.write_starter_agents_file())
             written = " ".join(agents.read_text(encoding="utf-8").split())
-        self.assertIn("After you change a YAML file under `/homeassistant`, run the `home_assistant` verify "
-                      "`config_check` operation", written)
-        self.assertIn("After you edit a storage dashboard, save it with `dashboard_readback` and "
-                      "`\"save_pending\":true`", written)
+        self.assertIn("`ha core check`", written)
+        self.assertIn("`home_assistant_mcp`", written)
         self.assertIn("The app checks and saves nothing on its own.", written)
 
     def test_credential_copies_are_still_removed_from_the_backup_folder(self):

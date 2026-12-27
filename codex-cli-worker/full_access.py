@@ -1,6 +1,6 @@
-"""Full access: an owner switch that lets a chat run Codex without its sandbox.
+"""Full access: an owner switch that lets a chat or a scheduled run use Codex without its sandbox.
 
-Off by default. When it is on, a chat whose permission mode is Full access runs
+Off by default. When it is on, a chat or a schedule whose permission mode is Full access runs
 Codex as the ChatGPT app's Full access does: the danger-full-access sandbox and
 the "never" approval policy (policy.MODES). Its commands reach /homeassistant, the
 network and everything the app's container can reach, with no sandbox around
@@ -33,13 +33,14 @@ REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 SOURCE_REQUIREMENTS = Path(__file__).resolve().parent / "gate" / "requirements.toml"
 IMAGE_REQUIREMENTS = Path("/usr/share/ha_codex/requirements.toml")
 
-# The administrator's confirmation names this text. A new wording gets a new
-# id, so a setting saved under an older warning is off until confirmed again.
+# The administrator's confirmation names this text. A setting saved under another id is off until confirmed again,
+# so the id changes only when the switch allows more than before. Words that say the same reach better keep it.
 WARNING_ID = "full-access-warning-2"
 WARNING = (
-    "Full access runs Codex's commands outside the sandbox. They can read and change everything in /homeassistant, "
-    "use the network, and reach everything this app's container can reach, without asking first. "
-    "Turn it on only if you accept that risk."
+    "Full access runs Codex's commands outside the sandbox, without asking first. They can read and change everything "
+    "in /homeassistant, /share and /media and the app's own files with the saved sign-ins, use the network, and reach "
+    "everything else this app's container can reach. Chats and scheduled runs set to Full access use it, and a chat in "
+    "the ChatGPT app can ask for it. Turn it on only if you accept that risk."
 )
 
 # The one line of the shipped requirements that names the allowed sandbox modes.

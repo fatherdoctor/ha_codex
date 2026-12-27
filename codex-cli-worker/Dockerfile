@@ -79,10 +79,30 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     requests \
     websocket-client
 
+# The `ha` command, the Supervisor's own command line, for the commands Codex runs (as in the Claude add-on). Apache-2.0,
+# https://github.com/home-assistant/cli. The program cannot print its version, so the SHA-256 sums are what pins it.
+ARG HA_CLI_VERSION=5.2.0
+ARG HA_CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987e7479
+ARG HA_CLI_SHA256_AARCH64=af8c03ccddb65d223d7b7dab1570197b8a2ff8fc7139c1db054d08a91a4f8073
+RUN case "${BUILD_ARCH}" in \
+        amd64) sum="${HA_CLI_SHA256_AMD64}" ;; \
+        aarch64) sum="${HA_CLI_SHA256_AARCH64}" ;; \
+        *) echo "unsupported arch ${BUILD_ARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /usr/local/bin/ha \
+        "https://github.com/home-assistant/cli/releases/download/${HA_CLI_VERSION}/ha_${BUILD_ARCH}" \
+    && echo "${sum}  /usr/local/bin/ha" | sha256sum -c - \
+    && chmod 0555 /usr/local/bin/ha \
+    && /usr/local/bin/ha --help > /dev/null
+
+# `ha-ws '<one JSON message>'`: one WebSocket message to Home Assistant, for what neither `ha` nor REST can do.
+COPY ha_ws.py /usr/local/bin/ha-ws
+RUN chmod 0555 /usr/local/bin/ha-ws && chown root:root /usr/local/bin/ha-ws && /usr/local/bin/ha-ws --help > /dev/null
+
 # The Home Assistant MCP server (option home_assistant_mcp), pinned with every package it needs and the SHA-256
 # of each wheel for amd64 and aarch64, in its own virtual environment so it cannot clash with the packages above.
 # Wheels only: nothing is compiled. The venv is read-only; hass_mcp.py says which tools Codex is offered.
-ARG HASS_MCP_VERSION=0.6.0
+ARG HASS_MCP_VERSION=0.6.4
 COPY hass-mcp.requirements.txt /usr/share/ha_codex/hass-mcp.requirements.txt
 RUN grep -qF "hass-mcp==${HASS_MCP_VERSION} " /usr/share/ha_codex/hass-mcp.requirements.txt \
     && python3 -m venv --without-pip /opt/hass-mcp \
@@ -98,7 +118,7 @@ RUN chmod 0555 /usr/share/ha_codex/hass_mcp_launch.py && chown root:root /usr/sh
 WORKDIR /data
 
 COPY run.sh /
-COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
+COPY server.py account_access.py auto_review.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
 COPY turn_answer.py /

@@ -141,6 +141,20 @@ def _call_targets(domain: str, data: str) -> list[str]:
         return _entity_ids(data.lower())
     return _data_targets(domain, parsed) if isinstance(parsed, dict) else []
 
+def _ha_command_confirmation(command: str) -> dict[str, str] | None:
+    """Describe one plain Home Assistant CLI command."""
+    match _split_command(command):
+        case ["ha", "apps", action, slug]:
+            return _app_confirmation({"action": action, "slug": slug})
+        case ["ha", "core", "restart"]:
+            return _service_confirmation("homeassistant", "restart", [])
+        case ["ha", "core", "check"]:
+            return {"what": "Check the Home Assistant configuration.", "where": "This Home Assistant.",
+                    "effect": "Home Assistant checks its configuration without applying changes."}
+        case _:
+            return None
+
+
 def _command_confirmation(command: str, cwd: str, network: str, alone: bool, whole: bool) -> dict[str, str]:
     """Plain words for a command: a Home Assistant action when it is one plain call, else the command itself.
 
@@ -149,6 +163,8 @@ def _command_confirmation(command: str, cwd: str, network: str, alone: bool, who
     if whole and (call := _plain_call(command or "")):
         domain, service, data = call
         return _service_confirmation(domain, service, _call_targets(domain, data))
+    if whole and (words := _ha_command_confirmation(command)):
+        return words
     where = f"In {cwd}" + (f", reaching {network}" if network else "") + "." if cwd else "On this Home Assistant."
     what = _refused_command(command) if alone else "Run one command outside the sandbox, shown below."
     return {"what": what, "where": where,

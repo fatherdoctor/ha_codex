@@ -258,6 +258,10 @@ def main():
                         "-c", 'model_providers.fixture.requires_openai_auth=false',
                         "-c", 'check_for_update_on_startup=false',
                         *verification_mcp_args(), *data_mcp_args(),
+                        # The app no longer launches these two tools; their code stays, so this test switches them on.
+                        "-c", 'mcp_servers.home_assistant_data.enabled_tools=["history", "statistics"]',
+                        "-c", 'mcp_servers.home_assistant_data.tools.history.approval_mode="approve"',
+                        "-c", 'mcp_servers.home_assistant_data.tools.statistics.approval_mode="approve"',
                         "-c", 'mcp_servers.home_assistant.env.HA_VERIFICATION_SOCKET=' + json.dumps(path),
                         "-c", 'mcp_servers.home_assistant_data.env.HA_DATA_SOCKET=' + json.dumps(data_path)]
                 args = [binary, "exec", "--sandbox", mode, "--skip-git-repo-check", "--json", "--model", "gpt-5.1-codex",

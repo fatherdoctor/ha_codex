@@ -434,11 +434,11 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(self.ask(name="Desk plug")["status"], "unavailable")
         self.assertEqual(self.sessions, [READ_BOTH])
 
-    def test_the_launch_and_the_cards_follow_the_tool_lists(self):
+    def test_device_tools_are_retired_from_launch_and_keep_their_legacy_cards(self):
         args = server.build_app_server_args()
         for tool, mode in (("device", "prompt"), ("device_read", "approve")):
             with self.subTest(tool=tool):
-                self.assertIn(f'mcp_servers.home_assistant_setup.tools.{tool}.approval_mode="{mode}"', args)
+                self.assertFalse(any(arg.startswith(f'mcp_servers.home_assistant_setup.tools.{tool}.') for arg in args))
                 self.assertEqual(("home_assistant_setup", tool) in approvals.TOOL_CARDS, mode == "prompt")
 
 

@@ -34,6 +34,9 @@ actions and the notifications. The whole route, from the repository link to a fi
 ## Features
 
 - A chat with saved conversations, image attachments and four permission modes.
+- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
+  `HA_TOKEN`) is in the environment of its commands, the Home Assistant MCP server comes first, and for the rest the
+  shell with `ha`, `curl` and `ha-ws`. In **Ask for approval** each command that uses the key shows a card.
 - Codex edits your configuration folder. In **Ask for approval** and **Read only**, it asks before a step that needs
   more access, and only an administrator can answer. In **Approve for me**, Codex's own reviewer answers instead, and
   **Full access** asks nothing.

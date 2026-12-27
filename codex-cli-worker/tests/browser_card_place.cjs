@@ -1,10 +1,19 @@
 // Where the permission cards of an exchange stand: below the working lines and above the answer, in the order of the
-// requests, waiting or answered. Called from browser_smoke.cjs against web_fixture.py.
+// requests, waiting or answered. Called from browser_smoke.cjs against web_fixture.py; it also runs alone.
 // 1. Live: a waiting card is below the working lines, and its closed line stays there after "Allow once".
 // 2. Invented exchanges, at phone and desktop width: the order, no card twice, no line wider than its exchange.
 // 3. A new card above a long partial answer comes into view once; answering it leaves the card and the scroll there.
+// 4. On a phone with no AGENTS.md: a waiting question and a waiting permission request each keep the "No workspace
+//    instructions yet" note away and their answer button is reached; after the answer the note is back, and after
+//    Dismiss it stays away. The note's two buttons are pills, like the other card buttons.
+// 5. A question of Codex with choices waits at "waiting_for_input" too, and a late read of the file does not bring
+//    the note back over a card that still waits.
+// 6. The welcome screen holds no waiting card, so the note is back there; saving the instructions makes the file
+//    exist, so the note stays away for good.
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
 
 const PAGE = "http://127.0.0.1:9137/preview/";
 const CHAT = "preview-00";
@@ -186,6 +195,136 @@ async function checkView(page, size) {
   assert.deepEqual(measured.wide, [], `${label}: wider than the exchange`);
 }
 
+/** The two cards that wait for an answer in the note test, each with the button that answers it. */
+const NOTE_CARDS = [
+  { name: "permission request", button: "Allow once",
+    approval: () => request("three", "pending") },
+  { name: "question", button: "Send answer",
+    approval: () => ({ approval_id: "card-place-ask", kind: "question", status: "pending",
+      question: "Which room should I warm first?", scope: "sensor.history" }) },
+];
+
+/** The invented exchange of one note case: one card, "pending" while it waits, "allowed" once it is answered. */
+function noteTurn(kind, status, extra) {
+  const { approval } = NOTE_CARDS.find((item) => item.name === kind);
+  return turn("t1", {
+    ...(status === "pending" ? RUNNING : { summary: "Answer" }),
+    approvals: [{ ...approval(), status }], ...extra,
+  });
+}
+
+/** On a phone with no AGENTS.md: the note waits its turn while a card waits, and Dismiss keeps it away for good.
+ * Each assertion turns red when one part of the wiring is taken out:
+ * - "the note shows with nothing waiting" guards the read of the file (agentsHintMissing in studio.js);
+ * - "the waiting card keeps the note away" guards hintWaits in renderTask (chat-thread.js) and the call of
+ *   setAgentsHintWaiting (studio.js); without either the note stays over the answer buttons;
+ * - "the hiding is not a dismissal" guards that setAgentsHintWaiting writes no dismissal key;
+ * - "after the answer the note is back" guards that renderTask recomputes the flag on every redraw;
+ * - "Dismiss keeps the note away" guards the dismissal key in setAgentsHintWaiting.
+ */
+async function checkNote(page) {
+  const { width, height } = SIZES[0];
+  const hint = page.locator("#agents-hint");
+  const forget = () => page.evaluate(() => localStorage.removeItem("codex-agents-hint-dismissed"));
+  // No AGENTS.md, so the note has something to say; the dismissal of an earlier check must not carry over.
+  await page.route("**/agents", (route) => route.fulfill({ json: { ok: true, exists: false, content: "" } }));
+  await page.addInitScript(() => localStorage.removeItem("codex-agents-hint-dismissed"));
+  await page.addInitScript((id) => localStorage.setItem("codex-last-chat", id), CHAT);
+  await page.goto(PAGE);
+  await page.waitForFunction((id) => state.id === id && state.task && !state.loading, CHAT);
+  await holdChat(page);
+  await hint.waitFor();
+  assert.equal(await hint.isVisible(), true, `${width}px: the note shows with nothing waiting`);
+  // The note's two buttons take the pill shape of the other card buttons, not the plain 9 px corner.
+  const radii = await page.locator("#agents-hint .settings-actions > button").evaluateAll(
+    (buttons) => buttons.map((button) => parseFloat(getComputedStyle(button).borderTopLeftRadius)));
+  assert.ok(radii.length === 2 && radii.every((radius) => radius >= 20), `the note's buttons are pills: ${radii}`);
+  for (const item of NOTE_CARDS) {
+    const label = `${item.name} at ${width}px`;
+    await forget();
+    await draw(page, [noteTurn(item.name, "allowed")]);
+    assert.equal(await hint.isVisible(), true, `${label}: the note shows with nothing waiting`);
+    await draw(page, [noteTurn(item.name, "pending")]);
+    assert.equal(await hint.isVisible(), false, `${label}: the waiting card keeps the note away`);
+    assert.equal(await page.evaluate(() => localStorage.getItem("codex-agents-hint-dismissed")), null,
+      `${label}: the hiding is not a dismissal`);
+    const box = await page.getByRole("button", { name: item.button, exact: true }).boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= height, `${label}: the ${item.button} button is reached`);
+    // The same holds when the waiting card stands above a partial answer of its exchange.
+    await draw(page, [noteTurn(item.name, "pending", { summary: "Part" })]);
+    assert.equal(await hint.isVisible(), false, `${label}: a card above a partial answer keeps the note away too`);
+    await draw(page, [noteTurn(item.name, "allowed")]);
+    assert.equal(await hint.isVisible(), true, `${label}: after the answer the note is back`);
+    await page.locator("#agents-hint-dismiss").click();
+    await draw(page, [noteTurn(item.name, "pending")]);
+    assert.equal(await hint.isVisible(), false, `${label}: Dismiss keeps the note away`);
+    await draw(page, [noteTurn(item.name, "allowed")]);
+    assert.equal(await hint.isVisible(), false, `${label}: and keeps it away with nothing waiting`);
+  }
+  // A question of Codex with choices waits for its answer too; its task stands at "waiting_for_input", not "running".
+  {
+    const label = `question of Codex at ${width}px`;
+    const asked = { question: "Which room should I warm first?", choices: ["The porch", "The study"] };
+    await forget();
+    await draw(page, [turn("t1", { status: "waiting_for_input", completed_at: null, ...asked })]);
+    assert.equal(await hint.isVisible(), false, `${label}: the waiting question keeps the note away`);
+    const box = await page.getByRole("button", { name: "The porch", exact: true }).boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= height, `${label}: the choice button is reached`);
+    await draw(page, [turn("t1", { status: "completed", completed_at: "2026-01-01T10:00:09+00:00", ...asked })]);
+    assert.equal(await hint.isVisible(), true, `${label}: after the answer the note is back`);
+  }
+  // The read of the file can answer after a card already waits (as on a reload with a remembered chat): away.
+  await forget();
+  await draw(page, [noteTurn("permission request", "pending")]);
+  assert.equal(await hint.isVisible(), false, "a late read: the waiting card keeps the note away");
+  await page.evaluate(() => loadAgentsHint());
+  assert.equal(await hint.isVisible(), false, "a late read: the note is not shown over the waiting card");
+  await page.unroute("**/agents");
+}
+
+/** On a phone with no AGENTS.md: the welcome screen holds no waiting card, and saving the instructions keeps the
+ * note away for good. Each assertion turns red when one part of the wiring is taken out:
+ * - "nothing waits on the welcome screen" guards the chat-view listener in studio.js that clears the waiting flag
+ *   when no chat is open; without it a chat left waiting keeps the note hidden on the welcome screen;
+ * - "the note stays away once the instructions are saved" guards that a save clears agentsHintMissing in studio.js;
+ *   without it the next redraw brings the note back over a file that now exists.
+ */
+async function checkNoteEdges(page) {
+  const { width } = SIZES[0];
+  const hint = page.locator("#agents-hint");
+  const forget = () => page.evaluate(() => localStorage.removeItem("codex-agents-hint-dismissed"));
+  await page.route("**/agents", (route) => route.fulfill({ json: { ok: true, exists: false, content: "" } }));
+  await page.addInitScript(() => localStorage.removeItem("codex-agents-hint-dismissed"));
+  await page.addInitScript((id) => localStorage.setItem("codex-last-chat", id), CHAT);
+  await page.goto(PAGE);
+  await page.waitForFunction((id) => state.id === id && state.task && !state.loading, CHAT);
+  await holdChat(page);
+  await hint.waitFor();
+  // The welcome screen: after a waiting chat, nothing waits there, so the note is back.
+  await forget();
+  await draw(page, [noteTurn("permission request", "pending")]);
+  assert.equal(await hint.isVisible(), false, `${width}px welcome: the waiting chat keeps the note away`);
+  await page.evaluate(() => selectChat(null));
+  await page.waitForFunction(() => state.task === null && !state.loading);
+  assert.equal(await hint.isVisible(), true,
+    `${width}px welcome: nothing waits on the welcome screen, so the note is back`);
+  // Back in a chat only the file holds the note; saving the instructions makes the file exist, so it stays away.
+  // The refresh poll is already stopped by the holdChat above, so the invented turn is not read over.
+  await page.evaluate((id) => selectChat(id), CHAT);
+  await page.waitForFunction((id) => state.id === id && state.task && !state.loading, CHAT);
+  await draw(page, [noteTurn("permission request", "allowed")]);
+  assert.equal(await hint.isVisible(), true, `${width}px save: the note shows before the save`);
+  await page.locator("#agents-hint-open").click();
+  await page.waitForFunction(() => !document.getElementById("agents").disabled);
+  await page.locator("#agents").fill("Invented workspace rules.");
+  await page.locator("#save-agents").click();
+  await page.waitForFunction(() => /saved/.test(document.getElementById("workspace-result").textContent));
+  await page.evaluate(() => renderTask(true));
+  assert.equal(await hint.isVisible(), false,
+    `${width}px save: the note stays away once the instructions are saved`);
+  await page.unroute("**/agents");
+}
+
 module.exports = async function checkCardPlace(browser, output, errors) {
   const live = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   live.on("pageerror", (error) => errors.push(error.message));
@@ -202,5 +341,30 @@ module.exports = async function checkCardPlace(browser, output, errors) {
     await checkView(page, size);
     await page.close();
   }
+  const phone = await browser.newPage({ viewport: SIZES[0] });
+  phone.on("pageerror", (error) => errors.push(error.message));
+  await checkNote(phone);
+  await phone.close();
+  const edges = await browser.newPage({ viewport: SIZES[0] });
+  edges.on("pageerror", (error) => errors.push(error.message));
+  await checkNoteEdges(edges);
+  await edges.close();
   assert.deepEqual(errors, [], "no page error");
 };
+
+/** Run these checks on their own; the picture of a finished exchange goes to the output folder. */
+async function main() {
+  const { chromium } = require("playwright");
+  const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
+  fs.mkdirSync(output, { recursive: true });
+  const browser = await chromium.launch(
+    process.env.CODEX_CHAT_BROWSER ? { channel: process.env.CODEX_CHAT_BROWSER } : {});
+  try {
+    const errors = [];
+    await checkCardPlace(browser, output, errors);
+    console.log("PASS: permission cards keep their place, and the note above the message box waits while a card waits.");
+  } finally {
+    await browser.close();
+  }
+}
+if (require.main === module) main().catch((error) => { console.error(error); process.exit(1); });

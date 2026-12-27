@@ -8,6 +8,8 @@
  * starts Codex with Full access's own settings.
  */
 let fullAccess = null;
+// While a change is under way, a status read that arrives must not free the button.
+let fullAccessSaving = false;
 
 /** Show the setting everywhere the page marks it. */
 function renderFullAccess(setting) {
@@ -17,7 +19,7 @@ function renderFullAccess(setting) {
   document.body.dataset.fullAccess = on ? "on" : "off";
   $("full-access-state").textContent = on ? "On. Chats set to Full access run outside the sandbox." : "Off.";
   $("full-access-toggle").textContent = on ? "Turn off Full access" : "Turn on Full access";
-  $("full-access-toggle").disabled = false;
+  $("full-access-toggle").disabled = fullAccessSaving;
   const option = document.querySelector('[data-mode="full-access"]');
   option.disabled = !on;
   $("full-access-option-text").textContent = on
@@ -40,17 +42,30 @@ function forgetFullAccessChoices() {
   if (state.task?.permission_mode === "full-access") state.task.permission_mode = "default";
 }
 
-/** Save the setting; turning it on sends the id of the warning the owner confirmed. */
+/** Read the setting from the worker and show it. */
+async function loadFullAccess() {
+  const data = await api("full-access");
+  renderFullAccess(data.full_access);
+}
+
+/**
+ * Save the setting; turning it on sends the id of the warning the owner confirmed. A failed
+ * request can still have changed the setting, so the page then shows what the worker has.
+ */
 async function saveFullAccess(enabled) {
   const result = $("full-access-result");
+  fullAccessSaving = true;
   $("full-access-toggle").disabled = true;
   try {
     const body = enabled ? { enabled, confirm: fullAccess.warning_id } : { enabled };
-    const data = await api("full-access", body);
+    const data = await api("full-access", body, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
     renderFullAccess(data.full_access);
     result.textContent = enabled ? "Full access is on." : "Full access is off.";
   } catch (error) {
     result.textContent = error.message;
+    await loadFullAccess().catch(() => {}); // The line above already names the failure.
+  } finally {
+    fullAccessSaving = false;
     $("full-access-toggle").disabled = false;
   }
 }
@@ -70,4 +85,4 @@ $("full-access-confirm").onclick = () => {
   saveFullAccess(true);
 };
 document.addEventListener("worker-status", event => renderFullAccess(event.detail.full_access));
-api("full-access").then(data => renderFullAccess(data.full_access)).catch(() => {});
+loadFullAccess().catch(() => {});

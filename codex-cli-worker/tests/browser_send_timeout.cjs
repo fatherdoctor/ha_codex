@@ -1,8 +1,8 @@
 // A request that gets no answer ends after its limit. The send and the list routes below never answer,
 // so the page's own limit must end each send: the page is free, the typed text stays, and the plain line
-// says nobody knows whether the request arrived. Two requests that are known to take longer (the message
-// send that carries attached files, the download of a file for the share sheet) wait past the short limit
-// and still arrive. Run with tests/web_fixture.py serving the page. Every chat and message
+// says nobody knows whether the request arrived. Requests that are known to take longer (the message send
+// that carries attached files, the download of a file for the share sheet, the slow steps of Remote Control
+// and Full access) wait past the short limit and still arrive. Run with tests/web_fixture.py serving the page. Every chat and message
 // here is synthetic. browser_smoke.cjs runs this file; it also runs alone. The first checks load the real
 // chat-core.js in a stubbed page without a browser or a fixture: "node browser_send_timeout.cjs core"
 // runs those alone.
@@ -11,6 +11,7 @@ const zlib = require("node:zlib");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { unpauseRemote } = require("./remote_unpaused.cjs");
 
 const BASE = "http://127.0.0.1:9137/preview/";
 const TYPED = "A message that never gets an answer.";
@@ -470,6 +471,149 @@ async function checkCallerSignal(browser, errors) {
   await context.close();
 }
 
+// The worker's own field for the code that a person types, and an invented value made at run time.
+const PAIRING_FIELD = "pairing_code";
+const value = "x".repeat(8);
+const REMOTE_ON = {
+  enabled: true, available: true, state: "ready", message: "Ready.",
+  machine_name: "Home Assistant", configured_name: "Home Assistant", log: [],
+};
+const REMOTE_OFF = { ...REMOTE_ON, enabled: false, state: "off", message: "Off." };
+
+/** The answer of the Full access route; the page needs the warning and its id to turn it on. */
+const fullAccessAnswer = (enabled) => ({
+  ok: true,
+  full_access: { enabled, warning: "A synthetic warning.", warning_id: "synthetic-warning" },
+});
+
+/** Open the remote connection window and press one of its buttons, once the state is shown. */
+async function pressRemote(page, button) {
+  await page.evaluate(() => openConnection());
+  await page.waitForFunction((id) => {
+    const node = document.querySelector(id);
+    return !node.hidden && !node.disabled && document.body.dataset.connection === "ready";
+  }, button);
+  await page.locator(button).click();
+}
+
+/** Turn Full access on: the button in Settings, then the confirmed warning. */
+async function pressFullAccess(page) {
+  await page.waitForFunction(() => !document.querySelector("#full-access-toggle").disabled);
+  await page.evaluate(() => {
+    document.querySelector("#full-access-toggle").click();
+    document.querySelector("#full-access-confirm").click();
+  });
+}
+
+// Delay each answer to cover the worker command and its cleanup. For stop and Full access,
+// include the wait for another stop already running.
+const SLOW_STEPS = [
+  {
+    name: "a new pairing code",
+    post: "remote-control/pair",
+    read: "remote-control",
+    workerMs: 96000,
+    before: { ok: true, remote_control: REMOTE_ON },
+    after: { ok: true, remote_control: { ...REMOTE_ON, [PAIRING_FIELD]: value } },
+    press: (page) => pressRemote(page, "#remote-control-pair"),
+    shown: ["#remote-control-card .pairing-code", value],
+  },
+  {
+    name: "Remote Control turned off",
+    post: "remote-control/stop",
+    read: "remote-control",
+    workerMs: 73000,
+    before: { ok: true, remote_control: REMOTE_ON },
+    after: { ok: true, remote_control: REMOTE_OFF },
+    press: (page) => pressRemote(page, "#remote-control-stop"),
+    shown: ["#remote-control-status", "Off. When on"],
+  },
+  {
+    name: "Full access turned on",
+    post: "full-access",
+    read: "full-access",
+    workerMs: 73000,
+    before: fullAccessAnswer(false),
+    after: fullAccessAnswer(true),
+    press: pressFullAccess,
+    shown: ["#full-access-result", "Full access is on."],
+  },
+  {
+    name: "Full access turned on, and the answer is lost",
+    post: "full-access",
+    read: "full-access",
+    lost: true,
+    workerMs: 91000,
+    before: fullAccessAnswer(false),
+    after: fullAccessAnswer(true),
+    press: pressFullAccess,
+    // The page reads the setting again: the change arrived, so the button now turns it off.
+    shown: ["#full-access-toggle", "Turn off Full access"],
+  },
+];
+
+/**
+ * One slow step: the page's clock moves past the time the worker can take, and only then the answer comes.
+ * It must still reach the page. A lost answer ends at the page's limit, and the page shows what the worker has.
+ */
+async function checkSlowStep(browser, errors, item) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.clock.install();
+  let answer = item.before;
+  let posts = 0;
+  const ended = [];
+  page.on("requestfailed", (request) => {
+    if (request.method() === "POST" && request.url().endsWith(`/${item.post}`)) ended.push(request.url());
+  });
+  let release;
+  const released = new Promise((done) => (release = done));
+  let arrive;
+  const arrived = new Promise((done) => (arrive = done));
+  /** Hold the change until the check releases it; a lost answer never comes. */
+  const change = async (route) => {
+    posts += 1;
+    if (item.lost) answer = item.after; // The worker made the change; only its answer is lost.
+    arrive();
+    if (item.lost) return;
+    await released;
+    answer = item.after;
+    await reply(route, { json: answer });
+  };
+  /** Answer a request; the page may have ended it already when its clock moved. */
+  const reply = (route, options) => route.fulfill(options).catch(() => {});
+  await unpauseRemote(page);
+  // The fixture's status also carries the Full access setting; without it only the setting's own route speaks.
+  await page.route("**/preview/status", async (route) => {
+    const response = await route.fetch();
+    const { full_access: _setting, ...rest } = await response.json();
+    await reply(route, { response, json: rest });
+  });
+  await page.route(`**/preview/${item.read}`, (route) =>
+    route.request().method() === "POST" ? change(route) : reply(route, { json: answer }),
+  );
+  if (item.post !== item.read) await page.route(`**/preview/${item.post}`, change);
+  await page.goto(BASE);
+  await page.locator(".chat-row").first().waitFor({ state: "attached" });
+  await item.press(page);
+  await arrived;
+  await page.clock.fastForward(item.workerMs);
+  release();
+  await page.waitForFunction(
+    ([selector, text]) => document.querySelector(selector)?.textContent.includes(text),
+    item.shown,
+  );
+  assert.equal(ended.length, item.lost ? 1 : 0, `${item.name}: the page's limit is wrong`);
+  assert.equal(posts, 1, `${item.name}: the request was sent ${posts} times`);
+  if (item.lost) {
+    await page.waitForFunction(() => !document.querySelector("#full-access-toggle").disabled);
+    assert.match(await page.locator("#full-access-result").textContent(), /Nobody knows whether it arrived/, item.name);
+  }
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await context.close();
+}
+
 async function testSendTimeout(browser, errors) {
   await checkCoreInNode();
   checkSendAsksLongerLimit();
@@ -477,8 +621,9 @@ async function testSendTimeout(browser, errors) {
   await checkCallerSignal(browser, errors);
   await checkUploadWait(browser, errors);
   await checkDownloadWait(browser, errors);
+  for (const item of SLOW_STEPS) await checkSlowStep(browser, errors, item);
   console.log(
-    "PASS: the limits of the real chat-core.js checked without a browser (15 seconds for every request, the longer one for the send that carries attached files and the share-sheet download, the plain line, the longest one for the clone of a repository, the caller's own error, a body or a session renewal that never ends, a limit cleared when its request is complete, the caller's signal let go); a route that never answers ends after the 15-second limit (a new chat's first message, a message to a saved chat) even when the reads after it get no answer either; the typed text stays, the page is free at the moment the plain line shows, and nothing is sent again; the message send that carries attached files and the download of a file for the share sheet wait past the short limit and still arrive; a signal of the caller ends the request with its own error",
+    "PASS: the limits of the real chat-core.js checked without a browser (15 seconds for every request, the longer one for the send that carries attached files and the share-sheet download, the plain line, the longest one for the clone of a repository, the caller's own error, a body or a session renewal that never ends, a limit cleared when its request is complete, the caller's signal let go); a route that never answers ends after the 15-second limit (a new chat's first message, a message to a saved chat) even when the reads after it get no answer either; the typed text stays, the page is free at the moment the plain line shows, and nothing is sent again; the message send that carries attached files and the download of a file for the share sheet wait past the short limit and still arrive; a new pairing code, Remote Control turned off and a change of Full access wait longer than the worker's own limit, and a lost answer about Full access makes the page read the setting again; a signal of the caller ends the request with its own error",
   );
 }
 

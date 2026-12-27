@@ -62,7 +62,7 @@ class GrantLayerLaunchTests(unittest.TestCase):
             with self.subTest(launch=name):
                 servers = configured_servers(args)
                 # The other tool servers are still there, so the parsing above is not what makes this pass.
-                self.assertIn("home_assistant", servers)
+                self.assertIn("home_assistant_data", servers)
                 self.assertNotIn(REMOVED_SERVER, servers)
                 for module in REMOVED_MODULES:
                     self.assertFalse(any(module in arg for arg in args))
@@ -214,7 +214,6 @@ class HouseRulesTests(unittest.TestCase):
              patch.object(server, "AGENTS_PATH", Path(folder) / "AGENTS.md"), \
              patch.object(server, "attached_image_note", return_value=""), \
              patch.object(server, "backup_instructions", return_value=""), \
-             patch.object(server, "home_assistant_api_instructions", return_value=""), \
              patch.object(server, "ha_docs_note", return_value=""), \
              patch.object(server, "read_options", return_value={}):
             absent = server.exchange_info("synthetic", None, include_rules=True)["rules"]

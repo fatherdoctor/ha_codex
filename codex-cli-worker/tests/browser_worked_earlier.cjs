@@ -5,11 +5,15 @@
 // 2. Opening it loads that exchange's saved steps once, from the worker, by its turn id.
 // 3. A step's output opens and closes inside the earlier list, and the latest answer's list is unchanged.
 // 4. The open line stays open when the chat is drawn again, without a second fetch.
+// 5. An exchange that ends with a question keeps its time and its steps: the question's line and the answer's line
+//    both show, and the two times add up to no more than the chat took.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
 const base = 'http://127.0.0.1:9137/preview/';
-const WORKED = /^Worked for \d+s$/;
+const WORKED = /^Worked for (?:(\d+)m )?(\d+)s$/;
+// The fixture answers a message that starts with "Ask me" with a question and two choices.
+const ASKED = 'Ask me before you remove the duplicate automation.';
 
 /** Send a message in the open chat and wait until its exchange ends with a closed "Worked for" line. */
 async function sendAndFinish(page, text) {
@@ -110,14 +114,83 @@ async function checkWidth(browser, width, height) {
   await context.close();
 }
 
+/** The seconds a "Worked for" line counts, from its words. */
+function workedSeconds(text, label) {
+  const match = WORKED.exec(text);
+  assert.ok(match, `${label}: the line reads "${text}", not a time`);
+  return Number(match[1] || 0) * 60 + Number(match[2]);
+}
+
+/**
+ * An exchange that ends with a question keeps its time and its steps, like every other one: its own line shows while
+ * the question waits, the answer's line shows once it is answered, and the two times add up to no more than the chat
+ * took from its first message to its last.
+ */
+async function checkQuestion(browser, width, height) {
+  const label = `question at width ${width}`;
+  const context = await browser.newContext({viewport: {width, height}});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base);
+  await page.locator('.chat-row').first().waitFor();
+  await page.locator('#new-chat').evaluate(el => el.click());
+  await page.locator('#message').fill(ASKED);
+  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+  const choices = page.locator('#messages .choices .choice');
+  await choices.first().waitFor();
+  const latest = page.locator('#activity .activity-toggle').filter({hasText: WORKED});
+  await latest.waitFor();
+  const asked = await latest.textContent();
+  await choices.nth(0).click();
+  await page.locator('#messages').getByText('Preview response: Go ahead', {exact: true}).waitFor();
+
+  // The question is an earlier answer now: its own line keeps that time, and opens its steps as every earlier one does.
+  const earlier = page.locator('.exchange').nth(0);
+  const earlierToggle = earlier.locator('.activity.worked > .activity-toggle');
+  await earlierToggle.waitFor();
+  assert.equal(await earlierToggle.textContent(), asked,
+    `${label}: the question keeps the time it showed while it waited`);
+  await earlierToggle.click();
+  // The steps load from the worker. A group of two or more rows folds them under its own heading and starts closed,
+  // as in checkWidth above, so wait for what the open list shows first and then open that group.
+  await earlier.locator('.activity-steps .step-group-head, .activity-steps .step-group > .step').first().waitFor();
+  const head = earlier.locator('.activity-steps .step-group-head').first();
+  if (await head.count()) {
+    await head.click();
+    await earlier.locator('.activity-steps .step:visible').first().waitFor();
+  }
+  await latest.waitFor();
+
+  const times = await page.evaluate(() => state.task.turns.map(turn => ({
+    start: Date.parse(turn.started_at || ''),
+    end: Date.parse(turn.completed_at || ''),
+  })));
+  assert.equal(times.length, 2, `${label}: the question and the answer to it`);
+  const askedSeconds = workedSeconds(asked, label);
+  const answerSeconds = workedSeconds(await latest.textContent(), label);
+  assert.equal(askedSeconds, Math.floor((times[0].end - times[0].start) / 1000),
+    `${label}: the question's time is its own exchange's`);
+  assert.equal(answerSeconds, Math.floor((times[1].end - times[1].start) / 1000),
+    `${label}: the answer's time is its own exchange's`);
+  assert.ok(times[0].end <= times[1].start, `${label}: the question ended before its answer began`);
+  assert.ok(askedSeconds + answerSeconds <= (times[1].end - times[0].start) / 1000,
+    `${label}: the two times add up to no more than the chat took`);
+  assert.deepEqual(errors, [], `${label}: no page errors`);
+  await context.close();
+}
+
 (async () => {
   const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   try {
-    for (const [width, height] of [[390, 844], [1280, 900]]) await checkWidth(browser, width, height);
+    for (const [width, height] of [[390, 844], [1280, 900]]) {
+      await checkWidth(browser, width, height);
+      await checkQuestion(browser, width, height);
+    }
   } finally {
     await browser.close();
   }
-  console.log('PASS: earlier answers open their saved steps at phone and desktop width');
+  console.log('PASS: earlier answers open their saved steps, and a question keeps its time, at phone and desktop width');
 })().catch(error => {
   console.error(error);
   process.exit(1);

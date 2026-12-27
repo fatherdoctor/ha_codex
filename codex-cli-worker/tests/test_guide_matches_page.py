@@ -1,4 +1,5 @@
-"""The guide names each slash command of the page, and the README's links into the guide reach a heading."""
+"""The guide names each slash command of the page, the README's links into the guide reach a heading, and the docs
+a user reads say what 0.7 does with Home Assistant access."""
 import re
 import unittest
 from pathlib import Path
@@ -29,6 +30,97 @@ class GuideTests(unittest.TestCase):
         self.assertTrue(links)
         headings = {anchor(text) for text in re.findall(r"^#+ (.+)$", self.guide, re.MULTILINE)}
         self.assertEqual(links - headings, set())
+
+
+class HomeAssistantAccessDocsTests(unittest.TestCase):
+    """The docs a user reads say what 0.7 does with Home Assistant access: the key in the environment as in the
+    Claude add-on, the MCP server first and then the shell with `ha`, `curl` and `ha-ws`, the add-on's own Home
+    Assistant tools gone, an automation edited in its YAML file, checked and reloaded, and a card for each command
+    with the key in Ask for approval. Every check is scoped to the doc, section or paragraph the change wrote, so
+    the test is red with the 0.6 docs and turns red when any one part of the change is taken out."""
+
+    ROOT = WORKER.parent
+
+    # One row per place the change wrote: the doc, ("section", heading) or ("para", opening words) or None for the
+    # whole doc, the facts the new text must hold there, and the 0.6 text that must no longer be there.
+    CASES = (
+        ("codex-cli-worker/DOCS.md", ("section", "## How Codex works with Home Assistant"),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`HA_URL`", "`ha`", "`curl`", "`ha-ws`", "Claude Code add-on",
+          "a user is asked", "no tools of its own for Home Assistant", "the card that asked before a save"),
+         ()),
+        ("codex-cli-worker/DOCS.md", ("section", "## Build an automation or add a device"),
+         ("automations.yaml", "`ha core check`", "checks and reloads"),
+         ("own editor", "from that editor")),
+        ("codex-cli-worker/DOCS.md", None,
+         ("with the `ha` command in", "shows a card before it runs"),
+         ("like before a change to a device",)),
+        ("README.md", ("section", "## What it does"),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`", "Claude Code add-on",
+          "codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant"),
+         ()),
+        ("README.md", ("section", "## An example, step by step"),
+         ("automations.yaml", "`ha core check`", "keeps a copy", "checks and reloads"),
+         ("asks to save the automation", "own automation editor", "Home Assistant saves the automation")),
+        ("codex-cli-worker/README.md", ("section", "## Features"),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`", "Claude Code add-on", "shows a card"),
+         ()),
+        ("docs/app-reference.md", ("section", "## Checks and dashboard changes"),
+         ("first", "`ha`", "`curl`", "`ha-ws`"),
+         ()),
+        ("docs/app-reference.md", ("para", "Codex uses the Home Assistant MCP server first."),
+         ("Claude Code add-on", "a user is\nasked", "Home Assistant tools are gone", "`ha-ws`", "`ha core check`"),
+         ()),
+        ("docs/app-reference.md", ("section", "### Changes to the house"),
+         ("has no tools of its own for Home Assistant", "edited in its YAML file", "`ha core check`"),
+         ("starts no Home Assistant tool server of its own",)),
+        ("docs/app-reference.md", ("para", "**What it can reach.**"),
+         ("Since 0.7 the Supervisor token **is** in the shell's environment", "`SUPERVISOR_TOKEN` and `HA_TOKEN`"),
+         ("The Supervisor token is not in the shell's environment",)),
+        ("docs/app-reference.md", None,
+         ("an approval adds no credential a command did not already hold",),
+         ("expose the Supervisor token to Codex",)),
+        ("codex-cli-worker/VERIFICATION.md", ("para", "**Codex can check its own work in Home Assistant during a task:**"),
+         ("Claude Code add-on", "the key is in the environment"),
+         ("no `HA_TOKEN` setting",)),
+        ("codex-cli-worker/VERIFICATION.md", ("section", "## Task tools"),
+         ("registers no tool server of its own", "shows a card before it runs"),
+         ("registers a trusted `home_assistant` stdio MCP server for each task",
+          "registers no tool server of its own for a task")),
+        ("codex-cli-worker/VERIFICATION.md", ("section", "## Authentication"),
+         ("with the key in its environment", "Claude Code add-on"),
+         ("for the two tools that manage apps",)),
+        ("codex-cli-worker/VERIFICATION.md", ("section", "## Credential and recovery boundaries"),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`HA_URL`", "a user is asked"),
+         ("Supervisor credentials are removed from AI subprocess environments", "retains its opt-in behavior")),
+    )
+
+    def section(self, text, heading):
+        """The part of a document from a heading line up to the next heading of level one or two."""
+        self.assertIn(heading, text, heading)
+        start = text.index(heading) + len(heading)
+        end = re.compile(r"\n#{1,2} ").search(text, start)
+        return text[start:end.start() if end else len(text)]
+
+    def paragraph(self, text, opening):
+        """The paragraph of a document that starts with the given opening words."""
+        self.assertIn(opening, text, opening)
+        return next(part for part in text.split("\n\n") if part.startswith(opening))
+
+    def test_each_place_says_the_new_rule_and_not_the_old_one(self):
+        for name, locator, required, forbidden in self.CASES:
+            text = (self.ROOT / name).read_text(encoding="utf-8")
+            if locator is None:
+                part = text
+            elif locator[0] == "section":
+                part = self.section(text, locator[1])
+            else:
+                part = self.paragraph(text, locator[1])
+            for fact in required:
+                with self.subTest(doc=name, place=locator, fact=fact):
+                    self.assertIn(fact, part)
+            for old in forbidden:
+                with self.subTest(doc=name, place=locator, old=old):
+                    self.assertNotIn(old, part)
 
 
 if __name__ == "__main__":
