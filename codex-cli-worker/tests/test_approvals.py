@@ -768,6 +768,10 @@ class SharedConnectionTests(unittest.TestCase):
             session.close()
             session.receive(reply)
 
+        def stop_before_refusal(session, reply):
+            session.close()
+            session.receive({"id": reply["id"], "error": {"message": "thread not loaded"}})
+
         def stop_while_a_helper_starts(session, _reply):
             session.child_threads.remove("child-2")
             session.close()
@@ -778,6 +782,7 @@ class SharedConnectionTests(unittest.TestCase):
         everyone = [("live-thread", "turn-1"), ("child-1", ""), ("child-2", "")]
         cases = {"stop": (stop, True, everyone), "error": (lambda session, _reply: session.fail("stalled"), True, everyone),
                  "stop before the turn id": (stop_early, False, everyone),
+                 "stop before a refused start": (stop_before_refusal, False, everyone[1:]),
                  "stop while a helper starts": (stop_while_a_helper_starts, True, everyone),
                  "normal end": (finish, True, [])}
         for name, (end, replied, expected) in cases.items():

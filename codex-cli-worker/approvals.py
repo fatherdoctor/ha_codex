@@ -836,6 +836,7 @@ class AppServerSession:
             self._requests.pop(message["id"])
             turn = (message.get("result") or {}).get("turn") or {}
             if message.get("error") or not (turn.get("id") or self._turn_method == COMPACT_REQUEST):
+                self._interrupt_helpers()
                 self._turn_requested = False
         elif params.get("threadId") != self.thread_id:
             return
