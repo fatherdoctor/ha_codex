@@ -707,13 +707,14 @@ class InstructionTests(unittest.TestCase):
                       "or the store's list after a removal"):  # What to read after a timeout of each action.
             self.assertIn(words, rules)
 
-    def test_the_rules_forbid_calling_home_assistant_directly(self):
-        """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
-        rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
+    def test_the_rules_allow_authenticated_calls_through_supervisor(self):
+        """Direct calls use the Supervisor and authentication to avoid failed logins."""
         text = server.build_page_instructions()
-        self.assertIn(rule, text)
-        self.assertIn("If they cannot do it, say so and stop.", text)
-        self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
+        for guidance in ("only through $HA_URL with the key", "never to port 8123",
+                         "unauthenticated call counts as a failed login",
+                         "home_assistant_call.call"):
+            with self.subTest(guidance=guidance):
+                self.assertIn(guidance, text)
 
 
 if __name__ == "__main__":
