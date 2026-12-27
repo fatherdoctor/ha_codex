@@ -711,8 +711,8 @@ class CodexHost:
     def cancel(self, chat_id: str, timeout: float = INTERRUPT_TIMEOUT) -> bool:
         """Stop the running exchange of one chat; the other chats go on.
 
-        The session's close sends turn/interrupt for this chat's thread. When turn/completed does not arrive in
-        time, a restart is due and the chat keeps working (False): the caller then calls wait_ended before it lets
+        The session's close sends turn/interrupt for this chat's thread and for each of its helpers' threads. Only
+        the chat's own turn is waited for. When its turn/completed does not arrive in time, a restart is due and the chat keeps working (False): the caller then calls wait_ended before it lets
         the chat go.
 
         The session stays with the chat until its turn has ended: when close came before the reply to turn/start,

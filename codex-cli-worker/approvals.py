@@ -348,6 +348,7 @@ class AppServerSession:
         # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
         # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
         self.child_threads: set[str] = set()
+        self._stopped_helpers: set[str] = set()  # Those that this session already asked Codex to stop.
         self._closed =self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
@@ -418,6 +419,20 @@ class AppServerSession:
         with suppress(OSError, ValueError):
             self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
                          "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+        self._interrupt_helpers()
+
+    def _interrupt_helpers(self) -> None:
+        """Ask Codex to stop each known helper once: an interrupt ends the turn of the thread it names, no other.
+
+        An empty turnId stops whatever that thread runs now (codex-rs/app-server/src/request_processors/
+        turn_processor.rs at rust-v0.179.0), so the turns of the helpers need no record here. A helper that is idle
+        or gone makes no difference: nothing waits for these replies.
+        """
+        for thread_id in sorted(self.child_threads - self._stopped_helpers):
+            self._stopped_helpers.add(thread_id)
+            with suppress(OSError, ValueError):
+                self._write({"id": f"{self.request_prefix}-stop-{len(self._stopped_helpers)}", "method": "turn/interrupt",
+                             "params": {"threadId": thread_id, "turnId": ""}})
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -638,13 +653,13 @@ class AppServerSession:
             return False
         if not isinstance(question, str) or not question.strip():
             return False
-        # Shown in full or not at all.
+        # Shown in full or not at all; the record keeps the tool's own texts, so none may hold a direction mark.
         texts = [question, *(link or {}).values()]
         for field in fields or []:
             texts += [field["name"], field["label"], field["description"]]
             texts += [text for option in field["options"] for text in option.values()]
             texts += [] if field["default"] is None else [str(field["default"])]
-        if any(self._display(text)[1] for text in texts):
+        if any(self._display(text)[1] or show_direction_marks(text) != text for text in texts):
             return False
         name = params.get("serverName")
         plain = isinstance(name, str) and _SERVER_NAME.fullmatch(name) and not self._display(name)[1]
@@ -834,10 +849,13 @@ class AppServerSession:
         The process goes on with the turn after close, so turn_running must still see it end. These messages count: the
         reply to the request that starts the turn (an error means no turn ran), turn/started for a compact, whose reply
         names no turn, and turn/completed for this thread and turn. A new turn id gets the turn/interrupt that close
-        could not send yet. A closed session sends no event, final text, approval or decision.
+        could not send yet. A helper that the host learns of before the stopped turn ends gets its interrupt here too.
+        A closed session sends no event, final text, approval or decision.
         """
         if not isinstance(message, dict):
             return
+        if self.turn_id and not self._turn_ended:
+            self._interrupt_helpers()
         params, turn = message.get("params") or {}, {}
         if "id" in message and "method" not in message:
             if self._requests.get(message["id"]) != self._turn_method:

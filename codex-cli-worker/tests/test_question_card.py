@@ -16,6 +16,7 @@ import test_tool_card
 from approvals import COMMAND_APPROVAL, TOOL_APPROVAL
 
 HIDDEN = "hidden-secret"  # The stand-in redact of test_tool_card hides this word.
+MARK = chr(0x202E)  # Sets the reading direction; made here, so this file holds no such mark.
 FIELDS = {
     "room": {"type": "string", "title": "Room", "description": "Where it is", "minLength": 2, "maxLength": 20},
     "level": {"type": "number", "title": "Level", "minimum": 0, "maximum": 1.5, "default": 0.5},
@@ -229,7 +230,15 @@ class QuestionCardTests(unittest.TestCase):
             "a hidden word in a description": question_params(**one(type="string", description=HIDDEN)),
             "a hidden word in a default": question_params(**one(type="string", default=HIDDEN)),
             "a hidden word in an option": question_params(**one(type="string", enum=[HIDDEN])),
-            "a text that is cut": question_params(message="x" * (approvals.DISPLAY_LIMIT + 1)),
+            "a direction mark in the text": question_params(message=f"Use {MARK}this?"),
+            "a direction mark in a field name": question_params(requestedSchema=form({f"a{MARK}b": text}, required=())),
+            "a direction mark in a label": question_params(**one(type="string", title=f"a{MARK}b")),
+            "a direction mark in a description": question_params(**one(type="string", description=f"a{MARK}b")),
+            "a direction mark in a default": question_params(**one(type="string", default=f"a{MARK}b")),
+            "a direction mark in an option": question_params(**one(type="string", enum=[f"a{MARK}b"])),
+            "a direction mark in an option's title": question_params(
+                **one(type="string", oneOf=[{"const": "r", "title": f"a{MARK}b"}])),
+            "a text that is cut":question_params(message="x" * (approvals.DISPLAY_LIMIT + 1)),
             "a link with http": link_params("http://example.test/"),
             "a link with a user part": link_params("https://user@example.test/"),
             "a link that is too long": link_params("https://example.test/" + "x" * 2000),
