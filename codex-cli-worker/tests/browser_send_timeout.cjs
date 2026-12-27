@@ -473,7 +473,7 @@ async function checkCallerSignal(browser, errors) {
 
 // The worker's own field for the code that a person types, and an invented value made at run time.
 const PAIRING_FIELD = "pairing_code";
-const SHOWN = "x".repeat(8);
+const value = "x".repeat(8);
 const REMOTE_ON = {
   enabled: true, available: true, state: "ready", message: "Ready.",
   machine_name: "Home Assistant", configured_name: "Home Assistant", log: [],
@@ -505,8 +505,8 @@ async function pressFullAccess(page) {
   });
 }
 
-// Like cases in one table: each answer comes after the longest time the worker itself can take for the step
-// (its limit for the Codex command, and the time to end that command and the step before it).
+// Delay each answer to cover the worker command and its cleanup. For stop and Full access,
+// include the wait for another stop already running.
 const SLOW_STEPS = [
   {
     name: "a new pairing code",
@@ -514,15 +514,15 @@ const SLOW_STEPS = [
     read: "remote-control",
     workerMs: 96000,
     before: { ok: true, remote_control: REMOTE_ON },
-    after: { ok: true, remote_control: { ...REMOTE_ON, [PAIRING_FIELD]: SHOWN } },
+    after: { ok: true, remote_control: { ...REMOTE_ON, [PAIRING_FIELD]: value } },
     press: (page) => pressRemote(page, "#remote-control-pair"),
-    shown: ["#remote-control-card .pairing-code", SHOWN],
+    shown: ["#remote-control-card .pairing-code", value],
   },
   {
     name: "Remote Control turned off",
     post: "remote-control/stop",
     read: "remote-control",
-    workerMs: 42000,
+    workerMs: 73000,
     before: { ok: true, remote_control: REMOTE_ON },
     after: { ok: true, remote_control: REMOTE_OFF },
     press: (page) => pressRemote(page, "#remote-control-stop"),
@@ -532,7 +532,7 @@ const SLOW_STEPS = [
     name: "Full access turned on",
     post: "full-access",
     read: "full-access",
-    workerMs: 42000,
+    workerMs: 73000,
     before: fullAccessAnswer(false),
     after: fullAccessAnswer(true),
     press: pressFullAccess,
@@ -543,7 +543,7 @@ const SLOW_STEPS = [
     post: "full-access",
     read: "full-access",
     lost: true,
-    workerMs: 61000,
+    workerMs: 91000,
     before: fullAccessAnswer(false),
     after: fullAccessAnswer(true),
     press: pressFullAccess,

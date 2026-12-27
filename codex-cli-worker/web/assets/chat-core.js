@@ -238,11 +238,11 @@ const LONG_REQUEST_TIMEOUT_MS = 60000;
 const CLONE_PATH = "github/repos/clone";
 const CLONE_TIMEOUT_MS = 310000;
 // The other three wait for a Codex command of Remote Control (remote_host.py). The worker gives a new pairing
-// code 90 seconds and a stop 30 seconds. Ending a command that passed its limit takes up to 6 seconds more, and a
-// stop can first wait as long for the step it ends.
+// code 90 seconds and a stop 30 seconds. Ending a command that passed its limit takes up to 6 seconds more.
 const REMOTE_PAIR_TIMEOUT_MS = 110000;
-// Also for a change of Full access, which stops Remote Control and starts it again when it is on.
-const REMOTE_STOP_TIMEOUT_MS = 60000;
+// Two stops can run back to back, each taking up to 30 seconds plus cleanup. Full access also uses
+// this limit because changing it restarts Remote Control when it is on.
+const REMOTE_STOP_TIMEOUT_MS = 90000;
 /** The plain error of a request that reached its limit: nobody knows whether it arrived. */
 function timeoutError(limitMs) {
   return workerError(
