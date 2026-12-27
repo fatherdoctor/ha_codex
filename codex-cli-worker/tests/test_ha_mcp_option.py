@@ -32,7 +32,7 @@ WORKER = Path(__file__).resolve().parents[1]
 PREFIX = f"mcp_servers.{hass_mcp.SERVER_NAME}."
 FAKE_TOKEN = "invented-supervisor-token-0123456789abcdef"
 
-# Every tool of hass-mcp 0.6.0 (app/server.py of the pinned wheel, sha256 37ad047c...0be8). When the pin moves,
+# Every tool of hass-mcp 0.6.4 (app/server.py at the tag v0.6.4; pinned wheel sha256 5800d127...436f). When the pin moves,
 # this list moves with it, and each new tool goes into READ_TOOLS or WRITE_TOOLS in hass_mcp.py.
 PINNED_TOOLS = {
     "add_card", "add_view", "call_service_tool", "domain_summary_tool", "entity_action", "get_dashboard_config",
@@ -62,6 +62,15 @@ class ToolListTests(unittest.TestCase):
         reads, writes = set(hass_mcp.READ_TOOLS), set(hass_mcp.WRITE_TOOLS)
         self.assertFalse(reads & writes)
         self.assertEqual(reads | writes, PINNED_TOOLS)
+
+    def test_the_pinned_tool_list_holds_29_tools_and_each_tool_once(self):
+        """The counts only: 29 tools, 17 read and 12 write, each named once, so the allow list offers 29 names.
+        A name taken for another is not what this shows; the pinned list above holds the names."""
+        self.assertEqual(len(PINNED_TOOLS), 29)
+        # The lengths, not the sets: a tool in a list twice would pass a set count and offer two entries.
+        self.assertEqual(len(hass_mcp.READ_TOOLS), 17)
+        self.assertEqual(len(hass_mcp.WRITE_TOOLS), 12)
+        self.assertEqual(len([*hass_mcp.READ_TOOLS, *hass_mcp.WRITE_TOOLS]), 29)
 
     def test_the_pin_is_the_same_in_the_module_the_dockerfile_and_the_requirements(self):
         dockerfile = (WORKER / "Dockerfile").read_text(encoding="utf-8")

@@ -102,7 +102,7 @@ RUN chmod 0555 /usr/local/bin/ha-ws && chown root:root /usr/local/bin/ha-ws && /
 # The Home Assistant MCP server (option home_assistant_mcp), pinned with every package it needs and the SHA-256
 # of each wheel for amd64 and aarch64, in its own virtual environment so it cannot clash with the packages above.
 # Wheels only: nothing is compiled. The venv is read-only; hass_mcp.py says which tools Codex is offered.
-ARG HASS_MCP_VERSION=0.6.0
+ARG HASS_MCP_VERSION=0.6.4
 COPY hass-mcp.requirements.txt /usr/share/ha_codex/hass-mcp.requirements.txt
 RUN grep -qF "hass-mcp==${HASS_MCP_VERSION} " /usr/share/ha_codex/hass-mcp.requirements.txt \
     && python3 -m venv --without-pip /opt/hass-mcp \
