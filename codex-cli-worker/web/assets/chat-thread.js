@@ -183,7 +183,7 @@ function renderVerification(turn) {
 /** Format the exchange's duration, falling back to updated_at for older questions. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
-  const completed = Date.parse(turn?.completed_at || turn?.updated_at || "");
+  const completed = Date.parse(turn?.completed_at || (turn?.status === "waiting_for_input" && turn.updated_at) || "");
   if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
   return `Worked for ${elapsedLabel(completed - started)}`;
 }
