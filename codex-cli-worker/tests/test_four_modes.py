@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import approvals
+import codex_host
 import full_access
 import github_mcp
 import ha_call
@@ -159,8 +160,7 @@ class LaunchTests(unittest.TestCase):
         server.active_task_runners.clear()
 
     def choose(self, mode):
-        return self.client.post(f"/tasks/{self.task_id}/settings", json={"permission_mode": mode},
-                                headers=self.headers)
+        return self.client.post(f"/tasks/{self.task_id}/settings", json={"permission_mode": mode}, headers=self.headers)
 
     def switch(self, body, user="admin-fixture"):
         request = self.ingress(user)
@@ -418,7 +418,7 @@ class SessionTests(unittest.TestCase):
     def test_a_long_reason_is_clipped(self):
         event = approvals.auto_review_event("item/autoApprovalReview/completed", {
             "reviewId": "r", "review": {"status": "approved", "rationale": "x" * 5000}, "action": {}}, lambda text: text)
-        self.assertEqual(len(event["rationale"]), approvals.AUTO_REVIEW_RATIONALE_LIMIT)
+        self.assertEqual(len(event["rationale"]), codex_host.AUTO_REVIEW_RATIONALE_LIMIT)
 
 
 class ChatStepTests(unittest.TestCase):

@@ -692,6 +692,12 @@ class ReaderTests(HostTest):
                 answer = next(m for m in self.codex.sent if m.get("id") == request_id)
                 self.assertEqual(answer.get("result"), {"decision": "decline"})
         self.assertFalse(session.finished.is_set())
+        # Stop reaches them too, although this message did not start them.
+        self.codex.emit({"id": self.codex.methods("turn/start")[-1]["id"], "result": {"turn": {"id": "turn-2"}}})
+        self.assertTrue(wait_until(lambda: session.turn_id == "turn-2"))
+        session.close()
+        self.assertEqual({m["params"]["threadId"] for m in self.codex.methods("turn/interrupt")},
+                         {parent, "child-1", "child-2"})
 
     def test_a_sub_agent_cannot_take_over_a_thread_of_another_chat(self) -> None:
         self.start()

@@ -755,6 +755,51 @@ class SharedConnectionTests(unittest.TestCase):
         # turn/completed has not arrived yet: the turn can still run in the process.
         self.assertTrue(session.turn_running)
 
+    def test_a_stop_reaches_every_helper_and_a_finished_turn_stops_none(self):
+        """Each way to stop interrupts the chat's turn and each helper once; helpers may outlive a normal end."""
+        def finish(session, _reply):
+            session.receive({"method": "turn/completed", "params": {"threadId": "live-thread", "turn": {
+                "id": "turn-1", "status": "completed"}}})
+
+        def stop(session, _reply):
+            session.close()
+
+        def stop_early(session, reply):
+            session.close()
+            session.receive(reply)
+
+        def stop_before_refusal(session, reply):
+            session.close()
+            session.receive({"id": reply["id"], "error": {"message": "thread not loaded"}})
+
+        def stop_while_a_helper_starts(session, _reply):
+            session.child_threads.remove("child-2")
+            session.close()
+            session.child_threads.add("child-2")  # As the host does when the spawn item arrives.
+            for _ in range(2):
+                session.receive({"method": "item/completed", "params": {"threadId": "live-thread", "turnId": "turn-1"}})
+
+        everyone = [("live-thread", "turn-1"), ("child-1", ""), ("child-2", "")]
+        cases = {"stop": (stop, True, everyone), "error": (lambda session, _reply: session.fail("stalled"), True, everyone),
+                 "stop before the turn id": (stop_early, False, everyone),
+                 "stop before a refused start": (stop_before_refusal, False, everyone[1:]),
+                 "stop while a helper starts": (stop_while_a_helper_starts, True, everyone),
+                 "normal end": (finish, True, [])}
+        for name, (end, replied, expected) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                session = self.make()
+                session.child_threads = {"child-1", "child-2"}
+                session.start()
+                reply = {"id": self.writer.messages()[0]["id"], "result": {"turn": {"id": "turn-1"}}}
+                if replied:
+                    session.receive(reply)
+                end(session, reply)
+                sent = [item for item in self.writer.messages() if item["method"] == "turn/interrupt"]
+                self.assertEqual([(item["params"]["threadId"], item["params"]["turnId"]) for item in sent], expected)
+                self.assertEqual(len({item["id"] for item in sent}), len(expected))
+                self.assertTrue(all(session.owns_request(item["id"]) for item in sent))
+
     def test_close_before_the_turn_id_reports_a_turn_left_running(self):
         """Without a turn id nothing can interrupt the turn; turn_running tells the caller so."""
         session = self.make()

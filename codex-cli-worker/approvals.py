@@ -24,7 +24,7 @@ import ha_setup_mcp
 import hass_mcp
 import policy
 from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
-from codex_host import spawned_threads
+from codex_host import AUTO_REVIEW_EVENTS, auto_review_event, spawned_threads
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 DISPLAY_LIMIT = 32000
@@ -261,33 +261,6 @@ def _check_answer(fields: list[dict[str, Any]], content: Any) -> None:
         elif problem := _value_problem(field, content[field["name"]]):
             raise ValueError(f"{field['label']}: the answer {problem}.")
 
-# Codex's reviewer reports each review it makes in an Auto-review chat (app-server-protocol common.rs at
-# rust-v0.166.0). It sends no request: it allows or denies in place of the person.
-AUTO_REVIEW_EVENTS = {"item/autoApprovalReview/started", "item/autoApprovalReview/completed"}
-AUTO_REVIEW_STATUSES = {"inProgress", "approved", "denied", "timedOut", "aborted"}
-AUTO_REVIEW_RISKS = {"low", "medium", "high", "critical"}
-AUTO_REVIEW_RATIONALE_LIMIT = 500
-
-def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
-    """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
-
-    Only known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is
-    model text, so it is redacted and clipped like any other text the chat shows.
-    """
-    review = params.get("review") if isinstance(params.get("review"), dict) else {}
-    action = params.get("action") if isinstance(params.get("action"), dict) else {}
-    # A list or an object is not a word, and a set lookup of it would raise, so only text is looked up.
-    status = review.get("status") if isinstance(review.get("status"), str) else None
-    if method.endswith("/started"):
-        status = "inProgress"
-    elif status not in AUTO_REVIEW_STATUSES - {"inProgress"}:
-        status = "unknown"
-    risk = review.get("riskLevel") if isinstance(review.get("riskLevel"), str) else ""
-    rationale = review.get("rationale") if isinstance(review.get("rationale"), str) else ""
-    return {"type": "auto_review", "review_id": str(params.get("reviewId") or "")[:128], "status": status,
-            "risk_level": risk if risk in AUTO_REVIEW_RISKS else "", "action": str(action.get("type") or "")[:40],
-            "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT]}
-
 class AppServerSession:
     """Run one app-server turn and correlate each user decision with its request.
 
@@ -348,7 +321,8 @@ class AppServerSession:
         # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
         # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
         self.child_threads: set[str] = set()
-        self._closed =self._turn_ended = self._turn_requested = False
+        self._stopped_helpers: set[str] = set()  # Those that this session already asked Codex to stop.
+        self._closed = self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
@@ -418,6 +392,20 @@ class AppServerSession:
         with suppress(OSError, ValueError):
             self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
                          "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+        self._interrupt_helpers()
+
+    def _interrupt_helpers(self) -> None:
+        """Ask Codex to stop each known helper once: an interrupt ends the turn of the thread it names, no other.
+
+        An empty turnId stops whatever that thread runs now (codex-rs/app-server/src/request_processors/
+        turn_processor.rs at rust-v0.179.0), so the turns of the helpers need no record here. A helper that is idle
+        or gone makes no difference: nothing waits for these replies.
+        """
+        for thread_id in sorted(self.child_threads - self._stopped_helpers):
+            self._stopped_helpers.add(thread_id)
+            with suppress(OSError, ValueError):
+                self._write({"id": f"{self.request_prefix}-stop-{len(self._stopped_helpers)}", "method": "turn/interrupt",
+                             "params": {"threadId": thread_id, "turnId": ""}})
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -638,13 +626,13 @@ class AppServerSession:
             return False
         if not isinstance(question, str) or not question.strip():
             return False
-        # Shown in full or not at all.
+        # Shown in full or not at all; the record keeps the tool's own texts, so none may hold a direction mark.
         texts = [question, *(link or {}).values()]
         for field in fields or []:
             texts += [field["name"], field["label"], field["description"]]
             texts += [text for option in field["options"] for text in option.values()]
             texts += [] if field["default"] is None else [str(field["default"])]
-        if any(self._display(text)[1] for text in texts):
+        if any(self._display(text)[1] or show_direction_marks(text) != text for text in texts):
             return False
         name = params.get("serverName")
         plain = isinstance(name, str) and _SERVER_NAME.fullmatch(name) and not self._display(name)[1]
@@ -834,10 +822,13 @@ class AppServerSession:
         The process goes on with the turn after close, so turn_running must still see it end. These messages count: the
         reply to the request that starts the turn (an error means no turn ran), turn/started for a compact, whose reply
         names no turn, and turn/completed for this thread and turn. A new turn id gets the turn/interrupt that close
-        could not send yet. A closed session sends no event, final text, approval or decision.
+        could not send yet. A helper that the host learns of before the stopped turn ends gets its interrupt here too.
+        A closed session sends no event, final text, approval or decision.
         """
         if not isinstance(message, dict):
             return
+        if self.turn_id and not self._turn_ended:
+            self._interrupt_helpers()
         params, turn = message.get("params") or {}, {}
         if "id" in message and "method" not in message:
             if self._requests.get(message["id"]) != self._turn_method:
@@ -845,6 +836,7 @@ class AppServerSession:
             self._requests.pop(message["id"])
             turn = (message.get("result") or {}).get("turn") or {}
             if message.get("error") or not (turn.get("id") or self._turn_method == COMPACT_REQUEST):
+                self._interrupt_helpers()
                 self._turn_requested = False
         elif params.get("threadId") != self.thread_id:
             return
