@@ -122,11 +122,12 @@ class StopEndsHelpers(HostTest):
 
     def deaf_helper(self, chat_id: str = "chat-a") -> tuple[str, list[tuple[str, str]]]:
         """A chat whose own turn has ended while one helper turn runs and does not end: cancel says False."""
-        _, parent = self.exchange(chat_id)
+        session, parent = self.exchange(chat_id)
         children = self.helpers(chat_id, 1, parent)
         self.codex.emit(turn_completed(parent, f"turn-{chat_id}"))
-        self.assertTrue(wait_until(lambda: not self.host.chat(chat_id).turn_running))
+        self.assertTrue(session.finished.wait(WAIT))  # The session itself has read the end of its turn.
         self.assertFalse(self.host.cancel(chat_id, timeout=0.1))
+        self.assertEqual(self.sent_turns(), children)  # The session had ended, so the host sent the interrupt.
         return parent, children
 
     def end(self, chat_id: str, parent: str, children: list[tuple[str, str]]) -> None:
@@ -184,6 +185,44 @@ class StopEndsHelpers(HostTest):
         stop.join(WAIT)
         self.assertEqual(outcome, [True])
         self.assertEqual(self.sent_turns(), [(parent, "turn-chat-a"), *children])
+
+    def test_a_stop_ends_a_helper_whose_turn_started_before_its_spawn_item(self) -> None:
+        self.start()
+        _, parent = self.exchange("chat-a")
+        children = [("child-early", "turn-early")]
+        self.codex.emit(turn_started(*children[0]))
+        self.codex.emit(spawn_line(parent, "child-early"))
+        self.assertTrue(wait_until(lambda: self.host.chat("chat-a").child_turns))
+        self.later("chat-a", parent, children)
+        self.assertTrue(self.host.cancel("chat-a", timeout=WAIT))
+        self.assertEqual(self.sent_turns(), [(parent, "turn-chat-a"), *children])
+
+    def test_a_helper_that_starts_after_the_session_closed_ends_and_is_waited_for(self) -> None:
+        """The Stop route closes the session before the exchange's own thread calls cancel."""
+        self.start()
+        session, parent = self.exchange("chat-a")
+        session.close()
+        children = self.helpers("chat-a", 1, parent)
+        self.assertTrue(wait_until(lambda: children[0] in self.sent_turns()))
+        self.codex.emit(turn_completed(parent, "turn-chat-a"))
+        self.assertTrue(wait_until(lambda: session._turn_ended))
+        self.assertTrue(session.turn_running)  # So the worker still calls cancel, which waits for the helper.
+        self.codex.emit(turn_completed(*children[0]))
+        self.assertTrue(wait_until(lambda: not session.turn_running))
+
+    def test_a_deaf_helper_gets_the_restart_when_the_chat_turn_ends_late(self) -> None:
+        self.start()
+        _, parent = self.exchange("chat-a")
+        self.helpers("chat-a", 1, parent)
+        _, other_parent = self.exchange("chat-b")
+        self.assertFalse(self.host.cancel("chat-a", timeout=0.1))
+        self.codex.emit(turn_completed(parent, "turn-chat-a"))
+        self.codex.emit(turn_completed(other_parent, "turn-chat-b"))
+        self.assertTrue(wait_until(lambda: not self.host.chat("chat-b").turn_running))
+        self.host.detach("chat-b")  # No other chat works now, so the due restart runs.
+        self.assertTrue(self.processes[0].reaped)
+        self.host.wait_ended("chat-a")
+        self.assertFalse(self.host.chat("chat-a").working)
 
     def test_a_stop_ends_a_helpers_turn_when_the_chat_turn_has_no_id_yet(self) -> None:
         """Nothing is sent for the chat's own turn whose reply has not named it, but a helper's turn ends."""

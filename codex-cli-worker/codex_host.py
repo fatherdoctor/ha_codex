@@ -200,6 +200,7 @@ class CodexHost:
         self._stderr_count = 0  # Lines read from the error output so far, so an exchange copies only its own.
         self._fingerprint: dict[str, str] = {}
         self._threads: dict[str, str] = {}  # thread id -> chat id, for each chat's thread and its sub-agents
+        self._early_turns: dict[str, Any] = {}  # thread id -> turn id, of a helper that no spawn item has named yet
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
         self._next_id = 0
@@ -386,6 +387,7 @@ class CodexHost:
             chat.child_threads.clear()
             chat.child_turns.clear()
             chat.stopping = False
+        self._early_turns.clear()
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -720,6 +722,7 @@ class CodexHost:
             chat = self.chats.get(chat_id)
             if chat is None:
                 return
+            chat.stopping = chat.stopping or getattr(chat.session, "stopped", False)
             chat.session = None
             chat.last_used = self.clock()
             if chat.live:
@@ -751,6 +754,9 @@ class CodexHost:
                 # Its records could not be saved; the interrupt was sent before that.
                 self.log(self.redact(f"Codex host: a stopped exchange was not saved: {exc}"))
         with self.lock:
+            if not getattr(session, "stopped", False):  # It had ended by itself, so its close interrupted no helper.
+                for thread_id, turn_id in chat.child_turns.items():
+                    self._interrupt_thread(thread_id, turn_id)
             if not self._turns_over(chat, session):
                 self._notice.wait_for(lambda: self._turns_over(chat, session), timeout)
             if self._turns_over(chat, session):
@@ -889,6 +895,7 @@ class CodexHost:
                 self._tool_status[(key, name)] = str(params.get("status") or "")
         elif method == "thread/closed" and isinstance(thread_id, str):
             self._closed_threads.add(thread_id)
+            self._early_turns.pop(thread_id, None)
             owner = self.chats.get(self.chat_for_thread(thread_id))
             if owner is not None:  # A thread that closed runs no turn, so a stop waits for none of its turns.
                 owner.child_turns.pop(thread_id, None)
@@ -901,6 +908,9 @@ class CodexHost:
                     for child in receivers:
                         if isinstance(child, str) and child and child not in self._threads:
                             self._threads[child] = owner
+                            if child in self._early_turns:
+                                turn = {"id": self._early_turns.pop(child)}
+                                self._helper_turn(self.chats[owner], child, "turn/started", {"turn": turn})
                 chat = self.chats.get(owner)
                 if chat is not None:
                     # Here too, not only in the session: a helper can start a helper between two messages.
@@ -910,10 +920,15 @@ class CodexHost:
             if chat is not None and chat.thread_id == thread_id:
                 chat.turn_running = method == "turn/started"
                 if method == "turn/completed":
-                    chat.overdue = False
+                    chat.overdue = chat.overdue and bool(chat.child_turns)  # A helper's turn can still need the restart.
                     chat.turn_done.set()
             elif chat is not None and isinstance(thread_id, str):
                 self._helper_turn(chat, thread_id, method, params)
+            elif isinstance(thread_id, str):
+                # A helper's turn can start before the completed spawn item names its thread: keep the id until then.
+                self._early_turns.pop(thread_id, None)
+                if method == "turn/started" and isinstance(params.get("turn"), dict):
+                    self._early_turns[thread_id] = params["turn"].get("id")
         self._notice.notify_all()
 
     def _helper_turn(self, chat: Chat, thread_id: str, method: Any, params: dict[str, Any]) -> None:
@@ -928,7 +943,7 @@ class CodexHost:
             chat.child_turns.pop(thread_id, None)
         elif isinstance(turn_id, str) and turn_id:
             chat.child_turns[thread_id] = turn_id
-            if chat.stopping:
+            if chat.stopping or getattr(chat.session, "stopped", False):  # The Stop route closes the session first.
                 self._interrupt_thread(thread_id, turn_id)
 
 

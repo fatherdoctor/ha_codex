@@ -347,7 +347,7 @@ class AppServerSession:
         # The helpers this chat started, and theirs, with the turn each runs now; the host fills both on attach.
         self.child_threads: set[str] = set()
         self.child_turns: dict[str, str] = {}
-        self._closed =self._turn_ended = self._turn_requested = False
+        self.stopped = self._closed = self._turn_ended = self._turn_requested = False  # stopped: closed before its turn ended.
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
@@ -389,10 +389,10 @@ class AppServerSession:
         On a shared connection, a caller reads this after close: the turn can still run in the process. Close sends
         turn/interrupt when it knows the turn id; when the reply to turn/start comes later, the session sends it
         then. The session still reads that reply and turn/completed after close, so the value turns False when the
-        turn ends. On an owned connection close ends the process, and the value is not kept after close.
+        turn and, after a stop, its helpers' turns end. On an owned connection the value is not kept after close.
         """
         with self.lock:
-            return self._turn_requested and not self._turn_ended
+            return (self._turn_requested and not self._turn_ended) or (self.stopped and bool(self.child_turns))
 
     def start(self) -> None:
         """Initialize the protocol, then thread and turn follow the replies; on a shared connection start the turn at once."""
@@ -443,8 +443,8 @@ class AppServerSession:
         with self.lock:
             if self._closed:
                 return
-            self._closed = True
-            if not self._turn_ended:  # _interrupt skips a turn whose id the reply has not named yet.
+            self._closed, self.stopped = True, not self._turn_ended
+            if self.stopped:  # _interrupt skips a turn whose id the reply has not named yet.
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
