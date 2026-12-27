@@ -4987,7 +4987,7 @@ def codex_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     # The *_CAPABILITY names are no longer set for a chat; they are still removed in case a parent process has them.
-    for key in ("HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
+    for key in ("WERKZEUG_SERVER_FD", "HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
                 "HA_CALL_CAPABILITY", "HA_CALL_SOCKET", "HA_MCP_CAPABILITY"):
         env.pop(key, None)
     env["CODEX_HOME"] = str(CODEX_HOME)
