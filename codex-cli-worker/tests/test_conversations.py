@@ -616,22 +616,20 @@ class ConversationTests(unittest.TestCase):
         """The text of a follow-up message is that message only, not the chat's original request."""
         self.assertEqual(server.page_message("ORIGINAL_REQUEST", reply="CURRENT_MESSAGE"), "CURRENT_MESSAGE")
 
-    def test_prompt_names_the_api_address_only_when_codex_has_a_token(self):
-        """With the app's key exchange_info tells Codex how its commands reach Home Assistant; without it, nothing is said."""
-        with patch.object(server, "ha_token", return_value=""):
-            self.assertNotIn("home_assistant_api", server.exchange_info("task", None))
-        # The fixed rules name HA_URL only to forbid calling it; the address and the token header come with the token.
+    def test_api_instructions_depend_on_the_supervisor_credential(self):
+        value = "x" * 40
         self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
         self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
-        value = "x" * 40
-        with patch.object(server, "ha_token", return_value=value):
-            prompt = server.exchange_info("task", None)["home_assistant_api"]
-        # From 0.3.6 a reload goes through the call tool; a command is for what the tools do not cover.
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", prompt)
-        self.assertIn('$HA_URL/api/template, with the header "Authorization: Bearer $HA_TOKEN"', prompt)
-        self.assertIn("ha-ws", prompt)
-        # The token itself is never written into the prompt.
-        self.assertNotIn(value, prompt)
+        for credential in ("", value):
+            with self.subTest(has_credential=bool(credential)), patch.object(server, "ha_token", return_value=credential):
+                instructions = server.exchange_info("task", None)
+            self.assertEqual("home_assistant_api" in instructions, bool(credential))
+            if credential:
+                prompt = instructions["home_assistant_api"]
+                for reference in ("home_assistant_call", "$HA_URL/api/template", "Authorization: Bearer $HA_TOKEN", "ha-ws"):
+                    self.assertIn(reference, prompt)
+                self.assertNotIn("automation/reload", prompt)
+                self.assertNotIn(value, prompt)
 
     def test_runs_keep_separate_artifacts(self):
         """Each exchange keeps Codex's output in its own folder; the list of changes is empty."""

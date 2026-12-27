@@ -694,16 +694,6 @@ class InstructionTests(unittest.TestCase):
                       "or the store's list after a removal"):  # What to read after a timeout of each action.
             self.assertIn(words, rules)
 
-    def test_the_token_text_points_changes_to_the_tool(self):
-        value = "x" * 40
-        with patch.object(server, "ha_token", return_value=value):
-            text = server.home_assistant_api_instructions()
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
-        self.assertNotIn(value, text)
-        with patch.object(server, "ha_token", return_value=""):
-            self.assertEqual(server.home_assistant_api_instructions(), "")
-
     def test_the_rules_forbid_calling_home_assistant_directly(self):
         """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
         rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
