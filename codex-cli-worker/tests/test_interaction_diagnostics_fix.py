@@ -22,7 +22,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         self.store = RollingDiagnostics(self.root / 'interactions.json')
         self.recorder = InteractionRecorder(self.store, '0.1.81.2', '0.166.0')
 
-    def test_f1_disk_reference_is_keyed_and_stable_after_restart(self):
+    def test_disk_reference_is_keyed_and_stable_after_restart(self):
         # Synthetic privacy canary representing entity identifier.
         entity = 'lock.private_entity_canary'
         self.store.append({'entities': [entity]})
@@ -36,7 +36,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         self.assertEqual(key_path.stat().st_mode & 511, 384)
         self.assertNotIn(key_path.read_bytes().hex(), json.dumps(other.export()))
 
-    def test_f2_non_admin_ingress_is_refused_but_worker_token_still_exports(self):
+    def test_non_admin_ingress_is_refused_but_worker_token_still_exports(self):
         with (
             patch.object(server, 'interaction_logs', self.store),
             patch.object(server, 'is_ingress_request', return_value=True),
@@ -56,7 +56,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
                 200,
             )
 
-    def test_f3_deep_or_wrong_shaped_store_is_set_aside_and_replaced(self):
+    def test_deep_or_wrong_shaped_store_is_set_aside_and_replaced(self):
         for content in ('[' * 100000, '{"rows": "wrong shape"}', 'not JSON'):
             with self.subTest(content_type=content[:1]):
                 self.store.path.write_text(content)
@@ -65,7 +65,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
                 self.assertEqual(self.store.export()['interactions'][-1]['outcome'], 'done')
         self.assertEqual(len(list(self.root.glob('*.corrupt-*'))), 1)
 
-    def test_f3_failed_recorder_cannot_prevent_execution_or_queue_release(self):
+    def test_failed_recorder_cannot_prevent_execution_or_queue_release(self):
         recorder = Mock()
         for name in ('begin', 'activity', 'event', 'finish'):
             getattr(recorder, name).side_effect = RecursionError('synthetic storage failure')
@@ -85,7 +85,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
             run.assert_called_once()
             release.assert_called_once_with(release='sample')
 
-    def test_f4_relay_reads_group_by_session_and_keep_running_tasks(self):
+    def test_relay_reads_group_by_session_and_keep_running_tasks(self):
         # The read tool of the old Remote Control is gone; the recorder still reads the records of older versions.
         self.recorder.begin('long-task', 'addon_page')
         for index in range(30):
@@ -102,7 +102,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         relay = next((row for row in rows if row['source'] == 'relay_read'))
         self.assertEqual(relay['read_counts'], [{'operation': 'state', 'domain': 'light', 'count': 30}])
 
-    def test_f4_active_task_survives_more_completed_tasks_than_capacity(self):
+    def test_active_task_survives_more_completed_tasks_than_capacity(self):
         self.recorder.begin('long', 'addon_page')
         for index in range(110):
             self.recorder.begin(str(index), 'lead_channel')
@@ -111,13 +111,13 @@ class DiagnosticsReviewTests(unittest.TestCase):
         rows = self.store.export()['interactions']
         self.assertTrue(any((row['source'] == 'addon_page' and row['outcome'] == 'running' for row in rows)))
 
-    def test_f7_non_dict_rows_are_dropped_with_a_count(self):
+    def test_non_dict_rows_are_dropped_with_a_count(self):
         self.store.path.write_text(json.dumps([1, 'synthetic junk', None, {'outcome': 'done'}]))
         export = self.store.export()
         self.assertEqual(len(export['interactions']), 1)
         self.assertEqual(export['discarded_rows'], 3)
 
-    def test_f8_event_writes_are_coalesced_and_export_flushes(self):
+    def test_event_writes_are_coalesced_and_export_flushes(self):
         with patch.object(self.store, 'append', wraps=self.store.append) as append:
             self.recorder.begin('sample', 'addon_page')
             for _ in range(12):
@@ -126,7 +126,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
             self.recorder.flush()
             self.assertEqual(len(self.store.export()['interactions'][0]['events']), 12)
 
-    def test_f9_versions_follow_syntax_and_the_actual_cli_pin(self):
+    def test_versions_follow_syntax_and_the_actual_cli_pin(self):
         self.assertEqual(schema.scrub({'addon_version': '1.2.3'})['addon_version'], '1.2.3')
         dockerfile = (Path(__file__).resolve().parents[1] / 'Dockerfile').read_text()
         import re

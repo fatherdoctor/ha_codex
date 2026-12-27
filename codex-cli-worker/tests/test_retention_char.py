@@ -61,8 +61,8 @@ class RetentionDecisions(unittest.TestCase):
         self.assertTrue(retention.is_busy(tasks[4]))
         self.assertTrue(retention.is_busy(tasks[3], {"active"}))
         self.assertFalse(retention.is_busy(tasks[0]))
-        # A chat goes only after its warning; these have all shown it.
-        warned = [{**task, retention.WARNED_SINCE: (NOW - timedelta(days=60)).isoformat()} for task in tasks]
+        # A chat goes only after a warning that began after its last activity; these have all shown it.
+        warned = [{**task, retention.WARNED_SINCE: (NOW - timedelta(days=4)).isoformat()} for task in tasks]
         self.assertEqual(retention.expired_ids(warned, NOW.timestamp(), 14, {}, {"active"}), ["older", "edge"])
         self.assertEqual(retention.expired_ids(tasks, NOW.timestamp(), 14, {}, {"active"}), [])
         self.assertEqual(retention.expired_ids([], NOW.timestamp(), 14, {}), [])

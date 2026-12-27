@@ -119,6 +119,8 @@ COPY github_signin.py /
 COPY github_inspect.py /
 # The checked git operations (clone, link, fetch, pull and push), which github_access.py imports by name.
 COPY github_runner.py /
+# The bare folder in which fetch, pull and push run, which github_runner.py imports by name.
+COPY github_transfer.py /
 COPY github_api.py /
 COPY github_askpass.py /usr/local/bin/codex-github-askpass
 COPY push_guard.py /usr/share/ha_codex/push_guard.py

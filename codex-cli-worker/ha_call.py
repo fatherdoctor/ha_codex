@@ -34,13 +34,16 @@ It refuses no service by name: the person's answer to Codex's request is the gat
 The same server has two tools for the apps (add-ons) of this Home Assistant, on the same socket and behind the same
 check of who asks. The bridge names the tool in its request; a request with no tool name is "call".
 
-- "app" changes one app: install, update, start, stop or restart. Codex asks before each call, as for "call".
+- "app" changes one app: install, update, start, stop, restart or uninstall. Codex asks before each call, as for
+  "call".
 - "app_read" reads: the store's list, one app's info, one app's logs. It is approved ahead, like the other reads.
 
 The worker sends each of these to the Supervisor once, with its own access (the manifest's role "manager"), with no
 redirect and no second try. The slug becomes part of the path, so it must be lower-case letters, digits, "_" and
-"-". After a change the worker reads the app's info back, so the answer shows the version and the state. An install
-or an update can take minutes: when no answer comes in time, the answer says that the work may still go on.
+"-". After a change the worker reads the app's info back, so the answer shows the version and the state. An
+uninstall reads the store back instead, and its answer says ok only when that entry says the app is not installed;
+this app itself is never uninstalled this way, and the worker refuses it before it sends anything. An install or an
+update can take minutes: when no answer comes in time, the answer says that the work may still go on.
 """
 from __future__ import annotations
 
@@ -97,15 +100,22 @@ APP_CHANGE_PATHS = {
     "start": "/addons/{slug}/start",
     "stop": "/addons/{slug}/stop",
     "restart": "/addons/{slug}/restart",
+    "uninstall": "/addons/{slug}/uninstall",
 }
 APP_READS = frozenset({"list", "info", "logs"})
+# This app's own slug, as its manifest gives it (config.yaml). The Supervisor names an app with the repository's
+# prefix in front of that slug (server.py, ADDON_SLUG_RE), so a request for this app carries the prefix too.
+SELF_APP_SLUG = "codex_cli_worker"
+# The one plain sentence the worker answers with for an uninstall of this app itself; nothing is sent to the Supervisor.
+SELF_APP_REFUSAL = ("This app cannot remove itself this way: use this app's own page in Home Assistant (Settings, "
+                    "then Apps).")
 # An install or an update pulls an image and can take many minutes. The wait stays below the default of the option
 # task_stall_seconds (600), which ends a turn that says nothing; the bridge waits a little longer than the worker
 # (ha_call_mcp.WAIT_SECONDS), and the server's tool_timeout_sec is longer than the bridge (server.call_mcp_args).
 APP_LONG_TIMEOUT_SECONDS = 540
 APP_SHORT_TIMEOUT_SECONDS = 120
 APP_READ_TIMEOUT_SECONDS = 60
-# The read of the app's info after a change that worked.
+# The read back after a change that worked: the app's info, or the store's list after a removal.
 APP_READBACK_TIMEOUT_SECONDS = 15
 # The longest time one request on the socket can take in the worker.
 LONGEST_WAIT_SECONDS = max(CALL_TIMEOUT_SECONDS, APP_LONG_TIMEOUT_SECONDS + APP_READBACK_TIMEOUT_SECONDS)
@@ -383,6 +393,12 @@ class AppAnswered(Exception):
         """Keep the answer for Codex; its message is the exception's text."""
         super().__init__(answer["message"])
         self.answer = answer
+
+
+def this_app(slug):
+    """Whether a slug names this app itself: its own slug, the Supervisor's slug with a repository prefix, or "self",
+    which the Supervisor reads as the app that sends the request."""
+    return slug in ("self", SELF_APP_SLUG) or slug.endswith("_" + SELF_APP_SLUG)
 
 
 def parse_app_request(tool, arguments):
@@ -699,6 +715,11 @@ class HomeAssistantCall:
         except CallRefused as refusal:
             return {"status": "refused", "message": str(refusal)}
         try:
+            if action == "uninstall":
+                # This app itself is refused here, before any request goes out.
+                if this_app(slug):
+                    return {"status": "refused", "message": SELF_APP_REFUSAL}
+                return self.uninstall_app(slug)
             if tool == "app":
                 return self.change_app(action, slug, options)
             if action == "list":
@@ -710,12 +731,12 @@ class HomeAssistantCall:
         except AppAnswered as ended:
             return ended.answer
 
-    def ask_supervisor(self, method, path, seconds, body=None, change=""):
+    def ask_supervisor(self, method, path, seconds, body=None, change="", read="the app's info"):
         """Send one request to the Supervisor with the worker's own access and return its HTTP 200 response.
 
         It is sent once, with no redirect. Any other outcome raises AppAnswered with the answer for Codex: the
         Supervisor's own text for a refusal, in the form of a failed call. change names the action of a change; its
-        timeout says that the work may still go on.
+        timeout says that the work may still go on and names what to read with app_read before trying again.
         """
         token = self.ha_token()
         if not token:
@@ -730,8 +751,8 @@ class HomeAssistantCall:
             # The request may have reached the Supervisor; it is not sent again.
             if change:
                 raise AppAnswered({"status": "timeout", "message": (
-                    f"No answer from the Supervisor within {seconds} s. The {change} may still go on: read the "
-                    "app's info with app_read before you try again.")}) from None
+                    f"No answer from the Supervisor within {seconds} s. The {change} may still go on: read "
+                    f"{read} with app_read before you try again.")}) from None
             raise AppAnswered({"status": "failed",
                                "message": f"No answer from the Supervisor within {seconds} s"}) from None
         except requests.RequestException as exc:
@@ -757,7 +778,50 @@ class HomeAssistantCall:
         except AppAnswered as ended:
             result["message"] = (f"The Supervisor accepted the {action}, but the app's info could not be read back "
                                  f"({ended.answer['message']}). Read info with app_read before you report the result.")
+            return result
+        # The Supervisor gives the state "error" to each app that ends with an exit code other than 0, also after a
+        # wanted stop (supervisor/docker/monitor.py).
+        if action == "stop" and result["info"].get("state") == "error":
+            result["message"] = ("The stop worked: the app is not running any more. It ended with an error code, "
+                                 "which some apps do on each stop.")
         return result
+
+    def store_entry(self, slug, seconds):
+        """Return whether the store's own entry of one app says it is installed, False when it says it is not, or None.
+
+        The store keeps every app of its repositories, installed or not, so an entry is there after an uninstall.
+        None means the answer says nothing about this app: no entry of it, or an entry without the field.
+        """
+        listed = supervisor_data(self.ask_supervisor("GET", "/store/addons", seconds)).get("addons")
+        for app in listed if isinstance(listed, list) else ():
+            if isinstance(app, dict) and app.get("slug") == slug:
+                installed = app.get("installed")
+                return None if installed is None else installed is True
+        return None
+
+    def uninstall_app(self, slug):
+        """Remove one app, then read the store back: the answer says ok only when the app is no longer installed.
+
+        The Supervisor keeps the app's entry in the store, so that entry saying "not installed" is the good outcome
+        and not an error. Every other outcome says so and asks for a read with app_read before a result is reported.
+        """
+        self.ask_supervisor("POST", APP_CHANGE_PATHS["uninstall"].format(slug=slug), APP_SHORT_TIMEOUT_SECONDS,
+                            None, "uninstall", "the store")
+        try:
+            installed = self.store_entry(slug, APP_READBACK_TIMEOUT_SECONDS)
+        except AppAnswered as ended:
+            return {"status": "unknown", "action": "uninstall", "slug": slug, "installed": None, "message": (
+                f"The Supervisor accepted the uninstall, but the store could not be read back "
+                f"({ended.answer['message']}). Read list with app_read before you report the result.")}
+        if installed is None:
+            return {"status": "unknown", "action": "uninstall", "slug": slug, "installed": None, "message": (
+                f"The Supervisor accepted the uninstall, but the store's answer says nothing about the app {slug}. "
+                "Read list with app_read before you report the result.")}
+        if installed:
+            return {"status": "failed", "action": "uninstall", "slug": slug, "installed": True, "message": (
+                f"The store still shows the app {slug} as installed. Read list with app_read before you report the "
+                "result.")}
+        return {"status": "ok", "action": "uninstall", "slug": slug, "installed": False}
 
     def list_apps(self, search):
         """Return the apps of the store, installed or not, cut at MAX_APP_ANSWER_BYTES; search keeps the apps

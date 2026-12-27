@@ -35,13 +35,13 @@ class ReviewStoreTests(unittest.TestCase):
         self.path = Path(self.temp.name) / 'schedules.sqlite3'
         self.store = scheduling.Store(self.path)
 
-    def test_f1_approved_schedule_survives_agent_edit(self):
+    def test_approved_schedule_survives_agent_edit(self):
         item = self.store.save(proposal(), owner=True, now=NOW)
         with self.assertRaises(LookupError):
             self.store.save(proposal(prompt='Changed'), owner=False, author='codex', now=NOW, schedule_id=item['id'])
         self.assertEqual(self.store.schedules()[0], item)
 
-    def test_f1_proposals_have_actor_ownership(self):
+    def test_proposals_have_actor_ownership(self):
         item = self.store.save(proposal(), owner=False, author='codex', now=NOW)
         with self.assertRaises(ValueError):
             self.store.save(proposal(), owner=False, author='lead', now=NOW, schedule_id=item['id'])
@@ -50,7 +50,7 @@ class ReviewStoreTests(unittest.TestCase):
             self.store.save(proposal(prompt='Changed'), owner=False, author='codex', now=NOW, schedule_id=item['id'])
         self.assertEqual(self.store.schedules()[0], item)
 
-    def test_f4_database_and_persistent_journal_exist_before_task(self):
+    def test_database_and_persistent_journal_exist_before_task(self):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         journal = Path(str(self.path)+'-journal')
         self.assertTrue(journal.exists())
@@ -65,14 +65,14 @@ class ReviewStoreTests(unittest.TestCase):
             columns = [row['name'] for row in db.execute('PRAGMA table_info(schedules)')]
         self.assertEqual(columns[-3:], ['author', 'chat_id', 'model'])
 
-    def test_f6_once_uses_home_assistant_wall_time(self):
+    def test_once_uses_home_assistant_wall_time(self):
         item = scheduling.validate(proposal(spec={'kind':'once','at':'2027-03-02T09:00:00'}), NOW, 'America/Chicago')
         self.assertEqual(item['next_due'], datetime.fromisoformat('2027-03-02T15:00:00+00:00').timestamp())
         with self.assertRaises(ValueError): scheduling.validate(proposal(), NOW, None)
         with self.assertRaises(ValueError):
             scheduling.validate(proposal(spec={'kind':'once','at':'2027-03-14T02:30:00'}), NOW, 'America/Chicago')
 
-    def test_f6_cron_keeps_nine_am_across_both_dst_switches(self):
+    def test_cron_keeps_nine_am_across_both_dst_switches(self):
         spec = {'kind':'cron','expression':'0 9 * * *'}
         for start, expected, hours in [('2027-03-13T15:00:00+00:00','2027-03-14T14:00:00+00:00',23), ('2027-11-06T14:00:00+00:00','2027-11-07T15:00:00+00:00',25)]:
             with self.subTest(start=start):
@@ -81,7 +81,7 @@ class ReviewStoreTests(unittest.TestCase):
                 self.assertEqual(due, datetime.fromisoformat(expected).timestamp())
                 self.assertEqual(due-after, hours*3600)
 
-    def test_f6_missing_minute_skipped_and_repeated_minute_only_first(self):
+    def test_missing_minute_skipped_and_repeated_minute_only_first(self):
         after = datetime.fromisoformat('2027-03-14T06:00:00+00:00').timestamp()
         due = scheduling.next_due({'kind':'cron','expression':'30 2 * * *'}, after, 'America/Chicago')
         self.assertEqual(due, datetime.fromisoformat('2027-03-15T07:30:00+00:00').timestamp())
@@ -89,11 +89,11 @@ class ReviewStoreTests(unittest.TestCase):
         due = scheduling.next_due({'kind':'cron','expression':'30 1 * * *'}, after, 'America/Chicago')
         self.assertEqual(due, datetime.fromisoformat('2027-11-08T07:30:00+00:00').timestamp())
 
-    def test_f7_redaction_marker_never_saved(self):
+    def test_redaction_marker_never_saved(self):
         with self.assertRaises(ValueError): self.store.save(proposal(prompt='Use [redacted]'), owner=True, now=NOW)
         self.assertFalse(self.store.schedules())
 
-    def test_f8_busy_after_reservation_preserves_one_off_and_retries(self):
+    def test_busy_after_reservation_preserves_one_off_and_retries(self):
         item = self.store.save(proposal(spec={'kind':'once','at':NOW+60}), owner=True, now=NOW)
         worker = FakeWorker(); engine = scheduling.Engine(self.store, worker)
         with patch.object(worker, 'submit', side_effect=scheduling.Busy('race')): engine.tick(NOW+61)
@@ -103,14 +103,14 @@ class ReviewStoreTests(unittest.TestCase):
         engine.tick(NOW+62); self.assertEqual(len(worker.sent), 1)
         self.assertFalse(self.store.schedules()[0]['enabled'])
 
-    def test_f8_deferral_never_undoes_owner_pause(self):
+    def test_deferral_never_undoes_owner_pause(self):
         item = self.store.save(proposal(spec={'kind':'once','at':NOW+60}), owner=True, now=NOW)
         run = self.store.reserve(NOW+61, item['id'])
         self.store.action(item['id'], 'pause', NOW+62)
         self.store.defer(run)
         self.assertFalse(self.store.schedules()[0]['enabled'])
 
-    def test_f9_proposals_cannot_take_owner_capacity(self):
+    def test_proposals_cannot_take_owner_capacity(self):
         with patch.object(scheduling, 'MAX_PROPOSALS', 2), patch.object(scheduling, 'MAX_SCHEDULES', 2):
             for i in range(2): self.store.save(proposal(), owner=False, author='codex', now=NOW)
             with self.assertRaises(ValueError): self.store.save(proposal(), owner=False, author='codex', now=NOW)
@@ -145,7 +145,7 @@ class ReviewApiTests(unittest.TestCase):
     setUp = fixtures.SchedulingApiTests.setUp
     request_owner = fixtures.SchedulingApiTests.request_owner
     # Reuse the authenticated, network-free fixture and existing boundary checks.
-    def test_f9_tool_can_page_past_approved_capacity_into_proposals(self):
+    def test_tool_can_page_past_approved_capacity_into_proposals(self):
         store=self.service.engine().store
         for i in range(scheduling.MAX_SCHEDULES): store.save(proposal(),owner=True,now=NOW)
         for i in range(scheduling.MAX_PROPOSALS): store.save(proposal(),owner=False,author='codex',now=NOW)
@@ -154,7 +154,7 @@ class ReviewApiTests(unittest.TestCase):
         result=self.service.dispatch({'operation':'list_schedules','arguments':{'offset':110,'limit':10},'thread_id':thread})
         self.assertEqual(len(result['items']),10); self.assertIsNone(result['next_offset'])
 
-    def test_f3_background_and_chat_push_only_what_needs_the_owner(self):
+    def test_background_and_chat_push_only_what_needs_the_owner(self):
         with patch.object(server,'notify') as notify, patch.object(server,'notify_question') as question:
             for source in ('lead','schedule'):
                 server.tasks['background']={'task_source':source}
@@ -168,7 +168,7 @@ class ReviewApiTests(unittest.TestCase):
             server.notify_task_outcome('chat','failed','sample'); notify.assert_not_called()
             server.notify_task_outcome('chat','needs_input','sample','turn','question',['choice']); question.assert_called_once()
 
-    def test_f7_masked_prompt_flag_and_edit_rejection(self):
+    def test_masked_prompt_flag_and_edit_rejection(self):
         item=self.request_owner('POST','/schedules',proposal(prompt='hidden sample')).json['schedule']
         with patch.object(server.schedule_service.worker,'redact',side_effect=lambda s:s.replace('hidden','[redacted]')):
             row=self.request_owner('GET','/schedules').json['schedules'][0]
@@ -199,7 +199,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertGreater(SHIPPED_SIMULTANEOUS_CHATS, 1)
         self.assertNotIn('one task at a time', ' '.join(EditorPage().text.split()))
 
-    def test_f8_dispatch_reserves_and_submits_under_chat_slot_lock(self):
+    def test_dispatch_reserves_and_submits_under_chat_slot_lock(self):
         store=self.service.engine().store
         store.save(proposal(spec={'kind':'once','at':NOW+60}),owner=True,now=NOW)
         original=store.reserve
@@ -211,7 +211,7 @@ class ReviewApiTests(unittest.TestCase):
 
 
 class ProtectionTests(unittest.TestCase):
-    def test_f4_wrapper_masks_each_existing_private_file_after_caller_binds(self):
+    def test_wrapper_masks_each_existing_private_file_after_caller_binds(self):
         worker=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); record=root/'argv.json'; real=root/'real'

@@ -2,16 +2,22 @@
 
 GitRunner runs git with the askpass helper, so the token is never in an argument list, an environment, a remote URL or
 a reply. Before git gets the sign-in it checks the folder, the repository's settings and its origin; pull only fetches,
-and push sends only the commit that the bundled push guard checked. github_access.py holds the sign-in's state, decides
-who may ask, and imports what its callers use from here by name; this module imports nothing from it.
+and push sends only the commit that the bundled push guard checked. Fetch, pull and push run in a bare folder of the
+worker (github_transfer.py): git settings of a repository are no longer read during a transfer. A clone is made and
+checked in a folder of the worker too, and only the finished folder moves to /share. github_access.py holds the
+sign-in's state, decides who may ask, and imports what its callers use from here by name; this module imports nothing
+from it.
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -19,6 +25,7 @@ from typing import Any, Callable
 
 from app_paths import CONFIG_ROOT
 from github_signin import GitHubError, valid_repository
+from github_transfer import FETCH_TARGET, FOLDER_PREFIX, transfer_folder
 
 GIT_TIMEOUT_SECONDS = 300
 GIT_STALL_SECONDS = 60
@@ -32,6 +39,8 @@ CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 CA_DIR = "/etc/ssl/certs"
 # Where the chat page has Clone, Link and Accept, as the refusals name it.
 GITHUB_CARD = "Settings > Accounts and connections > GitHub"
+FOLDER_EXISTS = "That folder already exists; choose a new folder name."
+COPY_PREFIX = ".codex-clone-"  # an unfinished copy in /share; valid_folder() takes no name with a leading dot
 # GitHub's refusal of the push itself; a rejected branch or workflow file does not match.
 PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
                              r"|requested URL returned error: 403")
@@ -48,17 +57,15 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "user.email", "pull.ff", "pull.rebase",
 })
 BRANCH_CONFIG_RE = re.compile(r"^branch\.[^\n]+\.(?:remote|merge)$")
-# The only place a fetch rule may write. `fetch --prune` removes what the remote lacks wherever a rule writes, so a rule
-# that writes into refs/heads/ would remove local branches.
-FETCH_TARGET = "refs/remotes/origin/"
-# Set for every git child through the environment, so the guard's own git calls get them too. They win over the
-# repository's settings, so a setting planted after the check still cannot run a hook, a monitor or a helper.
+ALLOWED_PROTOCOLS = "https"  # GIT_ALLOW_PROTOCOL: the only protocols git may use
+# Set for every git child through the environment, so the guard's own git calls get them too.
 CONFIG_OVERRIDES = (
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("credential.helper", ""),
     ("credential.useHttpPath", "false"),
     ("core.sshCommand", "false"),
+    ("core.alternateRefsCommand", "true"),  # the command `true`: it names no ref
     ("protocol.allow", "never"),
     ("protocol.https.allow", "always"),
     ("http.sslVerify", "true"),
@@ -146,6 +153,69 @@ def run_group(args: list[str], env: dict[str, str], timeout: float) -> subproces
     return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
+def copy_into(source: Path, folder: int) -> None:
+    """Copy what is in source into the open, new folder. Every name must be new there, and no link is followed."""
+    with os.scandir(source) as entries:
+        for entry in entries:
+            if entry.is_symlink():
+                os.symlink(os.readlink(entry.path), entry.name, dir_fd=folder)
+                continue
+            mode = entry.stat(follow_symlinks=False).st_mode & 0o777
+            if entry.is_dir(follow_symlinks=False):
+                os.mkdir(entry.name, mode, dir_fd=folder)
+                inner = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+                try:
+                    copy_into(Path(entry.path), inner)
+                finally:
+                    os.close(inner)
+            else:
+                made = os.open(entry.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=folder)
+                with os.fdopen(made, "wb") as dest, open(entry.path, "rb") as content:
+                    shutil.copyfileobj(content, dest)
+
+
+def rename_new(source: Path, target: Path) -> None:
+    """Rename a folder to a target on the same mount that must not exist. The target appears complete or not at all."""
+    try:
+        os.mkdir(target)  # makes it or refuses, in one step
+    except FileExistsError:
+        raise GitHubError(FOLDER_EXISTS) from None
+    try:
+        os.rename(source, target)  # takes the place of the empty folder, and of nothing else
+    except BaseException as exc:
+        with suppress(OSError):
+            os.rmdir(target)  # only while it is empty: what is in it is not from here
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+            raise GitHubError(FOLDER_EXISTS) from None
+        raise
+
+
+def move_new(source: Path, target: Path) -> None:
+    """Move a finished folder to a target that must not exist. Across mounts it is first copied to a new folder beside
+    the target, and that copy is renamed when it is complete; after a failure only that copy is removed."""
+    try:
+        try:
+            rename_new(source, target)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+        beside = Path(tempfile.mkdtemp(prefix=COPY_PREFIX, dir=target.parent))
+        try:
+            folder = os.open(beside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                copy_into(source, folder)
+                os.fchmod(folder, source.stat().st_mode & 0o777)  # mkdtemp opens it for the worker only
+            finally:
+                os.close(folder)
+            rename_new(beside, target)
+        except BaseException:
+            shutil.rmtree(beside, ignore_errors=True)
+            raise
+    except OSError:
+        raise GitHubError("The finished clone could not be written to its new folder.") from None
+
+
 def _plain_env() -> dict[str, str]:
     """No worker secret and no user git configuration; only what git needs to run."""
     return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/nonexistent", "LANG": "C.UTF-8",
@@ -161,8 +231,10 @@ class GitRunner:
                  protected: tuple[str, ...] = (".storage", ".git/hooks"), python: str = sys.executable,
                  share_root: Path = Path("/share"), protected_share: tuple[str, ...] = ("HomeAssistant",),
                  used: Callable[[str], Any] = lambda _name: None,
-                 pushed: Callable[[str, bool], Any] = lambda _name, _accepted: None):
+                 pushed: Callable[[str, bool], Any] = lambda _name, _accepted: None,
+                 scratch: Callable[[], Path | None] = lambda: None):
         self.token_reader = token_reader
+        self.scratch = scratch  # where the bare folder of a transfer is made; None: the system's temporary folder
         self.connected = connected
         self.pushed = pushed  # told whether GitHub took or refused a push to a repository
         self.used = used  # told each repository git works with here, so the check and the page know them
@@ -176,6 +248,7 @@ class GitRunner:
 
     def env(self, credentialed: bool = True) -> dict[str, str]:
         env = _plain_env()
+        env["GIT_ALLOW_PROTOCOL"] = ALLOWED_PROTOCOLS
         env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
         env["GIT_HTTP_LOW_SPEED_TIME"] = str(GIT_STALL_SECONDS)
         if os.path.exists(CA_BUNDLE):
@@ -191,9 +264,10 @@ class GitRunner:
             env[f"GIT_CONFIG_VALUE_{index}"] = value
         return env
 
-    def _git(self, repo: Path, *args: str, credentialed: bool = False, timeout: int = 30) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(repo), *args], env=self.env(credentialed), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
+    def _git(self, repo: Path, *args: str) -> subprocess.CompletedProcess:
+        """A local git step in the repository, without the sign-in; what uses the network runs in transfer()."""
+        return subprocess.run(["git", "-C", str(repo), *args], env=self.env(False), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30)
 
     def roots(self) -> list[tuple[Path, tuple[str, ...]]]:
         """The two places git work may happen, each resolved, with its protected folders."""
@@ -221,6 +295,10 @@ class GitRunner:
             raise GitHubError("Give the full path of the work tree, starting with /, for example /share/house_repo.")
         resolved = Path(os.path.realpath(value))
         self.inside(resolved)
+        return self.work_tree(resolved)
+
+    def work_tree(self, resolved: Path) -> Path:
+        """The resolved path, when it is the top of a work tree with a real .git folder."""
         dot_git = resolved / ".git"
         if dot_git.is_symlink() or not dot_git.is_dir():
             raise GitHubError("That folder is not a git work tree with its own .git folder.")
@@ -303,15 +381,35 @@ class GitRunner:
             raise GitHubError("The repository has no branch checked out; name the branch.")
         return valid_branch(proc.stdout.strip())
 
-    def _credentialed(self, repo: Path, *args: str) -> tuple[int, str]:
+    def fetch_rules(self, repo: Path) -> list[str]:
+        """The repository's fetch rules, judged again on the values that the transfer gets."""
+        proc = self._git(repo, "config", "--local", "-z", "--get-all", "remote.origin.fetch")
+        if proc.returncode not in (0, 1):  # 1: there is none
+            raise GitHubError("The repository's git settings could not be read.")
+        rules = [rule.strip() for rule in proc.stdout.split("\x00") if rule.strip()]
+        if not all(fetch_target_allowed(rule) for rule in rules):
+            raise GitHubError("The repository has a fetch rule that the add-on does not use: remote.origin.fetch.")
+        return rules
+
+    def transfer(self, repo: Path, name: str):
+        """The bare folder from which git talks to GitHub for this repository (github_transfer.py)."""
+        return transfer_folder(repo, f"https://github.com/{name}.git", self.fetch_rules(repo), self.env(False),
+                               self.scratch())
+
+    def _credentialed(self, repo: Path, name: str, *args: str) -> tuple[int, str]:
         token = self.token_reader()
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            proc = self._git(repo, *args, credentialed=True, timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return 124, "git took too long and was stopped."
-        return proc.returncode, redact_token((proc.stdout or "") + (proc.stderr or ""), token) + self.recheck(repo)
+        with self.transfer(repo, name) as folder:
+            try:
+                proc = subprocess.run(["git", *args], cwd=folder.path, env=folder.env(self.env(True)),
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                      timeout=GIT_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return 124, "git took too long and was stopped."
+            problem = folder.save()  # also after an error: git keeps the branches that it did fetch
+        text = redact_token((proc.stdout or "") + (proc.stderr or "") + problem, token) + self.recheck(repo)
+        return proc.returncode or int(bool(problem)), text
 
     def recheck(self, repo: Path) -> str:
         """The settings are read again after the run: a change made while git ran is reported, never silent."""
@@ -338,28 +436,40 @@ class GitRunner:
         target = Path(os.path.realpath(self.share_root)) / valid_folder(folder)
         self.inside(target)
         if os.path.lexists(target):
-            raise GitHubError("That folder already exists; choose a new folder name.")
+            raise GitHubError(FOLDER_EXISTS)
         return target
 
     def clone(self, repository: Any, folder: Any = None) -> dict[str, Any]:
-        """Clone a connected repository into a new folder /share/<folder>. No credential is written into it."""
+        """Clone a connected repository into a new folder /share/<folder>. No credential is written into it. Git runs
+        and the checks are made in a folder of the worker; the finished clone moves to /share after that, so no setting
+        of the target is read."""
         name = self.connected_name(repository)
         target = self.clone_target(name, folder)
         token = self.token_reader()
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            # --template= gives the new repository no hook files; the overrides cover the rest.
-            proc = subprocess.run(["git", "-C", str(target.parent), "clone", "--template=", "--origin", "origin",
-                                   "--no-recurse-submodules", "--", f"https://github.com/{name}.git", target.name],
-                                  env=self.env(True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return reply(False, "git clone took too long and was stopped.")
-        text = redact_token((proc.stdout or "") + (proc.stderr or ""), token)
-        if proc.returncode != 0:
-            return reply(False, "git clone failed.\n" + text)
-        self.prepare(str(target))
+        parent = self.scratch()
+        # One git operation runs at a time, so what a stopped worker left is removed first, as for a transfer.
+        for left in parent.glob(FOLDER_PREFIX + "*") if parent else ():
+            shutil.rmtree(left, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix=FOLDER_PREFIX, dir=parent, ignore_cleanup_errors=True) as made:
+            hidden = Path(os.path.realpath(made))
+            try:
+                # --template= gives the new repository no hook files; the overrides cover the rest. In a group of its
+                # own: after a stop no part of git still writes into the folder that is removed.
+                proc = run_group(["git", "-C", str(hidden), "clone", "--template=", "--origin", "origin",
+                                  "--no-recurse-submodules", "--", f"https://github.com/{name}.git", target.name],
+                                 self.env(True), GIT_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return reply(False, "git clone took too long and was stopped.")
+            text = redact_token((proc.stdout or "") + (proc.stderr or ""), token)
+            if proc.returncode != 0:
+                return reply(False, "git clone failed.\n" + text)
+            finished = self.work_tree(hidden / target.name)
+            self.check_config(finished)
+            origin = self.origin_repository(finished)
+            move_new(finished, target)
+        self.used(origin)
         return {**reply(True, f"Cloned {name} into {target}.\n" + text), "path": str(target)}
 
     def link(self, repository: Any, path: Any) -> dict[str, Any]:
@@ -378,16 +488,16 @@ class GitRunner:
         return {**reply(True, f"{repo} now uses {name} as origin."), "path": str(repo)}
 
     def fetch(self, path: Any) -> dict[str, Any]:
-        repo, _ = self.prepare(path)
-        code, text = self._credentialed(repo, "fetch", "--no-recurse-submodules", "--prune", "origin")
+        repo, repository = self.prepare(path)
+        code, text = self._credentialed(repo, repository, "fetch", "--no-recurse-submodules", "--prune", "origin")
         return reply(code == 0, text or ("Fetched." if code == 0 else "git fetch failed."))
 
     def pull(self, path: Any, branch: Any = None) -> dict[str, Any]:
         """A credentialed fetch of the branch only. The worker never checks out or merges: a work-tree update runs
         filters and other repository settings as the worker, so the agent fast-forwards in its own sandbox."""
-        repo, _ = self.prepare(path)
+        repo, repository = self.prepare(path)
         name = valid_branch(branch) if branch is not None else self.current_branch(repo)
-        code, text = self._credentialed(repo, "fetch", "--no-recurse-submodules", "origin",
+        code, text = self._credentialed(repo, repository, "fetch", "--no-recurse-submodules", "origin",
                                         f"+refs/heads/{name}:refs/remotes/origin/{name}")
         if code != 0:
             return reply(False, text or "git fetch failed.")
@@ -412,24 +522,31 @@ class GitRunner:
         token = self.token_reader()
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            scan = run_group([self.python, "-I", "-c", ALLOW_SCAN, os.path.dirname(self.guard), str(repo), "origin",
-                              spec], self.env(True), time_left())
-        except subprocess.TimeoutExpired:
-            return reply(False, "The push check took too long and was stopped; nothing was pushed.")
-        if scan.returncode != 0 or not scan.stdout.strip().isdigit():
-            return reply(False, "The push could not be checked; nothing was pushed.\n"
-                         + redact_token(scan.stderr[-2000:], token) + self.recheck(repo))
-        if int(scan.stdout.strip()):
-            return reply(False, "An allow mark needs the owner; this push is refused. Nothing was pushed.")
-        try:
-            guard = run_group([self.python, "-I", self.guard, "--repo", str(repo), "--push", "origin", spec],
-                              self.env(True), time_left())
-        except subprocess.TimeoutExpired:
-            # The guard and its git push are gone, but GitHub may have taken the commit before that.
-            return reply(False, "The push took too long and was stopped. The result is not known: GitHub may have the "
-                         f"commit or not. Fetch, then see whether origin/{name} is at {sha[:12]} before you push again.")
-        text = redact_token((guard.stdout or "") + (guard.stderr or ""), token) + self.recheck(repo)
+        # The scan, the guard and its push run in the bare folder: the same commits, with the remote branches as they were
+        # when it was made.
+        with self.transfer(repo, repository) as folder:
+            env = folder.env(self.env(True))
+            try:
+                scan = run_group([self.python, "-I", "-c", ALLOW_SCAN, os.path.dirname(self.guard), str(folder.path),
+                                  "origin", spec], env, time_left())
+            except subprocess.TimeoutExpired:
+                return reply(False, "The push check took too long and was stopped; nothing was pushed.")
+            if scan.returncode != 0 or not scan.stdout.strip().isdigit():
+                return reply(False, "The push could not be checked; nothing was pushed.\n"
+                             + redact_token(scan.stderr[-2000:], token) + self.recheck(repo))
+            if int(scan.stdout.strip()):
+                return reply(False, "An allow mark needs the owner; this push is refused. Nothing was pushed.")
+            try:
+                guard = run_group([self.python, "-I", self.guard, "--repo", str(folder.path), "--push", "origin", spec],
+                                  env, time_left())
+            except subprocess.TimeoutExpired:
+                # The guard and its git push are gone, but GitHub may have taken the commit before that.
+                return reply(False, "The push took too long and was stopped. The result is not known: GitHub may have "
+                             f"the commit or not. Fetch, then see whether origin/{name} is at {sha[:12]} before you "
+                             "push again.")
+            # GitHub has the commit then, so a remote branch that could not be written is only told.
+            problem = folder.save() if guard.returncode == 0 else ""
+        text = redact_token((guard.stdout or "") + (guard.stderr or "") + problem, token) + self.recheck(repo)
         text = GUARD_ADVICE_RE.sub("push_guard: push refused. The check reads every commit that was not pushed yet, so a "
                                    "new commit that removes what it found does not help. Take it out of the commits "
                                    "that were not pushed yet, then push again.", text)

@@ -30,12 +30,23 @@ function queueNote() {
     ? "Waits until you have answered the question."
     : "Starts when a chat finishes.";
 }
+const STOP_LIMIT_MS = 8000;
+const [STOPPING, STOPPED, STOP_FAILED] = ["Stopping…", "Stopped.", "Could not stop. It still works."];
+let stopNote = {}; // The last Stop: its chat, the exchange it was for, and what the page says of it.
+const lastTurn = () => state.task?.turns?.at(-1)?.turn_id;
+/** What the notice says of the last Stop; nothing in another chat, or once a new exchange began. */
+function stopWords() {
+  if (stopNote.id !== state.id || stopNote.turn !== lastTurn()) return "";
+  return stopNote.text === STOP_FAILED && !taskActive() ? "" : stopNote.text;
+}
 /**
  * Update the controls around the open chat from state: whether Send, Stop,
  * New chat, and Attach can be used, whether sending means queueing, the
- * notice above the composer, and the picker.
+ * notice above the composer, and the picker. Every change of the typed text
+ * ends here, so this also keeps the draft.
  */
 function controls() {
+  state.drafts.set(state.id, $("message").value);
   const task = state.task;
   const working = chatWorking();
   // A message that a question holds back does not stop the answer to that question.
@@ -43,6 +54,9 @@ function controls() {
   const waiting = Boolean(task?.queued_message) && !held;
   // While this chat works, or no more chats can, a message sent here waits in the queue instead.
   const queueing = working || state.full;
+  // An answer waits until the page reads the chat again: the card may be out of date.
+  const lost = connectionLost();
+  drawConnection();
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
     !state.catalog ||
@@ -55,9 +69,9 @@ function controls() {
   $("send").disabled =
     blocked || preparingCount(state.files) > 0 || !$("message").value.trim();
   for (const button of document.querySelectorAll("#messages .choice"))
-    button.disabled = blocked || working;
+    button.disabled = lost || blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
-    button.disabled = state.busy || button.dataset.canAllow === "false";
+    button.disabled = lost || state.busy || button.dataset.canAllow === "false";
   $("send").setAttribute(
     "aria-label",
     queueing ? "Add message to queue" : "Send message",
@@ -99,6 +113,8 @@ function controls() {
         ? `and the ${state.queue.length === 1 ? "message" : `${state.queue.length} messages`} already in the queue finish`
         : "finishes"
     }.`;
+  const words = stopWords();
+  if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
   $("notice").textContent = notice;
   $("notice").hidden = !notice;
   renderPicker();
@@ -137,7 +153,8 @@ function renderRow(chat, queued = null) {
   row.classList.toggle("current", chat.task_id === state.id);
   row.classList.toggle("menu-open", chat.task_id === menu.id);
   row.classList.toggle("queued", Boolean(queued));
-  row.classList.toggle("unread", Boolean(chat.unread) && !queued);
+  const unread = chatUnread(chat) && !queued;
+  row.classList.toggle("unread", unread);
   const main = textNode("button", "", "row-main");
   main.type = "button";
   main.dataset.taskId = chat.task_id;
@@ -148,11 +165,11 @@ function renderRow(chat, queued = null) {
   else if (chat.pinned) heading.append(pinIcon());
   else heading.append(chatIcon());
   heading.append(textNode("span", title));
-  if (chat.unread && !queued) {
-    // A scheduled run answered here since the owner last opened the chat.
+  if (unread) {
+    // An answer came that was not seen (chat-unread.js); the worker marks a scheduled run itself.
     const dot = textNode("span", "", "unread-dot");
     dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", "New scheduled run");
+    dot.setAttribute("aria-label", chat.unread ? "New scheduled run" : "New answer");
     heading.append(dot);
   }
   main.append(heading);
@@ -216,6 +233,7 @@ function renderList() {
   syncPicks();
   const signature = JSON.stringify([
     state.chats,
+    state.chats.map(chatUnread),
     state.id,
     menu.id,
     state.queue,
@@ -288,9 +306,8 @@ async function loadList(older = false, closing = false) {
   const { mark } = chatBatch;
   const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
   const offset = older ? state.chats.length : 0;
-  const data = await api(
-    `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`,
-  );
+  const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`;
+  const data = await watchRead("list", () => api(path));
   if (mark !== chatBatch.mark) return null;
   chatBatch.listPending = false;
   // A full refresh covers every loaded chat, so drop entries the server no
@@ -308,7 +325,8 @@ async function loadList(older = false, closing = false) {
   if (!state.archived)
     noteAttention("approvals", state.chats.filter((chat) => chat.permission_required).map((chat) => chat.task_id));
   if (hadSelected && !merged.has(state.id)) await selectChat(null);
-  markRead(state.id);
+  noteAnswers();
+  seeChat();
   renderList();
   if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
@@ -376,7 +394,6 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
   resizeInput();
   showError(null);
   if (!keepSidebar) sidebar(false);
-  markRead(id);
   renderList();
   controls();
   if (!id) {
@@ -413,8 +430,9 @@ const menu = {
   pressStart: null,
   suppressClick: false,
 };
-/** Show or clear the error line under the chat list. */
+/** Show or clear the error line of the chat list; a lost read has the connection line there, as in showError(). */
 function sidebarError(error) {
+  if (error?.lostRead) return;
   $("sidebar-error").textContent = error ? String(error.message || error) : "";
   $("sidebar-error").hidden = !error;
 }
@@ -641,16 +659,6 @@ $("chat-menu").addEventListener("click", async (event) => {
   else if (action === "select") startSelecting(id);
   else document.dispatchEvent(new CustomEvent("thread-action", {detail: {action, id}}));
 });
-/**
- * Clear the unread mark a scheduled run left on the open chat, while the page is in view.
- * A failed request leaves nothing to undo: the next list refresh shows the mark again.
- */
-function markRead(id) {
-  const chat = id && chatById(id);
-  if (!chat?.unread || document.hidden) return;
-  chat.unread = false;
-  api(`tasks/${encodeURIComponent(id)}/read`, {}).catch(() => {});
-}
 /** Pin or unpin a chat through the worker API and re-sort the list. */
 async function togglePin(id) {
   const chat = chatOf(id);
@@ -809,36 +817,48 @@ $("refresh").onclick = async () => {
   }
 };
 $("load-more").onclick = () => busyAction($("load-more"), () => loadList(true), showError);
-/** Put the text of a message that Stop took back into the message box, before a draft that is there. */
-function returnMessage(text) {
-  const draft = $("message").value;
-  $("message").value = draft.trim() ? `${text}\n\n${draft}` : text;
+/** Put the text of a message that Stop took back before the draft of its chat, which may not be open any more. */
+function returnMessage(id, text) {
+  const open = state.id === id;
+  const draft = (open ? $("message").value : state.drafts.get(id)) || "";
+  const joined = draft.trim() ? `${text}\n\n${draft}` : text;
+  if (!open) return state.drafts.set(id, joined);
+  $("message").value = joined;
   resizeInput();
 }
-stopButton.onclick = async () => {
-  const id = state.id;
+/** Send one Stop. An answer that comes after the page gave the button back still counts. */
+async function sendStop(note) {
   // The worker returns only the text; the files of the message are gone.
-  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === id)]
+  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === note.id)]
     .some((entry) => entry?.prompt_attachments?.length);
+  const data = await api(`tasks/${encodeURIComponent(note.id)}/cancel`, {});
+  note.text = STOPPED;
+  if (data.returned_message) {
+    returnMessage(note.id, data.returned_message);
+    if (hadFiles && state.id === note.id)
+      showError("Your waiting message is back in the message box, without its files. Add the files again.");
+    state.generation++; // A read already on its way still shows the message as waiting.
+  }
+  await fetchSelected();
+  await loadList();
+}
+stopButton.onclick = async () => {
+  if (state.busy) return;
+  const note = (stopNote = { id: state.id, turn: lastTurn(), text: STOPPING });
   state.busy = true;
   controls();
   showError(null);
-  try {
-    const data = await api(`tasks/${encodeURIComponent(id)}/cancel`, {});
-    if (data.returned_message) {
-      returnMessage(data.returned_message);
-      if (hadFiles)
-        showError("Your waiting message is back in the message box, without its files. Add the files again.");
-      state.generation++; // A read already on its way still shows the message as waiting.
-    }
-    await fetchSelected();
-    await loadList();
-  } catch (error) {
-    showError(error);
-  } finally {
-    state.busy = false;
-    controls();
-  }
+  let sending = true;
+  let failure = null;
+  sendStop(note).catch((error) => { failure = error; }).finally(() => { sending = false; });
+  const end = Date.now() + STOP_LIMIT_MS;
+  // After a failed request the reads of the steps still tell whether the chat stopped.
+  while (Date.now() < end && (sending || (note.text === STOPPING && taskActive())))
+    await new Promise((done) => setTimeout(done, 100));
+  if (note.text === STOPPING) note.text = taskActive() ? STOP_FAILED : STOPPED;
+  if (failure && note.text === STOP_FAILED) showError(failure);
+  state.busy = false;
+  controls();
 };
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 480;
@@ -920,13 +940,17 @@ document.addEventListener("pointerdown", (event) => {
 let restore = Promise.resolve();
 /**
  * Read the list and the open chat; the first pass waits for the restored
- * chat. polls.refresh repeats it: every three seconds while any chat works,
- * else every 12 seconds.
+ * chat. polls.refresh repeats it: every three seconds while any chat works
+ * or the connection is lost, else every 12 seconds.
  */
 async function refresh() {
   if (state.busy) return;
   try {
-    if (!state.catalog) await loadChatOptions();
+    if (!state.catalog || connectionLost("options")) {
+      const catalog = await watchRead("options", () => api("chat-options")).catch(showError);
+      state.catalog ||= catalog || null; // Another read may have brought it first.
+      controls();
+    }
     await loadList();
     await restore;
     await fetchSelected();
@@ -950,10 +974,13 @@ function renderCoreAccess(access) {
   banner.hidden = !blocked;
 }
 document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
-poll("refresh", refresh, () => (state.activeIds.size ? 3000 : 12000));
+poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
+// The new chat's draft from before a reload; selectChat() puts in that of a remembered chat.
+$("message").value = state.drafts.get(null);
+resizeInput();
 controls();
-restore = reopenLastChat();
+restore =reopenLastChat();
 polls.refresh.run();
 polls.usage.run();
 polls.login.run().catch(() => {});

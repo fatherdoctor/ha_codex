@@ -537,6 +537,9 @@ $("composer").addEventListener("submit", async (event) => {
   state.busy = true;
   controls();
   showError(null);
+  // A failed send frees the page before its refresh: a refresh that gets no answer must not hold the
+  // message box read-only after the plain line shows.
+  let freed = false;
   try {
     const attachments = await Promise.all(
       state.files.map(async (upload) => ({
@@ -545,6 +548,8 @@ $("composer").addEventListener("submit", async (event) => {
         data: await encodeUpload(upload),
       })),
     );
+    // The message send that carries attached files is known to take longer: a large upload needs more
+    // than the short limit. A send without files keeps the default REQUEST_TIMEOUT_MS.
     const result = await api(
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
@@ -556,6 +561,8 @@ $("composer").addEventListener("submit", async (event) => {
         // If this chat works or no more chats can, the worker holds this message in its queue.
         queue: true,
       },
+      undefined,
+      attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
     state.drafts.delete(id);
     state.draftFiles.delete(id);
@@ -578,12 +585,19 @@ $("composer").addEventListener("submit", async (event) => {
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
     showError(error);
-    // A failed request may have saved a terminal task; refresh status without retrying the message.
-    await Promise.allSettled([loadList(), fetchSelected()]);
-  } finally {
+    // Free the page at once, before the refresh below.
     state.busy = false;
     controls();
     resizeInput();
+    freed = true;
+    // A failed request may have saved a terminal task; refresh status without retrying the message.
+    await Promise.allSettled([loadList(), fetchSelected()]);
+  } finally {
+    if (!freed) {
+      state.busy = false;
+      controls();
+      resizeInput();
+    }
   }
 });
 /** Read a pending image as base64 for the JSON request body. */
@@ -789,6 +803,9 @@ $("file-input").addEventListener("change", async () => {
   input.value = "";
 });
 $("message").addEventListener("paste", (event) => {
+  // With text on the clipboard the browser pastes the text; files are taken only when it holds no text.
+  // Empty text pastes nothing, so it counts as no text and the picture is taken.
+  if (event.clipboardData?.getData("text/plain")) return;
   const files = [...(event.clipboardData?.files || [])].filter(
     (file) => !file.type || file.type.startsWith("image/"),
   );
@@ -817,14 +834,22 @@ $("message").addEventListener("input", () => {
   renderSlash();
   controls();
 });
+/**
+ * Whether a key press sends the text: Ctrl+Enter and Cmd+Enter always, Enter alone only without a touch
+ * pointer. The message box and the editor of a waiting message (chat-thread.js) both ask here.
+ */
+function enterSends(event) {
+  // Safari ends a text composition before this event; only the key code 229 still tells.
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return false;
+  if (event.ctrlKey || event.metaKey) return true;
+  return !event.shiftKey && !matchMedia("(pointer: coarse)").matches;
+}
 $("message").addEventListener("keydown", (event) => {
-  if (slashKeydown(event)) return;
-  if (
-    event.key === "Enter" &&
-    !event.shiftKey &&
-    !event.isComposing &&
-    !matchMedia("(max-width:700px)").matches
-  ) {
+  if (event.isComposing || event.keyCode === 229) return;
+  // The open command list keeps its Enter; Ctrl+Enter and Cmd+Enter send the text as typed.
+  const sendKey = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+  if (!sendKey && slashKeydown(event)) return;
+  if (enterSends(event)) {
     event.preventDefault();
     $("composer").requestSubmit();
   }

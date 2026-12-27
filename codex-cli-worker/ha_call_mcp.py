@@ -57,16 +57,19 @@ APP_TOOL = {
     "title": "Change a Home Assistant app",
     "description": (
         "Change one app (add-on) of this Home Assistant through the Supervisor: install it from the store, update "
-        "it to its newest version, or start, stop or restart it. Codex asks the person before each call. An "
-        "install does not start the app. The answer reads the app's info back: name, slug, version, version_latest "
-        "and state; report success only from that readback. An install or an update can take minutes. If the "
-        "answer is a timeout, the work may still go on: read info with app_read before you try again. This app "
-        "cannot update itself this way: the Supervisor refuses it."
+        "it to its newest version, start, stop or restart it, or remove it with uninstall. Codex asks the person "
+        "before each call. An install does not start the app. The answer reads the app's info back: name, slug, "
+        "version, version_latest and state; report success only from that readback. An uninstall reads the store "
+        "back instead, and its answer says ok only when the app is no longer installed: the app and its own data "
+        "and settings go away, and it stays in the store to be installed again. An install or an update can take "
+        "minutes. If the answer is a timeout, the work may still go on: read the app's info, or the store's list "
+        "after a removal, with app_read before you try again. This app cannot update or remove itself this way: the "
+        "Supervisor refuses an update of it, and the worker refuses an uninstall of it."
     ),
     "inputSchema": {
         "type": "object", "additionalProperties": False,
         "properties": {
-            "action": {"type": "string", "enum": ["install", "update", "start", "stop", "restart"]},
+            "action": {"type": "string", "enum": ["install", "update", "start", "stop", "restart", "uninstall"]},
             "slug": SLUG,
             "backup": {"type": "boolean",
                        "description": "For update only: whether the Supervisor backs the app up first"},
@@ -149,8 +152,8 @@ def respond(request):
             result = {"status": "unavailable",
                       "message": "No answer from the worker; read the state back before you try again"}
             if name == "app":
-                result["message"] = ("No answer from the worker. The work may still go on: read the app's info "
-                                     "with app_read before you try again")
+                result["message"] = ("No answer from the worker. The work may still go on: read the app's info, or "
+                                     "the store's list after a removal, with app_read before you try again")
         return {"content": [{"type": "text", "text": json.dumps(result)}],
                 "isError": result.get("status") != "ok"}
     raise ValueError("Method not found")

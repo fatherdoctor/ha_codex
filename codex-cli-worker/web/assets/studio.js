@@ -307,20 +307,33 @@ $("save-agents").onclick = async () => {
   try {
     await api("agents", {content: $("agents").value});
     $("workspace-result").textContent = "Instructions saved.";
+    // The file exists now, so the note above the chat has nothing to say any more and must not come back.
+    agentsHintMissing = false;
+    setAgentsHintWaiting(agentsHintWaits);
   } catch (error) { $("workspace-result").textContent = error.message; }
   finally { $("save-agents").disabled = false; }
 };
 
-// A missing AGENTS.md is a setup hint above the chat, shown until it is dismissed in this browser.
+// A missing AGENTS.md is a setup hint above the chat, shown until it is dismissed in this browser, and away while a
+// question or a permission request waits for its answer (setAgentsHintWaiting, called by renderTask in chat-thread.js).
 const AGENTS_HINT_KEY = "codex-agents-hint-dismissed";
 function agentsHintDismissed() {
   try { return Boolean(localStorage.getItem(AGENTS_HINT_KEY)); } catch (_error) { return false; }
+}
+// Whether the file is missing and whether a card waits. The note shows only when neither holds and nobody dismissed
+// it; the hiding while a card waits is not a dismissal, so the note is back once nothing waits.
+let agentsHintMissing = false;
+let agentsHintWaits = false;
+function setAgentsHintWaiting(waits) {
+  agentsHintWaits = waits;
+  $("agents-hint").hidden = agentsHintDismissed() || !agentsHintMissing || agentsHintWaits;
 }
 async function loadAgentsHint() {
   let data;
   try { data = await api("agents"); }
   catch (_error) { return; }
-  if (!agentsHintDismissed()) $("agents-hint").hidden = data.exists !== false;
+  agentsHintMissing = data.exists === false;
+  if (!agentsHintDismissed()) $("agents-hint").hidden = data.exists !== false || agentsHintWaits;
   showAgentsNotice(data.notice || "");
 }
 
@@ -350,6 +363,10 @@ $("agents-hint-open").onclick = () => {
   $("agents-hint").hidden = true;
   $("workspace-open").click();
 };
+// The welcome screen and any view without a chat hold no waiting card, so the note is not kept away there.
+document.addEventListener("chat-view", () => {
+  if (!state.task && !state.loading) setAgentsHintWaiting(false);
+});
 loadAgentsHint();
 
 document.addEventListener("thread-action", async event => {

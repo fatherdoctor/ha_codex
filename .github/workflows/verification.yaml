@@ -9,10 +9,18 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the old head. A run started again by hand, from a push or by
+# dispatch has a group of its own: it stops nothing and nothing stops it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   browser-and-auth:
     name: Browser and auth (Core ${{ matrix.core }})
     runs-on: ubuntu-latest
+    # A normal run takes about 10 minutes. A hung one must not hold a runner for hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +43,7 @@ jobs:
         run: |
           pip install pytest-homeassistant-custom-component==${{ matrix.pytest-ha }} homeassistant==${{ matrix.core }} flask pyyaml requests websocket-client
           python codex-cli-worker/tests/install_frontend_test_deps.py
-          npm install --prefix "$RUNNER_TEMP/codex-test" @openai/codex@0.166.0
+          npm install --prefix "$RUNNER_TEMP/codex-test" @openai/codex@0.179.0
           echo "HA_TEST_CODEX=$RUNNER_TEMP/codex-test/node_modules/.bin/codex" >> "$GITHUB_ENV"
           npm install --prefix "$RUNNER_TEMP/browser-deps" playwright@1.63.0 ws@8.18.3
           "$RUNNER_TEMP/browser-deps/node_modules/.bin/playwright" install --with-deps chromium
@@ -74,6 +82,27 @@ jobs:
           node codex-cli-worker/tests/browser_owner_view.cjs
           node codex-cli-worker/tests/browser_model_remember.cjs
           node codex-cli-worker/tests/browser_remote_paused.cjs
+          node codex-cli-worker/tests/browser_core_access.cjs
+          node codex-cli-worker/tests/browser_parallel.cjs
+          node codex-cli-worker/tests/browser_sched_limit.cjs
+          node codex-cli-worker/tests/browser_terminal.cjs
+
+  supervisor-socket:
+    name: Supervisor socket (Core 2026.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install Home Assistant and its Supervisor client
+        run: |
+          pip install homeassistant==2026.12.3
+          constraints="$(python -c 'import os, homeassistant; print(os.path.dirname(homeassistant.__file__))')/package_constraints.txt"
+          pip install -c "$constraints" aiohasupervisor
+      - name: Discovery, pairing and the Core log over the Supervisor socket, without a token
+        run: PYTHONPATH=. python codex-cli-worker/tests/ha/supervisor_socket_check.py
 
   container:
     name: Container (${{ matrix.arch }})
@@ -113,6 +142,21 @@ jobs:
         # Since 0.6 Home Assistant's configuration is mapped at /homeassistant (CX-HA-PATH). Nothing in the image
         # may create /config or a link there, so a stale path fails here as it fails in the Claude add-on.
         run: docker run --rm --entrypoint sh verification-test -c '! test -e /config && ! test -L /config'
+      - name: Check the terminal answers on a UNIX socket
+        # The terminal has no port. A ttyd built without UNIX socket support stops at start, so no socket comes.
+        # ttyd ends with the container, when the shell ends.
+        run: |
+          docker run --rm --entrypoint sh verification-test -ec '
+            ttyd -i /run/check.sock -W tmux -S /run/check-tmux.sock new-session -A -s check &
+            for attempt in $(seq 1 50); do
+              if test -S /run/check.sock; then break; fi
+              sleep 0.1
+            done
+            test -S /run/check.sock || { echo "ttyd made no UNIX socket in 5 seconds" >&2; exit 1; }
+            curl --silent --show-error --fail --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused \
+              --unix-socket /run/check.sock --output /tmp/page http://localhost/
+            test -s /tmp/page || { echo "ttyd sent no page" >&2; exit 1; }
+          '
       - name: Smoke test packaged historical data tools
         run: |
           docker run --rm --workdir / --entrypoint python3 verification-test -c 'import server, ha_data, ha_data_mcp; assert {tool["name"] for tool in ha_data_mcp.TOOLS} == {"history", "statistics", "exchange_info", "house_reference"}; assert {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS} == {"ask_owner", "report_failure"}; assert server.ha_data is not server.verification'

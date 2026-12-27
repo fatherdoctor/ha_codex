@@ -18,7 +18,7 @@ class FollowupTests(unittest.TestCase):
         thread=fixtures.open_exchange(self, task)
         return task, {'operation':operation,'arguments':arguments or {},'thread_id':thread}
 
-    def test_n1_slow_failed_ha_refresh_leaves_worker_lock_available_and_is_cached(self):
+    def test_slow_failed_ha_refresh_leaves_worker_lock_available_and_is_cached(self):
         task,payload=self.exchange(); entered=threading.Event(); release=threading.Event(); outcomes=[]
         response=MagicMock(); response.__enter__.return_value.status_code=503
         client=MagicMock()
@@ -50,7 +50,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(client.get.call_count,1,'Unavailable timezone was not cached')
             self.assertIsNone(self.service.engine().store.timezone)
 
-    def test_n1_expired_exchange_cannot_write_after_slow_timezone_refresh(self):
+    def test_expired_exchange_cannot_write_after_slow_timezone_refresh(self):
         task,payload=self.exchange('propose_schedule',fixtures.proposal());entered=threading.Event();release=threading.Event();outcomes=[]
         def refresh():
             entered.set()

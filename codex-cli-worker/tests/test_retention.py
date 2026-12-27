@@ -27,8 +27,8 @@ def chat(task_id: str, days: float, **extra) -> dict:
 
 
 def due(chats, scheduled=None, days=14, active=()):
-    """Run one pass over chats that have all shown their warning for long enough."""
-    chats = [{**item, retention.WARNED_SINCE: ago(60)} for item in chats]
+    """Run one pass over chats that have shown their warning for four days, or since the time a chat brings itself."""
+    chats = [{retention.WARNED_SINCE: ago(4), **item} for item in chats]
     return retention.expired_ids(chats, NOW.timestamp(), days, scheduled or {}, active)
 
 
@@ -77,8 +77,19 @@ class ExpiryTests(unittest.TestCase):
         self.assertEqual(retention.scheduled_activity(schedules, runs), {"c1": 300.0})
 
     def test_a_running_or_waiting_chat_is_never_deleted(self):
-        chats = [chat("r", 30, status="running"), chat("q", 30, status="queued"), chat("a", 30), chat("z", 30)]
+        chats = [chat("r", 30, status="running"), chat("q", 30, status="queued"),
+                 chat("w", 30, status="waiting_for_input"), chat("a", 30), chat("z", 30)]
         self.assertEqual(due(chats, active={"a"}), ["z"])
+
+    def test_with_one_day_of_retention_a_message_starts_the_whole_warning_again(self):
+        task = chat("n", 0)
+
+        def pass_on_day(day):
+            return retention.expired_ids([task], NOW.timestamp() + day * DAY, 1, {})
+
+        self.assertEqual([pass_on_day(day) for day in (0, 1)], [[], []])
+        task["updated_at"] = ago(-1.5)
+        self.assertEqual([pass_on_day(day) for day in (2, 3, 4, 5)], [[], [], [], ["n"]])
 
     def test_a_chat_with_no_readable_time_is_kept(self):
         broken = {"task_id": "b", "status": "completed", "created_at": "soon", "updated_at": ""}
@@ -89,7 +100,9 @@ class ExpiryTests(unittest.TestCase):
         self.assertEqual(due([naive]), ["n"])
 
     def test_the_oldest_deletion_comes_first(self):
-        self.assertEqual(due([chat("a", 20), chat("b", 40)]), ["b", "a"])
+        # Each warning began three days before the end of the chat's time.
+        chats = [chat(name, days, **{retention.WARNED_SINCE: ago(days - 11)}) for name, days in (("a", 20), ("b", 40))]
+        self.assertEqual(due(chats), ["b", "a"])
 
     def test_a_chat_that_ages_normally_goes_on_its_day_and_a_message_starts_over(self):
         task = chat("n", 10)
@@ -285,6 +298,36 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [])
         self.assertIn(self.ids[0], self.server.tasks)
         self.assertEqual(self.server.message_queue, [entry])
+
+    def test_a_chat_that_waits_on_the_owner_is_kept_without_a_warning(self):
+        due_id, warned_id = self.ids[0], self.ids[3]
+        cases = (("question", {"status": "waiting_for_input"}),
+                 ("permission", {"status": "interrupted", "approvals": [{"status": "pending"}]}))
+        for name, fields in cases:
+            with self.subTest(name):
+                self.off_for(1 / 24)
+                self.server.tasks[due_id] = chat(due_id, 20, **{retention.WARNED_SINCE: ago(9)}, **fields)
+                self.server.tasks[warned_id] = chat(warned_id, 12, **fields)
+                self.assertIsNone(self.warning_on_day(0, warned_id))
+                self.assertEqual(self.pass_on_day(0), [])
+                self.assertTrue((self.root / due_id / "prompt.txt").exists())
+                # The wait ends with no new message: the chat first shows its whole warning.
+                self.server.tasks[due_id].update(status="completed", approvals=[])
+                self.assertEqual(self.pass_on_day(0.5), [])
+                self.assertEqual(self.warning_on_day(0.5, due_id)["days_left"], 3)
+
+    def test_the_schedules_are_read_again_before_a_chat_is_deleted(self):
+        chat_id = self.ids[0]
+        # What the second read gives, and whether the chat still has its noted warning time after a restart.
+        for name, latest, noted in (("unreadable", None, True), ("resumed", {chat_id: float("inf")}, False)):
+            with self.subTest(name):
+                self.off_for(1 / 24)
+                self.server.store.write_task(chat_id, self.server.tasks[chat_id])
+                with patch.object(self.server, "scheduled_chat_activity", side_effect=[{}, latest]):
+                    self.assertEqual(self.pass_on_day(0), [])
+                self.assertTrue((self.root / chat_id / "prompt.txt").exists())
+                saved = json.loads((self.root / chat_id / "task.json").read_text(encoding="utf-8"))
+                self.assertEqual(retention.WARNED_SINCE in saved, noted)
 
     def test_a_chat_that_is_no_longer_due_is_kept_when_the_lock_is_taken(self):
         self.server.tasks[self.ids[0]]["pinned"] = True

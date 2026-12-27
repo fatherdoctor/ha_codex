@@ -179,7 +179,6 @@ class ToolCardTests(unittest.TestCase):
                                "message": 'Allow the codex_scheduling MCP server to run tool "list_schedules"?'},
             "message names another server": {"message": 'Allow the github MCP server to run tool "call"?'},
             "another tool of the server": {"message": 'Allow the home_assistant_call MCP server to run tool "read"?'},
-            "the server's own question": {"_meta": None, "message": "Pick a light"},
             "not a form": {"mode": "url"},
             "a different sentence": {"message": QUESTION + " Also allow everything"},
         }
@@ -189,6 +188,14 @@ class ToolCardTests(unittest.TestCase):
                 self.assertEqual(reply, [{"id": number, "result": {"action": "decline"}}])
                 self.assertEqual(self.events[-1]["type"], "error")
         self.assertEqual(self.saved, [])
+
+    def test_the_servers_own_question_waits_and_sends_nothing(self):
+        """A form that the server asks itself, here with no field, waits as a question and not as a tool call."""
+        self.assertEqual(self.ask(_meta=None, message="Pick a light"), [])
+        record = self.record()
+        self.assertEqual((record["kind"], record["status"], record["question"], record["fields"]),
+                         ("question", "pending", "Pick a light", []))
+        self.assertTrue(self.session.waiting_for_user())
 
     def test_question_without_the_approval_kind_is_declined(self):
         """The exact sentence, form mode and the arguments, but no codex_approval_kind: no card (review F4)."""
@@ -331,7 +338,8 @@ class AppChangeCardTests(unittest.TestCase):
         return self.writer.messages()[before:]
 
     def test_each_action_waits_for_the_owner_and_says_what_it_does(self):
-        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart"}
+        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart",
+                 "uninstall": "Uninstall"}
         effects = set()
         for number, (action, verb) in enumerate(verbs.items(), start=20):
             with self.subTest(action=action):
@@ -346,6 +354,12 @@ class AppChangeCardTests(unittest.TestCase):
                                  (f"{verb} the app example_app.", "This Home Assistant."))
                 effects.add(plain["effect"])
         self.assertEqual(len(effects), len(verbs))  # Each action has an effect sentence of its own.
+
+    def test_an_uninstall_card_says_that_the_apps_own_data_and_settings_go_too(self):
+        self.ask({"action": "uninstall", "slug": "example_app"})
+        effect = self.record()["confirmation"]["effect"]
+        self.assertIn("its own data and settings", effect)
+        self.assertIn("removed", effect)
 
     def test_the_card_shows_the_backup_choice_of_an_update(self):
         arguments = {"action": "update", "slug": "example_app", "backup": True}
@@ -365,7 +379,7 @@ class AppChangeCardTests(unittest.TestCase):
                          {"id": 8, "result": {"action": "decline", "content": None, "_meta": None}})
 
     def test_arguments_out_of_form_fall_back_to_the_tool_and_its_arguments(self):
-        cases = ({"action": "uninstall", "slug": "example_app"}, {"action": "install", "slug": "../example"},
+        cases = ({"action": "rebuild", "slug": "example_app"}, {"action": "install", "slug": "../example"},
                  {"action": ["install"], "slug": "example_app"}, {"action": "install"}, {"slug": "example_app"})
         for number, arguments in enumerate(cases, start=40):
             with self.subTest(arguments=arguments):
