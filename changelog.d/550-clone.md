@@ -1,1 +1,1 @@
-**git settings of a repository are no longer read during a clone.**
+**Git settings of a repository are no longer read during a clone.**
