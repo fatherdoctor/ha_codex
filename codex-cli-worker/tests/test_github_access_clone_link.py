@@ -5,14 +5,19 @@ no test runs twice. Every token, code and account here is invented; no test reac
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -67,6 +72,101 @@ class CloneLinkTests(GitRunnerCase):
             with self.subTest(repository=repository, folder=folder), self.assertRaises(gh.GitHubError):
                 self.runner.clone(repository, folder)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def publish(self, *names):
+        """Commit these files and put main on the stand-in for GitHub."""
+        git(self.repo, "add", *names)
+        git(self.repo, "commit", "-q", "-m", "more files")
+        git(self.repo, "push", "-q", self.remote.as_uri(), "HEAD:refs/heads/main")
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    def hidden_folder(self):
+        folder = Path(self.temp.name) / "hidden"
+        folder.mkdir()
+        self.runner.scratch = lambda: folder
+        return folder
+
+    def test_a_setting_in_the_target_folder_has_no_effect_while_a_clone_runs(self):
+        (self.repo / ".gitattributes").write_text("*.md filter=local\n")
+        self.publish(".gitattributes")
+        target, marker = self.share / "house", self.markers / "read"
+        settings = f'[filter "local"]\n\tsmudge = "touch \'{marker}\'; cat"\n'
+        (self.markers / "settings").write_text(settings)
+        # The stand-in for GitHub writes the setting before it answers, so it is there while the clone runs.
+        steps = self.markers / "steps"
+        steps.write_text(f"mkdir -p '{target}/.git'\ncat '{self.markers / 'settings'}' >> '{target}/.git/config'\n")
+
+        class Answering(gh.GitRunner):
+            def env(self, credentialed=True):
+                env = super().env(credentialed)
+                count = int(env["GIT_CONFIG_COUNT"])
+                env[f"GIT_CONFIG_KEY_{count}"] = "remote.origin.uploadpack"
+                env[f"GIT_CONFIG_VALUE_{count}"] = f"sh '{steps}'; git-upload-pack"
+                env["GIT_CONFIG_COUNT"] = str(count + 1)
+                return env
+
+        self.runner = self.make_runner(Answering)
+        hidden = self.hidden_folder()
+        real_check = self.runner.check_config
+        for stays in (True, False):
+            with self.subTest(target_exists_at_the_move=stays):
+                present = []
+
+                def check(repo, stays=stays, present=present):  # git has ended, and the move comes after this
+                    present.append((target / ".git" / "config").exists())
+                    if not stays:
+                        shutil.rmtree(target)
+                    real_check(repo)
+
+                with patch.object(self.runner, "check_config", side_effect=check):
+                    if stays:
+                        with self.assertRaises(gh.GitHubError):
+                            self.runner.clone(REPO)
+                        self.assertEqual([path.name for path in target.iterdir()], [".git"])
+                        self.assertEqual((target / ".git" / "config").read_text(), settings)
+                    else:
+                        result = self.runner.clone(REPO)
+                        self.assertTrue(result["ok"], result["text"])
+                        self.assertEqual((target / "README.md").read_text(), "house\n")
+                        self.assertNotIn("filter", (target / ".git" / "config").read_text())
+                self.assertEqual(present, [True])
+                self.assertFalse(marker.exists(), "the setting was read")
+                self.assertEqual(list(hidden.iterdir()), [])
+                shutil.rmtree(target)
+        # The control: git that clones in the target folder itself does read the setting.
+        subprocess.run(["git", "-C", str(self.share), "clone", "-q", "--template=", f"https://github.com/{REPO}.git",
+                        target.name], env=self.runner.env(), check=True, capture_output=True)
+        self.assertTrue(marker.exists())
+
+    def test_a_clone_arrives_complete_or_leaves_nothing(self):
+        script = self.repo / "run.sh"
+        script.write_text("exit 0\n")
+        script.chmod(0o755)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "first.md").symlink_to("../README.md")
+        self.publish("run.sh", "docs")
+        target, hidden = self.share / "house", self.hidden_folder()
+        (hidden / "transfer-left").mkdir()  # by a worker that was stopped
+        across, broken = OSError(errno.EXDEV, "another mount"), OSError(errno.EIO, "synthetic error")
+        for name, rename, copy, arrives in (("same mount", None, None, True), ("another mount", across, None, True),
+                                            ("the move fails", broken, None, False),
+                                            ("the copy fails", across, broken, False)):
+            with self.subTest(name=name), \
+                    patch.object(os, "rename", side_effect=rename, wraps=os.rename), \
+                    patch.object(shutil, "copyfileobj", side_effect=copy, wraps=shutil.copyfileobj):
+                if arrives:
+                    result = self.runner.clone(REPO)
+                    self.assertTrue(result["ok"], result["text"])
+                    self.assertEqual(git(target, "status", "--porcelain").stdout, "")
+                    self.assertTrue((target / "run.sh").stat().st_mode & 0o100)
+                    self.assertEqual(os.readlink(target / "docs" / "first.md"), "../README.md")
+                    git(target, "fsck", "--strict")
+                    shutil.rmtree(target)
+                else:
+                    with self.assertRaises(gh.GitHubError):
+                        self.runner.clone(REPO)
+                    self.assertEqual(list(self.share.iterdir()), [])
+                self.assertEqual(list(hidden.iterdir()), [])
 
     def test_link_sets_origin_and_writes_no_credential(self):
         real = gh.GitRunner(lambda: APP_TOKEN, lambda: [REPO, OTHER], config_root=self.config, share_root=self.share)
