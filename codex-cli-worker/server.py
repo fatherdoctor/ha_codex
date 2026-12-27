@@ -6249,10 +6249,13 @@ def live_fingerprint_rows() -> dict[str, Any]:
     """Return what reaches the live process or a new thread at its start; codex_host hashes each row.
 
     A change in any row makes a restart due before the next message (design section 4.1). AGENTS.md is a row
-    because it is the owner's tool for rules, so an edit reaches the next message.
+    because it is the owner's tool for rules, so an edit reaches the next message. The environment row leaves
+    HA_TOKEN out: codex_env() writes it as a copy of SUPERVISOR_TOKEN, so it moves with the container's key and
+    not with a setting, and nothing the app starts reads it (hass_mcp_launch.py takes the key from s6's file, the
+    instructions name SUPERVISOR_TOKEN). codex_env() gives the copy to Codex as before.
     """
     return {
-        "environment": codex_env(),
+        "environment": {name: value for name, value in codex_env().items() if name != "HA_TOKEN"},
         "arguments": build_app_server_args(),
         "sign_in": _auth_signature(),
         "versions": [os.environ.get("ADDON_VERSION", ""), os.environ.get("CODEX_VERSION", "")],

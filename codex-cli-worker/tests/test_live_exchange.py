@@ -5,6 +5,7 @@ The host is the worker's own (server.make_live_codex) with short time limits, so
 """
 
 import json
+import os
 import queue
 import tempfile
 import threading
@@ -629,6 +630,28 @@ class LiveExchangeTests(unittest.TestCase):
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
+
+
+class EnvironmentRowTests(unittest.TestCase):
+    """The environment row of the fingerprint that decides a restart of the live process."""
+
+    def row(self) -> dict:
+        """The environment row alone; the other rows read files and options that have no part in it."""
+        with (patch.object(server, "build_app_server_args", return_value=[]),
+              patch.object(server, "build_page_instructions", return_value=""),
+              patch.object(server, "_auth_signature", return_value=(1, 2))):
+            return server.live_fingerprint_rows()["environment"]
+
+    def test_the_row_is_the_environment_without_the_apps_copy_of_the_key(self):
+        """One table: the row keeps every name of codex_env() but the copy of the key, and Codex still gets it."""
+        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "x" * 40}):
+            environment = server.codex_env()
+            self.assertEqual(environment["HA_TOKEN"], "x" * 40, "codex_env() is unchanged: Codex gets the copy")
+            row = self.row()
+        for name, kept in (("SUPERVISOR_TOKEN", True), ("HA_TOKEN", False), ("HA_URL", True)):
+            with self.subTest(name=name):
+                self.assertEqual(name in row, kept, "the environment row")
+        self.assertEqual(set(row), set(environment) - {"HA_TOKEN"}, "the row keeps every other name")
 
 
 if __name__ == "__main__":
