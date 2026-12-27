@@ -427,7 +427,7 @@ def does_line(config):
             whole = False
 
     walk(config)
-    names = []
+    descriptions = []
     actions = config.get("actions") if isinstance(config, dict) else None
     for entry in actions if isinstance(actions, list) else []:
         value = entry.get("action", entry.get("service")) if isinstance(entry, dict) else None
@@ -435,13 +435,13 @@ def does_line(config):
         # repeat, parallel), an entry that is no action object, or a name of another form cannot, so the line
         # falls back to the details rather than name some of the actions and not the rest.
         if isinstance(value, str) and ENTITY.fullmatch(value):
-            names.append(value)
+            ids = list(dict.fromkeys(entity_ids(entry)))
+            descriptions.append(value + (" on " + ", ".join(ids) if ids else ""))
         else:
             whole = False
-    ids = list(dict.fromkeys(entity_ids(config)))
-    if not whole or not names:
+    if not whole or not descriptions:
         return "Does: see the details"
-    return "Does: " + ", ".join(dict.fromkeys(names)) + (" on " + ", ".join(ids) if ids else "")
+    return "Does: " + ", then ".join(descriptions)
 
 
 def card_words(tool, arguments, present):
