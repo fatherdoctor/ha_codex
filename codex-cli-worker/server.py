@@ -3245,7 +3245,9 @@ def task_payload(
                 if isinstance(record.get("verification"), list):
                     record["verification"] = [public_check(check) for check in record["verification"]]
     # Present only in the last days before the chat is deleted: {"deletes_at": ISO time in UTC, "days_left": n}.
-    result["deletion_warning"] = retention.deletion_warning(task, *deletion) if deletion else None
+    # A chat that waits on the owner is not deleted, so it has none.
+    result["deletion_warning"] = (
+        retention.deletion_warning(task, *deletion) if deletion and not task_waits_on_owner(task) else None)
     result["can_continue"] = bool(task.get("session_id")) and task.get("status") in CONTINUABLE_STATUSES
     result["permission_required"] = task.get("status") == "running" and any(
         item.get("status") == "pending" for item in task.get("approvals") or []
@@ -7117,25 +7119,33 @@ def delete_expired_chats(now: float | None = None) -> list[str]:
     days = chat_retention_days()
     not_before = retention.wait_after_stop(*retention_times(), now)
 
-    def due_ids() -> list[str]:
-        # Called with the lock held. A message waiting in the queue counts as a message, so its chat stays.
+    def due_ids(schedule_facts: dict[str, float]) -> list[str]:
+        # Called with the lock held; saves each warning time that changed. A message waiting in the queue counts as
+        # a message, so its chat stays, and so does a chat that waits on the owner.
         busy = _active_task_ids_locked() | {entry["task_id"] for entry in message_queue}
-        return retention.expired_ids(tasks.values(), now, days, scheduled, busy, not_before)
-
-    with lock:
+        busy.update(task_id for task_id, task in tasks.items() if task_waits_on_owner(task))
         previous = {task_id: task.get(retention.WARNED_SINCE) for task_id, task in tasks.items()}
-        due = due_ids()
+        due_now = retention.expired_ids(tasks.values(), now, days, schedule_facts, busy, not_before)
         changed = [task_id for task_id, task in tasks.items()
                    if task.get(retention.WARNED_SINCE) != previous[task_id]]
         for task_id in changed:
             store.write_task(task_id, tasks[task_id])
         if changed:
             save_task_index()
+        return due_now
+
+    def still_due(task_id: str) -> bool:
+        # delete_chat asks this with the lock held. A schedule can have been turned on since the pass began.
+        latest = scheduled_chat_activity()
+        return latest is not None and task_id in due_ids(latest)
+
+    with lock:
+        due = due_ids(scheduled)
     deleted = []
     for task_id in due:
         if TASK_ID_RE.fullmatch(task_id) is None:
             continue
-        outcome, _error = delete_chat(task_id, lambda chat_id: chat_id in due_ids())
+        outcome, _error = delete_chat(task_id, still_due)
         if outcome == "deleted":
             deleted.append(task_id)
     waiting = {"not_before": not_before} if not_before > now else {}

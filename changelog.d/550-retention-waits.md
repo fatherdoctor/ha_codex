@@ -1,0 +1,1 @@
+**A chat that waits for an answer or a permission decision is not deleted by the retention time.** It also shows no deletion warning while it waits. A new message or a scheduled run starts the three days of warning again, also with a retention time of one day. The schedules are read again just before a chat is deleted; when they cannot be read, the chat stays.
