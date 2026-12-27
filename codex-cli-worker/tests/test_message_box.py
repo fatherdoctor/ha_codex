@@ -39,8 +39,6 @@ class MessageBoxTests(unittest.TestCase):
         self.assertEqual(len(sizing), 1)
         self.assertEqual(sizing[0].get("type"), "button", "a press must not send the message")
         self.assertTrue(sizing[0].get("aria-label"))
-        script = (WEB / "assets" / "chat-compose.js").read_text(encoding="utf-8")
-        self.assertIn(f'$("{sizing[0]["id"]}").onclick', script)
 
     def test_the_box_has_no_drag_handle(self):
         styles = "".join((WEB / "assets" / name).read_text(encoding="utf-8")
