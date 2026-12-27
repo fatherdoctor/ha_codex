@@ -3,7 +3,8 @@
 Every token, code and account here is invented. No test reaches GitHub: the HTTP calls go to a fake, and the
 git tests push to a local bare repository that stands in for github.com. The helpers, fakes and base classes stay
 here, and the git tests are in two files cut from here: test_github_access_one_writable_repository_is_enough.py
-and test_github_access_clone_link.py.
+and test_github_access_clone_link.py. One git test stays here, next to its base class: ReplacementObjectTests,
+which reads the environment the runner builds.
 """
 from __future__ import annotations
 
@@ -691,6 +692,34 @@ class GitRunnerCase(unittest.TestCase):
 
         return LocalRemote(lambda: APP_TOKEN, lambda: [REPO], config_root=self.config, share_root=self.share,
                            askpass="/bin/false", guard=str(WORKER / "push_guard.py"))
+
+
+class ReplacementObjectTests(GitRunnerCase):
+    """M1: git never reads a replacement object, so the check and the push read the commit that goes out."""
+
+    def commit(self, name, text):
+        (self.repo / name).write_text(text)
+        git(self.repo, "add", name)
+        git(self.repo, "commit", "-q", "-m", "change " + name)
+
+    def test_git_reads_the_original_object_when_a_replacement_is_planted(self):
+        """One planted replacement, one read, one control. The worker's environment is what every git child of a
+        transfer is started with (GitRunner.env(), and TransferFolder.env spreads it), so a read started with it is
+        the read the scan, the guard and the push make. The other environments are not cases of their own: with the
+        sign-in or without it the two differ only in the askpass entries, and the transfer folder's ref store holds
+        the repository's heads, tags and remote branches only (github_transfer.COPIED_REFS), so the planted
+        replacement is not in it and a read there cannot tell the two apart."""
+        self.commit("notes.txt", "plain\n")
+        original = git(self.repo, "rev-parse", "HEAD:notes.txt").stdout.strip()
+        clean = subprocess.run(["git", "-C", str(self.repo), "hash-object", "-w", "--stdin"], input="clean\n",
+                               capture_output=True, text=True, check=True).stdout.strip()
+        git(self.repo, "replace", original, clean)
+        listed = ["git", "-C", str(self.repo), "cat-file", "-p", original]
+        shown = subprocess.run(listed, env=self.runner.env(False), capture_output=True, text=True)
+        self.assertEqual(shown.stdout, "plain\n")
+        control = {key: value for key, value in self.runner.env(False).items() if key != "GIT_NO_REPLACE_OBJECTS"}
+        shown = subprocess.run(listed, env=control, capture_output=True, text=True)
+        self.assertEqual(shown.stdout, "clean\n")  # the control: without the setting the replacement is read
 
 
 PLANTED_SERVER = r"""
