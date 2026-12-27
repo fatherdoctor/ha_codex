@@ -45,6 +45,18 @@ class VersionAndManifest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(status.clean_version(value))
 
+    def test_manifest_result_success_not_found_and_bad_results(self):
+        self.assertEqual(status.manifest_reply_version(manifest()), "1.2.3")
+        self.assertIsNone(status.manifest_reply_version(
+            {"id": 1, "type": "result", "success": False, "error": {"code": "not_found"}}))
+        cases = ({}, {"id": 2, "type": "result", "success": True},
+                 {"id": 1, "type": "other", "success": True},
+                 {"id": 1, "type": "result", "success": False, "error": {}},
+                 {"id": 1, "type": "result", "success": True, "result": None}, manifest("<bad>"))
+        for reply in cases:
+            with self.subTest(reply=reply), self.assertRaises(status.ReadFailed):
+                status.manifest_reply_version(reply)
+
 
 class LoadedVersion(unittest.TestCase):
     def test_authentication_and_manifest_request_then_close(self):
@@ -103,6 +115,14 @@ class BannerFacts(unittest.TestCase):
                 get.assert_called_once_with(status.SELF_INFO_URL, "example-token", status.MAX_REPLY_BYTES)
         with patch.object(status, "get_json", side_effect=ValueError("bad reply")):
             self.assertIsNone(status.available_update("example-token"))
+
+    def test_read_returns_both_independent_facts(self):
+        with patch.object(status, "restart_version", return_value="1.1") as restart, \
+                patch.object(status, "available_update", return_value="1.2") as update:
+            self.assertEqual(status.read("example-token").as_json(),
+                             {"restart_version": "1.1", "update_version": "1.2"})
+        restart.assert_called_once_with("example-token")
+        update.assert_called_once_with("example-token")
 
 
 if __name__ == "__main__":
