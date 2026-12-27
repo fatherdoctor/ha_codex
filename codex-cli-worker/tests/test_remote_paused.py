@@ -54,6 +54,7 @@ class RemoteCase(unittest.TestCase):
     """A worker on temporary folders, with a new host on FakeCodex in the place of the real one."""
 
     def setUp(self) -> None:
+        self.enterContext(patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}))
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(isolated_app_folders(server, self.base))
         (self.base / "media").mkdir()
@@ -87,7 +88,8 @@ class RemoteCase(unittest.TestCase):
 
 class PageTests(unittest.TestCase):
     def test_the_page_has_every_remote_part_and_no_mark_that_hides_them(self) -> None:
-        page = server.render_index()
+        with patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}):
+            page = server.render_index()
         self.assertNotIn("data-remote-paused", page)
         for part in ("remote-status-row", "app-pairing-section", "connection-dialog", "remote-control-section"):
             with self.subTest(part=part):
@@ -257,6 +259,60 @@ class RouteTests(RemoteCase):
         self.page = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
                      "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}
         self.by_token = {"headers": {"Authorization": "Bearer fixture"}}
+
+    def test_version_gate_with_a_saved_choice(self) -> None:
+        for version, available in (("0.6.0", False), ("", False), ("unknown", False), ("0.6.0-beta.1", True)):
+            with self.subTest(version=version), patch.dict(server.os.environ, {"ADDON_VERSION": version}):
+                host = self.new_host(True)
+                saved = host.state_path.read_bytes()
+                before = host.state_path.stat()
+                with patch.object(host, "watch"):
+                    server.resume_remote_control()
+                if available:
+                    self.wait_until_ready(host)
+                self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
+                self.codex.commands.clear()
+                with patch.object(server.full_access, "set_enabled"), \
+                        patch.object(server.full_access, "write_requirements"):
+                    changed = self.client.post("/full-access", **self.page, json={
+                        "enabled": True, "confirm": server.full_access.WARNING_ID,
+                    })
+                self.assertEqual(changed.status_code, 200)
+                if available:
+                    self.wait_until_ready(host)
+                self.assertEqual(" ".join(remote_host.STOP) in self.codex.commands, available)
+                self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
+                state = self.client.get("/remote-control", **self.page).get_json()["remote_control"]
+                self.assertIs(state["available"], available)
+                self.assertIs(server.remote_control_summary()["enabled"], available)
+
+                start = self.client.post("/remote-control/start", json={}, **self.page)
+                self.assertEqual(start.status_code, 200 if available else 409)
+                if available:
+                    self.wait_until_ready(host)
+                value = secrets.token_hex(4)
+                answer = json.dumps({"manualPairingCode": value, "expiresAt": time.time() + 600})
+                run = host.run
+                host.run = lambda args, **options: (0, answer) if tuple(args) == remote_host.PAIR else run(args, **options)
+                pair = self.client.post("/remote-control/pair", json={}, **self.page)
+                self.assertEqual(pair.status_code, 200 if available else 409)
+                if available:
+                    self.assertEqual(pair.get_json()["remote_control"]["pairing_code"], value)
+                else:
+                    self.assertFalse(host.check())
+                    self.assertIn("error", host.start())
+                    self.assertFalse(host.pair()[0])
+                    with patch.object(server, "save_remote_control_name") as save:
+                        rename = self.client.post("/remote-control/name", json={"name": "Kite house"}, **self.page)
+                    self.assertEqual(rename.status_code, 409)
+                    save.assert_not_called()
+                    self.assertEqual(self.codex.commands, [])
+                    self.assertEqual(host.state_path.stat().st_ino, before.st_ino)
+                    self.assertEqual(host.state_path.stat().st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual(json.loads(host.state_path.read_bytes()), json.loads(saved))
+                stop = self.client.post("/remote-control/stop", json={}, **self.page)
+                self.assertEqual(stop.status_code, 200)
+                self.assertFalse(json.loads(host.state_path.read_bytes())["enabled"])
 
     def test_only_an_administrator_on_the_page_can_change_it(self) -> None:
         cases = (  # name, the request, what the check of the person answers, can_change

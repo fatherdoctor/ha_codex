@@ -115,6 +115,7 @@ addEventListener("beforeunload", event => { event.preventDefault(); event.return
 
 def main():
     """Serve the chat UI with simulated conversations under an Ingress-style prefix."""
+    os.environ.setdefault("ADDON_VERSION", "0.6.0-beta.1")
     spec = importlib.util.spec_from_file_location("web_fixture_server", Path(__file__).resolve().parents[1] / "server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)

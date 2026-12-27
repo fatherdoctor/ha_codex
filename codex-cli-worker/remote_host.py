@@ -28,6 +28,8 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
+UNAVAILABLE = "Remote Control is not in this version."
+
 START = ("remote-control", "start", "--json")
 PAIR = ("remote-control", "pair", "--json")
 STOP = ("remote-control", "stop", "--json")
@@ -220,8 +222,15 @@ class RemoteHost:
 
     # Saved choice -------------------------------------------------------------------------------
 
+    @property
+    def available(self) -> bool:
+        """Remote Control is available in beta versions of the app."""
+        return "-beta." in os.environ.get("ADDON_VERSION", "")
+
     def enabled(self) -> bool:
-        """Return whether the owner turned Remote Control on; off when nothing was saved."""
+        """Return whether this version can use the owner's saved choice."""
+        if not self.available:
+            return False
         try:
             return json.loads(self.state_path.read_text(encoding="utf-8")).get("enabled") is True
         except (OSError, ValueError, AttributeError):
@@ -245,6 +254,8 @@ class RemoteHost:
 
     def start(self) -> dict[str, Any]:
         """Save the choice and start the host in a thread; a start that is under way goes on."""
+        if not self.available:
+            return {**self.snapshot(), "error": UNAVAILABLE}
         with self.lock:
             self._save_enabled(True)
             self._begin()
@@ -260,6 +271,8 @@ class RemoteHost:
 
     def pair(self) -> tuple[bool, dict[str, Any]]:
         """Ask the host for a pairing code; the state has a plain `error` when there is none."""
+        if not self.available:
+            return False, {**self.snapshot(), "error": UNAVAILABLE}
         with self.lock:
             if not self.enabled():
                 return False, {**self.snapshot(), "error": TURN_ON_FIRST}
@@ -569,7 +582,7 @@ class RemoteHost:
             "pairing_qr": qr_data_url(url or code) if code else "",
             "name_warning": warning,
             "policy_warning": "",
-            "available": True,
+            "available": self.available,
             "log": log,
             "down_since": "" if since is None else datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds"),
             "down_reason": reason,
