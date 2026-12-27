@@ -9,8 +9,10 @@ The rules, all in this one file so a reader can check them without the server:
 * The chat page shows a deletion warning for the last `WARNING_DAYS` days before the deletion.
 * The first deletion pass that finds a chat in its last `WARNING_DAYS` days, or past its end, notes the time on the
   chat (`WARNED_SINCE`). The chat is deleted no sooner than `WARNING_DAYS` days after that, also when it became due
-  at once: it was unpinned, its schedule was turned off, or the setting was lowered.
-* A chat that is running or waiting is never deleted, and a chat whose last activity cannot be read is kept.
+  at once: it was unpinned, its schedule was turned off, or the setting was lowered. A message or a scheduled run
+  after the noted time starts the warning again.
+* A chat that is running, waits to run or waits for an answer is never deleted and shows no warning; its noted time
+  is dropped, so the warning starts again when it is free. A chat whose last activity cannot be read is kept.
 * After each stop of more than a day nothing is deleted for `WARNING_DAYS` days, so each due chat shows its warning
   first. A stop during such a wait does not move its end; when the wait ended during the stop, a new wait starts.
 
@@ -28,8 +30,8 @@ WARNING_DAYS = 3
 SECONDS_PER_DAY = 86400
 # The chat's own field with the ISO time at which a deletion pass first found it on the way out.
 WARNED_SINCE = "deletion_warned_since"
-# Statuses of a chat that is doing something now; the server also passes the ids it knows are active.
-BUSY_STATUSES = frozenset({"queued", "running"})
+# Statuses of a chat that is in use now; the server also passes the ids it knows are active or wait on the owner.
+BUSY_STATUSES = frozenset({"queued", "running", "waiting_for_input"})
 # What a schedule counts for while it is approved and on: this chat is in use now.
 ALWAYS_ACTIVE = float("inf")
 
@@ -119,20 +121,22 @@ def deletion_time(
 def note_warning(task: MutableMapping[str, Any], now: float, days: int, scheduled: Mapping[str, float]) -> None:
     """Note on the chat when it was first found in its last WARNING_DAYS days or past its end.
 
-    A chat that is no longer on the way out loses the note, so its next warning gets its full time again. A note that
-    cannot be read, or that lies in the future because the clock was wrong, is replaced.
+    A chat that is no longer on the way out loses the note, so its next warning gets its full time again. A note from
+    before the chat's last activity is replaced: with a short retention time the chat never leaves its last days. So
+    is a note that cannot be read, or that lies in the future because the clock was wrong.
     """
     end = end_of_life(task, days, scheduled)
     if end is None or end - now > WARNING_DAYS * SECONDS_PER_DAY:
         task.pop(WARNED_SINCE, None)
         return
     since = seconds_of(task.get(WARNED_SINCE))
-    if since is None or since > now:
+    active = last_activity(task, scheduled)
+    if since is None or since > now or (active is not None and active > since):
         task[WARNED_SINCE] = datetime.fromtimestamp(now, timezone.utc).isoformat()
 
 
 def is_busy(task: Mapping[str, Any], active_ids: Iterable[str] = ()) -> bool:
-    """Whether the chat is running or waiting to run, and so must not be deleted."""
+    """Whether the chat is running, waits to run or waits for an answer, and so must not be deleted."""
     return task.get("status") in BUSY_STATUSES or str(task.get("task_id") or "") in set(active_ids)
 
 
@@ -148,9 +152,12 @@ def expired_ids(
     busy_ids = set(active_ids)
     due: list[tuple[float, str]] = []
     for task in tasks:
+        if is_busy(task, busy_ids):
+            task.pop(WARNED_SINCE, None)
+            continue
         note_warning(task, now, days, scheduled)
         when = deletion_time(task, days, scheduled, not_before)
-        if when is not None and when <= now and not is_busy(task, busy_ids):
+        if when is not None and when <= now:
             due.append((when, str(task["task_id"])))
     return [task_id for _when, task_id in sorted(due)]
 
@@ -158,10 +165,12 @@ def expired_ids(
 def deletion_warning(
     task: Mapping[str, Any], now: float, days: int, scheduled: Mapping[str, float], not_before: float = 0,
 ) -> dict[str, Any] | None:
-    """Return what the page shows for a chat in its last WARNING_DAYS days, or None.
+    """Return what the page shows for a chat in its last WARNING_DAYS days, or None; a busy chat has no warning.
 
     `deletes_at` is an ISO time in UTC and `days_left` counts whole days, rounded up, so the last day reads 1.
     """
+    if is_busy(task):
+        return None
     when = deletion_time(task, days, scheduled, not_before)
     if when is None or when <= now or when - now > WARNING_DAYS * SECONDS_PER_DAY:
         return None
