@@ -1,4 +1,4 @@
-"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 and P12, run against the pinned Codex CLI.
+"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 to P13, run against the pinned Codex CLI.
 
 The design keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
@@ -25,6 +25,9 @@ it. Before any of that is built, these tests check what the design assumes about
   network request: the same command does not ask again in that thread, and a different command does.
 - P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through
   the links at its old places, and Codex's settings beside it stay read-only.
+- P13: a turn that runs takes one more text with `turn/steer` (approvals.AppServerSession.steer sends it): the answer
+  names the running turn, the added text reaches the model before the turn completes, a stale turn id is refused, and
+  the worker's own session steers the same live turn, bound to one session, one thread and the expected turn.
 
 P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
 
@@ -66,6 +69,8 @@ from unittest.mock import patch
 
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
+
+from approvals import AppServerSession  # The worker's own sender, proved here on the pinned CLI.
 
 PINNED_VERSION = "0.179.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
@@ -774,8 +779,111 @@ class CloseWaitsForChildren(unittest.TestCase):
         self.assertFalse(root.exists())
 
 
+class StdinWriter:
+    """Writes one session's lines to the app-server's stdin, each line whole, under the app's write lock."""
+
+    def __init__(self, app: AppServer) -> None:
+        self.app = app
+        self.pending = ""
+
+    def write(self, text: str) -> None:
+        self.pending += text
+
+    def flush(self) -> None:
+        with self.app.write_lock:
+            self.app.proc.stdin.write(self.pending)
+            self.app.proc.stdin.flush()
+            self.pending = ""
+
+
 THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user",
           "model": MODEL}
+
+
+@needs_cli
+class AddedTextIntoARunningTurn(unittest.TestCase):
+    """P13: a turn that runs takes one more text with turn/steer (the worker sends it in approvals.AppServerSession.steer).
+
+    The turn is held open at the stand-in model. First the raw request on the running thread and turn: it answers with
+    that turn's id, and a stale turn id is refused. Then the worker's own session steers the same turn, bound to one
+    session, one thread and the expected turn at the moment of the write. Both added texts reach the model before the
+    turn completes.
+    """
+
+    def setUp(self) -> None:
+        allow_local_sockets()
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(prefix="ha-live-proofs-steer-", dir=cache)
+        self.root = Path(self.temporary.name)
+        (self.root / "workspace").mkdir()
+        self.model = ScriptedModel()
+        self.apps: list[AppServer] = []
+
+    def tearDown(self) -> None:
+        for app in self.apps:
+            app.close()
+        self.model.close()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_the_running_turn_takes_the_added_text_and_a_stale_id_is_refused(self) -> None:
+        app = AppServer(self.root, self.model, None, [])  # A steer needs no tool program.
+        self.apps.append(app)
+        app.initialize()
+        thread_id = app.request("thread/start", {**THREAD, "cwd": str(self.root / "workspace")})["thread"]["id"]
+        release = threading.Event()
+        self.model.scripts["p13"] = [{"hold": release}, {"final": "held"}]
+        # The worker's own session on the live process: it starts the turn and sends the steer, as the worker does.
+        session = AppServerSession(
+            StdinWriter(app), lock=threading.RLock(), thread_params={"threadId": thread_id},
+            turn_params={"input": [{"type": "text", "text": "[script:p13] a long turn"}]},
+            on_event=lambda event: None, on_approvals=lambda records: None, on_final=lambda text: None,
+            is_active=lambda: True, redact=lambda text: text, owns_connection=False)
+        mark = app.mark()
+
+        def feed() -> None:
+            index = 0
+            deadline = time.monotonic() + WAIT
+            while time.monotonic() < deadline:
+                with app.changed:
+                    fresh, index = app.messages[index:], len(app.messages)
+                for message in fresh:  # Only the replies to this session's own requests are the session's.
+                    if "id" in message and "method" not in message and session.owns_request(message["id"]):
+                        session.receive(message)
+                time.sleep(0.02)
+
+        session.start()
+        threading.Thread(target=feed, daemon=True).start()
+        deadline = time.monotonic() + WAIT
+        while not session.turn_id and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(session.turn_id, "the session's turn never started")
+        deadline = time.monotonic() + WAIT
+        while not self.model.requests_for("p13") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self.model.requests_for("p13"), "the turn never reached the model")
+        answer = app.call("turn/steer", {"threadId": thread_id, "expectedTurnId": session.turn_id,
+                                         "input": [{"type": "text", "text": "One more thing: remember the word pebble"}]})
+        self.assertNotIn("error", answer, answer)  # The pinned CLI takes the steer on the running turn.
+        result = answer["result"]
+        named = (result.get("turn") or {}).get("id") if isinstance(result.get("turn"), dict) else None
+        self.assertEqual(named or result.get("turnId"), session.turn_id, answer)  # The answer names the running turn.
+        stale = app.call("turn/steer", {"threadId": thread_id, "expectedTurnId": "turn-that-is-not-running",
+                                        "input": [{"type": "text", "text": "stale"}]})
+        self.assertIn("error", stale, stale)  # The id names no running turn, so the CLI refuses the text.
+        added = session.steer("And one more thing: the word juniper")  # The worker's own sender, on the same turn.
+        self.assertNotIn("error", added, added)
+        named = (added.get("turn") or {}).get("id") if isinstance(added.get("turn"), dict) else None
+        self.assertEqual(named or added.get("turnId"), session.turn_id, added)
+        release.set()
+        done = app.wait_for(lambda m: m.get("method") == "turn/completed"
+                            and (m.get("params") or {}).get("turn", {}).get("id") == session.turn_id, mark)
+        self.assertEqual(done["params"]["turn"].get("status"), "completed", done)
+        seen = json.dumps(self.model.requests_for("p13")[-1])
+        self.assertIn("remember the word pebble", seen, "the turn completed without the added text")
+        self.assertIn("the word juniper", seen, "the session's text never reached the model")
+        print("\nP13 holds: turn/steer on a running turn answers with the turn's id, the added text reaches the "
+              "model before the turn completes, a stale turn id is refused, and the worker's session steers it too.")
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
