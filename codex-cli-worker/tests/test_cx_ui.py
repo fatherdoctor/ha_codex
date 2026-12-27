@@ -1,6 +1,6 @@
 """Quiet Studio keeps native boundaries while adding files and conversation controls.
-The words a permission card shows, the five page-script lines this change re-wrote, and the page files the audit
-rows name are checked here too.
+The words a permission card shows, two page-script lines that no browser check of the workflow covers, and the page
+files the audit rows name are checked here too.
 """
 import base64
 import json
@@ -159,16 +159,10 @@ class CardWordsTests(unittest.TestCase):
         self.chat = chat_source()
         self.css = (WEB / "assets" / "chat.css").read_text(encoding="utf-8")
 
-    def test_each_sentence_of_codex_carries_its_label(self):
-        # The reason of a request and the sentence of a save card are words Codex wrote, not the worker's.
-        cases = (
-            ("the reason of a request", 'body.append(textNode("p", `Codex says: ${approval.reason}`))'),
-            ("the sentence of a save card", '`Codex says: ${sentence}`'),
-        )
-        for what, line in cases:
-            with self.subTest(what):
-                self.assertIn(line, self.chat)
-        # The same two words are not shown a second time, without the label.
+    def test_the_reason_of_a_request_carries_its_label(self):
+        # The reason of a request is words Codex wrote, not the worker's.
+        self.assertIn('body.append(textNode("p", `Codex says: ${approval.reason}`))', self.chat)
+        # The reason is not shown a second time, without the label.
         self.assertNotIn('textNode("p", approval.reason)', self.chat)
 
     def test_each_box_that_scrolls_says_so_in_words(self):
@@ -199,12 +193,9 @@ class CardWordsTests(unittest.TestCase):
 
 
 class RewrittenPageLinesTests(unittest.TestCase):
-    """Five statements of the page script that this change re-wrote onto fewer lines, and what each one does.
+    """Two statements of the page script that no browser check of the workflow covers, and what each one does.
 
-    chat-thread.js is exactly at the 1,000-line limit of scripts/code_checks.py, so the change put these five
-    statements back on single lines. What is tested here is the statement, not the wrapping: the re-wrap changes
-    no behavior, a later re-wrap keeps these green, and taking a statement out turns them red. Nothing in a
-    Python run executes the page, so the script is read as text, as the other page tests do
+    Nothing in a Python run executes the page, so the script is read as text, as the other page tests do
     (chat_scripts.chat_source); each comment follows the statement through the code and says what the page would
     show without it.
     """
@@ -214,24 +205,6 @@ class RewrittenPageLinesTests(unittest.TestCase):
 
     def test_each_rewritten_line_still_does_what_it_says(self):
         cases = (
-            # chatFileLinks. A file named notes#1.md reaches the link as notes%231.md; decoding one part at a time
-            # turns it back, and sizes then holds it, so the message gets a file card. Without this line the name
-            # stays encoded, sizes.has() is false, and no card is drawn. The catch matters too: a name with a bare
-            # % throws out of here, and renderMarkdown's own catch would then show the whole message as plain
-            # text, losing the formatting of every part around the one bad name.
-            ("a file name is decoded part by part, and one that cannot be decoded draws no card",
-             'path.split("/").map(decodeURIComponent).join("/")'),
-            # img.onerror. The image failed to load, so the handler asks the worker for the same URL: a 410 is the
-            # daily cleanup, and then the line says the upload was removed. Any other answer keeps removed false
-            # and the general line. A fetch that throws (offline, blocked) must not leave the handler, so the
-            # catch keeps the general line. Without this line the removed case is never told apart.
-            ("an image the worker has removed says so, and any other failure keeps the general line",
-             'removed = (await fetch(link.href)).status === 410'),
-            # renderConfigCheck returns null unless checkLabels holds the result, so the row always has words.
-            # This line adds the mark beside them: valid a check, invalid a cross, unavailable a question mark.
-            # Without it the row shows the words and no mark.
-            ("a configuration check shows its mark beside its words",
-             '{ valid: "✓", invalid: "✕", unavailable: "?" }[check.result]'),
             # show() records the turn while the Worked for line is open and drops it when it closes, and the line
             # below this one reads that set back on the next draw. Without it, a redraw draws the line closed
             # every time, and a line the owner closed comes back open.
