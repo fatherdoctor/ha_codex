@@ -295,13 +295,13 @@ class AuditingRowsTests(unittest.TestCase):
             with self.subTest(call=call):
                 self.assertNotIn(call, script)
 
-    def test_the_paused_row_names_every_part_the_page_hides(self):
-        rows = self.rows("mark_remote_paused")
+    def test_the_remote_control_row_names_every_part_of_the_page(self):
+        rows = self.rows("resume_remote_control")
         self.assertEqual(len(rows), 1)
         page = (WEB / "index.html").read_text(encoding="utf-8")
         tags = [tag for tag in re.findall(r"<[^>]*>", page) if re.search(r"\bdata-remote(?![\w-])", tag)]
         ids = [name for tag in tags for name in re.findall(r'\bid="([\w-]+)"', tag)]
-        self.assertGreaterEqual(len(ids), 4, "the page hides at least these parts")
+        self.assertGreaterEqual(len(ids), 4, "the page has at least these parts")
         for name in ids:
             with self.subTest(part=name):
                 self.assertIn(name, rows[0])

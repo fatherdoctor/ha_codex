@@ -223,7 +223,7 @@ Each chat uses one of the three modes of the ChatGPT desktop app, and Read only.
 | Ask for approval | Codex edits Home Assistant's files. It asks you before anything that needs more access. |
 | Approve for me | Like Ask for approval, but Codex's own reviewer decides the requests. It does not ask you. |
 | Read only | Codex looks at your files. It asks you before every change. |
-| Full access | No sandbox and no questions. Off until an administrator turns it on in **Settings**. |
+| Full access | Codex works without its sandbox and does not ask you first. Off until an administrator turns it on in **Settings**. |
 
 You can change the mode in the middle of a chat. The next message runs in the new mode, and Codex is told of the change.
 A new chat starts in the mode you picked last. Full access is not carried over: pick it again in each chat.
@@ -378,7 +378,7 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
 - Rules for your house go in **Settings** > **Workspace instructions**, the app's `AGENTS.md`. A new install gets a
   short starter file once. It is yours to change or delete. **Load starter** in the editor puts the starter text of
   the installed version there. It asks before it replaces other text, and nothing is written until you save.
-- The app also sends built-in instructions with every chat: folders, tools, logs, secrets and GitHub. Settings shows
+- The app also sends built-in instructions with every chat on this page: folders, tools, logs, secrets and GitHub. Settings shows
   them read-only above the editor. An update of the app updates them. Your `AGENTS.md` takes priority over them.
 - Chats and the files you attach to a message (PNG, JPEG, GIF or WebP) stay in the app's private storage, not in
   `/homeassistant`. Attachments are removed after 7 days or with the chat.
@@ -422,7 +422,10 @@ under **More options**. Each run is the next message in that chat, so Codex reme
 deleted or archived, or cannot continue, the run starts a new chat. For a new chat every time, set **Runs in** to
 **A new chat each run**. Each run uses the schedule's model at the app's reasoning level; the chat keeps its own.
 
-- A run never waits for you. A step that needs a yes is refused at once, and the run finishes what it can. The run
+- **Permissions**, under **More options**, is one of the four [permission modes](#permission-modes). A run with **Full
+  access** uses Ask for approval while the **Full access** switch in **Settings** is off.
+- A schedule runs up to 24 times per day, and all schedules together up to 64 times, in Home Assistant's time zone.
+- A run never waits for you. A step that needs your yes is refused at once, and the run finishes what it can. The run
   log then says **Stopped early**, one notification comes, and the chat shows the step with **Do it now** and **Leave
   it**. **Do it now** sends it as your own message, in the chat's permission mode: Ask for approval and Read only ask
   you, Codex's reviewer decides in Approve for me, and Full access does not ask. **Leave it** hides the card.
