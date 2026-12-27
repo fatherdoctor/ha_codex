@@ -487,8 +487,7 @@ can read the file that holds it. Codex in the terminal starts with the settings 
 
 **Tools.** Codex in the terminal has its own shell and, while [Enable Home Assistant MCP](#home-assistant-mcp) is on, the
 Home Assistant MCP server. Its read tools run without a question, and Codex asks in the terminal before each write. The
-app's own tools, such as `call`, `ask_owner`, `github_git` and `propose_schedule`, are not there. When you set the
-`HA_TOKEN` option, the terminal gets it with `HA_URL`.
+app's own tools, such as `ask_owner`, `github_git` and `propose_schedule`, are not there.
 
 **Full access** needs the owner's switch here too: Codex's managed requirements allow the full-access sandbox and the
 "never ask" policy only while **Settings > Full access** is on. This limits Codex, not a command that you type yourself.
@@ -541,8 +540,8 @@ The steps to turn it on and pair a phone are in the
 
 **What a chat of the ChatGPT app can do.** It works on files and runs commands. While
 [Enable Home Assistant MCP](#home-assistant-mcp) is on, it also has those Home Assistant tools: reads run, and each
-write asks in the app. It has none of the page's own tools ([Ways in](#ways-in)). Its commands get neither `HA_TOKEN`
-nor `HA_URL`, also when you set that option. Its settings come from `/data/codex-home/config.toml`, which the app
+write asks in the app. It has none of the page's own tools ([Ways in](#ways-in)). Its commands get the same
+`SUPERVISOR_TOKEN`, `HA_TOKEN` and `HA_URL` as a chat on the page. Its settings come from `/data/codex-home/config.toml`, which the app
 writes at each start: the settings of Ask for approval, the same writable folders as a chat on the page, and the Home
 Assistant MCP server while its option is on. It also includes the built-in instructions. Page chats send their combined instructions with the thread, including the same built-in text.
 
@@ -728,10 +727,11 @@ Open **Settings > Accounts and connections > GitHub** in the app page. The card 
 The app web UI includes an editor for the app's `AGENTS.md` (in its own `addon_config` folder, not in `/homeassistant`) under **Settings** > **Workspace instructions** > **Workspace rules**. This file remains the source of truth for shared Codex project instructions. When the file does not exist, the task prompt does not mention it, and the page shows a setup hint above the message box until you write the file or choose **Dismiss** (the choice is kept in that browser).
 
 **Built-in instructions (0.6).** The app sends its own instructions with every chat of the page: they end the
-developer instructions of each new thread (and the rules that `exchange_info` returns to a chat told older rules). A
-chat that starts in the ChatGPT app does not get them; Codex reads your `AGENTS.md` there too. The text is `builtin_instructions.md` in the app's source: the
-folders and how `/config` maps to `/homeassistant`, the Home Assistant tools, how to read logs, the secrets rules and
-the Git and GitHub rules. It ships in the image, so an update of the app updates it, and nobody edits it. Settings >
+developer instructions of each new thread (and the rules that `exchange_info` returns to a chat told older rules). From
+**0.7**, a chat that starts in the ChatGPT app gets them too, from Codex's `config.toml`, and Codex reads your
+`AGENTS.md` there as well. The text is `builtin_instructions.md` in the app's source: the folders and how `/config` maps
+to `/homeassistant`, the Home Assistant tools and shell commands, how to change automations, and the rules for secrets
+and Git. It ships in the image, so an update of the app updates it, and nobody edits it. Settings >
 Workspace instructions shows it read-only, in muted italic text on a tinted ground, above the `AGENTS.md` editor; the
 editor never saves it into your file. Your `AGENTS.md` takes priority: the built-in text says so in its first line,
 it comes last in the developer instructions, and Codex reads your file after them, as its global instructions. The
@@ -784,9 +784,13 @@ the same second is a new revision), and Codex reads it again only after a change
 runs a command, changes a file or calls a tool; a message that Codex answers directly uses the copy it has.
 
 Codex uses the Home Assistant MCP server first. For unsupported operations, commands authenticate to
-`http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The legacy `HA_TOKEN` and `ha_url`
-options do not affect Codex's connection. The worker sets `HA_URL` to the Supervisor Core proxy and keeps
-`HA_TOKEN` as an environment alias for the Supervisor credential.
+`http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The `HA_TOKEN` and `ha_url` options have
+no effect. The worker sets `HA_URL` to `http://supervisor/core` and gives the environment variable `HA_TOKEN` the same
+value as `SUPERVISOR_TOKEN`.
+
+This route needs no certificate. A script of your own that calls Home Assistant at an `https` address must use the
+certificate hostname in that address, not an IP address or another name. Never disable TLS verification to get past a
+certificate error.
 
 The add-on's Supervisor role is `manager`. Commands that need networking in `workspace-write` or `read-only`
 require approval under the current permission mode. Review commands before allowing them, including which Home
