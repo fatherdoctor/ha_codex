@@ -36,8 +36,33 @@ class Socket:
         self.closed = True
 
 
-class LoadedVersion(unittest.TestCase):
+ACCESS = "value"
 
+
+class VersionLimits(unittest.TestCase):
+    def test_clean_version_shape_and_length(self):
+        self.assertEqual(status.clean_version("a" * 40), "a" * 40)
+        self.assertIsNone(status.clean_version("a" * 41))
+
+    def test_a_malformed_version_on_disk_is_never_compared(self):
+        with patch.object(status, "install_option_on", return_value=True), \
+                patch.object(status, "manifest_version", return_value="bad version"), \
+                patch.object(status, "loaded_integration_version") as loaded:
+            self.assertIsNone(status.restart_version(ACCESS))
+        loaded.assert_not_called()
+
+    def test_the_self_info_read_is_size_limited(self):
+        with patch.object(status, "get_json", return_value={}) as get:
+            self.assertIsNone(status.available_update(ACCESS))
+        get.assert_called_once_with(status.SELF_INFO_URL, ACCESS, status.MAX_REPLY_BYTES)
+
+
+class LoadedVersion(unittest.TestCase):
+    def test_the_connection_has_a_time_limit(self):
+        ws = Socket([{"type": "auth_required"}, {"type": "auth_ok"}, manifest()])
+        with patch.object(status.websocket, "create_connection", return_value=ws) as connect:
+            self.assertEqual(status.loaded_integration_version(ACCESS), "1.2.3")
+        connect.assert_called_once_with(status.CORE_WEBSOCKET_URL, timeout=status.WEBSOCKET_SECONDS)
 
     def test_missing_token_never_connects(self):
         with patch.object(status.websocket, "create_connection") as connect, self.assertRaises(status.ReadFailed):
