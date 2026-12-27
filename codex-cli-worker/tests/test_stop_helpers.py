@@ -86,6 +86,18 @@ class StopEndsHelpers(HostTest):
 
     CHAINS = ((1, "one helper"), (2, "a helper of a helper"))
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(self.cancel_timers)
+
+    @staticmethod
+    def cancel_timers() -> None:
+        """A late helper's interrupt starts a timer; end it, so no thread stays behind the test."""
+        for thread in threading.enumerate():
+            if isinstance(thread, threading.Timer):
+                thread.cancel()
+                thread.join(WAIT)
+
     def exchange(self, chat_id: str, own_turn: bool = True) -> tuple[AppServerSession, str]:
         """Wake a chat and give it a session whose turn runs, as the warm host runs one exchange.
 
