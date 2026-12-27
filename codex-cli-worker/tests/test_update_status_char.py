@@ -36,33 +36,27 @@ class Socket:
         self.closed = True
 
 
-ACCESS = "value"
-
-
-class VersionLimits(unittest.TestCase):
+class VersionAndManifest(unittest.TestCase):
     def test_clean_version_shape_and_length(self):
-        self.assertEqual(status.clean_version("a" * 40), "a" * 40)
-        self.assertIsNone(status.clean_version("a" * 41))
-
-    def test_a_malformed_version_on_disk_is_never_compared(self):
-        with patch.object(status, "install_option_on", return_value=True), \
-                patch.object(status, "manifest_version", return_value="bad version"), \
-                patch.object(status, "loaded_integration_version") as loaded:
-            self.assertIsNone(status.restart_version(ACCESS))
-        loaded.assert_not_called()
-
-    def test_the_self_info_read_is_size_limited(self):
-        with patch.object(status, "get_json", return_value={}) as get:
-            self.assertIsNone(status.available_update(ACCESS))
-        get.assert_called_once_with(status.SELF_INFO_URL, ACCESS, status.MAX_REPLY_BYTES)
+        for value in ("1.2.3", "v1.0-rc+1", "a" * 40):
+            with self.subTest(value=value):
+                self.assertEqual(status.clean_version(value), value)
+        for value in (None, 1, True, "", ".1", "has space", "../bad", "a" * 41):
+            with self.subTest(value=value):
+                self.assertIsNone(status.clean_version(value))
 
 
 class LoadedVersion(unittest.TestCase):
-    def test_the_connection_has_a_time_limit(self):
+    def test_authentication_and_manifest_request_then_close(self):
         ws = Socket([{"type": "auth_required"}, {"type": "auth_ok"}, manifest()])
         with patch.object(status.websocket, "create_connection", return_value=ws) as connect:
-            self.assertEqual(status.loaded_integration_version(ACCESS), "1.2.3")
+            self.assertEqual(status.loaded_integration_version("example-token"), "1.2.3")
         connect.assert_called_once_with(status.CORE_WEBSOCKET_URL, timeout=status.WEBSOCKET_SECONDS)
+        self.assertEqual(ws.sent, [{"type": "auth", "access_token": "example-token"},
+                                   {"id": 1, "type": "manifest/get", "integration": status.DISCOVERY_SERVICE}])
+        self.assertEqual(len(ws.timeouts), 3)
+        self.assertTrue(all(timeout >= 0.1 for timeout in ws.timeouts))
+        self.assertTrue(ws.closed)
 
     def test_missing_token_never_connects(self):
         with patch.object(status.websocket, "create_connection") as connect, self.assertRaises(status.ReadFailed):
@@ -81,6 +75,34 @@ class LoadedVersion(unittest.TestCase):
                         self.assertRaises(status.ReadFailed):
                     status.loaded_integration_version("example-token")
                 self.assertTrue(ws.closed)
+
+
+class BannerFacts(unittest.TestCase):
+    def test_restart_skips_reads_when_disabled_or_local_version_invalid(self):
+        with patch.object(status, "install_option_on", return_value=False), \
+                patch.object(status, "manifest_version") as disk, \
+                patch.object(status, "loaded_integration_version") as loaded:
+            self.assertIsNone(status.restart_version("example-token"))
+        disk.assert_not_called()
+        loaded.assert_not_called()
+        with patch.object(status, "install_option_on", return_value=True), \
+                patch.object(status, "manifest_version", return_value="bad version"), \
+                patch.object(status, "loaded_integration_version") as loaded:
+            self.assertIsNone(status.restart_version("example-token"))
+        loaded.assert_not_called()
+
+    def test_available_update_requires_true_and_a_valid_different_latest_version(self):
+        cases = (({"data": {"update_available": True, "version": "1", "version_latest": "2"}}, "2"),
+                 ({"data": {"update_available": True, "version": "2", "version_latest": "2"}}, None),
+                 ({"data": {"update_available": 1, "version_latest": "2"}}, None),
+                 ({"data": {"update_available": True, "version_latest": "bad version"}}, None),
+                 ({"data": {}}, None), ({"data": None}, None), ({}, None), (None, None))
+        for reply, expected in cases:
+            with self.subTest(reply=reply), patch.object(status, "get_json", return_value=reply) as get:
+                self.assertEqual(status.available_update("example-token"), expected)
+                get.assert_called_once_with(status.SELF_INFO_URL, "example-token", status.MAX_REPLY_BYTES)
+        with patch.object(status, "get_json", side_effect=ValueError("bad reply")):
+            self.assertIsNone(status.available_update("example-token"))
 
 
 if __name__ == "__main__":
