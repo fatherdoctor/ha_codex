@@ -40,14 +40,15 @@ class DashboardFiles:
     """What a pending dashboard save needs of the worker: the configuration folder and the functions that read it.
 
     find_refs names the storage dashboards that Home Assistant uses and whose file is a valid dashboard, validate
-    returns the errors of the files it is given, and save sends one dashboard to Home Assistant and returns
+    returns the errors of the files it is given, and save sends one dashboard to Home Assistant with the
+    configuration it is given, which is the configuration the file held when it was read and checked, and returns
     (accepted, message).
     """
 
     config_root: Path
     find_refs: Callable[[], list[dict[str, str]]]
     validate: Callable[[dict[str, list[str]]], list[str]]
-    save: Callable[[dict[str, str]], tuple[bool, str]]
+    save: Callable[[dict[str, str], Any], tuple[bool, str]]
 
 
 def public_check(entry: Any) -> Any:
@@ -253,7 +254,8 @@ class Verification:
                     # Check the path before anything is saved, so a bad path saves nothing.
                     path = dashboard_path(payload)
                     expected = payload.get("expected_config")
-                    saved = self.save_pending_dashboard(task_id, path) if payload.get("save_pending") is True else None
+                    saved = (self.save_pending_dashboard(task_id, path, turn_id, capability)
+                             if payload.get("save_pending") is True else None)
                     entry.update(self.dashboard_readback(path, saved if expected is None else expected))
                     if saved is not None and entry["status"] == "passed":
                         entry["message"] = "The dashboard was saved to Home Assistant, and a fresh readback matches it."
@@ -348,12 +350,25 @@ class Verification:
         if options.get("codex_sandbox") == "read-only":
             raise ValueError("Dashboard saves are disabled in read-only mode")
 
-    def save_pending_dashboard(self, task_id: str, path: str) -> dict[str, Any] | None:
+    def save_pending_dashboard(self, task_id: str, path: str, turn_id: str | None = None,
+                               capability: str | None = None) -> dict[str, Any] | None:
         """Save the storage file of the dashboard at path when Home Assistant's configuration differs from it.
 
         Return the saved configuration, or None when Home Assistant already had it. Raise ValueError when the
         dashboard has no valid storage file or the save fails. Nothing here can tell who edited the file.
+
+        turn_id and capability name the turn this check runs in and the exchange that authorized it; a caller
+        that names neither leaves the chat's current turn and the exchange the worker holds in their place. Both
+        are asked again just before each save, so a chat that was stopped, ended, or replaced while its dashboard
+        was being read sends nothing to Home Assistant.
         """
+        # The turn and the exchange of the check that started, taken now: a later exchange is not this one's.
+        if turn_id is None:
+            with self.store.lock:
+                turn_id = self.store.tasks.get(task_id, {}).get("current_turn_id")
+        if capability is None:
+            with self.lock:
+                capability = self.capabilities.get(task_id)
         self.require_dashboard_save_permission(task_id)
         dashboard = path.strip("/").split("/")[0]
         refs = [ref for ref in self.dashboards.find_refs()
@@ -373,7 +388,10 @@ class Verification:
             except ValueError:
                 pass  # Home Assistant has no configuration for a new dashboard until its first save.
             self.require_dashboard_save_permission(task_id)
-            ok, _ = self.dashboards.save(ref)
+            if not self.active(task_id, turn_id, capability):
+                raise ValueError("This chat no longer runs this exchange, so the pending dashboard was not saved")
+            # The configuration that was read and checked is the configuration that goes out: the save reads no file.
+            ok, _ = self.dashboards.save(ref, config)
             if not ok:
                 raise ValueError("Home Assistant did not accept the pending dashboard")
             if self.dashboard_readback(path, config)["status"] != "passed":
