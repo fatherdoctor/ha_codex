@@ -4167,14 +4167,19 @@ def notify_permission_async(task_id: str, approval: dict[str, Any], withdrawn: t
     ).start()
 
 
-def save_lovelace_dashboard(ref: dict[str, str]) -> tuple[bool, str]:
-    """Save the config from a dashboard's storage file through Home Assistant's WebSocket API; return (ok, message)."""
+def save_lovelace_dashboard(ref: dict[str, str], config: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """Save a dashboard's configuration through Home Assistant's WebSocket API; return (ok, message).
+
+    The worker passes the configuration it read and checked, so the save reads no file and the checked text is
+    the text that goes out. A caller that holds no configuration read gets the file the reference names.
+    """
     token = ha_token()
     if not token:
         return False, "No Home Assistant token available"
-    storage_path = CONFIG_ROOT / ref["storage_file"]
-    storage = json.loads(storage_path.read_text(encoding="utf-8"))
-    config = storage["data"]["config"]
+    if config is None:
+        storage_path = CONFIG_ROOT / ref["storage_file"]
+        storage = json.loads(storage_path.read_text(encoding="utf-8"))
+        config = storage["data"]["config"]
     payload: dict[str, Any] = {"config": config}
     if ref.get("url_path"):
         payload["url_path"] = ref["url_path"]
