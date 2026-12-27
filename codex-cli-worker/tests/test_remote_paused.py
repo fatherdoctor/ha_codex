@@ -272,10 +272,16 @@ class RouteTests(RemoteCase):
                     self.wait_until_ready(host)
                 self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
                 self.codex.commands.clear()
-                server.restart_remote_control()
+                with patch.object(server.full_access, "set_enabled"), \
+                        patch.object(server.full_access, "write_requirements"):
+                    changed = self.client.post("/full-access", **self.page, json={
+                        "enabled": True, "confirm": server.full_access.WARNING_ID,
+                    })
+                self.assertEqual(changed.status_code, 200)
                 if available:
                     self.wait_until_ready(host)
-                self.assertEqual(bool(self.codex.commands), available)
+                self.assertEqual(" ".join(remote_host.STOP) in self.codex.commands, available)
+                self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
                 state = self.client.get("/remote-control", **self.page).get_json()["remote_control"]
                 self.assertIs(state["available"], available)
                 self.assertIs(server.remote_control_summary()["enabled"], available)
