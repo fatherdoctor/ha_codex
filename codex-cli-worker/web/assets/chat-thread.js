@@ -180,8 +180,7 @@ function renderVerification(turn) {
   }
   return section;
 }
-/** Return "Worked for 1m 21s" from the exchange's times, or "" when one is missing (a chat of an older version).
- * A question keeps no completed_at while the chat waits, so its end is updated_at, the time its result was written. */
+/** Format the exchange's duration, falling back to updated_at for older questions. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
   const completed = Date.parse(turn?.completed_at || turn?.updated_at || "");

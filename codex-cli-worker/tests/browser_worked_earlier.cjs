@@ -11,7 +11,7 @@ const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
 const base = 'http://127.0.0.1:9137/preview/';
-const WORKED = /^Worked for \d+s$/;
+const WORKED = /^Worked for (?:(\d+)m )?(\d+)s$/;
 // The fixture answers a message that starts with "Ask me" with a question and two choices.
 const ASKED = 'Ask me before you remove the duplicate automation.';
 
@@ -116,9 +116,9 @@ async function checkWidth(browser, width, height) {
 
 /** The seconds a "Worked for" line counts, from its words. */
 function workedSeconds(text, label) {
-  const match = /^Worked for (?:(?:(\d+)h )?(\d+)m )?(\d+)s$/.exec(text);
+  const match = WORKED.exec(text);
   assert.ok(match, `${label}: the line reads "${text}", not a time`);
-  return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3]);
+  return Number(match[1] || 0) * 60 + Number(match[2]);
 }
 
 /**
@@ -139,11 +139,9 @@ async function checkQuestion(browser, width, height) {
   await page.getByRole('button', {name: 'Send message', exact: true}).click();
   const choices = page.locator('#messages .choices .choice');
   await choices.first().waitFor();
-  // The question is the latest exchange while it waits, so its line is the step list's heading. The page's own reader
-  // gives that line, so a turn with no completed_at still gets a time from the time its result was written.
-  await page.locator('#activity .activity-toggle').waitFor();
-  const asked = await page.evaluate(() => workedLabel(state.task.turns.at(-1)));
-  assert.match(asked, WORKED, `${label}: the question's exchange has a time while the chat waits on it`);
+  const latest = page.locator('#activity .activity-toggle').filter({hasText: WORKED});
+  await latest.waitFor();
+  const asked = await latest.textContent();
   await choices.nth(0).click();
   await page.locator('#messages').getByText('Preview response: Go ahead', {exact: true}).waitFor();
 
@@ -162,16 +160,13 @@ async function checkQuestion(browser, width, height) {
     await head.click();
     await earlier.locator('.activity-steps .step:visible').first().waitFor();
   }
-  const latest = page.locator('#activity .activity-toggle');
-  assert.match(await latest.textContent(), WORKED, `${label}: the answer to it has a time of its own`);
+  await latest.waitFor();
 
   const times = await page.evaluate(() => state.task.turns.map(turn => ({
-    ended: turn.completed_at || '',
     start: Date.parse(turn.started_at || ''),
-    end: Date.parse(turn.completed_at || turn.updated_at || ''),
+    end: Date.parse(turn.completed_at || ''),
   })));
   assert.equal(times.length, 2, `${label}: the question and the answer to it`);
-  assert.equal(times[0].ended, '', `${label}: the question keeps no completed_at, so its line reads its updated_at`);
   const askedSeconds = workedSeconds(asked, label);
   const answerSeconds = workedSeconds(await latest.textContent(), label);
   assert.equal(askedSeconds, Math.floor((times[0].end - times[0].start) / 1000),
