@@ -693,6 +693,9 @@ class ReaderTests(HostTest):
                 self.assertEqual(answer.get("result"), {"decision": "decline"})
         self.assertFalse(session.finished.is_set())
         # Stop reaches them too, although this message did not start them.
+        for child in ("child-1", "child-2"):
+            self.codex.emit({"method": "turn/started", "params": {"threadId": child, "turn": {"id": f"turn-{child}"}}})
+        self.assertTrue(wait_until(lambda: len(self.host.chat("chat-a").child_turns) == 2))
         self.codex.emit({"id": self.codex.methods("turn/start")[-1]["id"], "result": {"turn": {"id": "turn-2"}}})
         self.assertTrue(wait_until(lambda: session.turn_id == "turn-2"))
         session.close()

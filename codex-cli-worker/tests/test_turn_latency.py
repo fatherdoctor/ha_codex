@@ -312,7 +312,7 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertEqual(outcome, "deleted")
         self.assertNotIn(task_id, server.exchange_info_cache)
 
-    def test_replay_turn_records_step_timings_and_stays_under_five_seconds(self):
+    def test_replay_turn_records_timings_under_five_seconds_without_adding_readback(self):
         """Replay the two-turn light request with real tool dispatch and approval."""
         task_id = self._create_chat("Turn on the office overhead light")
         turn1_id = server.tasks[task_id]["current_turn_id"]
@@ -448,9 +448,7 @@ class TurnLatencyTests(unittest.TestCase):
         self.assertEqual(len(call_results), 1)
         self.assertEqual(call_results[0]["status"], "ok")
         self.assertEqual(server.tasks[task_id]["status"], "completed")
-        # The worker adds the call's last readback after Codex's answer.
-        self.assertEqual(server.tasks[task_id]["summary"],
-                         "**The office overhead light is on.**\n\nReadback: light.office_overhead is on.")
+        self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
 
         turn2_activity = server.load_stored_activity(task_id, turn2_id)
         self.assertIsNotNone(turn2_activity)

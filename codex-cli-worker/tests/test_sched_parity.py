@@ -1,9 +1,8 @@
 """A scheduled run is a normal chat with nobody there: the same tools, but a step that needs a yes is refused.
 
 The owner's rule: a schedule wakes a chat, and that chat can do what a chat on the page can do in the same
-permission mode. So a scheduled run starts Codex with the page's command line, the home_assistant_call tool
-included, and the worker answers its calls like a page chat's. Nothing runs unasked that a chat on the page would
-ask about. On the page Codex's question waits for a person. In a scheduled run it is recorded and refused at once,
+permission mode. A scheduled run starts Codex with the page's command line, including Home Assistant MCP. The
+worker handles approval requests using the run's permission mode. On the page Codex's question waits for a person. In a scheduled run it is recorded and refused at once,
 so the run ends, says what needs a yes, and never holds back the next run.
 
 KeptDifferenceTests holds the differences that remain between a scheduled run and a chat on the page. Each one is
@@ -34,7 +33,6 @@ from test_approvals import Transport
 from test_scheduling import NOW, proposal
 from test_tool_card import QUESTION, tool_params
 
-CALL_PREFIX = "mcp_servers.home_assistant_call."
 THREAD = "33333333-2222-4333-8444-555555555555"
 # What a schedule's mode saves on its run's task (schedule_api.Worker.submit), by the name the page shows.
 SCHEDULE_MODES = {"Ask for approval": "default", "Approve for me": "auto-review", "Read only": "read-only",
@@ -66,31 +64,11 @@ class LaunchParityTests(unittest.TestCase):
     def test_a_scheduled_run_starts_with_the_page_chats_command_line(self):
         self.assertEqual(self.launch("schedule")["args"], self.launch("page")["args"])
 
-    def test_a_scheduled_run_gets_the_call_tool_and_must_ask_before_each_call(self):
-        values = [value for value in ha_calls.configured(self.launch("schedule")["args"])
-                  if value.startswith(CALL_PREFIX)]
-        self.assertIn(CALL_PREFIX + 'tools.call.approval_mode="prompt"', values)
-        # The tool that changes an app asks each time too; only app_read, which reads, is approved ahead.
-        self.assertIn(CALL_PREFIX + 'tools.app.approval_mode="prompt"', values)
-        self.assertEqual([value for value in values if '"approve"' in value],
-                         [CALL_PREFIX + 'tools.app_read.approval_mode="approve"'])
-        self.assertFalse([value for value in values if "default_tools_approval_mode" in value])
-
     def test_a_scheduled_run_is_begun_and_holds_no_key(self):
         started = self.launch("schedule")
         self.assertTrue(started["begun"])
         self.assertNotIn("HA_CALL_CAPABILITY", started["env"])
         self.assertNotIn("CAPABILITY", " ".join(started["args"]))
-
-    def test_a_scheduled_run_is_told_to_change_the_house_through_the_tool(self):
-        options = {"HA_TOKEN": "invented-token"}
-        texts = {}
-        for name, task in (("schedule", scheduled_task()), ("page", page_task())):
-            with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value=options):
-                texts[name] = server.exchange_info("t", None)["home_assistant_api"]
-        self.assertIn("home_assistant_call call tool", texts["schedule"])
-        self.assertEqual(texts["schedule"], texts["page"])
-
 
 class WorkerGateTests(ha_calls.CallTestCase):
     """Behind the socket, the worker sends a scheduled run's call under the same conditions as a page chat's."""

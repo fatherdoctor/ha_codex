@@ -58,6 +58,11 @@ class ForkPinTests(unittest.TestCase):
         source = (WORKER / "tests" / "test_live_proofs.py").read_text(encoding="utf-8")
         self.assertIn(f'PINNED_VERSION = "{CODEX_VERSION}"', source)
 
+    def test_verification_workflow_installs_the_pinned_cli(self) -> None:
+        # The staged file: the maintainer copies it into .github/workflows/. An install without a version fails too.
+        workflow = (ROOT / "ci" / "verification.yaml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"@openai/codex(\S*)", workflow), [f"@{arg('CODEX_VERSION')}"])
+
     def test_cli_cannot_replace_itself(self) -> None:
         self.assertIn('chmod -R a-w "/opt/codex/${CODEX_VERSION}"', DOCKERFILE)
         self.assertIn('ln -s "${CODEX_VERSION}" /opt/codex/current', DOCKERFILE, "current must be a relative link")

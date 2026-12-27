@@ -3,17 +3,21 @@
 GitRunner runs git with the askpass helper, so the token is never in an argument list, an environment, a remote URL or
 a reply. Before git gets the sign-in it checks the folder, the repository's settings and its origin; pull only fetches,
 and push sends only the commit that the bundled push guard checked. Fetch, pull and push run in a bare folder of the
-worker (github_transfer.py): git settings of a repository are no longer read during a transfer. github_access.py holds
-the sign-in's state, decides who may ask, and imports what its callers use from here by name; this module imports
-nothing from it.
+worker (github_transfer.py): git settings of a repository are no longer read during a transfer. A clone is made and
+checked in a folder of the worker too, and only the finished folder moves to /share. github_access.py holds the
+sign-in's state, decides who may ask, and imports what its callers use from here by name; this module imports nothing
+from it.
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -21,7 +25,7 @@ from typing import Any, Callable
 
 from app_paths import CONFIG_ROOT
 from github_signin import GitHubError, valid_repository
-from github_transfer import FETCH_TARGET, transfer_folder
+from github_transfer import FETCH_TARGET, FOLDER_PREFIX, transfer_folder
 
 GIT_TIMEOUT_SECONDS = 300
 GIT_STALL_SECONDS = 60
@@ -35,6 +39,8 @@ CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 CA_DIR = "/etc/ssl/certs"
 # Where the chat page has Clone, Link and Accept, as the refusals name it.
 GITHUB_CARD = "Settings > Accounts and connections > GitHub"
+FOLDER_EXISTS = "That folder already exists; choose a new folder name."
+COPY_PREFIX = ".codex-clone-"  # an unfinished copy in /share; valid_folder() takes no name with a leading dot
 # GitHub's refusal of the push itself; a rejected branch or workflow file does not match.
 PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
                              r"|requested URL returned error: 403")
@@ -147,6 +153,69 @@ def run_group(args: list[str], env: dict[str, str], timeout: float) -> subproces
     return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
+def copy_into(source: Path, folder: int) -> None:
+    """Copy what is in source into the open, new folder. Every name must be new there, and no link is followed."""
+    with os.scandir(source) as entries:
+        for entry in entries:
+            if entry.is_symlink():
+                os.symlink(os.readlink(entry.path), entry.name, dir_fd=folder)
+                continue
+            mode = entry.stat(follow_symlinks=False).st_mode & 0o777
+            if entry.is_dir(follow_symlinks=False):
+                os.mkdir(entry.name, mode, dir_fd=folder)
+                inner = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+                try:
+                    copy_into(Path(entry.path), inner)
+                finally:
+                    os.close(inner)
+            else:
+                made = os.open(entry.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=folder)
+                with os.fdopen(made, "wb") as dest, open(entry.path, "rb") as content:
+                    shutil.copyfileobj(content, dest)
+
+
+def rename_new(source: Path, target: Path) -> None:
+    """Rename a folder to a target on the same mount that must not exist. The target appears complete or not at all."""
+    try:
+        os.mkdir(target)  # makes it or refuses, in one step
+    except FileExistsError:
+        raise GitHubError(FOLDER_EXISTS) from None
+    try:
+        os.rename(source, target)  # takes the place of the empty folder, and of nothing else
+    except BaseException as exc:
+        with suppress(OSError):
+            os.rmdir(target)  # only while it is empty: what is in it is not from here
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+            raise GitHubError(FOLDER_EXISTS) from None
+        raise
+
+
+def move_new(source: Path, target: Path) -> None:
+    """Move a finished folder to a target that must not exist. Across mounts it is first copied to a new folder beside
+    the target, and that copy is renamed when it is complete; after a failure only that copy is removed."""
+    try:
+        try:
+            rename_new(source, target)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+        beside = Path(tempfile.mkdtemp(prefix=COPY_PREFIX, dir=target.parent))
+        try:
+            folder = os.open(beside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                copy_into(source, folder)
+                os.fchmod(folder, source.stat().st_mode & 0o777)  # mkdtemp opens it for the worker only
+            finally:
+                os.close(folder)
+            rename_new(beside, target)
+        except BaseException:
+            shutil.rmtree(beside, ignore_errors=True)
+            raise
+    except OSError:
+        raise GitHubError("The finished clone could not be written to its new folder.") from None
+
+
 def _plain_env() -> dict[str, str]:
     """No worker secret and no user git configuration; only what git needs to run."""
     return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/nonexistent", "LANG": "C.UTF-8",
@@ -226,6 +295,10 @@ class GitRunner:
             raise GitHubError("Give the full path of the work tree, starting with /, for example /share/house_repo.")
         resolved = Path(os.path.realpath(value))
         self.inside(resolved)
+        return self.work_tree(resolved)
+
+    def work_tree(self, resolved: Path) -> Path:
+        """The resolved path, when it is the top of a work tree with a real .git folder."""
         dot_git = resolved / ".git"
         if dot_git.is_symlink() or not dot_git.is_dir():
             raise GitHubError("That folder is not a git work tree with its own .git folder.")
@@ -363,28 +436,40 @@ class GitRunner:
         target = Path(os.path.realpath(self.share_root)) / valid_folder(folder)
         self.inside(target)
         if os.path.lexists(target):
-            raise GitHubError("That folder already exists; choose a new folder name.")
+            raise GitHubError(FOLDER_EXISTS)
         return target
 
     def clone(self, repository: Any, folder: Any = None) -> dict[str, Any]:
-        """Clone a connected repository into a new folder /share/<folder>. No credential is written into it."""
+        """Clone a connected repository into a new folder /share/<folder>. No credential is written into it. Git runs
+        and the checks are made in a folder of the worker; the finished clone moves to /share after that, so no setting
+        of the target is read."""
         name = self.connected_name(repository)
         target = self.clone_target(name, folder)
         token = self.token_reader()
         if not token:
             raise GitHubError("GitHub is not connected on this box; the owner connects it on the add-on page.")
-        try:
-            # --template= gives the new repository no hook files; the overrides cover the rest.
-            proc = subprocess.run(["git", "-C", str(target.parent), "clone", "--template=", "--origin", "origin",
-                                   "--no-recurse-submodules", "--", f"https://github.com/{name}.git", target.name],
-                                  env=self.env(True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=GIT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            return reply(False, "git clone took too long and was stopped.")
-        text = redact_token((proc.stdout or "") + (proc.stderr or ""), token)
-        if proc.returncode != 0:
-            return reply(False, "git clone failed.\n" + text)
-        self.prepare(str(target))
+        parent = self.scratch()
+        # One git operation runs at a time, so what a stopped worker left is removed first, as for a transfer.
+        for left in parent.glob(FOLDER_PREFIX + "*") if parent else ():
+            shutil.rmtree(left, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix=FOLDER_PREFIX, dir=parent, ignore_cleanup_errors=True) as made:
+            hidden = Path(os.path.realpath(made))
+            try:
+                # --template= gives the new repository no hook files; the overrides cover the rest. In a group of its
+                # own: after a stop no part of git still writes into the folder that is removed.
+                proc = run_group(["git", "-C", str(hidden), "clone", "--template=", "--origin", "origin",
+                                  "--no-recurse-submodules", "--", f"https://github.com/{name}.git", target.name],
+                                 self.env(True), GIT_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                return reply(False, "git clone took too long and was stopped.")
+            text = redact_token((proc.stdout or "") + (proc.stderr or ""), token)
+            if proc.returncode != 0:
+                return reply(False, "git clone failed.\n" + text)
+            finished = self.work_tree(hidden / target.name)
+            self.check_config(finished)
+            origin = self.origin_repository(finished)
+            move_new(finished, target)
+        self.used(origin)
         return {**reply(True, f"Cloned {name} into {target}.\n" + text), "path": str(target)}
 
     def link(self, repository: Any, path: Any) -> dict[str, Any]:

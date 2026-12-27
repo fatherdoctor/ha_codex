@@ -34,14 +34,14 @@ from typing import Any
 SERVER_NAME = "home_assistant_mcp"
 OPTION = "home_assistant_mcp"
 # Must match ARG HASS_MCP_VERSION in the Dockerfile and the hass-mcp line of hass-mcp.requirements.txt.
-VERSION = "0.6.0"
+VERSION = "0.6.4"
 LAUNCHER = "/usr/share/ha_codex/hass_mcp_launch.py"
 KEY_ENV = "HA_MCP_CAPABILITY"
 # How long Codex waits for the first answer of each of the app's tool programs, this one and those in server.py.
 # A required program that is later stops the chat. A fast host does not notice: the wait ends with the answer.
 TOOL_START_SECONDS = 30
 
-# Every tool hass-mcp 0.6.0 has (app/server.py), in two lists. A new version is a pull request that
+# Every tool hass-mcp 0.6.4 has (app/server.py), in two lists. A new version is a pull request that
 # checks each new tool and puts it in one of them.
 READ_TOOLS = (
     "get_version",

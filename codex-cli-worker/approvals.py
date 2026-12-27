@@ -24,7 +24,8 @@ import ha_setup_mcp
 import hass_mcp
 import policy
 from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
-from codex_host import AUTO_REVIEW_EVENTS, auto_review_event, spawned_threads
+from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
+from codex_host import spawned_threads
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 DISPLAY_LIMIT = 32000
@@ -274,9 +275,9 @@ class AppServerSession:
       thread_params["threadId"] is already loaded. The session sends only turn/start, as the caller built it; the
       caller names the chat's model in turn_params, because no thread request carries it to a loaded thread. Its
       request IDs are unique to the session, so a reader of the shared output can give each reply to its session
-      (owns_request). Close interrupts a running turn and leaves the input open for the other chats. The caller routes
-      each message of the shared output by thread id and request ID; read is for an owned connection only, because on
-      a shared output it would take the lines of the other chats.
+      (owns_request). Close interrupts a running turn and each running turn of the chat's helpers (child_turns), and
+      leaves the input open for the other chats. The caller routes each message of the shared output by thread id and
+      request ID; read is for an owned connection only, because on a shared output it would take the lines of the others.
 
     With unattended=True nobody is there to answer (a scheduled run). Each request is recorded as "needs_yes" and
     refused at once. It never waits, so it can never be allowed later.
@@ -316,13 +317,11 @@ class AppServerSession:
         self.last_activity = time.monotonic()
         self.error = ""
         self.returncode = 1
-        self.thread_id = ""
-        self.turn_id = ""
-        # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
-        # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
+        self.thread_id = self.turn_id = ""
+        # The helpers this chat started, and theirs, with the turn each runs now; the host fills both on attach.
         self.child_threads: set[str] = set()
-        self._stopped_helpers: set[str] = set()  # Those that this session already asked Codex to stop.
-        self._closed = self._turn_ended = self._turn_requested = False
+        self.child_turns: dict[str, str] = {}
+        self.stopped = self._closed = self._turn_ended = self._turn_requested = False  # stopped: closed before its turn ended.
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
@@ -364,10 +363,10 @@ class AppServerSession:
         On a shared connection, a caller reads this after close: the turn can still run in the process. Close sends
         turn/interrupt when it knows the turn id; when the reply to turn/start comes later, the session sends it
         then. The session still reads that reply and turn/completed after close, so the value turns False when the
-        turn ends. On an owned connection close ends the process, and the value is not kept after close.
+        turn and, after a stop, its helpers' turns end. On an owned connection the value is not kept after close.
         """
         with self.lock:
-            return self._turn_requested and not self._turn_ended
+            return (self._turn_requested and not self._turn_ended) or (self.stopped and bool(self.child_turns))
 
     def start(self) -> None:
         """Initialize the protocol, then thread and turn follow the replies; on a shared connection start the turn at once."""
@@ -388,24 +387,11 @@ class AppServerSession:
         self._request(self._turn_method, params)
 
     def _interrupt(self) -> None:
-        """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
-        with suppress(OSError, ValueError):
-            self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
-                         "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
-        self._interrupt_helpers()
-
-    def _interrupt_helpers(self) -> None:
-        """Ask Codex to stop each known helper once: an interrupt ends the turn of the thread it names, no other.
-
-        An empty turnId stops whatever that thread runs now (codex-rs/app-server/src/request_processors/
-        turn_processor.rs at rust-v0.179.0), so the turns of the helpers need no record here. A helper that is idle
-        or gone makes no difference: nothing waits for these replies.
-        """
-        for thread_id in sorted(self.child_threads - self._stopped_helpers):
-            self._stopped_helpers.add(thread_id)
+        """Ask Codex to stop this chat's turn and each running turn of its helpers; a failed write means the process is gone."""
+        for count, (thread_id, turn_id) in enumerate([t for t in [(self.thread_id, self.turn_id), *self.child_turns.items()] if t[0] and t[1]]):
             with suppress(OSError, ValueError):
-                self._write({"id": f"{self.request_prefix}-stop-{len(self._stopped_helpers)}", "method": "turn/interrupt",
-                             "params": {"threadId": thread_id, "turnId": ""}})
+                self._write({"id": f"{self.request_prefix}-stop" + (f"-{count}" if count else ""), "method": "turn/interrupt",
+                             "params": {"threadId": thread_id, "turnId": turn_id}})
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -431,8 +417,8 @@ class AppServerSession:
         with self.lock:
             if self._closed:
                 return
-            self._closed = True
-            if self.thread_id and self.turn_id and not self._turn_ended:
+            self._closed, self.stopped = True, not self._turn_ended
+            if self.stopped:  # _interrupt skips a turn whose id the reply has not named yet.
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
@@ -822,13 +808,11 @@ class AppServerSession:
         The process goes on with the turn after close, so turn_running must still see it end. These messages count: the
         reply to the request that starts the turn (an error means no turn ran), turn/started for a compact, whose reply
         names no turn, and turn/completed for this thread and turn. A new turn id gets the turn/interrupt that close
-        could not send yet. A helper that the host learns of before the stopped turn ends gets its interrupt here too.
+        could not send yet.
         A closed session sends no event, final text, approval or decision.
         """
         if not isinstance(message, dict):
             return
-        if self.turn_id and not self._turn_ended:
-            self._interrupt_helpers()
         params, turn = message.get("params") or {}, {}
         if "id" in message and "method" not in message:
             if self._requests.get(message["id"]) != self._turn_method:
@@ -836,7 +820,6 @@ class AppServerSession:
             self._requests.pop(message["id"])
             turn = (message.get("result") or {}).get("turn") or {}
             if message.get("error") or not (turn.get("id") or self._turn_method == COMPACT_REQUEST):
-                self._interrupt_helpers()
                 self._turn_requested = False
         elif params.get("threadId") != self.thread_id:
             return

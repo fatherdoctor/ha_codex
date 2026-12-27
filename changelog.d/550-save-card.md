@@ -1,1 +1,0 @@
-**A change to an existing automation, a restore, and a new device name or room work again.** The worker reads the present name of the automation or device for the save card, and an error after that read ended the whole message. Now a user gets the card, with the present name behind "Now:" when Home Assistant gives it.

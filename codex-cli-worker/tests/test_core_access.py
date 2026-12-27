@@ -388,7 +388,7 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
             self.assertIn(APP_IP, create.call_args_list[0].args[1])
             dismiss.assert_called_once_with(core_access.NOTIFICATION_ID)
 
-    def test_codex_is_told_while_the_state_is_not_clear(self):
+    def test_core_access_state_does_not_change_exchange_details(self):
         revisions = {}
         with tempfile.TemporaryDirectory() as folder:
             tracker = core_access.CoreAccess(Path(folder) / core_access.STATE_FILE)
@@ -399,12 +399,9 @@ class CoreAccessNoticeAndStatusTests(unittest.TestCase):
                     with self.subTest(state):
                         tracker.state = state
                         details = server.cached_exchange_info("synthetic-chat", None)
-                        if state == "clear":
-                            self.assertNotIn("home_assistant_block", details.info)
-                        else:
-                            self.assertIn(core_access.describe(state, None)[0], details.info["home_assistant_block"])
+                        self.assertNotIn("home_assistant_block", details.info)
                         self.assertEqual(revisions.setdefault(state, details.revision), details.revision)
-        self.assertEqual(len(set(revisions.values())), 5)
+        self.assertEqual(len(set(revisions.values())), 1)
 
     def test_status_endpoint_includes_core_access(self):
         worker_val = secrets.token_hex(12)
