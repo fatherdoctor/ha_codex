@@ -223,13 +223,10 @@ def _question_field(name: str, schema: Any, required: bool) -> dict[str, Any]:
     return field
 
 def _question_fields(schema: Any) -> list[dict[str, Any]]:
-    """Read a tool's flat form; raise ValueError when any part of it is outside the supported shape.
-
-    The shape is McpElicitationSchema (codex-rs/app-server-protocol/src/protocol/v2/mcp.rs at rust-v0.179.0) without
-    the list fields (choices of more than one) and without the text formats (email, uri, date, date-time).
-    """
-    if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {
-            "$schema", "type", "properties", "required"}:
+    """Read a tool's flat form; raise ValueError when any part of it is outside the supported shape. The shape is
+    McpElicitationSchema (codex-rs/app-server-protocol/src/protocol/v2/mcp.rs at rust-v0.179.0) without the list fields
+    (choices of more than one) and without the text formats (email, uri, date, date-time)."""
+    if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {"$schema", "type", "properties", "required"}:
         raise ValueError("unsupported form")
     properties, required = schema.get("properties"), schema.get("required") or []
     if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
@@ -269,11 +266,9 @@ AUTO_REVIEW_RISKS = {"low", "medium", "high", "critical"}
 AUTO_REVIEW_RATIONALE_LIMIT = 500
 
 def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
-    """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
-
-    Only known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is
-    model text, so it is redacted and clipped like any other text the chat shows.
-    """
+    """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why. Only
+    known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is model
+    text, so it is redacted and clipped like any other text the chat shows."""
     review = params.get("review") if isinstance(params.get("review"), dict) else {}
     action = params.get("action") if isinstance(params.get("action"), dict) else {}
     # A list or an object is not a word, and a set lookup of it would raise, so only text is looked up.
@@ -348,6 +343,7 @@ class AppServerSession:
         # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
         # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
         self.child_threads: set[str] = set()
+        self._helper_turns: dict[str, str] = {}  # The turn that runs now in each helper of this chat, by thread.
         self._closed =self._turn_ended = self._turn_requested = False
         self._next_id = 0
         self._requests: dict[str, str] = {}
@@ -414,10 +410,16 @@ class AppServerSession:
         self._request(self._turn_method, params)
 
     def _interrupt(self) -> None:
-        """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
+        """Ask Codex to stop this chat's turn and the turn of each helper that still runs; a write that fails ends the
+        process, and the turns with it. turn/interrupt names one thread and one turn, so each helper gets its own."""
         with suppress(OSError, ValueError):
-            self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
-                         "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+            if self.thread_id and self.turn_id:
+                self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
+                             "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+            for number, (thread_id, turn_id) in enumerate(sorted(self._helper_turns.items()), start=1):
+                self._write({"id": f"{self.request_prefix}-stop-{number}", "method": "turn/interrupt",
+                             "params": {"threadId": thread_id, "turnId": turn_id}})
+            self._helper_turns.clear()
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -439,12 +441,12 @@ class AppServerSession:
                 self.close()
 
     def close(self) -> None:
-        """Expire all live requests, interrupt a running turn, and close stdin unless other chats share the connection."""
+        """Expire all live requests, interrupt a running turn and its helpers' turns, and close stdin unless other chats share the connection."""
         with self.lock:
             if self._closed:
                 return
             self._closed = True
-            if self.thread_id and self.turn_id and not self._turn_ended:
+            if not self._turn_ended:
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
@@ -542,8 +544,7 @@ class AppServerSession:
             record["changes"] = copy.deepcopy(self._file_changes.get(str(params.get("itemId")), []))
             record["scope"] = "Allow these file changes once, including any listed paths outside /homeassistant."
             record["can_allow"] = bool(record["changes"]) and all(
-                change.get("path") and change.get("diff") and change.get("kind") in {"add", "update", "delete"}
-                for change in record["changes"])
+                change.get("path") and change.get("diff") and change.get("kind") in {"add", "update", "delete"} for change in record["changes"])
             clipped |= any(change.get("truncated") or change.get("redacted") for change in record["changes"])
         if clipped:
             record["can_allow"] = False
@@ -607,11 +608,9 @@ class AppServerSession:
         return (tool if self.redact(tool) == tool else "tool"), (app if self.redact(app) == app else "")
 
     def _tool_card(self, params: dict[str, Any]) -> tuple[str, str] | None:
-        """Return (server, tool) when this tool question gets a page card in this chat, else None.
-
-        A Read only chat promises that nothing changes, so there a question is declined about an app tool, which acts in
-        the app's own service, and about a GitHub tool, which the worker refuses too (github_access.py: READ_ONLY_OPERATIONS).
-        """
+        """Return (server, tool) when this tool question gets a page card in this chat, else None. A Read only chat
+        promises that nothing changes, so there a question is declined about an app tool, which acts in the app's own
+        service, and about a GitHub tool, which the worker refuses too (github_access.py: READ_ONLY_OPERATIONS)."""
         if self.thread_params.get("sandbox") == "read-only":
             return None if params.get("serverName") == github_mcp.SERVER_NAME else tool_request(params)
         return tool_request(params) or app_tool_request(params)
@@ -638,13 +637,14 @@ class AppServerSession:
             return False
         if not isinstance(question, str) or not question.strip():
             return False
-        # Shown in full or not at all.
+        # Shown in full or not at all, and no direction mark: the record keeps these texts as the tool wrote them,
+        # while a command, a file change and the arguments show such a mark as a code.
         texts = [question, *(link or {}).values()]
         for field in fields or []:
             texts += [field["name"], field["label"], field["description"]]
             texts += [text for option in field["options"] for text in option.values()]
             texts += [] if field["default"] is None else [str(field["default"])]
-        if any(self._display(text)[1] for text in texts):
+        if any(self._display(text)[1] or show_direction_marks(text) != text for text in texts):
             return False
         name = params.get("serverName")
         plain = isinstance(name, str) and _SERVER_NAME.fullmatch(name) and not self._display(name)[1]
@@ -661,8 +661,7 @@ class AppServerSession:
             record["link"] = link
             effect = "Your answer tells the tool that you agree to open its link. It sends nothing else."
         else:
-            record["fields"] = [{key: value for key, value in field.items() if key not in ("low", "high")}
-                                for field in fields or []]
+            record["fields"] = [{key: value for key, value in field.items() if key not in ("low", "high")} for field in fields or []]
         record["confirmation"] = {"what": f"Answer a question from {f'the {server} tool' if server else 'a tool'}.",
                                   "where": "The answer goes to the tool that asked.", "effect": effect}
         self._records.append(record)
@@ -787,6 +786,10 @@ class AppServerSession:
                 self._reply(message)
                 return
             self.child_threads.update(spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
+            if method == "turn/started" and params.get("threadId") in [*self.child_threads]:  # A helper's own turn.
+                self._helper_turns[params["threadId"]] = params["turn"]["id"]
+            elif method == "turn/completed" and params.get("threadId") in [*self._helper_turns]:
+                self._helper_turns.pop(params["threadId"])
             if method == "serverRequest/resolved":
                 changed = False
                 if params.get("threadId") == self.thread_id:
@@ -909,11 +912,9 @@ class AppServerSession:
         return changes
 
     def _plan(self, plan: Any) -> None:
-        """Show Codex's plan as one to-do step; ignore an update that does not have the expected shape.
-
-        Each entry must be a dictionary with a text "step" and a text "status". The text is not trusted here: the event
-        goes to on_event, where server.py redacts it (redact_event) and cuts it to its limit (clip_activity_text).
-        """
+        """Show Codex's plan as one to-do step; ignore an update that does not have the expected shape. Each entry must
+        be a dictionary with a text "step" and a text "status". The text is not trusted here: the event goes to
+        on_event, where server.py redacts it (redact_event) and cuts it to its limit (clip_activity_text)."""
         if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT or not all(
                 isinstance(entry, dict) and isinstance(entry.get("step"), str) and isinstance(entry.get("status"), str)
                 for entry in plan):
@@ -924,8 +925,7 @@ class AppServerSession:
     def _token_usage(self, usage: Any) -> None:
         """Report how full the chat is; ignore an update whose numbers are not whole numbers."""
         usage = usage if isinstance(usage, dict) else {}
-        last, total = (part.get("totalTokens") if isinstance(part, dict) else None
-                       for part in (usage.get("last"), usage.get("total")))
+        last, total = (part.get("totalTokens") if isinstance(part, dict) else None for part in (usage.get("last"), usage.get("total")))
         window = usage.get("modelContextWindow")
         if all(type(count) is int and count >= 0 for count in (last, total, 0 if window is None else window)):
             self.on_event({"type": "token_usage", "last_tokens": last, "total_tokens": total, "context_window": window})
@@ -943,8 +943,7 @@ class AppServerSession:
         if not delta or not remaining:
             return
         parts[index] += delta[:remaining]
-        self.on_event({"type": "item.updated", "item": {
-            "id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
+        self.on_event({"type": "item.updated", "item": {"id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""

@@ -638,6 +638,32 @@ class ApprovalTests(unittest.TestCase):
         self.session.close()
         self.assertEqual(self.session._reasoning_summaries, {})
 
+    def test_a_turn_that_ended_gets_no_interrupt(self):
+        """A turn that ended on its own needs no interrupt: close stops only what still runs."""
+        self.session.receive({"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn", "item": {
+            "id": "message", "type": "agentMessage", "phase": "final_answer", "text": "Done"}}})
+        self.session.receive({"method": "turn/completed", "params": {"threadId": "thread", "turn": {
+            "id": "turn", "status": "completed"}}})
+        self.assertEqual(self.finals, ["Done"])
+        self.assertEqual([item.get("method") for item in self.writer.messages()],
+                         ["initialize", "initialized", "thread/start", "turn/start"])
+
+    def test_close_leaves_no_live_request_behind(self):
+        """Close empties what waits in the session: a request, its file item, a question's fields and a live summary."""
+        self.request(method=COMMAND_APPROVAL, request_id="command")
+        self.patch_file(path="/homeassistant/notes.md", diff="a line", kind={"type": "update", "move_path": None})
+        self.request(method=FILE_APPROVAL, request_id="file")
+        with patch("approvals.QUESTION_CARDS", True):
+            self.request(method=TOOL_APPROVAL, request_id="question", serverName="example_tool", mode="form",
+                         message="Which lamp?", requestedSchema={"type": "object", "properties": {}, "required": []})
+        self.session.receive({"method": "item/started", "params": {"threadId": "thread", "turnId": "turn",
+                              "item": {"id": "thought", "type": "reasoning", "summary": []}}})
+        self.assertEqual((len(self.session._pending), len(self.session._pending_files),
+                          len(self.session._questions), len(self.session._reasoning_summaries)), (3, 1, 1, 1))
+        self.session.close()
+        self.assertEqual((self.session._pending, self.session._pending_files, self.session._questions,
+                          self.session._reasoning_summaries), ({}, {}, {}, {}))
+
     def test_write_failure_stops_transport_and_refuses_retry(self):
         """A broken stdin cannot leave a decision available for a later retry."""
         approval_id = self.request()
@@ -741,7 +767,7 @@ class SharedConnectionTests(unittest.TestCase):
         self.assertEqual([item.get("method") for item in self.writer.messages()], ["turn/start"])
 
     def test_close_interrupts_the_turn_and_keeps_the_input(self):
-        """A cancel stops this chat's turn only; the process input is not closed."""
+        """A cancel stops this chat's turn; the process input is not closed."""
         session = self.make()
         session.start()
         session.receive({"id": self.writer.messages()[0]["id"], "result": {"turn": {"id": "turn-1"}}})
@@ -754,6 +780,45 @@ class SharedConnectionTests(unittest.TestCase):
         self.assertTrue(session.finished.is_set())
         # turn/completed has not arrived yet: the turn can still run in the process.
         self.assertTrue(session.turn_running)
+
+    def test_close_interrupts_the_turn_of_each_helper_that_still_runs(self):
+        """turn/interrupt names one thread and one turn, so close also names the turn of every helper that still runs.
+
+        A helper of this chat can outlive this chat's turn: the host keeps its threads between messages, and its
+        permission request is declined while this chat's own turn goes on. A helper whose turn has ended, and a turn of
+        a thread that is no helper of this chat, get no request.
+        """
+        cases = {
+            "no helper": {"spawned": [], "ended": [], "stray": [], "interrupts": [("live-thread", "turn-1")]},
+            "one helper that still runs": {"spawned": ["helper"], "ended": [], "stray": [],
+                                           "interrupts": [("live-thread", "turn-1"), ("helper", "helper-turn")]},
+            "two helpers and one has ended": {"spawned": ["helper-a", "helper-b"], "ended": ["helper-b"], "stray": [],
+                                              "interrupts": [("live-thread", "turn-1"), ("helper-a", "helper-a-turn")]},
+            "a turn of a thread that is no helper": {"spawned": [], "ended": [], "stray": ["other-thread"],
+                                                     "interrupts": [("live-thread", "turn-1")]},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                since = len(self.writer.messages())
+                session = self.make()
+                session.start()
+                session.receive({"id": self.writer.messages()[since]["id"], "result": {"turn": {"id": "turn-1"}}})
+                if case["spawned"]:
+                    session.receive({"method": "item/completed", "params": {
+                        "threadId": "live-thread", "turnId": "turn-1", "item": {
+                            "id": "spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
+                            "senderThreadId": "live-thread", "receiverThreadIds": case["spawned"]}}})
+                for thread in [*case["spawned"], *case["stray"]]:
+                    session.receive({"method": "turn/started", "params": {
+                        "threadId": thread, "turn": {"id": f"{thread}-turn"}}})
+                for thread in case["ended"]:
+                    session.receive({"method": "turn/completed", "params": {
+                        "threadId": thread, "turn": {"id": f"{thread}-turn"}}})
+                session.close()
+                sent = [item for item in self.writer.messages()[since:] if item.get("method") == "turn/interrupt"]
+                self.assertEqual([(item["params"]["threadId"], item["params"]["turnId"]) for item in sent], case["interrupts"])
+                self.assertTrue(all(session.owns_request(item["id"]) for item in sent))
+                self.assertFalse(self.writer.ended)
 
     def test_close_before_the_turn_id_reports_a_turn_left_running(self):
         """Without a turn id nothing can interrupt the turn; turn_running tells the caller so."""
