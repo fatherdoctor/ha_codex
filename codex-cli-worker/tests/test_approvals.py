@@ -116,7 +116,7 @@ class ApprovalTests(unittest.TestCase):
             ("ha core check", ("check", "configuration"), "without applying"),
             ("ha core restart", ("restart", "home assistant"), "unavailable"),
             ("ha core restart && ha apps stop example_app", (), "network"),
-            ("""ha-ws '{"type":"validate_config","triggers":[],"conditions":[],"actions":[]}' """
+            ("""ha-ws '{"type":"validate_config","triggers":[],"conditions":[],"actions":[]}' | jq -e '.result, (.result | all(.valid))' """
              """&& curl -s -X POST http://supervisor/core/api/services/automation/reload -d '{"id":"porch"}' """
              """&& ha-ws '{"type":"automation/config","entity_id":"automation.porch"}'""",
              ("outside the sandbox",), "network"),
