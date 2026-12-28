@@ -1,5 +1,4 @@
-"""Parity: no category settings or bundled house practice; device commands go through the Home Assistant tools."""
-import json
+"""Parity: no category settings or bundled house practice, the owner's file, and the words of a permission card."""
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +8,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import server
-from chat_stores import chat_store, plain_verification
 
 
 class ParityTests(unittest.TestCase):
@@ -26,26 +24,7 @@ class ParityTests(unittest.TestCase):
 
 
 class DeviceCommandSpeedTests(unittest.TestCase):
-    """A plain device command finds its entity through the Home Assistant tools, not through files."""
-
-    STATES = [
-        {'entity_id': 'light.office_overhead', 'state': 'off', 'attributes': {'friendly_name': 'Office Overhead', 'brightness': None}},
-        {'entity_id': 'light.office_overhead_left_bulb', 'state': 'off', 'attributes': {'friendly_name': 'Office Overhead Left Bulb'}},
-        {'entity_id': 'switch.office_overhead_fan', 'state': 'on', 'attributes': {'friendly_name': 'Office Overhead Fan'}},
-        {'entity_id': 'light.kitchen_ceiling', 'state': 'on', 'attributes': {'friendly_name': 'Kitchen Ceiling'}},
-        {'entity_id': 'sensor.office_overhead_api_key', 'state': 'synthetic-value', 'attributes': {'friendly_name': 'Office Overhead Key'}},
-        {'entity_id': 'input_text.office_overhead_note', 'state': 'synthetic-value', 'attributes': {'mode': 'password'}},
-        {'entity_id': 'light.unnamed_office_overhead', 'state': 'on', 'attributes': None},
-        'not a state row',
-    ]
-
-    def find(self, **arguments):
-        import verification
-        engine = plain_verification(chat_store(), lambda: 'synthetic')
-        with patch.object(verification, 'fetch_states', return_value=json.loads(json.dumps(self.STATES))) as fetch:
-            result = engine.find(arguments)
-        fetch.assert_called_once_with('/states', 'synthetic')
-        return result
+    """A plain device command reads the owner's file again only when it changed."""
 
     def test_rules_no_longer_ask_for_the_owner_file_in_each_message(self):
         rules = server.PAGE_INSTRUCTIONS
@@ -70,67 +49,6 @@ class DeviceCommandSpeedTests(unittest.TestCase):
                 target.write_text('Synthetic owner RULES')
                 os.utime(target, (1_800_000_060, 1_800_000_060))
                 self.assertNotEqual(first, server.exchange_info('chat', None)['owner_instructions'])
-
-    def test_find_returns_the_entity_for_the_words_a_person_uses(self):
-        result = self.find(name='Office overhead', domain='light')
-        self.assertEqual(result['status'], 'observed')
-        self.assertEqual(result['matches'][0], {'entity_id': 'light.office_overhead', 'name': 'Office Overhead', 'state': 'off'})
-        self.assertEqual([row['entity_id'] for row in result['matches']],
-                         ['light.office_overhead', 'light.unnamed_office_overhead', 'light.office_overhead_left_bulb'])
-        self.assertEqual((result['total_matches'], result['truncated']), (3, False))
-
-    def test_find_without_a_domain_covers_every_domain_and_hides_credentials(self):
-        ids = [row['entity_id'] for row in self.find(name='overhead office')['matches']]
-        # The device itself comes before the entities that add a word to its name.
-        self.assertEqual(ids[0], 'light.office_overhead')
-        self.assertIn('switch.office_overhead_fan', ids)
-        self.assertNotIn('sensor.office_overhead_api_key', ids)
-        self.assertNotIn('input_text.office_overhead_note', ids)
-        self.assertNotIn('synthetic-value', json.dumps(self.find(name='overhead')))
-
-    def test_find_ranks_a_renamed_light_above_its_siblings(self):
-        light = {'entity_id': 'light.hue_color_lamp_3', 'state': 'off',
-                 'attributes': {'friendly_name': 'Office Overhead'}}
-        siblings = [{'entity_id': f'sensor.office_overhead_status_{n}', 'state': 'on',
-                     'attributes': {'friendly_name': 'Office Overhead Status'}} for n in range(12)]
-        with patch.object(self, 'STATES', [*siblings, light]):
-            result = self.find(name='Office Overhead')
-        self.assertEqual(result['matches'][0], {'entity_id': light['entity_id'], 'name': 'Office Overhead', 'state': 'off'})
-        self.assertEqual((len(result['matches']), result['total_matches'], result['truncated']), (10, 13, True))
-
-    def test_find_accepts_words_split_across_name_and_entity_id(self):
-        sensor = {'entity_id': 'sensor.office_status', 'state': 'on', 'attributes': {'friendly_name': 'Overhead'}}
-        with patch.object(self, 'STATES', [sensor]):
-            result = self.find(name='Office Overhead')
-        self.assertEqual([row['entity_id'] for row in result['matches']], [sensor['entity_id']])
-
-    def test_find_caps_its_answer_and_reports_no_match(self):
-        import verification
-        many = [{'entity_id': f'light.sample_{n:02d}', 'state': 'on', 'attributes': {}} for n in range(25)]
-        with patch.object(self, 'STATES', many):
-            result = self.find(name='sample')
-        self.assertEqual(len(result['matches']), verification.MAX_FIND_MATCHES)
-        self.assertEqual((result['total_matches'], result['truncated']), (25, True))
-        self.assertEqual(self.find(name='garage')['matches'], [])
-        self.assertIn('No entity matches', self.find(name='garage')['message'])
-
-    def test_find_refuses_bad_arguments_before_any_read(self):
-        import verification
-        engine = plain_verification(chat_store(), lambda: 'synthetic')
-        with patch.object(verification, 'fetch_states') as fetch:
-            for arguments in ({}, {'name': ''}, {'name': '...'}, {'name': 'x' * 121}, {'name': 7},
-                              {'name': 'office', 'domain': 'Light.x'}, {'name': 'office', 'domain': 5}):
-                with self.subTest(arguments=arguments), self.assertRaises(ValueError):
-                    engine.find(arguments)
-        fetch.assert_not_called()
-
-    def test_find_is_offered_by_the_tool_and_stays_a_read(self):
-        import verification_mcp
-        schema = verification_mcp.TOOL['inputSchema']['properties']
-        self.assertIn('find', schema['operation']['enum'])
-        self.assertIn('name', schema)
-        self.assertIn('No service calls', verification_mcp.TOOL['description'])
-        self.assertIn('do not search files', verification_mcp.TOOL['description'])
 
 
 class ApprovalParityTests(unittest.TestCase):

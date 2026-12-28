@@ -79,7 +79,6 @@ class DiagnosticsReviewTests(unittest.TestCase):
             for name in ('finish_activity', 'remove_run_artifacts', 'cleanup_backups'):
                 stack.enter_context(patch.object(server, name))
             stack.enter_context(patch.object(server, 'get_run_dir', return_value=self.root))
-            stack.enter_context(patch.object(server.verification, 'end'))
             stack.enter_context(patch.object(server.ha_data, 'end'))
             server._run_background_task('sample', 'synthetic prompt', None, None)
             run.assert_called_once()
