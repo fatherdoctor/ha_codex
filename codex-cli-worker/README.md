@@ -6,14 +6,8 @@ the **Ask for approval** and **Read only** modes, the chat asks you first when a
 
 ## Quick Start
 
-1. Install and start this app, from the app repository `https://github.com/fatherdoctor/ha_codex`.
-2. Choose **Open Web UI**, and turn on **Show in sidebar** on the app's page when the sidebar has no entry yet.
-3. Sign in to ChatGPT in the page that opens.
-4. Ask one question in **Read only**, and compare the answer with **Developer Tools** > **States**.
-
-The chat works on its own; the Home Assistant integration is a later step that adds the entities, the `codex_cli.*`
-actions and the notifications. The whole route, from the repository link to a first answer, is in the
-[Documentation](DOCS.md#install-and-sign-in) tab, one click at a time.
+Follow [Install and sign in](DOCS.md#install-and-sign-in) to check the requirements, open the app,
+and verify your first answer. You can add the optional integration afterward.
 
 <p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
 
@@ -22,14 +16,6 @@ actions and the notifications. The whole route, from the repository link to a fi
 ![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-reply-light-desktop.png)
 
 *The end of an answer and the message box, where you ask the next question.*
-
-## Requirements
-
-- Home Assistant OS or Supervised, version 2026.5 or later. An app needs one of the two.
-- An architecture this app is published for: `amd64` and `aarch64`.
-- A Home Assistant administrator account: only an administrator can install an app and answer a permission card.
-- A ChatGPT account with Codex access. Your plan and workspace set the usage limits.
-- Optional: a GitHub account, if you want Codex to work with a GitHub repository (see **GitHub** below).
 
 ## Features
 

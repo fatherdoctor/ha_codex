@@ -168,18 +168,16 @@ After the restart, the app's Supervisor discovery shows **Discovered: Codex** un
 services**. The app announces itself only once Home Assistant has loaded the integration, so a fresh install
 logs no `Cannot find integration codex_cli` error before the restart. Choose **Add**, then **Submit**; the integration is added only after you confirm.
 
-**Update banners on the chat page.** Two banners above the chat say what still needs you. The app installs and
-restarts nothing itself.
+**Update banners on the chat page.** The app can copy the integration files at startup. Use the banners to
+see when Home Assistant needs a restart or the app has an update available.
 
 | Banner | When it shows |
 |---|---|
-| The restart banner: the chat works, and a later restart of Home Assistant loads the integration version it names | The integration in `/homeassistant/custom_components/codex_cli` has a version that Home Assistant has not loaded. Home Assistant keeps the integration it loaded at its last start, so this shows after the app writes a new version, and after the first install. The app asks Home Assistant which version it loaded (the WebSocket command `manifest/get`), so it never guesses. With the option below off, this banner never shows. |
+| Integration waiting for Home Assistant to load it | The integration in `/homeassistant/custom_components/codex_cli` has a version that Home Assistant has not loaded. Home Assistant keeps the integration it loaded at its last start, so this shows after the app writes a new version, and after the first install. The app asks Home Assistant which version it loaded (the WebSocket command `manifest/get`), so it never guesses. With the option below off, this banner never shows. |
 | **Update available: version X** | Supervisor offers a newer version of the app. The banner links to the app's Info page, where you choose **Update**. |
 
-**What the banners mean for the chat.** Neither one stops the chat, which does not need the integration. The first
-says that Home Assistant has not loaded the integration version on disk; after a first install it has loaded none.
-Restart when it suits you. The second is an offer to update the app, and a restart of Home Assistant does not
-install it.
+Keep chatting while either banner is visible. Restart Home Assistant when convenient to load the
+integration. To install an app update, use **Update** on the app’s **Info** page.
 
 **Dismiss** hides a banner for that version, in that browser; a newer version shows it again. If Home Assistant or
 Supervisor cannot answer, the page shows no banner.
@@ -202,8 +200,9 @@ The app's web UI works without the **Codex** integration, but some features need
 
 With integration **0.1.71** or newer, status polling keeps running even if all its entities are disabled. If you turn off polling in the integration's system options, the app can show "not connected" while the integration is still loaded. Turn polling back on for this check.
 
-None of the three lines stops the chat. Once the integration's files are installed or updated, a later restart of
-Home Assistant loads them; a first install also needs the **Codex** entry under **Devices & services**.
+You can keep chatting while this line is visible. After installation or an update, restart Home Assistant
+when convenient to load the integration files. For a first install, then add the **Codex** entry under
+**Devices & services**.
 
 The line cannot be dismissed. It goes away by itself, within a minute, once the integration is installed, up to date, and connected. During the first two minutes after the app starts, a missing call is not reported, because the integration may still be reconnecting.
 
@@ -569,7 +568,9 @@ permissions were granted.
 
 ## Codex Sign-In
 
-Choose **Sign in** in the app web UI, or call the Home Assistant action `codex_cli.start_login`, to start `codex login --device-auth`. Where the sign-in shows depends on your case, and the three cases are below.
+Open the app's web UI and follow the [sign-in walkthrough](../codex-cli-worker/DOCS.md#3-sign-in-to-chatgpt).
+A fresh page opens the sign-in flow when needed. A returning chat offers **Sign in again**. Automations that
+use the optional integration can call `codex_cli.start_login` to start `codex login --device-auth`.
 
 Before starting sign-in, enable **Enable device code authorization for Codex** in ChatGPT: open the ChatGPT website, click your profile, open **Settings** -> **Security**, and turn on the toggle near the bottom of the page. This setting is not in the Codex website.
 

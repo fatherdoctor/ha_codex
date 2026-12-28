@@ -4,18 +4,11 @@ Codex connects Home Assistant to the local Codex for Home Assistant app. It lets
 
 ## Installation
 
-The Codex for Home Assistant app installs this integration for you. Read the short route first:
-[the app's guide](../../codex-cli-worker/DOCS.md#install-and-sign-in), starting at
-[what you need](../../codex-cli-worker/DOCS.md#before-you-start). The integration alone provides no chat: the
-chat is the app's web page, and the integration has no worker of its own to talk to. The chat works before you add
-the integration; the integration adds the entities, the `codex_cli.*` actions, the repairs and the notification
-buttons. The steps with every detail are in the [repository README](../../README.md#installation).
-
-1. Add `https://github.com/fatherdoctor/ha_codex` as a Home Assistant app repository: **Settings** > **Apps** > **Install app** > menu > **Repositories**.
-2. Install and start the Codex for Home Assistant app. At start it copies this integration, in its own version, to `custom_components/codex_cli` in Home Assistant's configuration folder.
-3. Open the chat with **Open Web UI** and sign in to Codex; see [the sign-in steps](../../codex-cli-worker/DOCS.md#install-and-sign-in) and the [sign-in prerequisites](../../README.md#sign-in). The chat answers from here.
-4. Restart Home Assistant when the notification asks.
-5. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**, then choose **Add**, then **Submit**. If it is not there, check the app option **Install the Codex integration**, the app's **Log** tab, and whether **Codex for Home Assistant** is already among your integrations; its entry and its device are named **Codex**.
+If you came from Marketplace or HACS, the integration alone provides no chat. Follow
+[Install and sign in](../../codex-cli-worker/DOCS.md#install-and-sign-in) to check the requirements, open the
+app, and verify a first answer. The app can install the matching integration for you. When you want entities,
+automation actions, repairs, or notification buttons, follow
+[Add the integration](../../codex-cli-worker/DOCS.md#5-add-the-integration-when-you-want-it).
 
 To install the integration yourself, first turn off the app option **Install the Codex integration**. Then add `https://github.com/fatherdoctor/ha_codex` as a custom repository of the category **Integration**, in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases; **Codex for Home Assistant** is not in the default list, so a search finds it only after that step. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`. Restart Home Assistant, and add **Codex for Home Assistant** from **Settings** > **Devices & services**. That route needs a GitHub release of this repository that holds `codex_cli.zip`; if the download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing image of the app is a different problem: the store still shows the app and its version, but the install or update of the app fails until that image is published.
 
@@ -131,7 +124,7 @@ The integration polls the worker every 30 seconds. Actions that start, cancel, o
 - If entities are unavailable, check that the Codex for Home Assistant app is running. The integration discovers its internal URL automatically.
 - If the app's web UI says that the integration is not installed, out of date, or not connected, do what the line says: install or update the integration, restart Home Assistant, and add it under **Settings** > **Devices & services**.
 - If setup cannot connect, restart the Codex for Home Assistant app, then reload or add the integration again so it can provision a fresh worker API token.
-- If Codex is not signed in, run `codex_cli.start_login` or choose **Settings > Sign in** in the app web UI.
+- If Codex is signed out, follow the [app sign-in steps](../../codex-cli-worker/DOCS.md#3-sign-in-to-chatgpt). Automations can run `codex_cli.start_login`.
 - If a task needs input, use `codex_cli.reply_task` with the task ID and reply text. The answers Codex offered are in the `choices` attribute of the **Last task** sensor and in the `codex_cli_task_result` event.
 - If the worker's `notify_service` is a mobile app service, a question's notification has a button for each of those answers. The integration sends the tapped one to the worker. If the worker does not take it, for example because the question was already answered, a persistent notification says why.
 
