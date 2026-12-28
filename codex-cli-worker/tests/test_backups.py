@@ -1,4 +1,4 @@
-"""Per-file backups, the optional full snapshot, and backup cleanup."""
+"""Per-file backups, the backup list of the app, the optional full snapshot, and backup cleanup."""
 from __future__ import annotations
 
 import json
@@ -34,13 +34,75 @@ def audited(watch):
         active.clear()
 
 
+# The paths the Supervisor matches in the app's backup: the app's data folder and the app's own folder, as they
+# stand on the host of the archive. The host part in front is made up; only the part from the app's folders on is
+# the app's. A run on a box reports the folder names of a real house and what one restore of a skill shows.
+DATA_FOLDER = PurePosixPath("/mnt/data/supervisor/apps/data/local_codex_cli")
+OWN_FOLDER = PurePosixPath("/mnt/data/supervisor/apps/config/local_codex_cli")
+SKILLS_FOLDER = OWN_FOLDER / "skills"
+
+
+def backup_patterns():
+    """The patterns of backup_exclude in config.yaml, in the order the file lists them."""
+    config = server.yaml.safe_load(Path(server.__file__).with_name("config.yaml").read_text(encoding="utf-8"))
+    return config["backup_exclude"]
+
+
+def left_out(path, patterns):
+    """True when the Supervisor leaves this path out of the app backup.
+
+    It matches every pattern from the right of the whole path with PurePath.match, and it does not enter a folder it
+    leaves out: a path is out when it or any folder above it matches a pattern.
+    """
+    folders = [folder for folder in (path, *path.parents)
+               if folder.is_relative_to(DATA_FOLDER) or folder.is_relative_to(OWN_FOLDER)]
+    return any(folder.match(pattern) for folder in folders for pattern in patterns)
+
+
+# One row for every pattern that names the data folder: the pattern in config.yaml, a folder below the data folder
+# that stays out of the backup, the same name below the app's own folder, and one of the owner's skill folders.
+BACKUP_EXCLUDE_ROWS = (
+    ("data/*/ha-docs*", DATA_FOLDER / "ha-docs", OWN_FOLDER / "ha-docs", SKILLS_FOLDER / "ha-docs-reader"),
+    ("data/*/ha-data*", DATA_FOLDER / "ha-data", OWN_FOLDER / "ha-data", SKILLS_FOLDER / "ha-data-audit"),
+    ("data/*/.ssh", DATA_FOLDER / ".ssh", OWN_FOLDER / ".ssh", SKILLS_FOLDER / ".ssh"),
+    ("data/*/github", DATA_FOLDER / "github", OWN_FOLDER / "github", SKILLS_FOLDER / "github"),
+)
+
+
+class BackupExcludeTests(unittest.TestCase):
+    """The list the Supervisor reads: the folders it names below the app's data folder go, and the app's own folder
+    with the owner's skills stays."""
+
+    def test_each_pattern_names_the_data_folder_and_nothing_of_the_apps_own_folder(self):
+        """Every row of the table above, read against the list in config.yaml."""
+        patterns = backup_patterns()
+        # A short form reaches from the right, so it took a folder of the same name below the app's own folder too.
+        for short in ("*/ha-docs*", "*/ha-data*", "*/.ssh", "*/github"):
+            self.assertNotIn(short, patterns, f"config.yaml still takes the app's own folder out: {short}")
+        for pattern, below_data, below_own_folder, skill in BACKUP_EXCLUDE_ROWS:
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, patterns, f"config.yaml no longer lists {pattern}")
+                self.assertTrue(left_out(below_data, patterns), below_data)
+                self.assertFalse(left_out(below_own_folder, patterns), below_own_folder)
+                self.assertFalse(left_out(skill, patterns), skill)
+
+    def test_the_list_decides_only_inside_the_apps_two_folders(self):
+        """A folder above them is not the app's, so no pattern of the list reaches it; the same name inside is.
+
+        The first path is made up: it only shows where the list stops. The rule is the one
+        test_attachments.py states for the paths the Supervisor archives.
+        """
+        patterns = backup_patterns()
+        self.assertFalse(left_out(PurePosixPath("/backup/chat_uploads/turn1/picture.png"), patterns))
+        self.assertTrue(left_out(DATA_FOLDER / "chat_uploads" / "turn1" / "picture.png", patterns))
+
+
 class SSHBackupExclusionTests(unittest.TestCase):
     """Keep persistent connection credentials out of Supervisor app archives."""
 
     def test_ssh_directory_is_pruned_from_app_backup(self):
-        """Prune nested SSH keys with archive-relative or host-prefixed filter paths."""
-        config = server.yaml.safe_load(Path(server.__file__).with_name("config.yaml").read_text(encoding="utf-8"))
-        exclusions = config["backup_exclude"]
+        """Prune the whole SSH folder: nothing of it and nothing below it enters the archive."""
+        patterns = backup_patterns()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "app-data"
@@ -49,22 +111,21 @@ class SSHBackupExclusionTests(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text("fixture", encoding="utf-8")
 
-            for prefix in ("archive", "host"):
-                with self.subTest(prefix=prefix):
-                    def exclude(info):
-                        """Prune matching directories before visiting any of their contents."""
-                        filter_path = PurePosixPath(info.name)
-                        if prefix == "host":
-                            filter_path = PurePosixPath(data.as_posix()) / filter_path.relative_to("data")
-                        return None if any(filter_path.match(pattern) for pattern in exclusions) else info
+            def exclude(info):
+                """Prune matching directories before visiting any of their contents."""
+                # The Supervisor matches the whole path on the host, not the name inside the archive.
+                folder = DATA_FOLDER
+                if info.name != "data":
+                    folder = DATA_FOLDER / PurePosixPath(info.name).relative_to("data")
+                return None if left_out(folder, patterns) else info
 
-                    with tarfile.open(root / "app.tar", "w") as archive:
-                        archive.add(data, arcname="data", filter=exclude)
-                    with tarfile.open(root / "app.tar") as archive:
-                        names = archive.getnames()
-                    self.assertIn("data/.ssh-notes", names)
-                    self.assertIn("data/tasks/kept.txt", names)
-                    self.assertFalse(any(name == "data/.ssh" or name.startswith("data/.ssh/") for name in names), names)
+            with tarfile.open(root / "app.tar", "w") as archive:
+                archive.add(data, arcname="data", filter=exclude)
+            with tarfile.open(root / "app.tar") as archive:
+                names = archive.getnames()
+        self.assertIn("data/.ssh-notes", names)
+        self.assertIn("data/tasks/kept.txt", names)
+        self.assertFalse(any(name == "data/.ssh" or name.startswith("data/.ssh/") for name in names), names)
 
 
 class CredentialCopyTests(unittest.TestCase):
