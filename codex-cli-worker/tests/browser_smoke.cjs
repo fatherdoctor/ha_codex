@@ -1459,6 +1459,80 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       await page.locator("#error").textContent(),
       /cloud-photo\.jpg is empty or could not be read/,
     );
+    // Pasting into the message box attaches images only when the clipboard holds no text.
+    const pasteCases = [
+      {
+        name: "image only",
+        text: null,
+        files: [{ name: "pasted.png", type: "image/png", bytes: [...shot] }],
+        attached: "pasted.png",
+      },
+      {
+        name: "empty text with image",
+        text: "",
+        files: [{ name: "pasted-empty-text.png", type: "image/png", bytes: [...shot] }],
+        attached: "pasted-empty-text.png",
+      },
+      {
+        name: "untyped image",
+        text: null,
+        files: [{ name: "pasted-untyped", type: "", bytes: [...shot] }],
+        attached: "pasted-untyped",
+      },
+      {
+        name: "text with image",
+        text: "Keep this text",
+        files: [{ name: "ignored.png", type: "image/png", bytes: [...shot] }],
+        attached: null,
+      },
+      {
+        name: "non-image file",
+        text: null,
+        files: [{ name: "notes.txt", type: "text/plain", bytes: [...Buffer.from("plain")] }],
+        attached: null,
+      },
+    ];
+    for (const item of pasteCases) {
+      const prevented = await page.evaluate(({ text, files }) => {
+        const data = new DataTransfer();
+        if (text !== null) data.setData("text/plain", text);
+        for (const file of files)
+          data.items.add(
+            new File([new Uint8Array(file.bytes)], file.name, { type: file.type }),
+          );
+        const event = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        });
+        return !document.getElementById("message").dispatchEvent(event);
+      }, item);
+      assert.equal(prevented, Boolean(item.attached), `paste ${item.name}`);
+      if (item.attached) {
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll(".pending-file:not(.preparing)").length === 1 &&
+            document.querySelectorAll(".pending-file.preparing").length === 0,
+        );
+        assert.equal(
+          await page.locator(".pending-name").textContent(),
+          item.attached,
+          `paste ${item.name}`,
+        );
+        await page.getByRole("button", { name: `Remove ${item.attached}` }).click();
+        assert.equal(
+          await page.locator(".pending-file").count(),
+          0,
+          `paste ${item.name} removed`,
+        );
+      } else {
+        assert.equal(
+          await page.locator(".pending-file").count(),
+          0,
+          `paste ${item.name}`,
+        );
+      }
+    }
     // Queue: while one chat works, messages sent elsewhere wait in line. The
     // fixture keeps a chat whose message starts with "Take your time" working until
     // it is released.
@@ -1752,12 +1826,80 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await page
       .getByText("Signed in (local preview)", { exact: true })
       .waitFor();
-    await page.locator("#workspace-section .settings-toggle").click();
-    await page.locator("#workspace-open").click();
-    await page.locator("#agents").fill("Keep edits focused.");
-    await page.getByRole("button", { name: "Save instructions" }).click();
-    await page.getByText("Instructions saved.").waitFor();
-    await page.getByRole("button", { name: "Close workspace rules" }).click();
+    let confirmAction = null;
+    let confirmCount = 0;
+    const onDialog = async (dialog) => {
+      confirmCount += 1;
+      if (confirmAction === "accept") await dialog.accept();
+      else await dialog.dismiss();
+    };
+    page.on("dialog", onDialog);
+    try {
+      await page.locator("#workspace-section .settings-toggle").click();
+      await page.locator("#workspace-open").click();
+      await page.waitForFunction(
+        () =>
+          document.getElementById("workspace-dialog").open &&
+          !document.getElementById("load-starter").disabled,
+      );
+      const starter = await page.evaluate(async () => (await api("agents/starter")).content);
+      assert.ok(starter.length > 0, "starter text is non-empty");
+      assert.equal(await page.locator("#agents").inputValue(), "", "editor starts empty");
+      // Empty editor: Load starter fills the box without asking or writing AGENTS.md, and marks the dialog dirty.
+      await Promise.all([
+        page.waitForResponse((response) => response.url().endsWith("/agents/starter")),
+        page.locator("#load-starter").click(),
+      ]);
+      await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+      assert.equal(confirmCount, 0, "empty editor loads starter without confirmation");
+      assert.equal(await page.locator("#agents").inputValue(), starter);
+      assert.deepEqual(
+        await page.evaluate(async () => {
+          const data = await api("agents");
+          return { exists: data.exists, content: data.content };
+        }),
+        { exists: false, content: "" },
+        "Load starter does not write AGENTS.md",
+      );
+      await page.mouse.click(2, 2);
+      assert.equal(
+        await page.locator("#workspace-dialog").evaluate((node) => node.open),
+        true,
+        "outside click keeps loaded starter text",
+      );
+      // Non-empty editor: Load starter asks first; dismissing keeps the text, accepting replaces it without saving.
+      for (const [action, expected] of [
+        ["dismiss", "Keep edits focused."],
+        ["accept", starter],
+      ]) {
+        await page.locator("#agents").fill("Keep edits focused.");
+        confirmAction = action;
+        const before = confirmCount;
+        await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith("/agents/starter")),
+          page.locator("#load-starter").click(),
+        ]);
+        await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+        assert.equal(confirmCount, before + 1, `Load starter asks before replacing (${action})`);
+        assert.equal(await page.locator("#agents").inputValue(), expected, `Load starter (${action})`);
+        assert.equal(
+          await page.evaluate(async () => (await api("agents")).exists),
+          false,
+          `Load starter (${action}) does not save`,
+        );
+      }
+      await page.getByRole("button", { name: "Save instructions" }).click();
+      await page.getByText("Instructions saved.").waitFor();
+      const savedAgents = await page.evaluate(async () => {
+        const data = await api("agents");
+        return { exists: data.exists, content: data.content };
+      });
+      assert.equal(savedAgents.exists, true, "Save instructions writes AGENTS.md");
+      assert.equal(savedAgents.content.trim(), starter.trim(), "saved AGENTS.md matches starter text");
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
+    } finally {
+      page.off("dialog", onDialog);
+    }
     // The open chat, here the one created by sending a message above, is
     // remembered across a reload of the panel.
     const openTitle = await page.locator("#chat-title").textContent();
