@@ -1,10 +1,137 @@
 // Remote-control status warnings against a disposable worker fixture, never a relay.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const {unpauseRemote} = require('./remote_unpaused.cjs');
-(async () => {
-  const browser = await chromium.launch({headless:true});
+const {spawn} = require('node:child_process');
+const path = require('node:path');
+
+async function checkFullRelease(browser) {
+  const port = 9139;
+  const url = `http://127.0.0.1:${port}/preview/`;
+  const fixture = spawn(process.env.PYTHON || 'python', [path.join(__dirname, 'web_fixture.py')], {
+    stdio: 'ignore',
+    env: {...process.env, ADDON_VERSION: '0.6.0', CODEX_FIXTURE_PORT: String(port)},
+  });
+  let failure;
+  fixture.on('error', error => { failure = error; });
+  fixture.on('exit', code => { failure ||= new Error(`Full-release fixture exited with ${code}`); });
+  const page = await browser.newPage({viewport:{width:390,height:844}});
   try {
+    let ready = false;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (failure) throw failure;
+      ready = await fetch(url).then(response => response.ok, () => false);
+      if (ready) break;
+      await new Promise(done => setTimeout(done, 250));
+    }
+    assert.ok(ready, 'Full-release fixture is ready');
+    const requests = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.endsWith('/remote-control')) requests.push(request.url());
+    });
+    await page.goto(url);
+    await page.getByRole('button', {name:'Open conversations', exact:true}).click();
+    assert.equal(await page.locator('#remote-status-row').isVisible(), false);
+    await page.getByRole('button', {name:'Open settings', exact:true}).click();
+    const accounts = page.locator('#accounts-section > h3 .settings-toggle');
+    if (await accounts.getAttribute('aria-expanded') !== 'true') await accounts.click();
+    assert.equal(await page.locator('#app-pairing-section').isVisible(), false);
+    assert.equal(await page.getByRole('button', {name:'Manage remote connection'}).count(), 0);
+    assert.equal(await page.locator('#connection-dialog').isVisible(), false);
+    await page.keyboard.press('Escape');
+    await page.locator('#message').fill('/');
+    const commands = page.locator('#slash-popover');
+    await commands.waitFor({state:'visible'});
+    assert.equal(await commands.getByRole('option', {name:/remote|pairing/i}).count(), 0);
+    assert.deepEqual(requests, []);
+  } finally {
+    fixture.kill('SIGINT');
+    await page.close();
+  }
+}
+
+// The sentence that takes the place of the raw active-writer error, and the one a host that does not stop in time.
+const PHONE_HAS_CHAT = 'Your phone has this chat.';
+const PHONE_NOT_STOPPED = 'Codex did not stop in time. Your phone may still be working in this chat. Your message is kept.';
+
+async function checkPhoneHolds(browser) {
+  const port = 9140;
+  const url = `http://127.0.0.1:${port}/preview/`;
+  const fixture = spawn(process.env.PYTHON || 'python', [path.join(__dirname, 'web_fixture.py')], {
+    stdio: 'ignore',
+    env: {...process.env, ADDON_VERSION: '0.6.0-beta.1', CODEX_FIXTURE_PORT: String(port)},
+  });
+  let failure;
+  fixture.on('error', error => { failure = error; });
+  fixture.on('exit', code => { failure ||= new Error(`Phone-holds fixture exited with ${code}`); });
+  let ready = false;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (failure) throw failure;
+    ready = await fetch(url).then(response => response.ok, () => false);
+    if (ready) break;
+    await new Promise(done => setTimeout(done, 250));
+  }
+  assert.ok(ready, 'Phone-holds fixture is ready');
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    // The worker's own route runs, against a stand-in host that notes its steps.
+    const open = async slowStop => (await fetch(`${url}fixture/phone-holds`, {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({slow_stop:slowStop})})).json();
+    /** Wait until the host is back; return the steps that led there and whether the choice is still on. */
+    const hostIsBack = async () => {
+      let found;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        found = await (await fetch(`${url}fixture/phone-holds`)).json();
+        if (found.state === 'ready') break;
+        await new Promise(done => setTimeout(done, 250));
+      }
+      assert.equal(found.state, 'ready', 'the host is back');
+      assert.equal(found.enabled, true, 'the saved choice is still on');
+      return found.steps;
+    };
+    const opened = await open(false);
+    assert.ok(opened.ok);
+    await page.goto(url);
+    await page.evaluate(id => selectChat(id), opened.task_id);
+    // 1. The sentence with the kept message, in place of the raw error, with the price beside the button.
+    const note = page.locator('.phone-holds');
+    await note.waitFor({state:'visible'});
+    assert.equal(await note.locator('.phone-holds-sentence').textContent(), PHONE_HAS_CHAT);
+    assert.match(await note.locator('.phone-holds-price').textContent(), /cut off until the host is back/);
+    const messages = await page.locator('#messages').textContent();
+    assert.ok(messages.includes(opened.message), 'the kept message stands in the chat');
+    assert.ok(!messages.includes('active writer'), 'the raw error is nowhere');
+    // 2. The button when the phone is idle: the message is answered, the host is back, the choice is still on.
+    await note.getByRole('button', {name:'Take back', exact:true}).click();
+    await page.locator('#messages .answer').filter({hasText:`Preview response: ${opened.message}`}).waitFor();
+    assert.equal(await note.count(), 0, 'the note is gone');
+    assert.equal(await page.locator('#messages .message.user').count(), 1, 'the kept message stands in the chat once');
+    assert.deepEqual(await hostIsBack(), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
+    // 3. A host that does not stop in time: the page says so, keeps the message and starts the host again.
+    const second = await open(true);
+    await page.evaluate(id => selectChat(id), second.task_id);
+    const secondNote = page.locator('.phone-holds');
+    await secondNote.waitFor({state:'visible'});
+    await secondNote.getByRole('button', {name:'Take back', exact:true}).click();
+    await page.locator('#error').filter({hasText:PHONE_NOT_STOPPED}).waitFor();
+    assert.deepEqual(await hostIsBack(), ['slow stop', 'stop', 'start'],
+      'no message is sent while the phone may still work');
+    assert.ok((await page.locator('#messages').textContent()).includes(second.message), 'the message is kept');
+    assert.equal(await secondNote.isVisible(), true, 'the note stays while the message is kept');
+    assert.deepEqual(errors, []);
+    console.log('PASS: the phone-held sentence with the kept message, Take back in order with the choice still on, '
+      + 'and a host that does not stop in time.');
+  } finally {
+    fixture.kill('SIGINT');
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_EXECUTABLE});
+  try {
+    await checkFullRelease(browser);
+    await checkPhoneHolds(browser);
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -16,7 +143,7 @@ const {unpauseRemote} = require('./remote_unpaused.cjs');
       log:['Managed policy: a relay request may fall back to read-only.'],
     };
     await page.route('**/remote-control', route => route.fulfill({json:{ok:true,remote_control:state}}));
-    await unpauseRemote(page); await page.goto('http://127.0.0.1:9137/preview/');
+    await page.goto('http://127.0.0.1:9137/preview/');
     await page.getByRole('button',{name:'Open conversations',exact:true}).click();
     await page.getByRole('button',{name:'Open settings',exact:true}).click();
     if(await page.locator('#accounts-section > h3 .settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('#accounts-section > h3 .settings-toggle').click();if(await page.locator('#app-pairing-section .settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('#app-pairing-section .settings-toggle').click();await page.getByRole('button',{name:'Manage remote connection',exact:true}).click();

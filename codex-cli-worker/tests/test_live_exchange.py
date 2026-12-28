@@ -5,6 +5,7 @@ The host is the worker's own (server.make_live_codex) with short time limits, so
 """
 
 import json
+import os
 import queue
 import tempfile
 import threading
@@ -261,15 +262,19 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_remote_control_releases_threads(self):
         cases = (
-            ("off", False, False, False),
-            ("on", True, False, False),
-            ("unload refused", True, True, False),
-            ("turned on with two loaded chats", False, False, True),
+            ("off", "0.6.0-beta.1", False, False, False, False),
+            ("Gate, full version", "0.6.0", True, False, False, False),
+            ("Gate, beta version", "0.6.0-beta.1", True, True, False, False),
+            ("unload refused", "0.6.0-beta.1", True, True, True, False),
+            ("turned on with two loaded chats", "0.6.0-beta.1", False, False, False, True),
         )
-        for label, enabled, refuse_unload, turn_on in cases:
-            with self.subTest(label=label), patch.dict(server.tasks, clear=True), patch.object(
-                server.remote_control_supervisor, "enabled", return_value=enabled
-            ) as remote_enabled:
+        for label, version, saved, enabled, refuse_unload, turn_on in cases:
+            remote = server.make_remote_host()
+            remote.state_path = self.root / "remote_control.json"
+            remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
+            with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
+                    patch.dict(os.environ, {"ADDON_VERSION": version}), \
+                    patch.object(server, "remote_control_supervisor", remote):
                 self.host.close()
                 self.host = server.make_live_codex(**LIMITS)
                 server.live_codex = self.host
@@ -287,7 +292,7 @@ class LiveExchangeTests(unittest.TestCase):
                             self.host.chat("working").turn_running = True
 
                         def start():
-                            remote_enabled.return_value = True
+                            remote.state_path.write_text(json.dumps({"enabled": True}), encoding="utf-8")
                             return {"state": "starting"}
 
                         with patch.object(server.remote_control_supervisor, "start", side_effect=start), patch.object(
@@ -629,6 +634,29 @@ class LiveExchangeTests(unittest.TestCase):
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
+
+
+class EnvironmentRowTests(unittest.TestCase):
+    """The environment row of the fingerprint that decides a restart of the live process."""
+
+    def row(self) -> dict:
+        """The environment row alone; the other rows read files and options that have no part in it."""
+        with (patch.object(server, "build_app_server_args", return_value=[]),
+              patch.object(server, "build_page_instructions", return_value=""),
+              patch.object(server, "_auth_signature", return_value=(1, 2))):
+            return server.live_fingerprint_rows()["environment"]
+
+    def test_web_server_start_does_not_change_the_environment_row(self):
+        """Werkzeug adds its listening descriptor after the warm process can start."""
+        name = "WERKZEUG_SERVER_FD"
+        with patch.dict(os.environ):
+            os.environ.pop(name, None)
+            before = self.row()
+            os.environ[name] = str(12)
+            self.assertNotIn(name, server.codex_env())
+            self.assertEqual(before, self.row())
+            os.environ["OTHER_SETTING"] = "changed"
+            self.assertNotEqual(before, self.row())
 
 
 if __name__ == "__main__":

@@ -118,15 +118,6 @@ function renderConfigCheck(check) {
   if (check.warnings) node.append(textNode("pre", `Warnings: ${check.warnings}`, "check-detail"));
   return node;
 }
-/** "12s", "1m 05s", or "1h 02m": how long the running exchange has taken so far. */
-function elapsedLabel(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = String(total % 60);
-  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
-  return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
-}
 /** Show the running time next to the waiting line and the step list heading. */
 function tickElapsed() {
   const activity = state.activity;
@@ -136,56 +127,6 @@ function tickElapsed() {
   for (const node of document.querySelectorAll(".elapsed")) {
     if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
-}
-/** A check result that proves something did not work. */
-const FAILED_CHECK_STATUSES = new Set(["failed"]);
-/** Check results that could not confirm anything either way; they are not a failure. */
-const UNCONFIRMED_CHECK_STATUSES = new Set(["issues", "unavailable"]);
-/** The words of a row, the same ones the closed line and the line under the answer count. */
-const CHECK_LABELS = {passed: "Passed", failed: "Failed", observed: "Readback"};
-/** Count an exchange's checks by kind: real failures apart from checks that could not confirm. */
-function checkCounts(checks) {
-  const count = kinds => checks.filter(check => kinds.has(check.status)).length;
-  return {failed: count(FAILED_CHECK_STATUSES), unconfirmed: count(UNCONFIRMED_CHECK_STATUSES)};
-}
-/** Say "1 failed", "2 not confirmed" or both, for the closed line; "" when there is neither. */
-function checkCountText({failed, unconfirmed}) {
-  return [failed && `${failed} failed`, unconfirmed && `${unconfirmed} not confirmed`].filter(Boolean).join(", ");
-}
-/**
- * Build the collapsed checks block of an answer: one expandable row per check with its result and details. It stays
- * closed under the answer. The closed line counts the failed and the not confirmed results apart, so a failed check
- * shows without opening the block; only a failure is red. Returns null when the turn has no checks.
- */
-function renderVerification(turn) {
-  const checks = turn.verification || [];
-  if (!checks.length) return null;
-  const section = textNode("details", "", "verification disclosure");
-  const counts = checkCounts(checks);
-  const title = checks.length === 1 ? "Check and readback" : `Checks and readback (${checks.length})`;
-  const counted = checkCountText(counts);
-  const summary = textNode("summary", counted ? `${title} · ${counted}` : title);
-  if (counts.failed) summary.classList.add("has-failed");
-  else if (counts.unconfirmed) summary.classList.add("has-unconfirmed");
-  section.append(summary);
-  for (const check of checks) {
-    const row = textNode("details", "", `verification-result disclosure is-${check.status}`);
-    const label = CHECK_LABELS[check.status] || "Not confirmed";
-    row.append(textNode("summary", `${label} · ${check.entity_id || check.path || check.target || check.operation}`));
-    if (check.message) row.append(textNode("pre", check.message));
-    if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
-    if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
-    if (check.checked_at) row.append(textNode("small", dateLabel(check.checked_at, true)));
-    section.append(row);
-  }
-  return section;
-}
-/** Return "Worked for 1m 21s" from the exchange's times, or "" when one is missing (a chat of an older version). */
-function workedLabel(turn) {
-  const started = Date.parse(turn?.started_at || "");
-  const completed = Date.parse(turn?.completed_at || "");
-  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
-  return `Worked for ${elapsedLabel(completed - started)}`;
 }
 // Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
 const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
@@ -288,6 +229,50 @@ function showRetentionWarning(warning) {
   line.hidden = !when;
   line.textContent = when ? `This chat will be deleted on ${when} unless you send a message. Pin it to keep it.` : "";
 }
+// The phone holds the chat: the ChatGPT app works in this chat's thread, so the worker records this sentence in
+// place of the raw "active writer" error, and the note below offers one button that takes the chat back.
+const PHONE_HAS_CHAT = "Your phone has this chat.";
+const PHONE_TAKE_BACK_PRICE = "Your phone is cut off until the host is back, after the answer here.";
+/** Whether the worker says the phone holds this chat's thread; the note with the button takes its place. */
+function phoneHolds(task) {
+  return Boolean(task?.phone_holds_chat) && task.status === "failed";
+}
+/** Build the note that stands in place of the raw active-writer error: the sentence, the button and the price. */
+function renderPhoneHolds(task) {
+  const card = textNode("div", "", "phone-holds");
+  card.setAttribute("role", "status");
+  card.append(textNode("p", task.summary || PHONE_HAS_CHAT, "phone-holds-sentence"));
+  const row = textNode("div", "", "phone-holds-actions");
+  row.append(pushButton("Take back", "choice", () => takeBackChat(task.task_id)),
+    textNode("span", PHONE_TAKE_BACK_PRICE, "phone-holds-price"));
+  card.append(row);
+  return card;
+}
+/**
+ * Take this chat back from the phone. The worker stops the host, sends the kept message and starts the host again
+ * after the answer (take_back_chat in server.py), so closing the page does not leave the phone cut off. When the
+ * host does not stop in time, the worker's sentence shows and the message stays. The worker refuses anyone but an
+ * administrator on the page, as it does for Turn off.
+ */
+async function takeBackChat(id) {
+  if (state.busy) return;
+  let failure = null;
+  state.busy = true; // Keeps the button and the message box locked, and this chat open.
+  controls();
+  showError(null);
+  try {
+    // The worker waits for the host's stop longer than the default request limit.
+    await api(`tasks/${encodeURIComponent(id)}/take-back`, {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
+    noteStarted(id);
+  } catch (error) {
+    failure = error;
+  } finally {
+    state.busy = false;
+  }
+  await selectChat(id);
+  await Promise.allSettled([loadList()]);
+  if (failure && state.id === id) showError(failure);
+}
 /** Draw the open chat: every exchange with its answer, checks, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
@@ -300,7 +285,7 @@ function renderTask(force = false) {
     ? "In queue · not sent yet"
     : `${task.permission_required ? "Permission needed" : labels[task.status] || task.status} · ${dateLabel(task.updated_at, true)}${queued ? " · next message in queue" : ""}`;
   const signature = JSON.stringify([
-    task.turns, task.task_source, task.history_incomplete, task.status,
+    task.turns, task.task_source, task.history_incomplete, task.status, task.phone_holds_chat,
     queued && [queued.queue_id, queued.message, queued.prompt_attachments],
     state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
@@ -342,7 +327,10 @@ function renderTask(force = false) {
     if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
-    const hasAnswer = turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length;
+    // The phone holds the chat: for the failed turn the note below stands in place of its answer.
+    const heldTurn = phoneHolds(task) && latest;
+    const hasAnswer = !heldTurn
+      && (turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length);
     // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
     const cards = (turn.approvals || []).map(approval => {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
@@ -421,6 +409,8 @@ function renderTask(force = false) {
     if (stopped) exchange.append(stopped);
     area.append(exchange);
   }
+  // The phone holds the chat: the note with the button stands in place of the raw active-writer error.
+  if (phoneHolds(task)) area.append(renderPhoneHolds(task));
   if (queued) renderQueued(area, task.task_id, queued);
   // The note above the message box takes its turn: it shows once nothing in this chat waits for an answer.
   setAgentsHintWaiting(hintWaits);
