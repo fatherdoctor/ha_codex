@@ -71,7 +71,6 @@ class ChoiceTests(unittest.TestCase):
             patch.object(server, "CONFIG_ROOT", self.root),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
-            patch.object(server, "validate_changed_files", return_value=[]),
             patch.object(server.subprocess, "Popen", return_value=process),
             patch.object(server, "fire_ha_event", side_effect=lambda _type, data: (events.append(data), (True, ""))[1]),
             patch.object(server, "notify"), patch.object(server, "notify_question") as question,
