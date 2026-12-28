@@ -137,6 +137,8 @@ def _config_flow_stand_in(data_entry_flow: types.ModuleType) -> type:
 
 def _install_home_assistant_stand_ins() -> None:
     """Stand in for every package the integration imports that this pool does not have."""
+    if HA_AVAILABLE:
+        return
     wanted = (
         "aiohttp",
         "yarl",

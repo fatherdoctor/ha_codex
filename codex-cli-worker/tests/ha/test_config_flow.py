@@ -132,14 +132,19 @@ def _config_flow_stand_in(data_entry_flow: types.ModuleType) -> type:
             }
 
         def async_abort(self, *, reason: str, description_placeholders=None):
-            """Raise the abort the flow manager turns into the abort result."""
-            raise data_entry_flow.AbortFlow(reason)
+            """Return the abort result in the shape Home Assistant's flow manager shows."""
+            return {
+                "type": data_entry_flow.FlowResultType.ABORT,
+                "reason": reason,
+            }
 
     return ConfigFlow
 
 
 def _install_home_assistant_stand_ins() -> None:
     """Stand in for every package the integration imports that this pool does not have."""
+    if HA_AVAILABLE:
+        return
     wanted = (
         "aiohttp",
         "yarl",
@@ -442,9 +447,9 @@ def test_the_card_table_against_the_real_flow_code(kind: str, name: str) -> None
         # The same form ends as a success once the add-on takes the reload.
         stand_in.config_entries.async_reload.return_value = True
         with patch.object(flow, "_discover_input", AsyncMock(return_value={"base_url": "http://worker"})):
-            with pytest.raises(AbortFlow) as aborted:
-                asyncio.run(step({}))
-        assert aborted.value.reason == f"{name}_successful"
+            aborted = asyncio.run(step({}))
+        assert aborted["type"] is FlowResultType.ABORT
+        assert aborted["reason"] == f"{name}_successful"
 
     else:
         # The five names are the ones the integration registers, and each has a name and a description.
@@ -493,6 +498,8 @@ def test_each_step_shows_the_error_the_real_code_named(
     handler.context = {"source": "user", "entry_id": entry.entry_id}
     # The card gives the flow a logger: every failed step also writes one line with the text of the exception.
     with (
+        patch.object(handler, "async_set_unique_id", AsyncMock()),
+        patch.object(handler, "_abort_if_unique_id_configured", Mock()),
         patch.object(flow, "_discover_input", AsyncMock(side_effect=error)),
         patch.object(flow, "_LOGGER") as logged,
     ):
