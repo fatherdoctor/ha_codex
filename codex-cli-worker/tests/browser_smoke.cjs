@@ -1897,6 +1897,37 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       assert.equal(savedAgents.exists, true, "Save instructions writes AGENTS.md");
       assert.equal(savedAgents.content.trim(), starter.trim(), "saved AGENTS.md matches starter text");
       await page.getByRole("button", { name: "Close workspace rules" }).click();
+      // A starter answer that arrives after its editor was closed leaves the next editor alone.
+      let release;
+      let arrived;
+      const held = new Promise((resolve) => (release = resolve));
+      const requestedStarter = new Promise((resolve) => (arrived = resolve));
+      const hold = async (route) => {
+        arrived();
+        await held;
+        await route.continue();
+      };
+      const openEditor = async () => {
+        await page.getByRole("button", { name: "Open settings" }).click();
+        if (!(await page.locator("#workspace-open").isVisible()))
+          await page.locator("#workspace-section .settings-toggle").click();
+        await page.locator("#workspace-open").click();
+        await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+      };
+      await page.route("**/agents/starter", hold);
+      await openEditor();
+      await page.locator("#load-starter").click();
+      await requestedStarter;
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
+      await openEditor();
+      await page.locator("#agents").fill("");
+      const lateAnswer = page.waitForResponse((response) => response.url().endsWith("/agents/starter"));
+      release();
+      await (await lateAnswer).finished();
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator("#agents").inputValue(), "", "a late starter answer is ignored");
+      await page.unroute("**/agents/starter", hold);
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
     } finally {
       page.off("dialog", onDialog);
     }
@@ -2228,6 +2259,34 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_unread.cjs")(browser, output, errors);
     await require("./browser_drafts.cjs")(browser, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
+    // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
+    for (const [darkMode, color, fill, text] of [
+      [false, "#009ac7", "#00708f", "#ffffff"],
+      [false, "#6344ff", "#6344ff", "#212121"],
+      [true, "#009ac7", "#009ac7", "#212121"],
+    ]) {
+      const host = await browser.newPage();
+      const url = "http://127.0.0.1:9137/preview/theme-host";
+      await host.route(url, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><home-assistant style="--primary-color:${color};--text-light-primary-color:#212121"></home-assistant><script>document.querySelector("home-assistant").hass={themes:{darkMode:${darkMode}}};</script><iframe src="./"></iframe>`,
+        }),
+      );
+      await host.goto(url);
+      const frame = await (await host.waitForSelector("iframe")).contentFrame();
+      await frame.waitForFunction((theme) => document.documentElement.dataset.theme === theme, darkMode ? "dark" : "light");
+      assert.deepEqual(
+        await frame.evaluate(() =>
+          ["--primary-color", "--text-light-primary-color"].map((name) =>
+            document.documentElement.style.getPropertyValue(name).trim(),
+          ),
+        ),
+        [fill, text],
+        `${color}, dark mode ${darkMode}`,
+      );
+      await host.close();
+    }
     assert.deepEqual(errors, []);
     console.log(
       "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, save cards (Save, Change, Cancel, their details and their closed lines), resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
