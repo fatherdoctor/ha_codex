@@ -307,6 +307,17 @@ class AuditingRowsTests(unittest.TestCase):
         self.assertNotIn("web/assets/chat.js", self.page)
         self.assertNotIn("`connection` command", self.page)
 
+    def test_no_row_names_a_file_the_removed_code_took_with_it(self):
+        """Cards 1 to 8 removed the call, app, verify, name-match, relay-read and setup code and their tests, and
+        the rows name the current code instead; none may name a file those cards removed."""
+        removed = ("ha_call.py", "ha_call_mcp.py", "name_match.py", "relay_reads.py", "verification.py",
+                   "verification_mcp.py", "ha_setup.py", "test_ha_call.py", "test_verification.py",
+                   "test_name_match.py", "test_app_manage.py", "test_ha_setup.py", "test_proc_assertion.py",
+                   "browser_journey_cards.cjs")
+        for name in removed:
+            with self.subTest(removed=name):
+                self.assertNotIn(name, self.page)
+
     def test_one_row_says_that_a_message_never_becomes_markup(self):
         rows = self.rows("markdown.js")
         self.assertEqual(len(rows), 1)
