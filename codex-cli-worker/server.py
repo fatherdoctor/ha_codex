@@ -25,24 +25,21 @@ import tempfile
 import threading
 import time
 import uuid
-import warnings
 import xml.etree.ElementTree as ET
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from http.cookiejar import LWPCookieJar, LoadError
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple, TextIO
 from urllib.parse import urlparse
 
 import requests
-import yaml
+import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
 from flask import Flask, Response, jsonify, request, send_file
 
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verification import DashboardFiles, Verification, public_check
 from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
 from safety_block import SafetyBlockSession
 import codex_host
@@ -503,24 +500,6 @@ def enforce_ingress_boundary() -> Response | None:
         )
 
     return None
-
-
-class HassYamlLoader(yaml.SafeLoader):
-    """YAML loader that accepts Home Assistant tags like !include."""
-
-
-def _unknown_yaml(loader: yaml.Loader, tag_suffix: str, node: yaml.Node) -> Any:
-    """Load the value under a Home Assistant tag such as !include as plain data, ignoring the tag."""
-    if isinstance(node, yaml.ScalarNode):
-        return loader.construct_scalar(node)
-    if isinstance(node, yaml.SequenceNode):
-        return loader.construct_sequence(node)
-    if isinstance(node, yaml.MappingNode):
-        return loader.construct_mapping(node)
-    return None
-
-
-HassYamlLoader.add_multi_constructor("!", _unknown_yaml)
 
 
 def utc_now() -> str:
@@ -1741,10 +1720,9 @@ def redact(text: str, options: dict[str, Any] | None = None) -> str:
     redacted = re.sub(r"cxlead_[A-Za-z0-9_-]{64}", "[redacted]", redacted)
     for value in known_secret_values(read_options() if options is None else options):
         redacted = redacted.replace(value, "[redacted]")
-    for engine in (verification, ha_data):
-        with engine.lock:
-            for value in engine.capabilities.values():
-                redacted = redacted.replace(value, "[redacted]")
+    with ha_data.lock:
+        for value in ha_data.capabilities.values():
+            redacted = redacted.replace(value, "[redacted]")
     for pattern, replacement in SENSITIVE_REPLACEMENTS:
         redacted = pattern.sub(replacement, redacted)
     return redacted
@@ -2597,7 +2575,6 @@ def public_activity_step(step: dict[str, Any]) -> dict[str, Any]:
 
 TURN_TIMING_TOOLS = {
     "home_assistant_data · exchange_info": "exchange_info",
-    "home_assistant · verify": "verify",
 }
 
 
@@ -2606,7 +2583,6 @@ def summarize_turn_timings(record: dict[str, Any], *, now: float | None = None) 
     end = time.monotonic() if now is None else now
     steps: dict[str, dict[str, int]] = {
         "exchange_info": {"count": 0, "duration_ms": 0},
-        "verify": {"count": 0, "duration_ms": 0},
         "checking_changes": {"count": 0, "duration_ms": 0},
     }
     for step in record.get("steps") or []:
@@ -2640,7 +2616,7 @@ def format_turn_timings(timings: dict[str, Any]) -> str:
     parts = [f"total={timings.get('total_ms', 0)}ms"]
     if timings.get("approval_to_answer_ms") is not None:
         parts.append(f"approval_to_answer={timings['approval_to_answer_ms']}ms")
-    for name in ("exchange_info", "verify", "checking_changes"):
+    for name in ("exchange_info", "checking_changes"):
         entry = steps.get(name) or {"count": 0, "duration_ms": 0}
         parts.append(f"{name}={entry['count']}x/{entry['duration_ms']}ms")
     parts.extend(f"{name}={duration}ms" for name, duration in timings["phases_ms"].items())
@@ -3193,6 +3169,30 @@ def find_attachment(task: dict[str, Any], attachment_id: str) -> dict[str, Any] 
     return None
 
 
+def public_check(entry: Any) -> Any:
+    """Return a check without exact blocked-request details, saved scopes or grants.
+
+    Only dashboard captures of versions before 0.4.0 have these fields, and saved chats keep them. Request
+    parameters can carry values the denylists don't recognize, so the agent, Home Assistant events and
+    token-authenticated API callers get each request's label only.
+    """
+    if not isinstance(entry, dict):
+        return entry
+    result = {key: value for key, value in entry.items() if key not in {"permission_scope", "permission_grants"}}
+
+    def labels(items: Any) -> list[dict[str, Any]]:
+        """Keep only the readable label of each described request."""
+        return [{"label": item.get("label", "")} for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    if "permission_candidates" in entry:
+        result["permission_candidates"] = [{"id": item.get("id"), "kind": item.get("kind"), "label": item.get("label", "")}
+                                           for item in entry["permission_candidates"] or [] if isinstance(item, dict)]
+    for key in ("permission_review", "permission_decision"):
+        if isinstance(entry.get(key), dict):
+            result[key] = {**entry[key], **{name: labels(entry[key][name]) for name in ("approved", "carried") if name in entry[key]}}
+    return result
+
+
 def retention_context() -> tuple[float, int, dict[str, float], float] | None:
     """What the deletion warning needs (now, days, schedule facts, the end of a wait after a stop), read once per
     request; None if the schedules are unreadable."""
@@ -3550,114 +3550,12 @@ def secret_file_path(relative: str) -> bool:
     return bool(path.parts) and path.parts[0] == ".storage"
 
 
-# The first bytes of every cookie jar that the standard library saves in the LWP format.
-LWP_COOKIEJAR_HEADER = b"#LWP-Cookies-"
-# A cookie record in such a jar. The standard parser reads no cookie from one that holds only separators.
-LWP_COOKIE_RECORD = re.compile(r"Set-Cookie3:.*[^=\s;,]")
-
-
-def is_lwp_cookiejar(rel: str, path: Path) -> bool:
-    """Return whether a file under .storage is an LWP cookie jar, which is not JSON.
-
-    Integrations keep such jars there and rewrite them while a task runs. Home
-    Assistant's iCloud jar is known by its path; any other jar, as a custom
-    integration's, by the header that starts every LWP cookie jar.
-    """
-    if not rel.startswith(".storage/"):
-        return False
-    if rel.startswith(".storage/icloud/") and path.suffix.lower() == ".cookiejar":
-        return True
-    try:
-        with path.open("rb") as handle:
-            return handle.read(len(LWP_COOKIEJAR_HEADER)) == LWP_COOKIEJAR_HEADER
-    except OSError:
-        return False
-
-
-def validate_lwp_cookiejar(path: Path) -> None:
-    """Parse an LWP cookie jar without rewriting it or exposing its contents in errors."""
-    with warnings.catch_warnings():
-        # The standard parser can include a malformed cookie in warnings and errors.
-        warnings.filterwarnings("ignore", category=UserWarning, module=r"http\.cookiejar")
-        try:
-            with path.open(encoding="utf-8") as handle:
-                for line in handle:
-                    if not line.strip() or line.lstrip().startswith("#"):
-                        continue
-                    if not LWP_COOKIE_RECORD.match(line):
-                        raise ValueError("Invalid LWP cookie jar.")
-            LWPCookieJar(str(path)).load(ignore_discard=True, ignore_expires=True)
-        except (LoadError, UnicodeDecodeError):
-            raise ValueError("Invalid LWP cookie jar.") from None
-
-
-def validate_changed_files(changes: dict[str, list[str]]) -> list[str]:
-    """Check that added and changed configuration files still parse; return a message for each that fails."""
-    errors: list[str] = []
-    for rel in sorted(set(changes.get("added", []) + changes.get("changed", []))):
-        path = CONFIG_ROOT / rel
-        if not path.exists() or not path.is_file():
-            continue
-        try:
-            if is_lwp_cookiejar(rel, path):
-                validate_lwp_cookiejar(path)
-            elif rel.startswith(".storage/") or path.suffix.lower() == ".json":
-                json.loads(path.read_text(encoding="utf-8"))
-            elif path.suffix.lower() in {".yaml", ".yml"}:
-                yaml.load(path.read_text(encoding="utf-8"), Loader=HassYamlLoader)
-        except UnicodeDecodeError:
-            continue
-        except Exception as exc:
-            errors.append(f"{rel}: {exc}")
-    return errors
-
-
-CONFIG_CHECK_TIMEOUT = 180
-CONFIG_CHECK_TEXT_MAX = 4000
 BASELINE_FILE = "manifest-before.json"  # Versions up to 0.6.0 made it; only cleaned up now.
 SNAPSHOT_FILE = "snapshot-before.tar.gz"
 # Copies Codex makes of files before it changes them.
 BACKUP_DIR = "backups"
 # Folder name used for recovery copies before 0.1.63; only cleaned up now.
 RECOVERY_DIR = "recovery"
-
-
-def check_home_assistant_config() -> dict[str, str]:
-    """Ask Home Assistant to check its configuration, as Developer Tools does.
-
-    Returns a result of "valid", "invalid", or "unavailable" when the check could
-    not run, with the errors and warnings Home Assistant reported.
-    """
-    token = ha_token()
-    if not token:
-        return config_check_unavailable(ha_client.NO_TOKEN)
-    path = "config/core/check_config"
-    url = ha_client.api_url(path)
-    try:
-        response = ha_client.rest(token, "POST", path, timeout=CONFIG_CHECK_TIMEOUT)
-    except Exception as exc:
-        return config_check_unavailable(f"{url}: {exc}")
-    if response.status_code >= 400:
-        return config_check_unavailable(f"{url}: HTTP {response.status_code}: {response.text[:300]}")
-    try:
-        data = response.json()
-    except ValueError:
-        return config_check_unavailable(f"{url}: response was not JSON")
-    if not isinstance(data, dict):
-        return config_check_unavailable(f"{url}: unexpected response")
-    result = str(data.get("result") or "")
-    errors = redact(clean_cli_text(str(data.get("errors") or "")).strip())[:CONFIG_CHECK_TEXT_MAX]
-    warnings = redact(clean_cli_text(str(data.get("warnings") or "")).strip())[:CONFIG_CHECK_TEXT_MAX]
-    if result == "valid":
-        return {"result": "valid", "errors": "", "warnings": warnings}
-    if result == "invalid":
-        return {"result": "invalid", "errors": errors or "Home Assistant reported an invalid configuration.", "warnings": warnings}
-    return config_check_unavailable(f"{url}: unexpected result {result!r}")
-
-
-def config_check_unavailable(problem: str) -> dict[str, str]:
-    """The configuration check result when the check could not run, with the redacted reason."""
-    return {"result": "unavailable", "errors": redact(problem), "warnings": ""}
 
 
 def codex_backup_dir(run_dir: Path, sandbox: str) -> Path | None:
@@ -3821,55 +3719,6 @@ def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
         for change in record.get("changes") or []:
             if secret_config_path(change.get("path")) or secret_config_path(change.get("move_path")):
                 change["diff"] = ""
-
-
-def find_lovelace_dashboard_refs() -> list[dict[str, str]]:
-    """Return the storage dashboards that Home Assistant uses, with their id, URL path, and storage file.
-
-    A lovelace.ID file counts only when the registry names ID with a URL path: a deleted dashboard can leave its
-    file behind, and an empty URL path means the default dashboard. The default file .storage/lovelace does not
-    count when the registry has a dashboard at "lovelace": Home Assistant then keeps that one in its own file.
-    Links are not followed, and a file that is no valid dashboard is left out.
-    """
-    refs: list[dict[str, str]] = []
-    folder = CONFIG_ROOT / ".storage"
-    if folder.is_symlink():
-        return refs
-    registry = read_lovelace_registry()
-    default_moved = any(item.get("url_path") == "lovelace" for item in registry.values())
-    for path in [folder / "lovelace", *sorted(folder.glob("lovelace.*"))]:
-        if path.name == "lovelace":
-            if default_moved:
-                continue
-            dashboard_id, url_path = "lovelace", ""
-        else:
-            dashboard_id = path.name.removeprefix("lovelace.")
-            url_path = registry.get(dashboard_id, {}).get("url_path")
-            if not url_path:
-                continue
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            storage = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(storage.get("data", {}).get("config", {}).get("views"), list):
-                continue
-        except Exception:
-            continue
-        refs.append({"dashboard_id": dashboard_id, "url_path": url_path, "storage_file": f".storage/{path.name}"})
-    return refs
-
-
-def read_lovelace_registry() -> dict[str, dict[str, Any]]:
-    """Return the dashboards Home Assistant has registered, by id, or an empty dict when they cannot be read."""
-    registry_path = CONFIG_ROOT / ".storage" / "lovelace_dashboards"
-    if not registry_path.exists():
-        return {}
-    try:
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        items = registry.get("data", {}).get("items", [])
-        return {item.get("id"): item for item in items if item.get("id")}
-    except Exception:
-        return {}
 
 
 # Every notification replaces the same persistent notification, so the last one delivered is the
@@ -4149,36 +3998,6 @@ def notify_permission_async(task_id: str, approval: dict[str, Any], withdrawn: t
     threading.Thread(
         target=notify_permission, args=(task_id, copy.deepcopy(approval), withdrawn), daemon=True,
     ).start()
-
-
-def save_lovelace_dashboard(ref: dict[str, str], config: dict[str, Any] | None = None) -> tuple[bool, str]:
-    """Save a dashboard's configuration through Home Assistant's WebSocket API; return (ok, message).
-
-    The worker passes the configuration it read and checked, so the save reads no file and the checked text is
-    the text that goes out. A caller that holds no configuration read gets the file the reference names.
-    """
-    token = ha_token()
-    if not token:
-        return False, "No Home Assistant token available"
-    if config is None:
-        storage_path = CONFIG_ROOT / ref["storage_file"]
-        storage = json.loads(storage_path.read_text(encoding="utf-8"))
-        config = storage["data"]["config"]
-    payload: dict[str, Any] = {"config": config}
-    if ref.get("url_path"):
-        payload["url_path"] = ref["url_path"]
-
-    try:
-        ha_client.ws(token, [{"type": "lovelace/config/save", **payload}], ha_client.WsLimits(timeout=20))
-    except ha_client.WsError as exc:
-        if exc.kind == "auth":
-            return False, f"WebSocket auth failed: {exc.reply}"
-        if exc.kind == "failed" and exc.reply is not None:
-            return False, json.dumps(exc.reply.get("error", exc.reply))[:500]
-        return False, f"WebSocket {exc.kind}"
-    except Exception as exc:
-        return False, str(exc)
-    return True, "saved"
 
 
 # `codex login status` only reads the local auth.json, so a sign-in that OpenAI has revoked
@@ -5333,23 +5152,6 @@ def page_message(user_prompt: str, reply: str | None = None, point_to_rules: boo
     return f"{RULES_POINTER}\n\n{text}" if point_to_rules else text
 
 
-def verification_mcp_args() -> list[str]:
-    """Register the trusted stdio bridge without granting shell network access."""
-    settings = {
-        "command": sys.executable,
-        "args": [str(Path(__file__).with_name("verification_mcp.py"))],
-        "enabled": True,
-        "required": True,
-        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
-        "tool_timeout_sec": 240,
-        "tools.verify.approval_mode": "approve",
-    }
-    args = []
-    for name, value in settings.items():
-        args.extend(["--config", f"mcp_servers.home_assistant.{name}={json.dumps(value)}"])
-    return args
-
-
 def data_mcp_args() -> list[str]:
     """Register the page exchange tools used by chats, schedules and GitHub."""
     settings = {
@@ -6346,9 +6148,9 @@ class PreparedExchange(NamedTuple):
 
 def begin_exchange(task_id: str, session_id: str | None) -> None:
     """Mark the task running and open its tools, its thread and its activity record."""
-    update_task(task_id, status="running", started_at=utc_now(), error="")
+    # The check fields are emptied, so this message never shows the checks of the one before.
+    update_task(task_id, status="running", started_at=utc_now(), error="", verification=[], verification_attachments=[])
     note_task_sign_in(task_id)
-    verification.begin(task_id)
     ha_data.begin(task_id)
     # A follow-up names its thread now; a new chat's thread is bound when Codex reports it (create_approval_session).
     if session_id:
@@ -7108,7 +6910,6 @@ def _run_background_task(
         record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
         fail_task_launch(task_id, exc, session_id=session_id, summary="The Codex task could not finish.")
     finally:
-        verification.end(task_id)
         ha_data.end(task_id)
         take_task_sign_in(task_id)
         try:
@@ -8308,7 +8109,6 @@ def get_attachment(task_id: str, attachment_id: str) -> Response:
     if attachment is None:
         return jsonify({"ok": False, "error": "attachment not found"}), 404
     if attachment.get("origin") == "verification" and attachment.get("expires_at", 0) <= time.time():
-        verification.cleanup()
         return jsonify({"ok": False, "error": "verification screenshot expired"}), 410
     base = attachment_base(task_id, attachment).resolve()
     relative = str(attachment.get("path") or "")
@@ -8496,21 +8296,6 @@ def require_ingress(func):
         return func(*args, **kwargs)
 
     return wrapper
-
-
-def relay_env() -> dict[str, str]:
-    """Return the environment of one relay launch; no tool gets a key.
-
-    The old Remote Control engine called it; the host that replaced it uses remote_host_env. Only tests call it now.
-    """
-    refresh_core_address()
-    env = dict(codex_env())
-    # The relay cannot read s6's container environment, so the Home Assistant MCP server gets its token here,
-    # under a name the shell exclude HA_*_CAPABILITY keeps from every command (hass_mcp.py).
-    token = ha_token()
-    if token and hass_mcp.enabled(read_options()):
-        env[hass_mcp.KEY_ENV] = token
-    return env
 
 
 def relay_writable_roots() -> list[str]:
@@ -9132,16 +8917,8 @@ def schedule_timezone():
     return name
 
 
-# The worker's tools. Each takes the chat store and the functions it uses, by name, and is built here because
+# The worker's data tool. It takes the chat store and the functions it uses, by name, and is built here because
 # those functions are defined above.
-verification = Verification(
-    store, ha_token=ha_token, api_token=api_token, redact=redact, check_config=check_home_assistant_config,
-    task_options=task_options,
-    dashboards=DashboardFiles(
-        config_root=CONFIG_ROOT, find_refs=find_lovelace_dashboard_refs, validate=validate_changed_files,
-        save=save_lovelace_dashboard,
-    ),
-)
 ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,
                             read_options=read_options, redact=redact, diagnostics=diagnostics)
 
@@ -9251,16 +9028,15 @@ def main() -> None:
     # One time, after the move of the configuration folder in 0.6 (remove after 0.7, see old_path_scan).
     old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, CODEX_WORKDIR,
                             lambda: schedule_service.engine().store.schedules(), create_persistent_notification)
-    verification.cleanup()
     ha_data.cleanup()
     threading.Thread(target=backup_cleanup_loop, daemon=True).start()
     threading.Thread(target=chat_retention_loop, daemon=True).start()
     migrate_attachments()
     threading.Thread(target=attachment_cleanup_loop, daemon=True).start()
-    verification.serve(DATA_ROOT / "verification.sock")
     ha_data.serve(DATA_ROOT / "ha-data.sock")
     # Remove socket files left by retired tools and Remote Control.
-    for old in (DATA_ROOT / "ha-call.sock", DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock"):
+    for old in (DATA_ROOT / "ha-call.sock", DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock",
+                DATA_ROOT / "verification.sock"):
         try:
             old.unlink(missing_ok=True)
         except OSError as exc:
