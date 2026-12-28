@@ -25,6 +25,7 @@ from app_folders import isolated_app_folders
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
+import codex_host
 import hass_mcp
 import remote_host
 
@@ -161,7 +162,7 @@ class SignOutTests(RemoteCase):
 
     def test_a_sign_out_goes_on_when_the_stop_breaks(self) -> None:
         host = self.new_host(True)
-        with patch.object(host, "stop_for_sign_out", side_effect=OSError("fixture")):
+        with patch.object(host, "stop_keeping_choice", side_effect=OSError("fixture")):
             reply, _ = self.sign_out(host)
         self.assertTrue(reply["ok"])
         self.assertTrue(host.enabled())
@@ -333,6 +334,57 @@ class RouteTests(RemoteCase):
                 refused = self.client.post("/remote-control/stop", json={}, **request).status_code
                 self.assertEqual(refused, 200 if expected else 403)
 
+    def test_take_back_stops_the_host_and_says_how_the_stop_went(self) -> None:
+        """The page's Take back: only an administrator on the page may press it; the host stops, the choice stays.
+
+        When the host does not stop in time the cause is not seen: the route says so, and the page keeps the
+        message and starts the host all the same.
+        """
+        release = threading.Event()
+
+        def slow_stop(*_args, **_options):
+            """A stop that outlasts the route's short wait."""
+            release.wait(5)
+            return 0, json.dumps({"status": "stopped"})
+
+        cases = (  # name, the request, the person, the host's run, the route's wait, the status,
+                   # stopped in time, the message, the stop command runs
+            ("an administrator, the host stops in good order", self.page, ADMIN, None, None, 200, True, "", True),
+            ("the host does not stop in time", self.page, ADMIN, slow_stop, 0.05, 200, False,
+             server.PHONE_NOT_STOPPED, False),
+            ("another person", self.page, OTHER_PERSON, None, None, 403, None, None, False),
+            ("the worker token", self.by_token, ADMIN, None, None, 403, None, None, False),
+            ("a chat that does not exist", self.page, ADMIN, None, None, 404, None, None, False),
+        )
+        for name, request, person, run, wait, status, stopped_in_time, message, stops in cases:
+            with self.subTest(name):
+                release.clear()
+                host = self.new_host(True)
+                self.admin.return_value = person
+                if run is not None:
+                    host.run = run
+                task_id = "chat-missing" if status == 404 else "chat-one"
+                if status != 404:
+                    server.update_task(task_id, title="A chat", status="failed", phone_holds_chat=True)
+                with patch.object(remote_host, "STOP_SECONDS", remote_host.STOP_SECONDS if wait is None else wait):
+                    reply = self.client.post(f"/tasks/{task_id}/take-back", json={}, **request)
+                self.assertEqual(reply.status_code, status)
+                if status == 200:
+                    answer = reply.get_json()
+                    self.assertEqual((answer["ok"], answer["stopped_in_time"], answer["message"]),
+                                     (True, stopped_in_time, message))
+                    self.assertEqual(self.codex.commands == [" ".join(remote_host.STOP)], stops)
+                    self.assertTrue(host.enabled(), "the saved choice stays")
+                else:
+                    self.assertFalse(reply.get_json()["ok"])
+                    self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
+                # The route leaves a slow stop running; end it here, so no test leaves a thread behind.
+                release.set()
+                for thread in threading.enumerate():
+                    if thread.name.startswith("take-back-stop-"):
+                        thread.join(5)
+                        self.assertFalse(thread.is_alive())
+
     def test_a_step_that_fails_answers_409_with_its_line(self) -> None:
         host = self.new_host(True, stop_code=1)
         reply = self.client.post("/remote-control/stop", json={}, **self.page)
@@ -394,6 +446,65 @@ class RouteTests(RemoteCase):
         self.assertTrue(host.check())
         self.assertEqual(server.remote_control_summary(),
                          {"enabled": True, "state": "error", "down_reason": "signed_out"})
+
+
+class PhoneHoldsTests(RemoteCase):
+    """The phone holds a chat's thread: the worker records the page's sentence in place of the raw error, a new
+    exchange clears the stale hold, and the live process tells a held thread apart from another failure."""
+
+    def test_a_phone_held_chat_is_recorded_with_the_sentence_not_the_raw_error(self) -> None:
+        held = RuntimeError("thread/resume: thread 123 already has an active writer")
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                task_id = f"held-{int(cancelled)}"
+                server.update_task(task_id, title="A chat", status="running",
+                                   turns=[{"turn_id": "t1", "created_at": "2026-01-01T00:00:00Z", "message": "first"}])
+                if cancelled:
+                    server.tasks[task_id]["cancellation_requested"] = True
+                with patch.object(server, "record_diagnostic") as diag, patch.object(server, "write_task_log") as log:
+                    server.fail_phone_holds_chat(task_id, held)
+                # The raw error is noted in diagnostics whatever the race; it is kept in the task log, never shown.
+                diag.assert_called_once_with("event", task_id, {"kind": "error", "type": "RuntimeError"})
+                if cancelled:
+                    log.assert_not_called()
+                    self.assertEqual(server.tasks[task_id]["status"], "running", "cancellation won the race")
+                else:
+                    task = server.tasks[task_id]
+                    self.assertEqual(task["status"], "failed")
+                    self.assertEqual(task["summary"], server.PHONE_HAS_CHAT)
+                    self.assertTrue(task["phone_holds_chat"])
+                    self.assertEqual(task["error"], "")
+                    self.assertIn("already has an active writer", log.call_args[0][2])
+
+    def test_opening_a_new_exchange_clears_a_stale_phone_hold(self) -> None:
+        """Take back sends the kept message; the new exchange clears the hold so a later failure of its own does not
+        show the phone note again."""
+        task_id = "held-open"
+        server.update_task(task_id, title="A chat", status="failed", phone_holds_chat=True,
+                           turns=[{"turn_id": "t1", "created_at": "2026-01-01T00:00:00Z", "message": "first"}])
+        self.assertTrue(server.tasks[task_id]["phone_holds_chat"])
+        turn = {"turn_id": "t2", "created_at": "2026-01-02T00:00:00Z", "message": "take it back"}
+        server.open_turn(task_id, server.tasks[task_id], turn, {})
+        self.assertFalse(server.tasks[task_id]["phone_holds_chat"])
+        self.assertEqual(server.tasks[task_id]["status"], "queued")
+
+    def test_the_live_process_tells_a_phone_held_thread_apart_from_another_failure(self) -> None:
+        """An active-writer error means the phone holds the chat, so run_task records the sentence; any other failure
+        of taking the message falls back to a process of its own."""
+        for message, phone_holds in (("thread/resume: thread 123 already has an active writer", True),
+                                     ("thread/start failed", False)):
+            with self.subTest(message=message):
+                error = codex_host.HostError(message)
+                with patch.object(server.live_codex, "ready_for_message", return_value=True), \
+                     patch.object(server.live_codex, "follow", side_effect=error), \
+                     patch.object(server, "write_task_log"):
+                    if phone_holds:
+                        with self.assertRaises(server.PhoneHolds):
+                            server.run_live_exchange("held-live", "hello", Path("/tmp/final"),
+                                                     "session", {}, {}, [], 1.0, 1.0)
+                    else:
+                        self.assertIsNone(server.run_live_exchange("held-live", "hello", Path("/tmp/final"),
+                                                                   "session", {}, {}, [], 1.0, 1.0))
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ OFF = "Remote Control is off."
 STARTING = "Starting Remote Control…"
 READY = "The ChatGPT app can reach this house."
 STOP_FAILED = "Remote Control could not be stopped. Turn it on and off again, or restart the app."
-SIGNED_OUT_STOP = "Remote Control stopped because Codex is signed out."
+KEPT_CHOICE_STOP = "Remote Control stopped; the saved choice stays."
 BUSY = "Remote Control is busy with another step. Try again in a moment."
 TURN_ON_FIRST = "Turn Remote Control on first."
 NO_PAIRING = "Codex could not provide a new pairing code. Check that Remote Control is on and ready, then try again."
@@ -265,8 +265,9 @@ class RemoteHost:
         """Save the choice off, end a command that still runs, and stop the host."""
         return self._stop(keep_choice=False)
 
-    def stop_for_sign_out(self) -> dict[str, Any]:
-        """Stop the host before Codex signs out; the owner's choice stays."""
+    def stop_keeping_choice(self) -> dict[str, Any]:
+        """Stop the host and keep the owner's saved choice: before Codex signs out, and when the page takes a
+        chat back from the phone."""
         return self._stop(keep_choice=True)
 
     def pair(self) -> tuple[bool, dict[str, Any]]:
@@ -418,7 +419,7 @@ class RemoteHost:
             starts = self.starts
             # Until the stop has answered: a start that gets the turn first then stops the host itself.
             self.host = "old"
-            off = SIGNED_OUT_STOP if keep_choice and self.enabled() else OFF
+            off = KEPT_CHOICE_STOP if keep_choice and self.enabled() else OFF
             self._set_off(off)
         with self.turn:
             with self.lock:
