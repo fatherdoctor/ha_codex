@@ -15,13 +15,8 @@ What Codex is offered:
 - A tool that a later hass-mcp adds is in neither list, so enabled_tools leaves it out, and the test of the
   pinned tool list fails until someone sorts it.
 
-The server needs a Home Assistant token. No command that Codex runs in the sandbox can read it: the
-launcher (hass_mcp_launch.py) reads the Supervisor token from s6's container environment,
-/run/s6/container_environment, which codex-bwrap hides from every sandboxed command. Codex starts the
-launcher outside the sandbox, so the chat's own launch holds no key.
-
-A command that runs outside the sandbox (Full access, or an approved request for more access) can read the
-token: from /run/s6/container_environment in a chat. AUDITING.md says the same.
+The launcher (hass_mcp_launch.py) uses the Supervisor credential to connect hass-mcp
+to Home Assistant through the Supervisor proxy.
 
 Every chat gets the server: a page chat, a codex_cli.start_task task, a scheduled run (a normal chat that a
 schedule wakes up).

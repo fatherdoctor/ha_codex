@@ -7,7 +7,7 @@ Both facts are read, never guessed:
   and keeps it until the next restart. Its WebSocket command manifest/get answers with that loaded manifest, or
   with not_found when the integration was not there at the last start (the first install). So after the app writes
   a new version, the two versions differ until Home Assistant restarts.
-- Update available: Supervisor's /addons/self/info says update_available and names version_latest. Every
+- Update available: a bounded JSON read of the Supervisor's /addons/self/info returns update_available and version_latest. Every
   Supervisor role allows this read. This module installs nothing and restarts nothing; the app's role "manager"
   is for the app tools of ha_call.py, which install, update and restart an app only when Codex was allowed to.
 
