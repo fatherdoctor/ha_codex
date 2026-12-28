@@ -27,7 +27,7 @@ OPTIONS = {
     "full_snapshot": ("archive of the config folder before a message", "server.py", "test_backups.py"),
     "backup_retention_days": ("how long backups are kept", "server.py", "test_backups.py"),
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),
-    "local_docs": ("local copy of the Home Assistant documentation", "server.py", "test_local_docs.py"),
+    "local_docs": ("local copy of the Home Assistant documentation", "ha_docs.py", "test_local_docs.py"),
     "warm_start": ("keep Codex running between messages", "server.py", "test_live_exchange.py"),
     # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
     "ha_url": ("none: Codex gets the Supervisor's address", "core_address.py", "test_core_address.py"),
