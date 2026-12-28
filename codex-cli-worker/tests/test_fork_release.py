@@ -53,9 +53,7 @@ class ForkReleaseTests(unittest.TestCase):
         self.write(fr.MANIFEST, MANIFEST.format(v=version))
         if code is not None:
             self.write("codex-cli-worker/server.py", code)
-        old = (self.repo / fr.CHANGELOG).read_text(encoding="utf-8") if (self.repo / fr.CHANGELOG).exists() else ""
-        body = old.split("\n", 2)[2] if old.startswith("# Changelog") else ""
-        self.write(fr.CHANGELOG, f"# Changelog\n\n## {version}\n\n{notes}\n\n{body}")
+        self.write(fr.CHANGELOG, f"# Changelog\n\n## {version}\n\n{notes}\n\n{fr.EARLIER_LINE}\n")
 
     def commit(self, message: str) -> str:
         """Commit everything. A commit on main is also pushed, so origin/main follows it as on a real clone."""
@@ -235,6 +233,16 @@ class ForkReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(fr.ReleaseError, r"still marks 0\.1\.81\.2 as \(unreleased\)"):
             self.plan("0.1.81.2")
 
+    def test_a_changelog_with_other_or_no_notes_is_not_tagged(self) -> None:
+        for body, message in (
+            ("- Changes.\n\n## 0.1.81\n\n- Older.\n", "more than one version"),
+            ("", "but no notes"),
+        ):
+            with self.subTest(message):
+                self.write(fr.CHANGELOG, f"# Changelog\n\n## 0.1.81.1\n\n{body}\n{fr.EARLIER_LINE}\n")
+                self.record("0.1.81.1", self.commit(message))
+                self.assert_refused(message)
+
     def test_a_version_is_never_tagged_twice_or_backwards(self) -> None:
         self.record("0.1.81.1", self.good)
         self.release("0.1.81.1")
@@ -248,8 +256,8 @@ class ForkReleaseTests(unittest.TestCase):
 
     # beta channel
 
-    def make_release(self, version: str) -> str:
-        self.write_version(version, code=f"print({version!r})\n")
+    def make_release(self, version: str, notes: str = "- Changes.") -> str:
+        self.write_version(version, code=f"print({version!r})\n", notes=notes)
         commit = self.commit(version)
         self.record(version, commit)
         self.release(version)
@@ -366,8 +374,9 @@ class ForkReleaseTests(unittest.TestCase):
         self.assertEqual((self.repo / "codex-cli-worker/server.py").read_text(), "print('good')\n")
         self.assertFalse((self.repo / "codex-cli-worker/new_module.py").exists(), "files added since are removed")
         changelog = (self.repo / fr.CHANGELOG).read_text()
-        self.assertLess(changelog.index("## 0.1.81.3"), changelog.index("## 0.1.81.2"), "history is kept, newest first")
+        self.assertEqual([version for version, _ in fr.changelog_sections(changelog)], ["0.1.81.3"])
         self.assertIn("exactly 0.1.81.1 again", changelog)
+        self.assertEqual(changelog.splitlines()[-1], fr.EARLIER_LINE)
         self.commit("rollback to 0.1.81.1 as 0.1.81.3")
         commit, why = self.plan("0.1.81.3")
         self.assertEqual(commit, run(self.repo, "rev-parse", "HEAD"))
@@ -426,6 +435,37 @@ class ForkReleaseTests(unittest.TestCase):
             fr.rollback("0.1.81.1", None, False, self.repo)
         self.assertEqual(fr.rollback("0.1.81.1", None, True, self.repo), "0.1.81.3")
 
+    def test_rollback_finds_a_stored_data_change_that_only_older_tags_name(self) -> None:
+        mark = "- Stored data: conversations move to a new format."
+        self.make_bad_release(notes=mark)
+        self.make_release("0.2.0-beta.1", notes=mark)
+        self.make_release("0.2.0")
+        self.assertNotIn(fr.STORED_DATA_MARK, (self.repo / fr.CHANGELOG).read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(fr.ReleaseError, r"releases 0\.1\.81\.2, 0\.2\.0-beta\.1 changed stored data"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+        self.assertEqual(fr.rollback("0.1.81.1", None, True, self.repo), "0.2.0.1")
+
+    def test_rollback_sees_a_stored_data_change_that_is_not_tagged_yet(self) -> None:
+        self.make_bad_release()
+        self.write_version("0.1.81.3", notes="- Stored data: conversations move to a new format.")
+        self.commit("0.1.81.3, merged and not tagged")
+        with self.assertRaisesRegex(fr.ReleaseError, "0.1.81.3 changed stored data"):
+            fr.rollback("0.1.81.1", None, False, self.repo)
+
+    def test_rollback_stops_when_the_notes_of_a_newer_version_cannot_be_read(self) -> None:
+        self.make_bad_release()
+        self.make_release("0.1.81.3")
+        for what, change, message in (
+            # The changelog at the new tag names 0.1.81.3 only.
+            ("a tag without its notes", ("tag", "v0.1.81.4"), "no notes for 0.1.81.4"),
+            ("a recorded version without its tag", ("tag", "-d", "v0.1.81.2", "v0.1.81.4"),
+             "v0.1.81.2 has a record but is not tagged here"),
+        ):
+            run(self.repo, *change)
+            for accept in (False, True):
+                with self.subTest(what, accept=accept), self.assertRaisesRegex(fr.ReleaseError, message):
+                    fr.rollback("0.1.81.1", None, accept, self.repo)
+
     def test_rollback_needs_a_clean_tree(self) -> None:
         self.make_bad_release()
         self.write("codex-cli-worker/server.py", "print('dirty')\n")
@@ -465,6 +505,10 @@ class VersionRuleTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertFalse(self.fork_release_accepts(version))
                 self.assertFalse(self.build_accepts(version))
+
+    def test_both_scripts_know_the_link_line_of_the_changelog(self) -> None:
+        last = (ROOT / fr.CHANGELOG).read_text(encoding="utf-8").splitlines()[-1]
+        self.assertEqual((fr.EARLIER_LINE, self.bhr.EARLIER_LINE), (last, last))
 
 
 class RepositoryLayoutTests(unittest.TestCase):

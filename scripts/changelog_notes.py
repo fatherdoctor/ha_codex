@@ -10,7 +10,9 @@ Commands:
 
   changelog_notes.py join <version>
       Put the bold first sentence of each note as one list line at the end of the entry "## <version> (unreleased)",
-      in the order of the issue numbers, then delete the note files; their full text stays in the Git history. The
+      in the order of the issue numbers, then delete the note files; their full text stays in the Git history. Every
+      older entry leaves the changelog, also when there is no note: Home Assistant shows the file whole, so it holds
+      one version and a link to the earlier ones. The entry must be the first one in the file. The
       changelog is replaced in one step before any note is deleted, and a sentence that is in the entry already is not
       written again, so a run that was stopped can simply be repeated.
 
@@ -18,8 +20,8 @@ Commands:
       The last check of a release: print one line when a note file is still there and the changelog has the heading
       "## <version>" without "(unreleased)". Changes nothing.
 
-Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem, "join" finds no such
-heading or "released" finds a note left behind (nothing is changed), 2 for a usage error or a file that cannot be
+Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem, "join" does not find that
+heading first in the changelog or "released" finds a note left behind (nothing is changed), 2 for a usage error or a file that cannot be
 read or written. Only the standard library is used.
 """
 
@@ -36,6 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = "codex-cli-worker/CHANGELOG.md"
+# The last line of the changelog. fork_release.py and build_hacs_release.py hold the same line.
+EARLIER_LINE = "[Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)"
 NOTES_DIR = "changelog.d"
 RULE_FILE = "README.md"
 NOTE_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)(?:-(?P<word>[A-Za-z0-9]+))?\.md")
@@ -111,33 +115,34 @@ def has_item(entry: list[str], item: str) -> bool:
     return False
 
 
-def add_items(changelog: str, version: str, items: list[str]) -> str:
-    """The changelog with the missing items at the end of the unreleased entry; every other line is untouched."""
+def only_entry(changelog: str, version: str, items: list[str]) -> str:
+    """The changelog with the unreleased entry alone, the missing items at its end, and the link to earlier versions."""
     lines = changelog.splitlines(keepends=True)
     heading = f"## {version} (unreleased)"
-    start = next((index for index, line in enumerate(lines) if line.rstrip() == heading), None)
+    headings = [index for index, line in enumerate(lines) if line.startswith("## ")]
+    start = next((index for index in headings if lines[index].rstrip() == heading), None)
     if start is None:
         raise NotesError(f'{CHANGELOG} has no heading "{heading}"')
-    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
-    entry = [line.rstrip() for line in lines[start + 1 : end]]
+    if start != headings[0]:
+        # The entries above would be lost, and they can be newer.
+        raise NotesError(f'{CHANGELOG}: "{heading}" must be the first entry; the others leave the file')
+    end = next((index for index in headings if index > start), len(lines))
+    kept = [line for line in lines[:end] if line.strip() != EARLIER_LINE]
+    while not kept[-1].strip():
+        kept.pop()
 
+    entry = [line.rstrip() for line in kept[start + 1 :]]
     added: list[str] = []
     for item in items:
         if not has_item(entry, item):
             entry += ["", item]
             added += ["", item]
-    if not added:
-        return changelog
 
-    # The items go after the last line with text, so the blank lines before the next heading stay where they are.
-    last = next(index for index in range(end - 1, start - 1, -1) if lines[index].strip())
-    if last + 1 == end < len(lines):
-        added.append("")
     newline = "\r\n" if lines[start].endswith("\r\n") else "\n"
-    before = "".join(lines[: last + 1])
+    before = "".join(kept)
     if not before.endswith("\n"):
         before += newline
-    return before + "".join(line + newline for line in added) + "".join(lines[last + 1 :])
+    return before + "".join(line + newline for line in [*added, "", EARLIER_LINE])
 
 
 def replace_file(path: Path, data: bytes) -> None:
@@ -156,17 +161,18 @@ def replace_file(path: Path, data: bytes) -> None:
 
 
 def join(root: Path, version: str) -> int:
-    """Put the bold sentence of each note into the entry of version, delete the notes, return how many there were."""
+    """Put the bold sentence of each note into the entry of version, drop the older entries, delete the notes.
+
+    Returns how many notes there were.
+    """
     paths = note_paths(root)
     problems = check(paths)
     if problems:
         raise NotesError(*problems)
-    if not paths:
-        return 0
     changelog = root / CHANGELOG
     old = changelog.read_bytes()
     items = [f"- {bold_sentence(note_lines(path.read_bytes()))}" for path in paths]
-    new = add_items(old.decode("utf-8"), version, items).encode("utf-8")
+    new = only_entry(old.decode("utf-8"), version, items).encode("utf-8")
     if new != old:
         replace_file(changelog, new)
     for path in paths:
