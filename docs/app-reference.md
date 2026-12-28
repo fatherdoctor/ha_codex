@@ -148,7 +148,8 @@ over it, or someone edited or removed a file), the folder is no longer the app's
 To move to the Marketplace or HACS, turn the option below off first. If a copy fails, for example on a full
 disk, the old folder stays in place and a notification says what failed. If Home Assistant cannot show the
 restart notification (for example while it is starting), the app posts it again at its next start. The step
-never stops the app from starting. The app log has one line for each start, beginning `Integration install:`.
+never stops the app from starting. The app log has one line for each start, beginning `Integration install:`,
+unless the step fails before it runs; the log then carries a warning that the step failed.
 
 The app writes nothing else in `/homeassistant` except its work folder, `/homeassistant/.codex_cli_install`. The new copy is
 written there and the old folder is moved there during the swap. It is outside `custom_components`, so Home

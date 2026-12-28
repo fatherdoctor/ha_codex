@@ -36,7 +36,8 @@ Wait for **Open Web UI**: it appears when the app has started. On the app's **In
   image can be downloaded. Check that version against the published image, and your machine against `amd64` and
   `aarch64`, then wait and try again.
 - **The app starts and stops again.** Open its **Log** tab and read the last lines. Every start writes one line
-  that begins `Integration install:`, which says what the app did with the integration folder.
+  that begins `Integration install:`, which says what the app did with the integration folder; when the step
+  fails before it runs, a warning says the integration install step failed, and the worker starts anyway.
 
 To come back to the chat later, open the app from the sidebar, or from **Settings** > **Apps** > **Codex for Home
 Assistant** > **Open Web UI**.
@@ -60,6 +61,8 @@ back to this tab and wait for the message box. If the page opens with a greeting
 read of the sign-in state may be slow, and a message box there does not prove that you are signed in: read the
 ChatGPT status line in **Settings**, or close the page and open the app again. A session of the app page can expire while a phone sleeps; the page then says so and
 offers **Reload**, which is all it takes.
+
+GitHub, the ChatGPT app pairing and the advanced settings come later: the chat and the first answer need none of them.
 
 ### 4. Ask your first question
 
