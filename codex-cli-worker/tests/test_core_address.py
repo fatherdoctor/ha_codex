@@ -1,6 +1,8 @@
 """Core discovery, the paths a state read may take, and the lines about the address that the page no longer shows."""
 import json
+import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core_address  # noqa: E402
 import relay_reads  # noqa: E402
+from test_server import server  # noqa: E402
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 
@@ -146,6 +149,64 @@ class AddressTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'Supervisor read is unavailable'):
             core_address.get_json('http://supervisor/core/api/states/light.sample', 'synthetic-supervisor',
                                   4096, (0.5, 1.0))
+
+    def test_codex_gets_the_supervisor_key_and_address_whatever_the_options_say(self):
+        """SUPERVISOR_TOKEN stays, HA_TOKEN has its value and HA_URL is the Supervisor's address of Core.
+
+        The options HA_TOKEN and ha_url, and inherited values under those names, have no effect.
+        """
+        option = 'HA_TOKEN'
+        value = 'x' * 40
+        for saved in ({option: '', 'ha_url': ''}, {option: 'y' * 40, 'ha_url': 'https://ha.example.test:8443'}):
+            with self.subTest(options_set=bool(saved[option])), \
+                 patch.object(server, 'core_address', core_address.CoreAddress()), \
+                 patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, **saved}), \
+                 patch.object(core_address, 'get_json', return_value=info(80)), \
+                 patch.object(server, 'check_core_access'), \
+                 patch.dict(os.environ, {'SUPERVISOR_TOKEN': value, option: 'inherited',
+                                         'HA_URL': 'http://stale.example.test', 'HA_RELAY_CAPABILITY': 'stale'}):
+                # The worker's own reading of Core's address ignores the option too.
+                self.assertEqual(server.refresh_core_address()['url'], 'http://homeassistant:80')
+                self.assertEqual(server.codex_ha_url(server.read_options()), 'http://homeassistant:80')
+                for environment in (server.codex_env(), server.relay_env()):
+                    self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', option, 'HA_URL')],
+                                     [value, value, 'http://supervisor/core'])
+                    self.assertNotIn('HA_RELAY_CAPABILITY', environment)
+
+    def test_task_launch_refreshes_before_the_snapshot_and_process_start(self):
+        class Boundary(BaseException):
+            pass
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(server, 'task_cancellation_requested', return_value=False), \
+             patch.object(server, 'get_run_dir', return_value=Path(temp)), \
+             patch.object(server, 'update_task'), patch.object(server, 'note_task_sign_in'), \
+             patch.object(server.verification, 'begin', return_value='synthetic'), \
+             patch.object(server.ha_data, 'begin', return_value='synthetic'), \
+             patch.object(server, 'start_activity'), patch.object(server, 'refresh_core_address') as refresh, \
+             patch.object(server, 'record_before_state', side_effect=Boundary):
+            with self.assertRaises(Boundary):
+                server.run_task('sample-task', 'Inspect the sample configuration.')
+            refresh.assert_called_once()
+
+    def test_a_remote_host_command_gets_the_key_and_the_address(self):
+        """Run a real command as the Remote Control host does, with Python in the place of Codex.
+
+        It gets what a chat's command gets, and no tool capability of a parent process.
+        """
+        value = 'x' * 40
+        program = 'import json, os; print(json.dumps(dict(os.environ)))'
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(server, 'read_options', return_value=dict(server.DEFAULT_OPTIONS)), \
+             patch.object(server, 'CODEX_BINARY', sys.executable), \
+             patch.dict(os.environ, {'SUPERVISOR_TOKEN': value, 'HA_RELAY_CAPABILITY': 'inherited'}):
+            code, text = server.make_remote_host().run(['-c', program], cwd=temp, timeout=30,
+                                                       cancelled=threading.Event())
+        self.assertEqual(code, 0)
+        environment = json.loads(text)
+        self.assertEqual(environment['CODEX_HOME'], str(server.CODEX_HOME))
+        self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL')],
+                         [value, value, 'http://supervisor/core'])
+        self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
 
 class StateReadTests(unittest.TestCase):
