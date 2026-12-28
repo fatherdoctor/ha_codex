@@ -262,8 +262,7 @@ poll("activity", pollActivity, activityDelay);
  * the steps and shows the running time, and the list starts closed. A tap on
  * the heading opens it and holds until the turn ends. When the exchange is
  * over, the heading becomes the closed "Worked for" line above the answer, and
- * the list holds the steps with Codex's text messages between them, and then
- * the answer's checks.
+ * the list holds the steps with Codex's text messages between them.
  */
 function renderActivity() {
   const block = $("activity");
@@ -282,9 +281,8 @@ function renderActivity() {
   const textBox = $("activity-text");
   if (textBox)
     textBox.replaceChildren(...texts.map(step => renderMarkdown(step.text, "message interim")));
-  const checks = state.latestChecks;
   const worked = running ? "" : workedLabel(turn);
-  block.hidden = !entries.length && !checks && !worked;
+  block.hidden = !entries.length && !worked;
   block.classList.toggle("running", running);
   block.classList.toggle("worked", !running);
   // The step list takes the place of the waiting line once Codex reports steps.
@@ -295,7 +293,7 @@ function renderActivity() {
     placeStop();
     return;
   }
-  if (!entries.length && !checks) {
+  if (!entries.length) {
     // Nothing to open: the total time alone.
     fillActivity(block, textNode("p", worked, "worked-line"));
     placeStop();
@@ -306,7 +304,7 @@ function renderActivity() {
     activity.expanded = null;
     activity.tappedWhileRunning = false;
   }
-  const expanded = activity.expanded ?? Boolean(checks?.open);
+  const expanded = activity.expanded ?? false;
   const area = $("messages");
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
@@ -319,7 +317,7 @@ function renderActivity() {
     "span",
     running
       ? `${state.task?.permission_required ? "Waiting for your permission…" : "Working on your request…"} · ${count}`
-      : worked || idleLabel(steps.length, entries.length, count),
+      : worked || idleLabel(steps.length, count),
   );
   if (running) label.append(textNode("span", "", "elapsed"));
   toggle.append(textNode("span", "", "activity-chevron"), label);
@@ -332,7 +330,7 @@ function renderActivity() {
   list.id = "activity-steps";
   list.hidden = !expanded;
   const nodes = entries.map(entry => workLogNode(entry, activity.open, renderActivity));
-  list.append(...groupWorkLog(checks ? [...nodes, checks] : nodes, activity.open, renderActivity, running));
+  list.append(...groupWorkLog(nodes, activity.open, renderActivity, running));
   const latestReasoning = running
     ? [...steps].reverse().find(step => step.kind === "reasoning" &&
         typeof step.text === "string" && step.text.trim())
@@ -347,9 +345,10 @@ function renderActivity() {
   if (nearBottom) area.scrollTop = area.scrollHeight;
 }
 /** Name a finished list that has no "Worked for" time (a chat saved by an older version). */
-function idleLabel(stepCount, entryCount, count) {
+function idleLabel(stepCount, count) {
   if (stepCount) return `Activity (${count})`;
-  return entryCount ? "Activity" : "Checks and readback";
+  // A finished list always holds at least one entry, and its name is the same for every one of them.
+  return "Activity";
 }
 /**
  * Return the work log of a finished exchange in order: its steps and the text
@@ -377,8 +376,7 @@ function workLogNode(entry, open, redraw) {
  * between the groups, so a message starts where the answer starts, as in the
  * desktop app. A group of two or more rows gets a heading that sums it up
  * ("Ran 3 commands, edited a file"); see stepGroup. Anything that is neither a
- * message nor a step row (the checks block) stands outside the groups, so a
- * check that asks for the owner is never folded away.
+ * step row nor inside one (a text message) stands outside the groups.
  */
 function groupWorkLog(nodes, open, redraw, running = false) {
   const out = [];

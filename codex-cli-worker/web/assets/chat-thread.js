@@ -1,5 +1,5 @@
 "use strict";
-// Render one conversation with its checks, approvals, and queue. chat-activity.js follows its work.
+// Render one conversation with its answers, approvals, and queue. chat-activity.js follows its work.
 // The fields of each tool question that waits, by approval_id: a redraw puts them back with what the user typed.
 const questionFields = new Map();
 
@@ -137,49 +137,6 @@ function tickElapsed() {
     if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
 }
-/** A check result that proves something did not work. */
-const FAILED_CHECK_STATUSES = new Set(["failed"]);
-/** Check results that could not confirm anything either way; they are not a failure. */
-const UNCONFIRMED_CHECK_STATUSES = new Set(["issues", "unavailable"]);
-/** The words of a row, the same ones the closed line and the line under the answer count. */
-const CHECK_LABELS = {passed: "Passed", failed: "Failed", observed: "Readback"};
-/** Count an exchange's checks by kind: real failures apart from checks that could not confirm. */
-function checkCounts(checks) {
-  const count = kinds => checks.filter(check => kinds.has(check.status)).length;
-  return {failed: count(FAILED_CHECK_STATUSES), unconfirmed: count(UNCONFIRMED_CHECK_STATUSES)};
-}
-/** Say "1 failed", "2 not confirmed" or both, for the closed line; "" when there is neither. */
-function checkCountText({failed, unconfirmed}) {
-  return [failed && `${failed} failed`, unconfirmed && `${unconfirmed} not confirmed`].filter(Boolean).join(", ");
-}
-/**
- * Build the collapsed checks block of an answer: one expandable row per check with its result and details. It stays
- * closed under the answer. The closed line counts the failed and the not confirmed results apart, so a failed check
- * shows without opening the block; only a failure is red. Returns null when the turn has no checks.
- */
-function renderVerification(turn) {
-  const checks = turn.verification || [];
-  if (!checks.length) return null;
-  const section = textNode("details", "", "verification disclosure");
-  const counts = checkCounts(checks);
-  const title = checks.length === 1 ? "Check and readback" : `Checks and readback (${checks.length})`;
-  const counted = checkCountText(counts);
-  const summary = textNode("summary", counted ? `${title} · ${counted}` : title);
-  if (counts.failed) summary.classList.add("has-failed");
-  else if (counts.unconfirmed) summary.classList.add("has-unconfirmed");
-  section.append(summary);
-  for (const check of checks) {
-    const row = textNode("details", "", `verification-result disclosure is-${check.status}`);
-    const label = CHECK_LABELS[check.status] || "Not confirmed";
-    row.append(textNode("summary", `${label} · ${check.entity_id || check.path || check.target || check.operation}`));
-    if (check.message) row.append(textNode("pre", check.message));
-    if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
-    if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
-    if (check.checked_at) row.append(textNode("small", dateLabel(check.checked_at, true)));
-    section.append(row);
-  }
-  return section;
-}
 /** Format the exchange's duration, or return "" when its start or end was not saved. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
@@ -220,61 +177,40 @@ async function loadEarlierSteps(taskId, turn, entry, redraw) {
   for (const draw of redraws) draw();
 }
 /** Build the work log of an earlier answer, or one line that says why there is none. */
-function earlierStepRows(entry, hasChecks, redraw) {
+function earlierStepRows(entry, redraw) {
   if (entry.steps === null)
     return [textNode("p", entry.failed ? "Could not load the steps. Close and open this line to try again." : "Loading steps…", "muted")];
   if (!entry.steps.length)
-    return hasChecks ? [] : [textNode("p", "No steps were saved for this answer.", "muted")];
+    return [textNode("p", "No steps were saved for this answer.", "muted")];
   return entry.steps.map(step => workLogNode(step, entry.open, redraw));
 }
 /**
  * Build the "Worked for" line of an earlier answer: closed, like the latest answer's line, and opening the same list of
- * steps and then the checks. The steps load from the worker the first time the line opens. An answer with no saved steps
- * possible (an old chat) and no checks keeps the plain line, and with no times either it is left out.
+ * steps. The steps load from the worker the first time the line opens. An answer with no saved steps possible (an old
+ * chat) keeps the plain line, and with no times either it is left out.
  */
-function renderWorked(turn, checks, taskId) {
+function renderWorked(turn, taskId) {
   const label = workedLabel(turn);
   const saved = SAVED_TURN_ID.test(turn.turn_id || "");
-  if (!checks && !(saved && label)) return label ? textNode("p", label, "worked-line") : null;
+  if (!(saved && label)) return label ? textNode("p", label, "worked-line") : null;
   const block = textNode("div", "", "activity worked");
   const toggle = textNode("button", "", "activity-toggle");
   toggle.type = "button";
-  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label || "Checks and readback"));
+  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label));
   const list = textNode("div", "", "activity-steps");
-  const entry = saved ? earlierSteps(taskId, turn.turn_id) : null;
-  const fill = () => {
-    const rows = entry ? earlierStepRows(entry, Boolean(checks), fill) : [];
-    list.replaceChildren(...groupWorkLog([...rows, ...(checks ? [checks] : [])], entry?.open ?? new Set(), fill));
-  };
+  const entry = earlierSteps(taskId, turn.turn_id);
+  const fill = () => list.replaceChildren(...groupWorkLog(earlierStepRows(entry, fill), entry.open, fill));
   const show = open => {
     state.workedOpen[open ? "add" : "delete"](turn.turn_id);
     toggle.setAttribute("aria-expanded", String(open));
     list.hidden = !open;
-    if (open && entry) loadEarlierSteps(taskId, turn, entry, fill);
+    if (open) loadEarlierSteps(taskId, turn, entry, fill);
   };
   fill();
-  show(Boolean(checks?.open) || state.workedOpen.has(turn.turn_id));
+  show(state.workedOpen.has(turn.turn_id));
   toggle.onclick = () => show(list.hidden);
   block.append(toggle, list);
-  block.openChecks = () => {
-    if (!checks) return;
-    show(true);
-    checks.open = true;
-    checks.scrollIntoView({block: "nearest"});
-  };
   return block;
-}
-/** Say "1 check failed", "2 not confirmed" or both; "check" appears once, on the first count. */
-function checkLineText({failed, unconfirmed}) {
-  const noun = (failed || unconfirmed) === 1 ? "check" : "checks";
-  const rest = unconfirmed && `${unconfirmed} ${failed ? "" : `${noun} `}not confirmed`;
-  return [failed && `${failed} ${noun} failed`, rest].filter(Boolean).join(", ");
-}
-/** Build the line under an answer with a failed or unconfirmed check, seen without a tap; a click opens the checks. */
-function failedChecksLine(counts, openChecks) {
-  const line = pushButton("", counts.failed ? "check-failed-line" : "check-failed-line is-unconfirmed", openChecks);
-  line.append(textNode("span", checkLineText(counts)), textNode("span", "", "activity-chevron"));
-  return line;
 }
 /** Whether the question needs its own line: from 0.3.3 the answer text holds it (ask_owner), an older one does not. */
 function showsQuestionApart(turn) {
@@ -288,7 +224,7 @@ function showRetentionWarning(warning) {
   line.hidden = !when;
   line.textContent = when ? `This chat will be deleted on ${when} unless you send a message. Pin it to keep it.` : "";
 }
-/** Draw the open chat: every exchange with its answer, checks, saved copies, and steps. */
+/** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
@@ -328,7 +264,6 @@ function renderTask(force = false) {
   let newCard = null;
   let waitsAboveAnswer = false;
   let hintWaits = false;
-  state.latestChecks = null;
   for (const [index, turn] of turns.entries()) {
     const latest = index === turns.length - 1;
     const exchange = textNode("section", "", "exchange");
@@ -342,7 +277,9 @@ function renderTask(force = false) {
     if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
-    const hasAnswer = turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length;
+    // A configuration check is an answer of its own, so an exchange that holds one is never drawn empty.
+    const configCheck = renderConfigCheck(turn.config_check);
+    const hasAnswer = turn.summary || turn.details || turn.question || attachments.length || Boolean(configCheck);
     // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
     const cards = (turn.approvals || []).map(approval => {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
@@ -358,23 +295,11 @@ function renderTask(force = false) {
       return card;
     });
     if (hasAnswer) {
-      // The steps and checks sit closed behind one "Worked for" line above the answer, as in the desktop app.
-      const evidence = renderVerification(turn);
-      let openChecks = null;
-      if (latest) {
-        state.latestChecks = evidence;
-        exchange.append(activityBlock(), activityText());
-        openChecks = () => {
-          if (!state.activity || !evidence) return;
-          state.activity.expanded = true;
-          evidence.open = true;
-          renderActivity();
-          evidence.scrollIntoView({block: "nearest"});
-        };
-      } else {
-        const worked = renderWorked(turn, evidence, task.task_id);
+      // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
+      if (latest) exchange.append(activityBlock(), activityText());
+      else {
+        const worked = renderWorked(turn, task.task_id);
         if (worked) exchange.append(worked);
-        openChecks = () => worked?.openChecks?.();
       }
       exchange.append(...cards);
       const answer = textNode("div", "", "answer");
@@ -398,10 +323,7 @@ function renderTask(force = false) {
         // While an answer waits in the queue, the question is still open but takes no second answer.
         answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
       } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
-      const check = renderConfigCheck(turn.config_check);
-      if (check) answer.append(check);
-      const counts = checkCounts(turn.verification || []);
-      if (counts.failed || counts.unconfirmed) answer.append(failedChecksLine(counts, openChecks));
+      if (configCheck) answer.append(configCheck);
       if (later.length) answer.append(renderAttachments(task.task_id, later));
       const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));

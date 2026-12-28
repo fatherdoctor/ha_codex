@@ -72,13 +72,10 @@ const state = {
   settingsBusy: false,
   activity: null,
   permissionModes: new Map(),
-  // Checks whose retry the owner started on this page. Their result shows open; a reload forgets them.
   // Earlier answers whose "Worked for" line the owner opened. The latest answer keeps this in state.activity.
   workedOpen: new Set(),
   // The saved steps of earlier answers, by "<chat id>/<turn id>", loaded the first time their line opens.
   earlierSteps: new Map(),
-  // The checks block of the latest answer. renderActivity puts it inside that answer's "Worked for" line.
-  latestChecks: null,
 };
 const effortLabels = {
   low: "Low",
