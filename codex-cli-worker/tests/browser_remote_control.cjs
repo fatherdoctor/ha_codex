@@ -50,8 +50,8 @@ async function checkFullRelease(browser) {
 }
 
 // The sentence that takes the place of the raw active-writer error, and the one a host that does not stop in time.
-const PHONE_HAS_CHAT = 'Your phone has this chat.';
-const PHONE_NOT_STOPPED = 'Codex did not stop in time. Your phone may still be working in this chat. Your message is kept.';
+const PHONE_HAS_CHAT = 'Remote Control has this chat.';
+const PHONE_NOT_STOPPED = 'Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept.';
 
 async function checkPhoneHolds(browser) {
   const port = 9140;
@@ -98,7 +98,7 @@ async function checkPhoneHolds(browser) {
     const note = page.locator('.phone-holds');
     await note.waitFor({state:'visible'});
     assert.equal(await note.locator('.phone-holds-sentence').textContent(), PHONE_HAS_CHAT);
-    assert.match(await note.locator('.phone-holds-price').textContent(), /cut off until the host is back/);
+    assert.match(await note.locator('.phone-holds-price').textContent(), /^Remote Control is cut off until the host is back/);
     const messages = await page.locator('#messages').textContent();
     assert.ok(messages.includes(opened.message), 'the kept message stands in the chat');
     assert.ok(!messages.includes('active writer'), 'the raw error is nowhere');
@@ -116,7 +116,7 @@ async function checkPhoneHolds(browser) {
     await secondNote.getByRole('button', {name:'Take back', exact:true}).click();
     await page.locator('#error').filter({hasText:PHONE_NOT_STOPPED}).waitFor();
     assert.deepEqual(await hostIsBack(), ['slow stop', 'stop', 'start'],
-      'no message is sent while the phone may still work');
+      'no message is sent while Remote Control may still work');
     assert.ok((await page.locator('#messages').textContent()).includes(second.message), 'the message is kept');
     assert.equal(await secondNote.isVisible(), true, 'the note stays while the message is kept');
     assert.deepEqual(errors, []);
