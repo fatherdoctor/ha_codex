@@ -295,8 +295,9 @@ You can ask Codex to help with either job in a chat on this page.
 2. It writes the automation into `automations.yaml`. In Ask for approval and Approve for me it keeps a copy of the
    file first, and the write needs no card. In Read only a card asks before the write.
 3. It checks the automation alone, reloads only that one and reads the change back to be sure it arrived; those
-   steps run as one command, so one card covers them. A delete needs no check. In Ask for approval a card shows
-   before the command runs. When the change did not arrive, Codex reads the log, puts the earlier copy of the file
+   steps run as one command, so one card covers them. A delete needs no check, and Codex also removes the
+   unavailable entry that Home Assistant keeps of a deleted one. In Ask for approval a card shows before the
+   command runs. When the change did not arrive, Codex reads the log, puts the earlier copy of the file
    back, reloads and says so.
 
 Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. A change to
