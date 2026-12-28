@@ -441,7 +441,7 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Push to a GitHub repository | `codex_github.github_push` | not available | `codex_github.github_push` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
-- `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
+- `codex_cli.start_task` and a scheduled run start the same kind of task as the chat page, so they get the same tools. A scheduled run refuses permission questions at once.
 - The `codex_github` server also lists `github_write` while the owner has turned on the Pull requests or Issues
   switch; `github_git` and `github_push` are always listed.
 - For a Home Assistant MCP write tool, in Ask for approval and

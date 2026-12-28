@@ -6,7 +6,7 @@ removes or moves a tool fails here until the table and the app reference say so,
 all of them.
 
 A chat from the ChatGPT app gets no tools of this worker: Codex's own host reads config.toml, which holds only the Home
-Assistant MCP server (test_remote_paused.py). The app reference still has a column for the app, which docs_rows leaves out.
+Assistant MCP server (test_remote_paused.py). The app reference also has a column for the app, checked against that server.
 """
 from __future__ import annotations
 
@@ -167,20 +167,19 @@ def task_started_by_service(prompt: str) -> dict:
 
 
 def table_row(request: str) -> list[str]:
-    """Return one row of WAYS_IN as the app reference writes its cells: the request, the page and the action."""
+    """Return the request and each route as the app reference writes them."""
     def cell(tools):
         return ", ".join(f"`{tool}`" for tool in tools)
     row = WAYS_IN[request]
-    return [request, cell(row[PAGE]), cell(row[SERVICE])]
+    app = tuple(tool for tool in row[PAGE] if tool.startswith(MCP))
+    return [request, cell(row[PAGE]), cell(app) if app else "not available", cell(row[SERVICE])]
 
 
 def docs_rows(section: str) -> list[list[str]]:
-    """Return the cells of the table in the app reference, without the ChatGPT app's column."""
+    """Return the cells of the table in the app reference."""
     rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
             for line in section.splitlines() if line.startswith("| ")]
-    header, *rows = rows
-    column = header.index("ChatGPT app") if "ChatGPT app" in header else len(header)
-    return [row[:column] + row[column + 1:] for row in rows]
+    return rows[1:]
 
 
 class WaysInTests(unittest.TestCase):
