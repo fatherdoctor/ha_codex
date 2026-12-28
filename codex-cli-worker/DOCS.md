@@ -300,7 +300,7 @@ You can ask Codex to help with either job in a chat on this page.
    back, reloads and says so.
 
 Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. A change to
-any other configuration file still runs `ha core check` first. To undo a change, ask in the chat that made it:
+any other configuration file or a new `!include` still runs `ha core check` first. To undo a change, ask in the chat that made it:
 Codex puts the earlier copy of the file back, then reloads and reads it back.
 
 **A new device.** Ask Codex for help with the device, or attach a photo of its label.

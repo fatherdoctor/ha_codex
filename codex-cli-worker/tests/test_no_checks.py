@@ -91,8 +91,8 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         self.assertIn("The worker checks nothing after you finish", instructions)
         self.assertIn("`ha core check`", instructions)
         self.assertIn("run `ha core check` before a reload or a restart", instructions)
-        self.assertIn("the built-in text at the end says how `automations.yaml`, `scripts.yaml` and `scenes.yaml` "
-                      "are checked and reloaded without it", instructions)
+        self.assertIn("A new `!include` always needs the full check", instructions)
+        self.assertIn("except for the edits to `automations.yaml`, `scripts.yaml` and `scenes.yaml`", instructions)
         self.assertNotIn("auto_save_lovelace", instructions)
 
     def test_a_new_install_gets_cli_check_guidance_in_its_editable_starter_file(self):

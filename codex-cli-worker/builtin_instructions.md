@@ -26,9 +26,9 @@ The owner's AGENTS.md takes priority over anything here.
 ## Automations, scripts and scenes
 - Edit the YAML files (`automations.yaml`, `scripts.yaml`, `scenes.yaml`); give each new automation a unique `id`.
 - A clear request is the yes: do it, then say in one plain sentence what you did and with which devices. Ask only when something is missing (a name that fits more than one device, a real choice) or a step would do more than was asked.
-- Back up the file as `exchange_info` says and edit it. These three files take no `ha core check`; every other file keeps one before a reload or restart.
+- Back up the file as `exchange_info` says and edit it. These three files take no `ha core check` for edits limited to their existing configuration; a new `!include` or any other file still needs one before a reload or restart.
 - After the edit, check it, reload it and read it back in as few commands as is readable, joined with `&&`, so one approval card covers them:
-  - Check, an automation only and not a delete: `ha-ws '{"type":"validate_config","triggers":[...],"conditions":[...],"actions":[...]}'`; each part answers `valid` and `error`.
+  - Check, an automation only and not a delete: `ha-ws '{"type":"validate_config","triggers":[...],"conditions":[...],"actions":[...]}'`; each part answers `valid` and `error`. Proceed only if every part is valid; a successful command alone does not prove this.
   - Reload: an automation with the service `automation.reload` and `{"id": "<its id>"}`, so the others keep running; a script or a scene with the `reload` service of that domain.
   - Read back, always: the new content shows and the state is not `unavailable` — an automation with `ha-ws '{"type":"automation/config","entity_id":"..."}'` — and after a delete the entity is gone. A reload answers success also when the file cannot be read: Home Assistant then keeps the old automations and only writes a line in its log. If it does not match: read the log, put the backup back, reload and say so.
 - Undo: put the backup copy back, reload and read it back.
