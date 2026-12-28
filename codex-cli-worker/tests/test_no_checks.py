@@ -90,6 +90,9 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         instructions = server.build_page_instructions()
         self.assertIn("The worker checks nothing after you finish", instructions)
         self.assertIn("`ha core check`", instructions)
+        self.assertIn("run `ha core check` before a reload or a restart", instructions)
+        self.assertIn("the built-in text at the end says how `automations.yaml`, `scripts.yaml` and `scenes.yaml` "
+                      "are checked and reloaded without it", instructions)
         self.assertNotIn("auto_save_lovelace", instructions)
 
     def test_a_new_install_gets_cli_check_guidance_in_its_editable_starter_file(self):
@@ -104,6 +107,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
             written = " ".join(agents.read_text(encoding="utf-8").split())
         self.assertIn("`ha core check`", written)
         self.assertIn("`home_assistant_mcp`", written)
+        self.assertIn("except where the built-in text says another way for that file", written)
         self.assertIn("The app checks and saves nothing on its own.", written)
 
     def test_credential_copies_are_still_removed_from_the_backup_folder(self):
