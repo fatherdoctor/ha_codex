@@ -17,6 +17,19 @@ from .const import DOMAIN
 from .coordinator import CodexCliCoordinator
 
 PARALLEL_UPDATES = 0
+# The GitHub states in which the worker reads and writes repositories. near_expiry is one of them: the sign-in
+# expires within 7 days and GitHub still works, as the repair text says, so an automation of the owner's that
+# watches this sensor must not hear a loss that did not happen.
+GITHUB_WORKING_STATES = ("ok", "near_expiry")
+# "failed" means the check could not run, for example while GitHub is down for an hour. That is no answer about
+# GitHub, so the sensor shows unknown rather than a loss.
+GITHUB_UNKNOWN_STATES = ("failed",)
+
+
+def _github_section(data: dict | None) -> dict:
+    """The worker's GitHub section, or an empty one when it sent no data, no section, or one that is not an object."""
+    github = (data or {}).get("github")
+    return github if isinstance(github, dict) else {}
 
 
 async def async_setup_entry(
@@ -87,7 +100,7 @@ class CodexSignedInBinarySensor(CoordinatorEntity[CodexCliCoordinator], BinarySe
 
 
 class CodexGitHubConnectedBinarySensor(CoordinatorEntity[CodexCliCoordinator], BinarySensorEntity):
-    """Show whether the worker reports healthy GitHub access."""
+    """Show whether GitHub access works, and stay unknown while the worker cannot check it."""
 
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
@@ -101,15 +114,22 @@ class CodexGitHubConnectedBinarySensor(CoordinatorEntity[CodexCliCoordinator], B
         self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "entry_type": DeviceEntryType.SERVICE}
 
     @property
-    def is_on(self) -> bool:
-        """Return true only when the worker reports GitHub access as OK."""
-        github = (self.coordinator.data or {}).get("github") or {}
-        return github.get("state") == "ok"
+    def is_on(self) -> bool | None:
+        """Return on while GitHub works, unknown when the worker cannot say, and off when access is lost."""
+        state = _github_section(self.coordinator.data).get("state")
+        if not isinstance(state, str) or not state:
+            # Nothing to report: the worker sent no section, or a section without a state of its own.
+            return None
+        if state in GITHUB_WORKING_STATES:
+            return True
+        if state in GITHUB_UNKNOWN_STATES:
+            return None
+        return False
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         """Expose a summary without copying sign-in data or repository details."""
-        github = (self.coordinator.data or {}).get("github") or {}
+        github = _github_section(self.coordinator.data)
         return {
             "state": github.get("state", "unknown"),
             "account": (github.get("account") or {}).get("login"),
