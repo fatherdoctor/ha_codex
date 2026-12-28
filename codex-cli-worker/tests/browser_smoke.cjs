@@ -653,9 +653,9 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       }),
       ["message", 0, 48000, "message", 0],
     );
-    // At phone and desktop widths a finished reply (its "Worked for" line, its text and its
+    // At phone and desktop widths a finished reply (its activity line, its text and its
     // "Completed" line) starts at the left edge of the message column, with no indent, and no part of it is cut off.
-    await page.locator('[data-task-id="preview-01"]').click();
+    await page.locator('[data-task-id="preview-00"]').click();
     await page.locator("#activity.worked .activity-toggle").waitFor();
     await page.locator("#messages .answer .turn-meta").waitFor();
     for (const width of [320, 390, 700, 1280]) {

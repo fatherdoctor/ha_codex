@@ -108,7 +108,7 @@ async function checkWidth(page, label) {
   // A finished exchange with a time and no steps: the time alone, as plain text with nothing to open.
   await showSteps(page, [], false,
     { started_at: "2026-01-01T10:00:00+00:00", completed_at: "2026-01-01T10:01:26+00:00" });
-  assert.equal(await page.locator("#activity > .worked-line").textContent(), "Worked for 1m 21s",
+  assert.equal(await page.locator("#activity > .worked-line").textContent(), "Worked for 1m 26s",
     `${label}: the total time alone`);
   assert.equal(await page.locator("#activity .activity-toggle").count(), 0, `${label}: nothing to open`);
   // A finished exchange that saved no time and holds only a text message: the list is still named.
