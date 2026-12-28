@@ -282,7 +282,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       () => document.querySelector("#usage-weekly").textContent === "3% left",
     );
     // The line about the Codex integration is hidden while the integration is
-    // connected, and says in one sentence what to do in every other state.
+    // connected, and guides in every other state.
     const notice = page.locator("#integration-notice");
     assert.equal(await notice.isHidden(), true);
     const minimum = await page.evaluate(
@@ -292,7 +292,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     /**
      * Have the fixture report the given state of the integration, read the
      * status again, and wait until the line shows the given text. An empty
-     * text waits for the line to be hidden.
+     * text waits for the line to be hidden; a list waits for each of its parts.
      */
     const integrationLine = async (target, state, text) => {
       await target.evaluate(async (value) => {
@@ -307,17 +307,25 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       }, state);
       await target.waitForFunction((expected) => {
         const line = document.getElementById("integration-notice");
+        if (Array.isArray(expected))
+          return !line.hidden && expected.every((part) => line.textContent.includes(part));
         return expected
           ? !line.hidden && line.textContent === expected
           : line.hidden && line.textContent === "";
       }, text);
     };
+    // The two settled faults keep their one-sentence advice; the not-connected line is checked by
+    // meaning, because it covers a first setup and a lost contact with the same words.
     const integrationLines = {
       not_installed:
         "Some features are not available because the Codex integration is not installed. How to install it",
       outdated: `Some features are not available because the Codex integration is out of date. Update it to ${minimum} or newer, then restart Home Assistant.`,
-      not_connected:
-        "Some features are not available because the Codex integration is installed but not connected. Restart Home Assistant, then add Codex under Settings > Devices & services.",
+      not_connected: [
+        "chat now",
+        "restart Home Assistant once",
+        "Settings > Devices & services",
+        "already set up shows its status",
+      ],
     };
     for (const [state, text] of Object.entries(integrationLines)) {
       await integrationLine(page, state, text);
@@ -326,7 +334,11 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         await notice.locator("a").count(),
         state === "not_installed" ? 1 : 0,
       );
+      // The line is a notice, not a dialog: no close button, and no new kind built for it.
+      assert.equal(await notice.locator("button").count(), 0, `${state}: a button shows`);
     }
+    // The chat line goes away by itself once the integration is loaded.
+    await integrationLine(page, "ok", "");
     // A worker that has just started, and a state this page does not know, show nothing.
     await integrationLine(page, "starting", "");
     await integrationLine(page, "not_installed", integrationLines.not_installed);

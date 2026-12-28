@@ -13,6 +13,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 SYNC_PATH = Path(__file__).resolve().parents[1] / "integration_sync.py"
+# integration_sync.py reads its folders from app_paths in the worker's folder; put that folder on the path
+# so the module loads here the way run.sh loads it, whether the suite runs this file with others or alone.
+sys.path.insert(0, str(SYNC_PATH.parent))
 SPEC = importlib.util.spec_from_file_location("integration_sync", SYNC_PATH)
 assert SPEC is not None and SPEC.loader is not None
 integration_sync = importlib.util.module_from_spec(SPEC)
@@ -310,11 +313,19 @@ class NoticeTests(unittest.TestCase):
         installed = self.notice("installed", version="0.2.0")
         updated = self.notice("updated", version="0.2.0", installed_version="0.1.0")
         self.assertEqual(installed[0], updated[0])
-        self.assertIn("Restart Home Assistant once", installed[2])
+        # The install notice starts with the chat; the restart is for automations, and a later restart
+        # loads the integration for its actions and sensors.
+        self.assertEqual(installed[1], "Codex is ready to chat")
+        self.assertTrue(installed[2].startswith("Open the Codex app and choose **Open Web UI**"))
+        self.assertIn("restart Home Assistant once", installed[2])
+        self.assertIn("actions and sensors", installed[2])
         self.assertIn("Discovered: Codex", installed[2])
         # After a stop between the two renames the folder is rewritten as "installed" for an integration that
         # may already be set up, so the text does not claim it is not.
         self.assertIn("If Codex is not set up yet", installed[2])
+        # The install notice names neither a version nor a folder path.
+        self.assertNotIn("0.2.0", installed[2])
+        self.assertNotIn("custom_components", installed[2])
         self.assertIn("from version 0.1.0", updated[2])
 
     def test_another_install_is_explained(self):
