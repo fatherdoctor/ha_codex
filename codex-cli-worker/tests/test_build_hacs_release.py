@@ -40,12 +40,12 @@ class BuildHacsReleaseTests(unittest.TestCase):
         bhr.ROOT, bhr.CHANGELOG = self.saved
         self.tmp.cleanup()
 
-    def make(self, version: str, heading: str) -> None:
+    def make(self, version: str, heading: str, older: str = "") -> None:
         files = {
             "custom_components/codex_cli/__init__.py": "",
             "custom_components/codex_cli/manifest.json": json.dumps({"domain": "codex_cli", "version": version}),
             "codex-cli-worker/config.yaml": f'name: Codex CLI Worker\nversion: "{version}"\n',
-            "codex-cli-worker/CHANGELOG.md": f"# Changelog\n\n{heading}\n\n- Changes.\n\n## 0.1.81\n\n- Older.\n",
+            "codex-cli-worker/CHANGELOG.md": f"# Changelog\n\n{heading}\n\n- Changes.\n\n{older}{bhr.EARLIER_LINE}\n",
             "hacs.json": json.dumps({"zip_release": True, "filename": "codex_cli.zip", "hide_default_branch": True}),
         }
         for path, text in files.items():
@@ -74,6 +74,12 @@ class BuildHacsReleaseTests(unittest.TestCase):
         self.make("0.1.81.2", "## 0.1.81.3 (unreleased)")
         for allow in (False, True):
             with self.assertRaisesRegex(ValueError, "has no heading for v0.1.81.2"):
+                bhr.build("v0.1.81.2", self.out, allow_unreleased=allow)
+
+    def test_a_second_version_in_the_changelog_fails_either_way(self) -> None:
+        self.make("0.1.81.2", "## 0.1.81.2", older="## 0.1.81\n\n- Older.\n\n")
+        for allow in (False, True):
+            with self.assertRaisesRegex(ValueError, "more than one version"):
                 bhr.build("v0.1.81.2", self.out, allow_unreleased=allow)
 
     def test_beta_tag_builds(self) -> None:

@@ -493,6 +493,10 @@ class PhoneHoldsTests(RemoteCase):
                     self.assertEqual(task["error"], "")
                     self.assertIn("already has an active writer", log.call_args[0][2])
 
+    def test_the_page_and_the_worker_have_the_same_sentence(self) -> None:
+        page = Path(__file__).resolve().parents[1] / "web/assets/chat-thread.js"
+        self.assertIn(f"const PHONE_HAS_CHAT = {json.dumps(server.PHONE_HAS_CHAT)};", page.read_text(encoding="utf-8"))
+
     def test_opening_a_new_exchange_clears_a_stale_phone_hold(self) -> None:
         """Take back sends the kept message; the new exchange clears the hold so a later failure of its own does not
         show the phone note again."""

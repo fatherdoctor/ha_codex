@@ -562,7 +562,7 @@ def main():
             message = f"Turn on the reading lamp from my phone ({index})."
             turn = server.new_turn(message)
             server.update_task(
-                task_id, title=f"The phone holds this chat {index}", prompt=message,
+                task_id, title=f"Remote Control holds this chat {index}", prompt=message,
                 created_at=server.utc_now(), turns=[turn], current_turn_id=turn["turn_id"],
                 status="failed", session_id=task_session, summary=server.PHONE_HAS_CHAT,
                 question="", details="", error="", completed_at=server.utc_now(), phone_holds_chat=True)

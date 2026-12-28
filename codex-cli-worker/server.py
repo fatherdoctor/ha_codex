@@ -5075,7 +5075,7 @@ Home Assistant configuration: @@CONFIG_ROOT@@
 
 Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it. Codex has already loaded that file into this chat when the chat started, so never run a command to look for it or to read it. The owner can create, change or remove it at any time. When you call exchange_info, it says whether the file exists and when it last changed: read the file again only when its owner_instructions text says to.
 
-Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. The worker checks nothing after you finish: after you change a YAML file, run `ha core check`, and report its result in your answer.
+Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. The worker checks nothing after you finish: after you change a YAML file, run `ha core check` before a reload or a restart and report its result in your answer, except for the edits to `automations.yaml`, `scripts.yaml` and `scenes.yaml` described in the built-in text at the end. A new `!include` always needs the full check.
 
 A message that you can answer from what you know and from this chat, for example a greeting, a number or a short question, needs no tool call and no command: answer it directly. Any other message needs session details first: before your first command, file change or tool call in a session (ask_owner and report_failure excepted), and when a message can refer to a file, a document or something that you cannot see in this chat (only exchange_info names the documents the user attached), call the home_assistant_data exchange_info tool once. It gives this message's backup folder, the state of the owner's instruction file, the documents and images the user attached, and notes on the local documentation and GitHub. Reuse that answer on later messages in the same session; call exchange_info again only before you change, move, or delete a file under @@CONFIG_ROOT@@ (each message has its own backup folder), when a later message can refer to an attached file or document, or when a [Home Assistant page] note says details changed. Follow its backups text before you change, move, or delete a file under @@CONFIG_ROOT@@. If exchange_info is not available, make no backup copy, and say in your answer that this change has no backup.
 
@@ -6227,7 +6227,7 @@ def fail_phone_holds_chat(task_id: str, exc: Exception) -> None:
     record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
     if task_cancellation_requested(task_id):
         return
-    write_task_log(task_id, "worker", f"The phone holds this chat's thread ({redact(str(exc))}).")
+    write_task_log(task_id, "worker", f"Remote Control holds this chat's thread ({redact(str(exc))}).")
     result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
     if not update_task(task_id, **result, completed_at=utc_now(), returncode=None, error="", phone_holds_chat=True):
         return
@@ -6473,8 +6473,8 @@ class LaunchRefused(Exception):
 # raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
 # answer, starts the host again (take_back_chat).
 PHONE_THREAD_HELD = "already has an active writer"
-PHONE_HAS_CHAT = "Your phone has this chat."
-PHONE_NOT_STOPPED = "Codex did not stop in time. Your phone may still be working in this chat. Your message is kept."
+PHONE_HAS_CHAT = "Remote Control has this chat."
+PHONE_NOT_STOPPED = "Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept."
 
 
 class PhoneHolds(Exception):
@@ -9007,7 +9007,7 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
     remote_host.STOP_SECONDS. When the host does not stop in time the cause is not seen: the page says so, the
     message stays and the host starts again.
     """
-    admin, refusal = ingress_admin("take this chat back from the phone")
+    admin, refusal = ingress_admin("take this chat back from Remote Control")
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
     with lock:
@@ -9015,7 +9015,7 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
         if task is None:
             return jsonify({"ok": False, "error": "This chat does not exist."}), 404
         if not task.get("phone_holds_chat") or task.get("status") != "failed":
-            return jsonify({"ok": False, "error": "Your phone does not have this chat now."}), 409
+            return jsonify({"ok": False, "error": "Remote Control does not have this chat now."}), 409
         if full_locked(task_id):
             return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
         # The place is taken before the stop, so no other message can take it and a second press is refused.

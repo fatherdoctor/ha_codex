@@ -296,6 +296,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.7.0-beta.5 | A test build of 0.7: faster changes of one automation, script or scene, and clearer words for Remote Control. |
 | 0.7.0-beta.4 | A test build of 0.7: no second "Go ahead" question, and "Take back" for a chat that your phone holds. |
 | 0.7.0-beta.3 | A test build of 0.7: Stop also ends the helpers that Codex started in a chat. |
 | 0.7.0-beta.2 | A test build of 0.7: Codex works with Home Assistant as in the Claude Code add-on, through the Home Assistant MCP server and the shell. |
