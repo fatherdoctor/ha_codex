@@ -249,6 +249,9 @@ class GitRunner:
     def env(self, credentialed: bool = True) -> dict[str, str]:
         env = _plain_env()
         env["GIT_ALLOW_PROTOCOL"] = ALLOWED_PROTOCOLS
+        # M1: a replacement object (refs/replace/*) is never read, by the scan, the guard or the push itself: git reads
+        # and sends the commit as it is. The guard runs as a child of these environments, so its git calls get it too.
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
         env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
         env["GIT_HTTP_LOW_SPEED_TIME"] = str(GIT_STALL_SECONDS)
         if os.path.exists(CA_BUNDLE):
