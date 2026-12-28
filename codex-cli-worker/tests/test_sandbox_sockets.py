@@ -35,6 +35,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_live_proofs import (
@@ -54,8 +55,31 @@ def worker_socket_names() -> list[str]:
     """Return the file name of every socket the worker serves, read from server.py's start-up lines."""
     source = (WORKER / "server.py").read_text(encoding="utf-8")
     names = re.findall(r'\.serve\(DATA_ROOT / "([^"]+\.sock)"\)', source)
-    assert len(names) >= 5, names
+    # The count drops as cards remove sockets; the three tools that stay are named instead.
+    assert {"ha-data.sock", "schedules.sock", "github.sock"} <= set(names), names
     return names
+
+
+class WorkerSocketNames(unittest.TestCase):
+    """The probe's list of sockets, read from server.py's start-up lines; it needs no Codex CLI."""
+
+    def test_the_names_hold_the_three_sockets_that_stay(self) -> None:
+        names = worker_socket_names()
+        self.assertLessEqual({"ha-data.sock", "schedules.sock", "github.sock"}, set(names), names)
+        self.assertTrue(all(name.endswith(".sock") for name in names), names)
+
+    def test_a_short_list_is_taken_when_the_three_names_hold(self) -> None:
+        # Four sockets, as card 3 leaves: the three that stay are named, so no count is read. A list that
+        # holds the three names is returned as it stands; a check of the count would fail this run.
+        with tempfile.TemporaryDirectory() as folder:
+            worker = Path(folder)
+            served = ("verification", "ha-data", "schedules", "github")
+            (worker / "server.py").write_text(
+                "".join(f'    {name}.serve(DATA_ROOT / "{name}.sock")\n' for name in served), encoding="utf-8")
+            with mock.patch.object(sys.modules[__name__], "WORKER", worker):
+                self.assertEqual(
+                    worker_socket_names(),
+                    ["verification.sock", "ha-data.sock", "schedules.sock", "github.sock"])
 
 
 PROBE = r'''

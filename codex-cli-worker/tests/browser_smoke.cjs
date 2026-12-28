@@ -571,6 +571,18 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         .textContent(),
       "Done. automation.evening_lights now starts 20 minutes before sunset.",
     );
+    // An old saved chat can hold an answered request of a setup tool; it draws as the normal closed card,
+    // with its answer in the closed line and the exchange's time below it, and the page shows no error.
+    const savedCard = page.locator("#messages details.permission-card");
+    assert.equal(await savedCard.count(), 1, "the old saved request draws one card");
+    assert.equal(
+      await savedCard.locator("summary").textContent(),
+      'Denied: Save the automation "Porch light at sunset".',
+    );
+    assert.match(
+      await page.locator("#messages .exchange:has(details.permission-card) .turn-meta").textContent(),
+      /^Completed · /,
+    );
     await page.setViewportSize({ width: 1440, height: 1400 });
     await page.screenshot({
       path: path.join(output, "markdown.png"),
@@ -2078,7 +2090,6 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_everyday_cards.cjs")(browser, output, errors);
     await require("./browser_text_select.cjs")(browser, output, errors);
     await require("./browser_select_chats.cjs")(browser, output, errors);
-    await require("./browser_journey_cards.cjs")(browser, output, errors);
     await require("./browser_ha_shapes.cjs")(browser, output, errors);
     await require("./browser_send_timeout.cjs")(browser, errors);
     await require("./browser_stop.cjs")(browser, errors);
@@ -2088,7 +2099,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, save cards (Save, Change, Cancel, their details and their closed lines), resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
         output,
     );
   } finally {
