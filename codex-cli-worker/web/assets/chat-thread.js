@@ -662,9 +662,9 @@ function renderApproval(approval, taskId, turnId, active) {
     actions.setAttribute("aria-label", "Permission decision");
     const answers = [["allow", "Allow once"], ["deny", "Deny"]];
     if (approval.can_allow_chat && approval.chat_label) answers.push(["allow_chat", approval.chat_label]);
-    for (const [decision, label, send = sendApproval] of answers) {
+    for (const [decision, label] of answers) {
       const button = pushButton(label, "subtle permission-action",
-        () => send(taskId, turnId, approval.approval_id, decision));
+        () => sendApproval(taskId, turnId, approval.approval_id, decision));
       button.dataset.canAllow = String(decision === "deny" || approval.can_allow);
       button.disabled = state.busy || button.dataset.canAllow === "false";
       actions.append(button);

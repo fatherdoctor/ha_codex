@@ -512,6 +512,36 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       fullPage: true,
       animations: "disabled",
     });
+    // An old saved chat can hold an answered request of a setup tool; it draws as the normal closed card,
+    // with its answer in the closed line and the exchange's time below it, and the console shows no error.
+    const consoleErrors = [];
+    const noteConsole = (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    };
+    page.on("console", noteConsole);
+    await page.locator('[data-task-id="preview-08"]').click();
+    const savedCard = page.locator("#messages details.permission-card");
+    await savedCard.waitFor();
+    assert.equal(await savedCard.count(), 1, "the old saved request draws one card");
+    assert.equal(
+      await savedCard.locator("summary").textContent(),
+      'Denied: Save the automation "Porch light at sunset".',
+    );
+    assert.match(
+      await page.locator("#messages .exchange:has(details.permission-card) .turn-meta").textContent(),
+      /^Completed · Sep 12, 2026, \d/,
+    );
+    // It opens to the details of every other tool request, and nothing is left to press.
+    await savedCard.locator("summary").click();
+    await savedCard.getByText("Tool: home_assistant_setup.automation", { exact: true }).waitFor();
+    assert.equal(
+      JSON.parse(await savedCard.locator(".permission-command").textContent()).title,
+      "Porch light at sunset",
+    );
+    assert.equal(await savedCard.locator("button").count(), 0);
+    page.off("console", noteConsole);
+    assert.deepEqual(consoleErrors, [], "the old saved request logs no error");
+    assert.deepEqual(errors, [], "the old saved request throws no error");
     // Markdown in a sent message and in the answer is shown formatted.
     await page.locator('[data-task-id="preview-04"]').click();
     const sentMarkdown = page.locator("#messages .message.user");
@@ -570,18 +600,6 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         .locator('[data-task-id="preview-04"] .row-preview')
         .textContent(),
       "Done. automation.evening_lights now starts 20 minutes before sunset.",
-    );
-    // An old saved chat can hold an answered request of a setup tool; it draws as the normal closed card,
-    // with its answer in the closed line and the exchange's time below it, and the page shows no error.
-    const savedCard = page.locator("#messages details.permission-card");
-    assert.equal(await savedCard.count(), 1, "the old saved request draws one card");
-    assert.equal(
-      await savedCard.locator("summary").textContent(),
-      'Denied: Save the automation "Porch light at sunset".',
-    );
-    assert.match(
-      await page.locator("#messages .exchange:has(details.permission-card) .turn-meta").textContent(),
-      /^Completed · /,
     );
     await page.setViewportSize({ width: 1440, height: 1400 });
     await page.screenshot({

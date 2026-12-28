@@ -497,9 +497,11 @@ def main():
                              recovery_files=[{"path": "automations.yaml", "copy": saved_copy}],
                              verification=[{"operation": "entity", "status": "unavailable",
                                             "message": "The requested entity was not found."}])
-            if index == 4:
+            if index == 8:
                 # An old saved chat can hold an answered request of a setup tool, which 0.7 no longer offers.
                 # The page draws it as a normal card, with its answer and its time, and shows no error.
+                # Not in the chat with Markdown: the README screenshots show that one.
+                turn["created_at"], turn["completed_at"] = "2026-09-12T12:00:00+00:00", "2026-09-12T12:05:00+00:00"
                 turn["approvals"] = [{
                     "approval_id": "saved-setup-request", "kind": "tool", "status": "denied", "can_allow": True,
                     "tool": "home_assistant_setup.automation",
