@@ -8,11 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from contextlib import ExitStack
 from test_server import server
-import tool_threads
 from approvals import COMMAND_APPROVAL
 from interaction_diagnostics import InteractionRecorder, RollingDiagnostics
-
-THREAD = '11111111-2222-4333-8444-555555555555'
 
 
 class RuntimeDiagnosticsTests(unittest.TestCase):
@@ -53,7 +50,6 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
                     stack.enter_context(patch.object(server, name, value))
                 for name in ('finish_phase', 'append_activity_step', 'finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
                     stack.enter_context(patch.object(server, name))
-                stack.enter_context(patch.object(server.verification, 'end'))
                 stack.enter_context(patch.object(server.ha_data, 'end'))
                 stack.enter_context(patch.object(server, 'get_run_dir', return_value=Path('/synthetic')))
                 stack.enter_context(patch.object(server, 'run_task', side_effect=run))
@@ -159,39 +155,3 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         row = self.store.export()['interactions'][0]
         self.assertEqual([x for x in row['events'] if x['kind'] == 'gate'], [])
         self.assertNotIn('CANARY', json.dumps(row))
-
-    def test_history_read_metadata_follows_authorization_and_cannot_break_the_read(self):
-        from test_ha_data import data_engine, START, END
-        from ha_data import MAX_QUERIES
-        engine = data_engine(self.store.path.parent / 'exports', diagnostics=self.recorder)
-        engine.begin('chat')
-        self.addCleanup(engine.end, 'chat')
-        tool_threads.CHATS.bind('chat', THREAD)
-        self.addCleanup(tool_threads.CHATS.release, 'chat')
-        self.recorder.begin('chat', 'addon_page')
-        payload = {
-            'operation': 'history',
-            'thread_id': THREAD,
-            'entity_ids': ['sensor.synthetic'],
-            'start_time': START,
-            'end_time': END,
-        }
-        with (
-            patch.object(engine, 'history', return_value={'series': {}}) as history,
-            patch.object(engine, 'save_result', return_value={'status': 'observed'}),
-        ):
-            self.assertEqual(engine.dispatch(payload), {'status': 'observed'})
-            history.assert_called_once()
-            engine.queries['chat'] = MAX_QUERIES
-            self.assertEqual(engine.dispatch(payload)['status'], 'unavailable')
-            self.assertEqual(history.call_count, 1)
-            engine.queries['chat'] = 0
-            engine.diagnostics = Mock()
-            # A private observer exception must not change an authorized history read.
-            engine.diagnostics.event.side_effect = OSError('PRIVATE_CANARY')
-            self.assertEqual(engine.dispatch(payload), {'status': 'observed'})
-        self.recorder.finish('chat', 'done')
-        reads = [e for e in self.store.export()['interactions'][0]['events'] if e['kind'] == 'ha_read']
-        self.assertEqual(len(reads), 1)
-        self.assertEqual(reads[0]['operation'], 'history')
-        self.assertEqual(reads[0]['domain'], 'sensor')

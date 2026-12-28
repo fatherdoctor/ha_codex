@@ -53,9 +53,7 @@ from ha_client import (
 )
 import policy as protected_policy
 from ha_data import HomeAssistantData
-from ha_call import HomeAssistantCall
 import ha_data_mcp
-import ha_setup_mcp
 import hass_mcp
 import remote_host
 import task_store
@@ -422,15 +420,15 @@ class AppServerSession(SafetyBlockSession):
         super().__init__(*args, **kwargs)
         self.command_redact = command_redact or self.redact
 
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
         """Mask a new command by its own rule while its card is made; the caller holds the lock."""
         if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
-            super()._publish_approval(request_id, method, params, present_name)
+            super()._publish_approval(request_id, method, params)
             return
         command, text_redact = str(params.get("command") or ""), self.redact
         self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
         try:
-            super()._publish_approval(request_id, method, params, present_name)
+            super()._publish_approval(request_id, method, params)
         finally:
             self.redact = text_redact
 
@@ -2303,7 +2301,6 @@ def start_activity(task_id: str, turn_id: str) -> None:
             "started": started,
             "phase_clock": ActivityPhaseClock(started),
             "approval_resolved": None,
-            "call_after_approval_ms": None,
             "timings": None,
         }
 
@@ -2494,10 +2491,6 @@ def append_activity_step(task_id: str, step: dict[str, Any], *, force: bool = Fa
         existing["seq"] = record["seq"]
         if step["status"] != "running" and existing["duration_ms"] is None and step["id"] in clock:
             existing["duration_ms"] = int((now - clock.pop(step["id"])) * 1000)
-            if (existing.get("kind") == "tool_call"
-                    and existing.get("text") == "home_assistant_call · call"
-                    and record.get("approval_resolved") is not None):
-                record["call_after_approval_ms"] = max(0, int((now - record["approval_resolved"]) * 1000))
 
 
 def append_activity_error(task_id: str, message: Any) -> None:
@@ -2605,9 +2598,6 @@ def public_activity_step(step: dict[str, Any]) -> dict[str, Any]:
 TURN_TIMING_TOOLS = {
     "home_assistant_data · exchange_info": "exchange_info",
     "home_assistant · verify": "verify",
-    "home_assistant_call · call": "call",
-    "home_assistant_call · app": "app",
-    "home_assistant_call · app_read": "app_read",
 }
 
 
@@ -2617,9 +2607,6 @@ def summarize_turn_timings(record: dict[str, Any], *, now: float | None = None) 
     steps: dict[str, dict[str, int]] = {
         "exchange_info": {"count": 0, "duration_ms": 0},
         "verify": {"count": 0, "duration_ms": 0},
-        "call": {"count": 0, "duration_ms": 0},
-        "app": {"count": 0, "duration_ms": 0},
-        "app_read": {"count": 0, "duration_ms": 0},
         "checking_changes": {"count": 0, "duration_ms": 0},
     }
     for step in record.get("steps") or []:
@@ -2632,9 +2619,6 @@ def summarize_turn_timings(record: dict[str, Any], *, now: float | None = None) 
             steps[bucket]["count"] += 1
             if isinstance(step.get("duration_ms"), int):
                 steps[bucket]["duration_ms"] += step["duration_ms"]
-    call_after = record.get("call_after_approval_ms")
-    if isinstance(call_after, int):
-        steps["call"]["after_approval_ms"] = call_after
     approval_resolved = record.get("approval_resolved")
     approval_to_answer_ms = (
         max(0, int((end - approval_resolved) * 1000)) if approval_resolved is not None else None
@@ -2656,10 +2640,9 @@ def format_turn_timings(timings: dict[str, Any]) -> str:
     parts = [f"total={timings.get('total_ms', 0)}ms"]
     if timings.get("approval_to_answer_ms") is not None:
         parts.append(f"approval_to_answer={timings['approval_to_answer_ms']}ms")
-    for name in ("exchange_info", "verify", "call", "app", "app_read", "checking_changes"):
+    for name in ("exchange_info", "verify", "checking_changes"):
         entry = steps.get(name) or {"count": 0, "duration_ms": 0}
-        extra = f"/after_approval={entry['after_approval_ms']}ms" if "after_approval_ms" in entry else ""
-        parts.append(f"{name}={entry['count']}x/{entry['duration_ms']}ms{extra}")
+        parts.append(f"{name}={entry['count']}x/{entry['duration_ms']}ms")
     parts.extend(f"{name}={duration}ms" for name, duration in timings["phases_ms"].items())
     parts.append(f"phases_complete={str(timings['phases_complete']).lower()}")
     return "Turn timings: " + ", ".join(parts)
@@ -5385,60 +5368,6 @@ def data_mcp_args() -> list[str]:
             for argument in ("--config", f"mcp_servers.home_assistant_data.{name}={json.dumps(value)}")]
 
 
-# How long Codex waits for one tool call of the home_assistant_call server: longer than its bridge waits for the
-# worker (ha_call_mcp.WAIT_SECONDS), and shorter than the default stall limit.
-CALL_TOOL_TIMEOUT_SECONDS = 585
-
-
-def call_mcp_args() -> list[str]:
-    """Register the tool that changes the house and the tool that changes an app, with the approval mode "prompt".
-
-    With no mode a tool is "auto", and Codex's question then offers "Allow for this session", which ends the
-    questions for the rest of the thread. In "prompt" Codex asks before each call and keeps no remembered
-    answer (codex-rs/core/src/mcp_tool_call.rs, session_mcp_tool_approval_key and
-    normalize_approval_decision_for_mode, at rust-v0.166.0). The third tool, app_read, only reads about apps and
-    is approved ahead like the other read tools.
-
-    An install or an update of an app can take minutes: the worker waits up to 540 s and then 15 s for the
-    readback (ha_call.py), the bridge 570 s (ha_call_mcp.WAIT_SECONDS), and Codex waits for the bridge up to
-    CALL_TOOL_TIMEOUT_SECONDS. All three end before the default stall limit (task_stall_seconds, 600), which
-    counts a quiet tool call as silence.
-
-    In a chat the bridge sends the thread id that Codex puts in each call, and the worker checks that a
-    person attends that chat's running exchange; the worker behind the socket checks the form of the
-    request (ha_call.py).
-    """
-    settings = {
-        "command": sys.executable,
-        "args": [str(Path(__file__).with_name("ha_call_mcp.py"))],
-        "enabled": True,
-        "required": True,
-        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
-        "tool_timeout_sec": CALL_TOOL_TIMEOUT_SECONDS,
-        "tools.call.approval_mode": "prompt",
-        "tools.app.approval_mode": "prompt",
-        "tools.app_read.approval_mode": "approve",
-    }
-    return [argument for name, value in settings.items()
-            for argument in ("--config", f"mcp_servers.home_assistant_call.{name}={json.dumps(value)}")]
-
-
-def setup_mcp_args() -> list[str]:
-    """Register the page chat's editor tools with their per-call approval modes."""
-    settings = {
-        "command": sys.executable,
-        "args": [str(Path(__file__).with_name("ha_setup_mcp.py"))],
-        "enabled": True,
-        "required": False,
-        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
-        "tool_timeout_sec": ha_setup_mcp.WAIT_SECONDS + 10,
-        **{f"tools.{name}.approval_mode": "prompt" for name in ha_setup_mcp.PROMPT_TOOLS},
-        **{f"tools.{name}.approval_mode": "approve" for name in ha_setup_mcp.READ_TOOLS},
-    }
-    return [argument for name, value in settings.items()
-            for argument in ("--config", f"mcp_servers.{ha_setup_mcp.SERVER_NAME}.{name}={json.dumps(value)}")]
-
-
 # Each tool is bounded by its own rules (see docs/app-reference.md): a proposal stays disabled until the
 # owner approves it on the page, and the list leaves out each schedule's chat and model.
 # Without an approval mode, Codex asks for each call, and the chat page cannot show that request.
@@ -5468,7 +5397,7 @@ def github_mcp_args() -> list[str]:
     """The GitHub tools: the worker does the git work with the add-on's sign-in, so Codex never holds it.
 
     github_git is approved ahead. github_push and github_write are "auto" and marked as tools that change something,
-    so Codex asks before them as before home_assistant_call, by the chat's mode: the person in Ask for approval, its
+    so Codex asks before them according to the chat's mode: the person in Ask for approval, its
     own reviewer in Approve for me, nobody in Full access. Unlike "prompt", "auto" also keeps the answer "Allow for
     this chat" while the thread stays loaded (codex-rs/core/src/mcp_tool_call.rs, requires_mcp_tool_approval_for_mode
     and session_mcp_tool_approval_key, at rust-v0.179.0).
@@ -5621,28 +5550,6 @@ def is_live_summary_update(event: dict[str, Any]) -> bool:
     return event.get("type") == "item.updated" and isinstance(item, dict) and item.get("type") == "reasoning"
 
 
-# The tools whose requests the page draws as a save card. An allowed request of theirs keeps "tool_result": "running",
-# then "done", "failed" or "unconfirmed" when its call ends (save_result). A call that never reports its end stays
-# "running", which the page shows as not confirmed once the exchange has ended.
-SETUP_SAVE_TOOLS = frozenset(f"{ha_setup_mcp.SERVER_NAME}.{tool}" for tool in ha_setup_mcp.PROMPT_TOOLS)
-
-
-def save_result(item: dict[str, Any]) -> str:
-    """Return how a finished save call ended: "done", "failed", or "unconfirmed" when the change may have been made.
-
-    The tool's own status decides. A call that ended with an error of its own, such as a timeout, or with an answer that
-    names no status does not tell whether Home Assistant took the change.
-    """
-    try:
-        status = json.loads(item["result"]["content"][0]["text"])["status"]
-    except (KeyError, IndexError, TypeError, ValueError):
-        status = "unconfirmed" if item.get("error") or item.get("result") else None
-    if status == "unconfirmed":
-        return "unconfirmed"
-    # Codex ends a call whose answer is an error as "failed" too (mcp_tool_call.rs at rust-v0.166.0).
-    return "done" if item.get("status") == "completed" and status in (None, "saved") else "failed"
-
-
 def create_approval_session(
     task_id: str, proc: subprocess.Popen | None, prompt: str, final_file: Path,
     session_id: str | None, session_holder: dict[str, str], options: dict[str, Any],
@@ -5712,8 +5619,6 @@ def create_approval_session(
             item["requested_at"] = older.get("requested_at") or utc_now()
             if item["status"] != "pending":
                 item["resolved_at"] = older.get("resolved_at") or utc_now()
-                if item["status"] == "allowed" and item.get("tool") in SETUP_SAVE_TOOLS:
-                    item["tool_result"] = older.get("tool_result") or "running"
                 if item["status"] in {"allowed", "approved"} and older.get("status") in {None, "pending"}:
                     approved_now = True
         note_activity_approvals(task_id, turn_id, records, approved_now)
@@ -5730,27 +5635,6 @@ def create_approval_session(
                 alerts[item["approval_id"]] = threading.Event()
                 notify_permission_async(task_id, item, alerts[item["approval_id"]])
 
-    def note_save_result(item: Any) -> None:
-        """Keep on an allowed save request how its tool call ended (save_result), for the card's line.
-
-        The call is found by its tool and arguments: Codex's request names no item. A request that can be allowed
-        holds its arguments unchanged (approvals._display), so the same JSON text means the same call.
-        """
-        if not isinstance(item, dict) or item.get("type") != "mcp_tool_call":
-            return
-        tool = f"{item.get('server')}.{item.get('tool')}"
-        task = tasks.get(task_id, {})
-        if tool not in SETUP_SAVE_TOOLS or str(task.get("current_turn_id") or "") != turn_id:
-            return
-        arguments = json.dumps(item.get("arguments"), indent=2, sort_keys=True, ensure_ascii=False)
-        records = copy.deepcopy(task.get("approvals") or [])
-        for record in records:
-            if (record.get("tool_result") == "running" and record.get("tool") == tool
-                    and record.get("arguments") == arguments):
-                record["tool_result"] = save_result(item)
-                update_task(task_id, approvals=records)
-                return
-
     def event(event: dict[str, Any]) -> None:
         """Record one event in the task log and the chat's steps, without logging raw RPC requests.
 
@@ -5762,8 +5646,6 @@ def create_approval_session(
             if str(task.get("current_turn_id") or "") == turn_id:
                 task["token_usage"] = {key: event[key] for key in ("last_tokens", "total_tokens", "context_window")}
             return
-        if event.get("type") == "item.completed":
-            note_save_result(event.get("item"))
         event = redact_event(event)
         if not is_live_summary_update(event):
             write_task_log(task_id, "stdout", json.dumps(event))
@@ -6597,7 +6479,6 @@ def start_launch(task_id: str) -> list[str]:
     """Open the launch step and check the sandbox; return the command that starts Codex's app server."""
     # Every exchange runs on the app server, which carries live permission requests.
     args = build_app_server_args()
-    ha_call.begin(task_id)
     start_phase(task_id, "launch", "Starting Codex")
     readiness = sandbox_readiness()
     checkpoint(task_id)
@@ -7229,7 +7110,6 @@ def _run_background_task(
     finally:
         verification.end(task_id)
         ha_data.end(task_id)
-        ha_call.end(task_id)
         take_task_sign_in(task_id)
         try:
             with lock:
@@ -9264,8 +9144,6 @@ verification = Verification(
 )
 ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,
                             read_options=read_options, redact=redact, diagnostics=diagnostics)
-# The one tool that changes the house; the worker sends each call with its own access and keeps no log of it.
-ha_call = HomeAssistantCall(store, ha_token, redact)
 
 
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
@@ -9381,9 +9259,8 @@ def main() -> None:
     threading.Thread(target=attachment_cleanup_loop, daemon=True).start()
     verification.serve(DATA_ROOT / "verification.sock")
     ha_data.serve(DATA_ROOT / "ha-data.sock")
-    ha_call.serve(DATA_ROOT / "ha-call.sock")
-    # The two sockets of the old Remote Control are not served any more; a file one of them left goes once.
-    for old in (DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock"):
+    # Remove socket files left by retired tools and Remote Control.
+    for old in (DATA_ROOT / "ha-call.sock", DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock"):
         try:
             old.unlink(missing_ok=True)
         except OSError as exc:

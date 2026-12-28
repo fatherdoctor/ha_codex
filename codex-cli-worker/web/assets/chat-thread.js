@@ -506,66 +506,13 @@ async function showStatus() {
     if (generation === state.generation) showError(error);
   }
 }
-// The requests drawn as a save card, by tool and operation: the fields each one needs, then those it can have.
-const SAVE_REQUESTS = {
-  "home_assistant_setup.automation save": [["title", "sentence", "request", "config"], ["id"]],
-  "home_assistant_setup.automation restore": [["title", "id"], []],
-  "home_assistant_setup.device name_room": [["device_id"], ["name", "area"]],
-};
-// Kept only while this page is open: the requests answered with Change, the waiting ones with open details, and the
-// answered cards the owner opened.
-const changedRequests = new Set();
-const openDetails = new Set();
+// Kept only while this page is open: the answered cards the owner opened.
 const openedCards = new Set();
-/** Return the title, the plain lines and the headline of a save card, or null for a request with today's card. */
-function saveRequest(approval) {
-  // An allowed request without a result comes from a version that did not keep it, so nothing is claimed about it.
-  if (!approval.can_allow || (approval.status === "allowed" && !approval.tool_result)) return null;
-  let args = null;
-  try { args = JSON.parse(approval.arguments); } catch { return null; }
-  const [needed, optional] = SAVE_REQUESTS[`${approval.tool} ${args?.operation}`] || [];
-  if (!needed || needed.some(name => !(name in args))) return null;
-  const { operation, ...fields } = args;
-  const fits = ([name, value]) => [...needed, ...optional].includes(name) &&
-    (name === "config" ? value?.constructor === Object : typeof value === "string" && value.trim());
-  if (!Object.entries(fields).every(fits)) return null;
-  const { title, sentence, id, name, area } = fields;
-  const now = approval.present_name && `Now: ${approval.present_name}`;
-  if (title) {
-    const lines = operation === "restore" ? ["Puts back the earlier version."] : [`Codex says: ${sentence}`, id && "Changes an automation you have."];
-    return { title, lines: [now, ...lines].filter(Boolean), headline: title };
-  }
-  if (!name && !area) return null;
-  return { lines: [now, name && `Name: ${name}`, area && `Room: ${area}`].filter(Boolean), headline: name || area };
-}
-/** Say how an answered save request ended; "" when nobody was there to answer it. */
-function saveStatus(approval, active) {
-  if (approval.status === "needs_yes") return "";
-  if (approval.status === "allowed" && approval.tool_result === "done") return "Saved";
-  if (approval.status === "allowed" && approval.tool_result === "running" && active) return "Saving";
-  // Home Assistant may have the change: the tool could not confirm it, or the message ended before the call did.
-  if (approval.status === "allowed" && ["unconfirmed", "running"].includes(approval.tool_result)) return "Not confirmed";
-  return changedRequests.has(approval.approval_id) ? "Changing" : "Not saved";
-}
-/** Build the small button that shows or hides the details of a waiting save card. */
-function detailsToggle(details, id) {
-  const toggle = textNode("button", "", "subtle save-toggle");
-  toggle.type = "button";
-  const show = open => {
-    openDetails[open ? "add" : "delete"](id);
-    details.hidden = !open;
-    toggle.textContent = open ? "Hide details" : "Show details";
-    toggle.setAttribute("aria-expanded", String(open));
-  };
-  toggle.onclick = () => show(details.hidden);
-  show(openDetails.has(id));
-  return toggle;
-}
 /** Return the first line of what a permission request asked for, for its closed line. */
 function approvalHeadline(approval) {
   const plain = approval.confirmation || {};
   const first = [
-    saveRequest(approval)?.headline, approval.command, approval.action, plain.what, approval.tool, approval.network,
+    approval.command, approval.action, plain.what, approval.tool, approval.network,
     approval.changes?.[0]?.path, approval.scope,
   ].find(value => typeof value === "string" && value.trim());
   return first ? first.trim().split("\n")[0] : "";
@@ -582,7 +529,7 @@ function cardBox(text, className) {
 function approvalCard(approval, pending, status, headline) {
   if (pending) return textNode("section", "", "permission-card");
   const card = textNode("details", "", "permission-card disclosure is-answered");
-  // An answered card keeps the place it was opened to across a redraw, as the waiting card's details do.
+  // An answered card keeps the place it was opened to across a redraw.
   card.open = openedCards.has(approval.approval_id);
   card.addEventListener("toggle", () => openedCards[card.open ? "add" : "delete"](approval.approval_id));
   const summary = textNode("summary", "");
@@ -676,21 +623,19 @@ document.addEventListener("chat-view", () => {
  * Show a native permission request as text, with its precise action and scope. While it waits for the owner it is a full
  * card with its answers: Allow once and Deny, and the worker's chat-wide answer when it offers one (its label and meaning
  * come from the worker). Once answered (or expired) it shrinks to one closed line, such as "Allowed once: ls
- * /homeassistant", that opens to the same details. A save request (saveRequest) waits as a plain card with Save, Change
- * and Cancel, and all of the above is folded below them. A tool's own question has a card of its own (renderQuestion).
+ * /homeassistant", that opens to the same details. A tool's own question has a card of its own (renderQuestion).
  */
 function renderApproval(approval, taskId, turnId, active) {
   if (approval.kind === "question") return renderQuestion(approval, taskId, turnId, active);
   const pending = active && approval.status === "pending";
-  const save = saveRequest(approval);
   const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired", needs_yes: "Needs your yes" };
   // The worker names a chat-wide answer, such as "Allowed for this chat".
   const answered = (approval.status === "allowed" && approval.allowed_for) || statuses[approval.status];
-  const status = pending ? "Permission needed" : (save && saveStatus(approval, active)) || answered || "Expired";
+  const status = pending ? "Permission needed" : answered || "Expired";
   const card = approvalCard(approval, pending, status, approvalHeadline(approval));
-  card.classList.toggle("save-card", Boolean(save));
   card.setAttribute("aria-label", "Permission request");
-  const body = pending && save ? textNode("div", "", "save-details") : card;
+  // The card holds the waiting answers and the answered details in the same place.
+  const body = card;
   if (pending) body.append(textNode("strong", status));
   const plain = approval.confirmation || {};
   for (const [key, label] of [["what", "What changes"], ["where", "Where"], ["effect", "The effect"]]) {
@@ -715,46 +660,18 @@ function renderApproval(approval, taskId, turnId, active) {
     const actions = textNode("div", "", "choices");
     actions.setAttribute("role", "group");
     actions.setAttribute("aria-label", "Permission decision");
-    const answers = save
-      ? [["allow", "Save"], ["deny", "Change", changeRequest], ["deny", "Cancel"]]
-      : [["allow", "Allow once"], ["deny", "Deny"]];
+    const answers = [["allow", "Allow once"], ["deny", "Deny"]];
     if (approval.can_allow_chat && approval.chat_label) answers.push(["allow_chat", approval.chat_label]);
-    for (const [decision, label, send = sendApproval] of answers) {
-      const button = pushButton(label, `${save && decision === "allow" ? "" : "subtle "}permission-action`,
-        () => send(taskId, turnId, approval.approval_id, decision));
+    for (const [decision, label] of answers) {
+      const button = pushButton(label, "subtle permission-action",
+        () => sendApproval(taskId, turnId, approval.approval_id, decision));
       button.dataset.canAllow = String(decision === "deny" || approval.can_allow);
       button.disabled = state.busy || button.dataset.canAllow === "false";
       actions.append(button);
     }
-    if (save) {
-      if (save.title) card.append(textNode("strong", save.title));
-      card.append(...save.lines.map(line => textNode("p", line)), actions, detailsToggle(body, approval.approval_id), body);
-    } else card.append(actions);
+    card.append(actions);
   }
   return card;
-}
-// After Change: the chat whose message box asks what should be different, and the messages it had then.
-let changeHint = null;
-/** Ask in the message box what should be different, until that chat has its next message. */
-function placeChangeHint() {
-  const box = $("message");
-  box.dataset.hint ||= box.placeholder;
-  const here = changeHint?.id === state.id;
-  if (here && messageIds(state.task).some(id => !changeHint.known.includes(id))) changeHint = null;
-  box.placeholder = here && changeHint ? "What should be different?" : box.dataset.hint;
-}
-document.addEventListener("chat-view", placeChangeHint);
-/** Refuse a save request as Cancel does, then let the owner write what should be different. */
-async function changeRequest(taskId, turnId, approvalId, decision) {
-  changedRequests.add(approvalId);
-  if (await sendApproval(taskId, turnId, approvalId, decision)) {
-    changeHint = { id: taskId, known: messageIds(state.task) };
-    placeChangeHint();
-    $("message").focus();
-  } else {
-    changedRequests.delete(approvalId);
-    renderTask(true);
-  }
 }
 /** Reply to the live request, with the values of an answer to a tool's form; true once the worker took it. */
 async function sendApproval(taskId, turnId, approvalId, decision, content) {

@@ -677,11 +677,11 @@ h1 {
   font-size: calc(12px * var(--text-scale));
   color: var(--muted);
 }
-/* The Save of a save request, the Send answer of a tool's question and the "Write instructions" of the note above the
-   message box are filled, and "Show details" is a small pill. chat-dialogs.css, with the shape of the buttons, loads
-   later, so each rule here names two classes or more, or an id, and wins over it. */
+/* The Send answer of a tool's question and the "Write instructions" of the note above the message box are filled.
+   chat-dialogs.css, with the shape of the buttons, loads later, so each rule here names two classes or more, or an
+   id, and wins over it. */
 #agents-hint-open,
-:is(.save-card, .question-card) .permission-action:not(.subtle) {
+.question-card .permission-action:not(.subtle) {
   background-color: var(--ha-color-fill-primary-loud-resting, var(--accent));
   color: var(--ha-color-on-primary-loud, var(--on-accent));
 }
@@ -691,12 +691,7 @@ h1 {
   border-radius: calc(var(--tap-height) / 2);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.save-card .save-toggle {
-  min-height: 32px;
-  margin-top: 8px;
-  padding: 0 12px;
-}
-details.permission-card:is(.save-card, .question-card, .choice-card).is-answered > summary .permission-headline {
+details.permission-card:is(.question-card, .choice-card).is-answered > summary .permission-headline {
   font-family: inherit;
 }
 /* A question of Codex with choices: the question in strong text; the opened line shows the whole choice. */
@@ -787,14 +782,10 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   cursor: not-allowed;
 }
 @media (pointer: coarse), (max-width: 700px) {
-  /* The pills stay 40 and 32 px high; the area that takes a tap is 44 px. */
+  /* The pill stays 40 px high; the area that takes a tap is 44 px. */
   :root {
     --tap-height: 44px;
     --tap-edge: 2px;
-  }
-  .save-card .save-toggle {
-    min-height: 44px;
-    border-width: 6px 0;
   }
   /* As the message box: a phone zooms the page into a field with smaller text. */
   .question-input {

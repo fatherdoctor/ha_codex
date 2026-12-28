@@ -53,10 +53,6 @@ class ImageModulesTests(unittest.TestCase):
                 missing[name] = sorted(needed)
         self.assertEqual(missing, {}, "modules imported in the image but not copied to /")
 
-    def test_the_call_tool_takes_its_name_matcher_into_the_image(self):
-        self.assertIn("name_match", local_imports(WORKER / "ha_call.py"))
-        self.assertIn("name_match.py", root_copies((WORKER / "Dockerfile").read_text(encoding="utf-8")))
-
 
 class HomeAssistantCommandTests(unittest.TestCase):
     """The commands ha and ha-ws. The image build itself starts both, on each architecture."""
