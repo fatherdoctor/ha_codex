@@ -1,5 +1,7 @@
 // Update banners against web_fixture.py, phone and desktop: each shows its version, Dismiss hides it for that
-// version only, and the update banner links to the app's Info page in the top window.
+// version only, and the update banner links to the app's Info page in the top window. At the foot, the words the
+// page shows, in one table: a first install and an update read alike, and the GitHub card's two sentences name
+// Full access, where a command runs with no sandbox.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const base = 'http://127.0.0.1:9137/preview/';
@@ -10,11 +12,39 @@ async function open(context, status) {
  await page.route('**/update-status', route => route.fulfill({json: {ok: true, ...status}}));
  await page.goto(base);
  await page.locator('.chat-row').first().waitFor();
- // The banner script asks once at load; wait until it has answered.
+ // The banner script asks once at load. Both banners start hidden and #restart-banner-text carries the page's own
+ // words from the start, so this wait cannot tell whether the script answered; a row that expects a banner waits
+ // for that banner instead (waitFor below), which is the wait that makes its words real.
  await page.waitForFunction(() => document.getElementById('update-banner-open').hasAttribute('href')
    || document.getElementById('update-banner').hidden === document.getElementById('restart-banner').hidden);
  return {page, errors};
 }
+
+/** What the restart banner says about the rest of the work, whichever version it names. */
+const RESTARTS = 'The chat works now; restart Home Assistant when it suits you to load the integration.';
+const NONE = {restart_version: null, update_version: null, info_url: null};
+
+/**
+ * One row per case: the worker's answer, the banners the script must put on the screen, then each part of the page
+ * and the words that part must hold. A row is red when the words lose a part, when the script stops writing them
+ * (its own function is gone with a broken file), and when a banner stays folded while it has words to say.
+ */
+const WORD_ROWS = [
+ {name: 'a first install', status: {restart_version: '0.5.0', update_version: null, info_url: null},
+  onScreen: ['#restart-banner'],
+  parts: [['#restart-banner-text', ['Version 0.5.0 is installed.', 'The chat works now;', RESTARTS]]]},
+ {name: 'an update', status: {restart_version: '0.6.0', update_version: '0.6.1',
+   info_url: '/config/app/local_codex_cli_worker/info'},
+  onScreen: ['#restart-banner', '#update-banner'],
+  parts: [['#restart-banner-text', ['Version 0.6.0 is installed.', 'The chat works now;', RESTARTS]],
+          ['#update-banner-text', ['Update available: version 0.6.1']]]},
+ {name: 'the GitHub card, both sentences', status: NONE, onScreen: [],
+  parts: [['#github-section', ['The add-on keeps the sign-in', 'never sees it',
+    'every push goes through the push guard first', 'uses the add-on\'s sign-in only through the add-on',
+    'No credential is written into a repository']]],
+  // Both sentences carry the condition, and no other line of the card does.
+  counted: 'except in Full access'},
+];
 
 (async () => {
  const browser = await chromium.launch({headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage']});
@@ -25,7 +55,7 @@ async function open(context, status) {
    let {page, errors} = await open(context, both);
    await page.locator('#restart-banner').waitFor();
    assert.equal(await page.locator('#restart-banner-text').textContent(),
-     'Version 0.5.0 is installed. Restart Home Assistant to finish.');
+     `Version 0.5.0 is installed. ${RESTARTS}`);
    assert.equal(await page.locator('#update-banner-text').textContent(), 'Update available: version 0.5.1');
    const link = page.locator('#update-banner-open');
    assert.equal(await link.isVisible(), true, `${width}: the Info page link shows`);
@@ -58,12 +88,40 @@ async function open(context, status) {
    await page.close();
 
    // Nothing to say: no banner.
-   ({page, errors} = await open(context, {restart_version: null, update_version: null, info_url: null}));
+   ({page, errors} = await open(context, NONE));
    assert.equal(await page.locator('#restart-banner').isHidden(), true);
    assert.equal(await page.locator('#update-banner').isHidden(), true);
    assert.deepEqual(errors, []);
    await context.close();
   }
+
+  // The words once, one row of WORD_ROWS at a time.
+  const words = await browser.newContext({viewport: {width: 1280, height: 900}});
+  for (const row of WORD_ROWS) {
+   const {page, errors} = await open(words, row.status);
+   // The banner script parsed and ran: its own function is on the page.
+   assert.equal(await page.evaluate(() => typeof loadUpdateBanners), 'function',
+     `${row.name}: the banner script ran`);
+   for (const id of row.onScreen) {
+    // The wait for the banner is the sync with the script: it un-hides the banner and writes its words in one
+    // turn, so a banner that waits into view already carries them. One that never comes times out, which is the
+    // red this row is for.
+    await page.locator(id).waitFor({timeout: 10000});
+    assert.equal(await page.locator(id).isVisible(), true, `${row.name}: ${id} is on the screen`);
+   }
+   for (const [where, holds] of row.parts) {
+    const text = await page.locator(where).textContent();
+    for (const part of holds)
+     assert.ok(text.includes(part), `${row.name}: ${where} holds "${part}", and shows: ${text}`);
+   }
+   if (row.counted) {
+    const text = await page.locator(row.parts[0][0]).textContent();
+    assert.equal(text.split(row.counted).length - 1, 2, `${row.name}: "${row.counted}" in both sentences`);
+   }
+   assert.deepEqual(errors, []);
+   await page.close();
+  }
+  await words.close();
   console.log('browser_update_banner PASS');
  } finally {
   await browser.close();
