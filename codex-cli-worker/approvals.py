@@ -1,8 +1,8 @@
 """Bridge Codex app-server turns to explicit, single-action user approvals.
 
 The worker owns the process and authentication. This adapter owns JSON-RPC correlation and live requests; only redacted
-display records leave it. Approval responses never install command rules. The one wider answer, "Allow for this chat", is
-Codex's own session decision for a command, a file change or a GitHub tool, kept in memory for the loaded thread only.
+display records leave it. Approval responses never install command rules. The one wider answer, "Allow for this chat",
+is Codex's own session decision for a command, a file change or a GitHub tool, kept in memory for the loaded thread only.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import ha_setup_mcp
 import hass_mcp
 import policy
 from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
+from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
@@ -45,41 +46,40 @@ QUESTION_FIELD_LIMIT = 12
 QUESTION_OPTION_LIMIT = 50
 QUESTION_LINK_LIMIT = 2000
 # The answers the page can send. "allow_chat" is the page's word, never a protocol value: the worker alone maps it to
-# Codex's session answer (decide), and only for a request that offers it (can_allow_chat). "answer" is for
-# a tool's question only, which takes no "allow".
+# Codex's session answer (decide), and only for a request that offers it. "answer" is for a tool's question only.
 DECISIONS = frozenset({"allow", "allow_chat", "answer", "deny"})
-# Codex's session decision for a command or a file change (app-server-protocol v2/item.rs at rust-v0.166.0). Codex
-# then runs the same command in the same folder, or changes the same files, without a new question while the thread
-# stays loaded (core tools/sandboxing.rs, with_cached_approval). The cache is in memory: a new process or a thread
-# that unloads and resumes starts empty.
+# Codex's session decision for a command or a file change (app-server-protocol v2/item.rs at rust-v0.166.0): Codex then
+# runs the same command in the same folder, or changes the same files, without a new question while the thread stays
+# loaded (core tools/sandboxing.rs, with_cached_approval). The cache is in memory and starts empty after a new process.
 SESSION_DECISION = "acceptForSession"
 
+# turn/steer adds one text to the turn that runs now. It carries the turn's own model and permissions, as its start
+# carried them; each reply is tracked on its own, and a refusal is the steer's answer, never an end of the run.
+STEER_REQUEST = "turn/steer"
+STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
+STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as lost.
+STEER_LOST = "The chat stopped before the added text got an answer."
+
 # The (server, tool) pairs whose action requests get a page card: the tools that change something, those of the other
-# modules by the lists there. The tools of the ChatGPT apps get a card too (app_tool_request). Codex's question about
-# any other server or tool is still declined (_elicitation_refusal).
+# modules by the lists there; the ChatGPT apps get a card too (app_tool_request). Any other question is declined.
 TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
                         *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
                         *((github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS),
                         *((ha_setup_mcp.SERVER_NAME, tool) for tool in ha_setup_mcp.PROMPT_TOOLS)})
 
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
-# arguments in tool_params. The tool name is only in its message, which for a tool outside the ChatGPT apps is always
-# this sentence (codex-rs/core/src/mcp_tool_call.rs, build_mcp_tool_approval_fallback_message).
+# arguments in tool_params; the tool name is only in its message (codex-rs/core/src/mcp_tool_call.rs fallback sentence).
 _TOOL_QUESTION = re.compile(r'Allow the ([A-Za-z0-9_-]{1,64}) MCP server to run tool "([A-Za-z0-9_-]{1,64})"\?')
 
 _SERVER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-# CODEX_APPS_SERVER is the server through which Codex reaches the ChatGPT apps (GitHub, Calendar and others connected
-# to the ChatGPT account). Codex asks before an app tool call in the same form, but its message is either "Allow <app>
-# to run tool "<tool>"?" or a sentence that OpenAI writes for that tool, such as "Allow GitHub to add a comment to a
-# pull request?" (codex-rs/core/src/mcp_tool_approval_templates.rs at rust-v0.166.0). So the tool is named from the
-# message when it has the first form, else from the tool title in _meta.
+# CODEX_APPS_SERVER is the server through which Codex reaches the ChatGPT apps. Its question has the same form, but its
+# message is either "Allow <app> to run tool "<tool>"?" or an OpenAI-written sentence (mcp_tool_approval_templates.rs at
+# rust-v0.166.0): the tool is named from the message in the first form, else from the tool title in _meta.
 _APP_TOOL_QUESTION = re.compile(r'Allow .{1,64} to run tool "([A-Za-z0-9_.-]{1,128})"\?')
 # An app or tool title is shown only when it is a short plain name; anything else reads as the generic word.
 _PLAIN_TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}")
-# The log line names a tool in the characters of the first-form tool name only, so a title with spaces and a period
-# cannot add a second sentence to the line.
-_NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")
+_NOT_LOG_NAME = re.compile(r"[^A-Za-z0-9_.-]")  # The log line names a tool in first-form characters only.
 
 # The characters that only set the reading direction (Unicode's Bidi_Control), and the diff shown for a new empty file.
 _DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
@@ -95,8 +95,7 @@ def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
     words = None
     if record.get("kind") == "tool" and server == github_mcp.SERVER_NAME:
         words = github_mcp.card_words(tool, record)
-    if (record.get("kind") == "tool" and record["can_allow"]
-            and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
+    if record.get("kind") == "tool" and record["can_allow"] and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS:
         words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
     return words or confirmation(record)
 
@@ -187,8 +186,7 @@ def _question_options(schema: dict[str, Any]) -> list[dict[str, str]]:
         values = schema["enum"]
         labels = values if schema.get("enumNames") is None else schema["enumNames"]
     if (not isinstance(values, list) or not isinstance(labels, list) or len(values) != len(labels)
-            or not 1 <= len(values) <= QUESTION_OPTION_LIMIT or not all(isinstance(text, str) for text in values + labels)
-            or len(set(values)) != len(values)):
+            or not 1 <= len(values) <= QUESTION_OPTION_LIMIT or not all(isinstance(text, str) for text in values + labels) or len(set(values)) != len(values)):
         raise ValueError("unsupported options")
     return [{"value": value, "label": label} for value, label in zip(values, labels)]
 
@@ -223,13 +221,10 @@ def _question_field(name: str, schema: Any, required: bool) -> dict[str, Any]:
     return field
 
 def _question_fields(schema: Any) -> list[dict[str, Any]]:
-    """Read a tool's flat form; raise ValueError when any part of it is outside the supported shape.
-
-    The shape is McpElicitationSchema (codex-rs/app-server-protocol/src/protocol/v2/mcp.rs at rust-v0.179.0) without
-    the list fields (choices of more than one) and without the text formats (email, uri, date, date-time).
+    """Read a tool's flat form; raise ValueError when any part of it is outside the supported shape. The shape is
+    McpElicitationSchema (app-server-protocol v2/mcp.rs at rust-v0.179.0) without the list fields and the text formats.
     """
-    if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {
-            "$schema", "type", "properties", "required"}:
+    if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {"$schema", "type", "properties", "required"}:
         raise ValueError("unsupported form")
     properties, required = schema.get("properties"), schema.get("required") or []
     if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
@@ -239,8 +234,7 @@ def _question_fields(schema: Any) -> list[dict[str, Any]]:
 
 def _question_link(address: Any) -> dict[str, str]:
     """Return the address and its host, or raise ValueError when a browser could open something else than it shows."""
-    if (not isinstance(address, str) or not address.startswith("https://") or len(address) > QUESTION_LINK_LIMIT
-            or not address.isprintable() or " " in address or "\\" in address):
+    if (not isinstance(address, str) or not address.startswith("https://") or len(address) > QUESTION_LINK_LIMIT or not address.isprintable() or " " in address or "\\" in address):  # A browser could open something else.
         raise ValueError("unsupported link")
     parts = urlsplit(address)
     _ = parts.port  # A port that is no number raises ValueError.
@@ -261,55 +255,27 @@ def _check_answer(fields: list[dict[str, Any]], content: Any) -> None:
         elif problem := _value_problem(field, content[field["name"]]):
             raise ValueError(f"{field['label']}: the answer {problem}.")
 
-# Codex's reviewer reports each review it makes in an Auto-review chat (app-server-protocol common.rs at
-# rust-v0.166.0). It sends no request: it allows or denies in place of the person.
-AUTO_REVIEW_EVENTS = {"item/autoApprovalReview/started", "item/autoApprovalReview/completed"}
-AUTO_REVIEW_STATUSES = {"inProgress", "approved", "denied", "timedOut", "aborted"}
-AUTO_REVIEW_RISKS = {"low", "medium", "high", "critical"}
-AUTO_REVIEW_RATIONALE_LIMIT = 500
-
-def auto_review_event(method: str, params: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
-    """Return the chat event for one review by Codex's reviewer: its id, status, risk, what it checked and why.
-
-    Only known words pass: an unknown status reads as "unknown" and is shown as not allowed. The reviewer's reason is
-    model text, so it is redacted and clipped like any other text the chat shows.
-    """
-    review = params.get("review") if isinstance(params.get("review"), dict) else {}
-    action = params.get("action") if isinstance(params.get("action"), dict) else {}
-    # A list or an object is not a word, and a set lookup of it would raise, so only text is looked up.
-    status = review.get("status") if isinstance(review.get("status"), str) else None
-    if method.endswith("/started"):
-        status = "inProgress"
-    elif status not in AUTO_REVIEW_STATUSES - {"inProgress"}:
-        status = "unknown"
-    risk = review.get("riskLevel") if isinstance(review.get("riskLevel"), str) else ""
-    rationale = review.get("rationale") if isinstance(review.get("rationale"), str) else ""
-    return {"type": "auto_review", "review_id": str(params.get("reviewId") or "")[:128], "status": status,
-            "risk_level": risk if risk in AUTO_REVIEW_RISKS else "", "action": str(action.get("type") or "")[:40],
-            "rationale": redact(rationale)[:AUTO_REVIEW_RATIONALE_LIMIT]}
-
 class AppServerSession:
     """Run one app-server turn and correlate each user decision with its request.
 
     All state and writes use the worker's reentrant lock, including cancellation and the HTTP decision route. A browser
     cannot supply protocol request IDs, commands, permission scopes, or policy amendments.
 
-    The session works in one of two ways:
-    - It owns the connection (the default): one new app-server process for one exchange. The session sends initialize,
-      then thread/start or thread/resume, then turn/start, and close ends the process input.
-    - It does not own the connection (owns_connection=False): the process is shared by many chats and the thread in
-      thread_params["threadId"] is already loaded. The session sends only turn/start, as the caller built it; the
-      caller names the chat's model in turn_params, because no thread request carries it to a loaded thread. Its
-      request IDs are unique to the session, so a reader of the shared output can give each reply to its session
-      (owns_request). Close interrupts a running turn and leaves the input open for the other chats. The caller routes
-      each message of the shared output by thread id and request ID; read is for an owned connection only, because on
-      a shared output it would take the lines of the other chats.
+    The session owns the connection (the default): one new app-server process for one exchange; it sends initialize,
+    then thread/start or thread/resume, then turn/start, and close ends the process input. With owns_connection=False
+    the process is shared by many chats and the thread in thread_params["threadId"] is already loaded: the session
+    sends only turn/start, as the caller built it, and the caller names the chat's model in turn_params, because no
+    thread request carries it to a loaded thread. Its request IDs are unique to the session, so a reader of the shared
+    output can give each reply to its session (owns_request). Close interrupts this chat's turn and its helpers' turns
+    (child_turns), and leaves the input open for the other chats. The caller routes each message by thread id and
+    request ID; read is for an owned connection only, because on a shared output it would take the lines of the others.
 
-    With unattended=True nobody is there to answer (a scheduled run). Each request is recorded as "needs_yes" and
-    refused at once. It never waits, so it can never be allowed later.
+    With unattended=True nobody is there to answer (a scheduled run): each request is recorded as "needs_yes" and
+    refused at once, so it can never be allowed later. With a command (COMMANDS) the command's own request goes out
+    in place of turn/start, with turn_params as its fields, and only the command's own item gives the answer.
 
-    With a command (COMMANDS: "compact" or "review") the command's own request goes out in place of turn/start, with
-    turn_params as its fields, and only the command's own item gives the answer.
+    With steer(text) one more text joins the turn that runs now; each reply is tracked on its own, a refusal is that
+    steer's answer and never ends the run, and a stop or a lost connection ends every wait with a refusal, not a block.
     """
 
     def __init__(
@@ -327,8 +293,7 @@ class AppServerSession:
         self.unattended = unattended
         self.read_only_option = read_only_option  # The app option "Sandbox mode" is read-only (policy.app_tool_declined).
         self._turn_method, self._answer_item = COMMANDS[command]
-        # The prefix of every request ID that this session sends. On a shared connection a reply has no thread id,
-        # so the ID alone says which session sent the request.
+        # The prefix of every request ID this session sends: on a shared connection the ID alone says who sent it.
         self.request_prefix = "worker" if owns_connection else f"worker-{uuid.uuid4().hex}"
         self.lock = lock
         self.thread_params = copy.deepcopy(thread_params)
@@ -343,16 +308,16 @@ class AppServerSession:
         self.last_activity = time.monotonic()
         self.error = ""
         self.returncode = 1
-        self.thread_id = ""
-        self.turn_id = ""
-        # The threads of the helpers that this chat started, and of the helpers of those. On a shared connection the
-        # host puts the chat's own set here (CodexHost.attach), because a helper can outlive the message.
+        self.thread_id = self.turn_id = ""
+        # The helpers this chat started, and theirs, with the turn each runs now; the host fills both on attach.
         self.child_threads: set[str] = set()
-        self._closed =self._turn_ended = self._turn_requested = False
+        self.child_turns: dict[str, str] = {}
+        self.stopped = self._closed = self._turn_ended = self._turn_requested = False  # stopped: closed before its turn ended.
         self._next_id = 0
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
+        self._steers: dict[Any, dict[str, Any]] = {}  # Each steer that waits for its answer, by its request id.
         self._naming: set[Any] = set()  # The ids of the save requests whose card waits for a name (_publish_tool).
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
@@ -372,12 +337,13 @@ class AppServerSession:
         self.writer.write(json.dumps(message) + "\n")
         self.writer.flush()
 
-    def _request(self, method: str, params: dict[str, Any]) -> None:
-        """Send a client request with a namespace distinct from server request IDs."""
+    def _request(self, method: str, params: dict[str, Any]) -> str:
+        """Send a client request with a namespace distinct from server request IDs; return its ID."""
         self._next_id += 1
         request_id = f"{self.request_prefix}-{self._next_id}"
         self._requests[request_id] = method
         self._write({"id": request_id, "method": method, "params": params})
+        return request_id
 
     def owns_request(self, request_id: Any) -> bool:
         """Return True when the ID has this session's prefix, also when it no longer waits: _reply ignores an unknown ID."""
@@ -385,15 +351,12 @@ class AppServerSession:
 
     @property
     def turn_running(self) -> bool:
-        """Return True when turn/start was sent, Codex did not refuse it, and turn/completed has not arrived.
-
-        On a shared connection, a caller reads this after close: the turn can still run in the process. Close sends
-        turn/interrupt when it knows the turn id; when the reply to turn/start comes later, the session sends it
-        then. The session still reads that reply and turn/completed after close, so the value turns False when the
-        turn ends. On an owned connection close ends the process, and the value is not kept after close.
+        """Return True when turn/start was sent, Codex did not refuse it, and turn/completed has not arrived. On a
+        shared connection a caller reads this after close: the turn can still run in the process, and the value turns
+        False when the turn and, after a stop, its helpers' turns end. On an owned connection it is not kept.
         """
         with self.lock:
-            return self._turn_requested and not self._turn_ended
+            return (self._turn_requested and not self._turn_ended) or (self.stopped and bool(self.child_turns))
 
     def start(self) -> None:
         """Initialize the protocol, then thread and turn follow the replies; on a shared connection start the turn at once."""
@@ -414,10 +377,10 @@ class AppServerSession:
         self._request(self._turn_method, params)
 
     def _interrupt(self) -> None:
-        """Ask Codex to stop the turn; when the write fails, the process is gone and the turn with it."""
-        with suppress(OSError, ValueError):
-            self._write({"id": f"{self.request_prefix}-stop", "method": "turn/interrupt",
-                         "params": {"threadId": self.thread_id, "turnId": self.turn_id}})
+        """Ask Codex to stop this chat's turn and each running turn of its helpers; a failed write means the process is gone."""
+        for count, (thread_id, turn_id) in enumerate([t for t in [(self.thread_id, self.turn_id), *self.child_turns.items()] if t[0] and t[1]]):
+            with suppress(OSError, ValueError):
+                self._write({"id": f"{self.request_prefix}-stop" + (f"-{count}" if count else ""), "method": "turn/interrupt", "params": {"threadId": thread_id, "turnId": turn_id}})
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""
@@ -443,12 +406,16 @@ class AppServerSession:
         with self.lock:
             if self._closed:
                 return
-            self._closed = True
-            if self.thread_id and self.turn_id and not self._turn_ended:
+            self._closed, self.stopped = True, not self._turn_ended
+            if self.stopped:  # _interrupt skips a turn whose id the reply has not named yet.
                 self._interrupt()
             self._pending.clear()
             self._pending_files.clear()
             self._questions.clear()
+            for steer in self._steers.values():  # A stop ends every steer wait with a refusal: the run is gone.
+                steer["reply"] = steer["reply"] or {"error": {"code": -32000, "message": STEER_LOST}}
+                steer["event"].set()
+            self._steers.clear()
             self._reasoning_summaries.clear()
             for record in self._records:
                 if record["status"] == "pending":
@@ -472,8 +439,7 @@ class AppServerSession:
     def _publish_tool(self, request_id: Any, params: dict[str, Any]) -> None:
         """Publish a tool request; a save that changes an existing thing first gets its name, read without the lock."""
         (server, tool), args = self._tool_card(params), params["_meta"].get("tool_params")
-        if (request_id in self._naming or server != ha_setup_mcp.SERVER_NAME
-                or not ha_setup.can_read_name(tool, args)):
+        if request_id in self._naming or server != ha_setup_mcp.SERVER_NAME or not ha_setup.can_read_name(tool, args):
             self._publish_approval(request_id, TOOL_APPROVAL, params)
             return
         self._naming.add(request_id)
@@ -501,9 +467,8 @@ class AppServerSession:
             return
         reason, _ = self._display(params.get("reason"))
         clipped = False
-        # Anything but a new command, such as input typed into a running one, is shown but never allowed.
+        # The counter's kind: a new command, input to a running one (shown, never allowed), a file change, or another.
         request_kind = params.get("kind", "command") if method == COMMAND_APPROVAL else ""
-        # The counter's kind: a new command, input to a running one, a file change, or another request (a tool's too).
         prompt_kind = "file_change" if kind == "file_change" else "other"
         if kind == "command":
             prompt_kind = {"command": "command", "writeStdin": "command_input"}.get(request_kind, "other")
@@ -530,8 +495,7 @@ class AppServerSession:
             record["command"], truncated = self._display(params.get("command"))
             record["cwd"], folder_truncated = self._display(params.get("cwd"))
             clipped |= truncated or folder_truncated
-            record["scope"] = ("Allow this command once outside the configured sandbox. It may access the network and files "
-                               "available to the app, including files outside /homeassistant.")
+            record["scope"] = "Allow this command once outside the configured sandbox. It may access the network and files available to the app, including files outside /homeassistant."
             if request_kind == "writeStdin":
                 record["scope"] = "Send this input to a command that is already running outside the configured sandbox."
             record["can_allow"] = bool(record["command"] and record["cwd"]) and request_kind == "command"
@@ -542,16 +506,14 @@ class AppServerSession:
             record["changes"] = copy.deepcopy(self._file_changes.get(str(params.get("itemId")), []))
             record["scope"] = "Allow these file changes once, including any listed paths outside /homeassistant."
             record["can_allow"] = bool(record["changes"]) and all(
-                change.get("path") and change.get("diff") and change.get("kind") in {"add", "update", "delete"}
-                for change in record["changes"])
+                change.get("path") and change.get("diff") and change.get("kind") in {"add", "update", "delete"} for change in record["changes"])
             clipped |= any(change.get("truncated") or change.get("redacted") for change in record["changes"])
         if clipped:
             record["can_allow"] = False
         if request_kind == "writeStdin":
             record["note"] = "Input to a running command cannot be allowed here. Deny it and ask for the whole action as one command."
         elif kind == "tool" and record["can_allow"]:
-            record["note"] = ("Known credentials are hidden. Allow once runs this call only; it does not change your "
-                              "permission mode or approve the next call.")
+            record["note"] = "Known credentials are hidden. Allow once runs this call only; it does not change your permission mode or approve the next call."
         elif request_kind not in ("", "command"):
             record["note"] = "This kind of request cannot be allowed here. Deny it and ask for a single command or file change."
         elif not record["can_allow"]:
@@ -562,8 +524,7 @@ class AppServerSession:
         record["confirmation"] = _tool_confirmation(record)
         self._records.append(record)
         if self.unattended:
-            # Saved before the answer. If the save fails, the error ends the exchange and Codex gets no answer.
-            # The request never enters _pending, so decide cannot allow it.
+            # Saved before the answer: a failed save ends the exchange, and the request never enters _pending.
             self.on_approvals(copy.deepcopy(self._records))
             self._write({"id": request_id, "result": decision_result(kind, "deny")})
             return
@@ -576,12 +537,10 @@ class AppServerSession:
     def _chat_offer(self, record: dict[str, Any], persist: Any = None) -> dict[str, Any]:
         """Say whether the card offers "Allow for this chat", with the button's label and what it means here.
 
-        A command, a file change or a GitHub tool that can be allowed once gets it, a tool only when Codex offers it too
-        (github_mcp.chat_words). For a command the offer does not follow the request's availableDecisions: Codex
-        0.166.0 lists acceptForSession for a network request only, yet takes it for any command and keeps it for
-        that exact command, folder and sandbox (app-server does not check the answer against the list; core caches
-        by ApprovalAction keys). test_live_proofs.py proves this on the pinned CLI, so a pin that changes it fails.
-        On the start path the Codex process ends with the exchange, so the answer lasts for this message only.
+        A command, a file change or a GitHub tool that can be allowed once gets it, a tool only when Codex offers it
+        too (github_mcp.chat_words). For a command the offer does not follow availableDecisions: Codex 0.166.0 lists
+        acceptForSession for a network request only, yet takes it for any command and keeps it for that exact command,
+        folder and sandbox; test_live_proofs.py proves this on the pinned CLI. On the start path the answer is for one message.
         """
         tool = record["kind"] == "tool"
         what = github_mcp.chat_words(record["tool"], persist) if tool else ""
@@ -593,8 +552,7 @@ class AppServerSession:
             what = f"Codex reaches {record['network']} without asking again"
         elif not tool:
             what = "Codex runs this same command in this folder without asking again"
-        span, lasts = (("this message", "until this message is done") if self.owns_connection
-                       else ("this chat", "until the chat is paused or the app restarts. This also holds after a change of mode"))
+        span, lasts = (("this message", "until this message is done") if self.owns_connection else ("this chat", "until the chat is paused or the app restarts. This also holds after a change of mode"))
         rest = "Read only still refuses it. Everything else still asks." if tool else "Other commands and files still ask."
         # The default note says the card approves no future request; with this offer only Allow once keeps that.
         return {"can_allow_chat": True, "chat_span": span, "chat_label": f"Allow for {span}",
@@ -607,10 +565,8 @@ class AppServerSession:
         return (tool if self.redact(tool) == tool else "tool"), (app if self.redact(app) == app else "")
 
     def _tool_card(self, params: dict[str, Any]) -> tuple[str, str] | None:
-        """Return (server, tool) when this tool question gets a page card in this chat, else None.
-
-        A Read only chat promises that nothing changes, so there a question is declined about an app tool, which acts in
-        the app's own service, and about a GitHub tool, which the worker refuses too (github_access.py: READ_ONLY_OPERATIONS).
+        """Return (server, tool) when this tool question gets a page card in this chat, else None. A Read only chat
+        promises that nothing changes, so there an app tool and a GitHub tool (READ_ONLY_OPERATIONS) are declined about.
         """
         if self.thread_params.get("sandbox") == "read-only":
             return None if params.get("serverName") == github_mcp.SERVER_NAME else tool_request(params)
@@ -623,8 +579,7 @@ class AppServerSession:
         # Before any reply: a decline with this ID would answer the request that already waits.
         if request_id in self._pending.values():
             raise ValueError("duplicate live permission request")
-        if (self.unattended or len(self._records) >= REQUEST_LIMIT or _looks_like_codex_form(params) or not self.turn_id
-                or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id):
+        if (self.unattended or len(self._records) >= REQUEST_LIMIT or _looks_like_codex_form(params) or not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id):
             return False
         question, fields, link = params.get("message"), None, None
         try:
@@ -638,22 +593,21 @@ class AppServerSession:
             return False
         if not isinstance(question, str) or not question.strip():
             return False
-        # Shown in full or not at all.
+        # Shown in full or not at all; the record keeps the tool's own texts, so none may hold a direction mark.
         texts = [question, *(link or {}).values()]
         for field in fields or []:
             texts += [field["name"], field["label"], field["description"]]
             texts += [text for option in field["options"] for text in option.values()]
             texts += [] if field["default"] is None else [str(field["default"])]
-        if any(self._display(text)[1] for text in texts):
+        if any(self._display(text)[1] or show_direction_marks(text) != text for text in texts):
             return False
         name = params.get("serverName")
         plain = isinstance(name, str) and _SERVER_NAME.fullmatch(name) and not self._display(name)[1]
         server = name if plain else ""
         record: dict[str, Any] = {
             "approval_id": uuid.uuid4().hex, "status": "pending", "reason": "", "kind": "question", "prompt_kind": "other",
-            "can_allow": True, "can_allow_chat": False, "command": "", "cwd": "", "changes": [],
-            "server": server, "question": question,
-            "scope": "Answer this one question. It does not allow a command, a file change or a tool call.",
+            "can_allow": True, "can_allow_chat": False, "command": "", "cwd": "", "changes": [], "server": server,
+            "question": question, "scope": "Answer this one question. It does not allow a command, a file change or a tool call.",
             "note": "Your answer goes to the tool as you give it. Do not enter a password or another credential.",
         }
         effect = "Nothing is sent until you answer. The tool decides what it does with your answer."
@@ -697,9 +651,8 @@ class AppServerSession:
             return bool(self._pending) and not self._closed
 
     def decide(self, approval_id: str, decision: str, decided_by: dict[str, str] | None = None, content: Any = None) -> None:
-        """Apply exactly one response to a still-live request; content holds the values of an answer to a tool's form.
-
-        The record is saved before the write to Codex. If either fails, the connection closes, so no retry allows it twice.
+        """Apply exactly one response to a still-live request; content holds the values of an answer to a tool's form. The
+        record is saved before the write to Codex. If either fails, the connection closes, so no retry allows it twice.
         """
         if decision not in DECISIONS:
             raise ValueError("decision must be allow, allow_chat, answer or deny")
@@ -714,8 +667,7 @@ class AppServerSession:
             question = record["kind"] == "question"
             if decision != "deny" and question != (decision == "answer"):
                 raise ValueError("Answer this question or deny it." if question else "This request takes no answer. Allow it or deny it.")
-            result = (github_mcp.SESSION_ANSWER if decision == "allow_chat" and record["kind"] == "tool" else
-                      decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision))
+            result = (github_mcp.SESSION_ANSWER if decision == "allow_chat" and record["kind"] == "tool" else decision_result("tool" if question else record["kind"], "allow" if decision == "answer" else decision))
             if decision == "answer":
                 fields = self._questions[approval_id]
                 if fields is not None:  # A link is accepted with no content.
@@ -741,13 +693,36 @@ class AppServerSession:
                 raise OSError(self.error) from None
             finally:
                 if question or record["kind"] == "tool":
-                    # Logged after delivery, so the line shows the final status: a decision that could not
-                    # reach Codex reads expired, not allowed. Names only: the arguments can hold a message's text.
-                    outcome = ("expired: the owner's decision did not reach Codex" if record["status"] == "expired"
-                               else record["status"] + " by the owner")
-                    subject = (f"Question from {record['server'] or 'an unnamed server'}" if question
-                               else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}")
+                    # Logged after delivery, so the line shows the final status; names only: arguments can hold message text.
+                    outcome = "expired: the owner's decision did not reach Codex" if record["status"] == "expired" else record["status"] + " by the owner"
+                    subject = f"Question from {record['server'] or 'an unnamed server'}" if question else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}"
                     print(f"{subject} {outcome}.", flush=True)
+
+    def steer(self, text: str) -> dict[str, Any]:
+        """Add one text to the turn that runs now and give back Codex's answer to it. Bound at the moment of the write to
+        this session, its thread and the expected turn id, carrying the turn's own model and permissions; the wait is
+        outside the lock, so the reply settles it and the shared reader goes on. A refusal is the answer, never an end to
+        the run; the next steer needs a fresh choice, never a silent resend.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("The added text must be a non-empty text.")
+        with self.lock:
+            if self._closed or not self.is_active():
+                raise LookupError("This chat is no longer running, so the added text was not sent.")
+            if not self.turn_running or not (self.thread_id and self.turn_id):
+                raise ValueError("No turn of this chat is running, so there is no turn to add the text to.")
+            carried = {**self.thread_params, **self.turn_params}
+            params = {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": [{"type": "text", "text": text}],
+                      **{key: carried[key] for key in STEER_TAKES if key in carried}}
+            try:
+                request_id = self._request(STEER_REQUEST, params)
+            except (OSError, ValueError) as exc:  # A lost write is a refusal; the reader finds the end of the line.
+                return {"error": {"code": -32000, "message": self.redact(str(exc))}}
+            self._steers[request_id] = steer = {"event": threading.Event(), "reply": None}
+        steer["event"].wait(STEER_TIMEOUT)  # Outside the lock, so the reply can settle it and the reader goes on.
+        with self.lock:
+            self._steers.pop(request_id, None)
+            return steer["reply"] or {"error": {"code": -32000, "message": "No answer to the added text arrived."}}
 
     def receive(self, message: dict[str, Any]) -> None:
         """Dispatch a server message without treating model prose as permission."""
@@ -834,7 +809,8 @@ class AppServerSession:
         The process goes on with the turn after close, so turn_running must still see it end. These messages count: the
         reply to the request that starts the turn (an error means no turn ran), turn/started for a compact, whose reply
         names no turn, and turn/completed for this thread and turn. A new turn id gets the turn/interrupt that close
-        could not send yet. A closed session sends no event, final text, approval or decision.
+        could not send yet.
+        A closed session sends no event, final text, approval or decision.
         """
         if not isinstance(message, dict):
             return
@@ -858,9 +834,21 @@ class AppServerSession:
                 self._interrupt()
 
     def _reply(self, message: dict[str, Any]) -> None:
-        """Advance initialization only after the preceding request succeeded."""
+        """Advance initialization only after the preceding request succeeded; a steer reply is settled, never raised."""
         method = self._requests.pop(message["id"], None)
         if method is None:
+            return
+        if method == STEER_REQUEST:  # A steer refusal is that steer's answer here; the run stays usable.
+            steer = self._steers.get(message["id"])
+            if steer is not None:  # A late reply finds no wait and is dropped.
+                result = message.get("result") or {}
+                turn = result.get("turn") if isinstance(result.get("turn"), dict) else {}
+                named = turn.get("id") or result.get("turnId")
+                error = message.get("error")
+                if error is None and isinstance(named, str) and named and named != self.turn_id:
+                    error = {"code": -32602, "message": "The added text answered another turn; choose again for this turn."}
+                steer["reply"] = {"error": error} if error else result
+                steer["event"].set()
             return
         if message.get("error"):
             if method == self._turn_method:
@@ -901,22 +889,17 @@ class AppServerSession:
             changes.append(entry)
         if len(raw_changes) > REQUEST_LIMIT and changes:
             changes[-1]["truncated"] = True
-        if item_id in self._pending_files.values() and (
-                self._file_changes.get(item_id) != changes or self._file_texts.get(item_id) != texts):
+        if item_id in self._pending_files.values() and (self._file_changes.get(item_id) != changes or self._file_texts.get(item_id) != texts):
             raise ValueError("File changes were updated while permission was pending. The exchange was stopped.")
         self._file_changes[item_id] = changes
         self._file_texts[item_id] = texts
         return changes
 
     def _plan(self, plan: Any) -> None:
-        """Show Codex's plan as one to-do step; ignore an update that does not have the expected shape.
-
-        Each entry must be a dictionary with a text "step" and a text "status". The text is not trusted here: the event
-        goes to on_event, where server.py redacts it (redact_event) and cuts it to its limit (clip_activity_text).
+        """Show Codex's plan as one to-do step; ignore an update that does not have the expected shape. Each entry
+        must be a dictionary with a text "step" and a text "status"; server.py redacts and clips the text in on_event.
         """
-        if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT or not all(
-                isinstance(entry, dict) and isinstance(entry.get("step"), str) and isinstance(entry.get("status"), str)
-                for entry in plan):
+        if not isinstance(plan, list) or len(plan) > PLAN_STEP_LIMIT or not all(isinstance(entry, dict) and isinstance(entry.get("step"), str) and isinstance(entry.get("status"), str) for entry in plan):
             return
         items = [{"text": entry["step"], "completed": entry["status"] == "completed"} for entry in plan]
         self.on_event({"type": "item.updated", "item": {"id": "app-server:plan", "type": "todo_list", "items": items}})
@@ -924,8 +907,7 @@ class AppServerSession:
     def _token_usage(self, usage: Any) -> None:
         """Report how full the chat is; ignore an update whose numbers are not whole numbers."""
         usage = usage if isinstance(usage, dict) else {}
-        last, total = (part.get("totalTokens") if isinstance(part, dict) else None
-                       for part in (usage.get("last"), usage.get("total")))
+        last, total = (part.get("totalTokens") if isinstance(part, dict) else None for part in (usage.get("last"), usage.get("total")))
         window = usage.get("modelContextWindow")
         if all(type(count) is int and count >= 0 for count in (last, total, 0 if window is None else window)):
             self.on_event({"type": "token_usage", "last_tokens": last, "total_tokens": total, "context_window": window})
@@ -933,8 +915,7 @@ class AppServerSession:
     def _reasoning_delta(self, params: dict[str, Any]) -> None:
         """Update a live summary part without exposing the separate reasoning content."""
         item_id, index, delta = params.get("itemId"), params.get("summaryIndex"), params.get("delta")
-        if (not isinstance(item_id, str) or item_id not in self._reasoning_summaries
-                or type(index) is not int or not 0 <= index < REQUEST_LIMIT or not isinstance(delta, str)):
+        if (not isinstance(item_id, str) or item_id not in self._reasoning_summaries or type(index) is not int or not 0 <= index < REQUEST_LIMIT or not isinstance(delta, str)):
             return
         parts = self._reasoning_summaries[item_id]
         while len(parts) <= index:
@@ -943,8 +924,7 @@ class AppServerSession:
         if not delta or not remaining:
             return
         parts[index] += delta[:remaining]
-        self.on_event({"type": "item.updated", "item": {
-            "id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
+        self.on_event({"type": "item.updated", "item": {"id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""
@@ -966,8 +946,7 @@ class AppServerSession:
                 notice["status"] = "in_progress"
             self.on_event({"type": method.replace("/", "."), "item": notice})
             return
-        mapped = {"agentMessage": "agent_message", "commandExecution": "command_execution",
-                  "fileChange": "file_change", "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
+        mapped = {"agentMessage": "agent_message", "commandExecution": "command_execution", "fileChange": "file_change", "mcpToolCall": "mcp_tool_call", "webSearch": "web_search"}
         if kind not in mapped and kind != "reasoning":
             # Reasoning and compaction pass through; pictures only record placement. Other unmapped items stay out.
             if kind == "imageGeneration" and method == "item/completed" and not self._answer_item:

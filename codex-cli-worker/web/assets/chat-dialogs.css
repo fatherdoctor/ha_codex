@@ -832,11 +832,13 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 }
 
 /*
- * The buttons of the dialogs and the permission cards are Home Assistant's pills, 40 px high. For a finger the pill
- * stays 40 px and an unseen edge makes the area that takes a tap 44 px (--tap-height and --tap-edge in chat.css).
+ * The buttons of the dialogs, the permission cards and the note above the message box are Home Assistant's pills,
+ * 40 px high. For a finger the pill stays 40 px and an unseen edge makes the area that takes a tap 44 px
+ * (--tap-height and --tap-edge in chat.css).
  */
 dialog button:not(.icon, .settings-toggle, .permission-option),
 .permission-card button,
+#agents-hint .settings-actions > button,
 .signin-card a.signin-link,
 .github-action,
 .pairing-continue {

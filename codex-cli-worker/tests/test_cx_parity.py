@@ -47,19 +47,6 @@ class DeviceCommandSpeedTests(unittest.TestCase):
         fetch.assert_called_once_with('/states', 'synthetic')
         return result
 
-    def test_rules_send_a_device_command_to_the_home_assistant_tools(self):
-        rules = server.PAGE_INSTRUCTIONS
-        line = next(line for line in rules.splitlines() if line.startswith('For a device command'))
-        # One call by name that acts and reads back; find only when no entity fits.
-        self.assertIn('make one home_assistant_call call with the service, the name the user gave', line)
-        self.assertIn('"name":"kitchen ceiling"', line)
-        self.assertIn('ask the owner which one and call again with that target.entity_id', line)
-        self.assertLess(line.index('home_assistant_call call'), line.index('home_assistant.verify find'))
-        self.assertNotIn('home_assistant.verify entity', line)
-        self.assertNotIn('home_assistant_actions', rules)
-        self.assertIn('Do not search files under /homeassistant or .storage or run shell commands to find an entity', line)
-        self.assertIn('{"operation":"find","name":"kitchen ceiling","domain":"light"}', rules)
-
     def test_rules_no_longer_ask_for_the_owner_file_in_each_message(self):
         rules = server.PAGE_INSTRUCTIONS
         self.assertNotIn('check for it in each message', rules)

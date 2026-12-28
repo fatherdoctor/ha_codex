@@ -1,0 +1,1 @@
+**A tool's question with hidden direction marks is declined.** A question from a tool is shown only when its text, fields and choices hold no character that changes the reading direction. Otherwise the chat says that the question was declined.

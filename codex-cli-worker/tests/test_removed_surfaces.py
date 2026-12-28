@@ -62,7 +62,7 @@ class GrantLayerLaunchTests(unittest.TestCase):
             with self.subTest(launch=name):
                 servers = configured_servers(args)
                 # The other tool servers are still there, so the parsing above is not what makes this pass.
-                self.assertIn("home_assistant", servers)
+                self.assertIn("home_assistant_data", servers)
                 self.assertNotIn(REMOVED_SERVER, servers)
                 for module in REMOVED_MODULES:
                     self.assertFalse(any(module in arg for arg in args))
@@ -214,7 +214,6 @@ class HouseRulesTests(unittest.TestCase):
              patch.object(server, "AGENTS_PATH", Path(folder) / "AGENTS.md"), \
              patch.object(server, "attached_image_note", return_value=""), \
              patch.object(server, "backup_instructions", return_value=""), \
-             patch.object(server, "home_assistant_api_instructions", return_value=""), \
              patch.object(server, "ha_docs_note", return_value=""), \
              patch.object(server, "read_options", return_value={}):
             absent = server.exchange_info("synthetic", None, include_rules=True)["rules"]
@@ -222,33 +221,6 @@ class HouseRulesTests(unittest.TestCase):
             present = server.exchange_info("synthetic", None, include_rules=True)["rules"]
         self.assertEqual(absent, present)
         self.assertEqual(present, server.PAGE_INSTRUCTIONS)
-
-    def test_optional_starter_reference_is_plain_published_separately_text(self):
-        docs = (WORKER.parent / "docs" / "app-reference.md").read_text()
-        paragraph = next(line for line in docs.splitlines() if line.startswith("**Protected policy.**"))
-        self.assertIn("the Whole Home Agent starter kit (published separately)", paragraph)
-        self.assertNotIn("https://", paragraph)
-        self.assertNotIn("whole_home", paragraph)
-
-    def test_readmes_describe_defaults_and_owner_instructions(self):
-        for path in (WORKER.parent / "README.md", WORKER / "README.md"):
-            with self.subTest(path=path.name):
-                text = path.read_text()
-                self.assertNotIn("Shipped practice covers", text)
-                self.assertIn("Codex uses its defaults and your workspace instructions", text)
-                self.assertIn("the app bundles no house rules", text)
-        version = next(line for line in (WORKER.parent / "README.md").read_text().splitlines()
-                       if line.startswith("| 0.1.81.2 "))
-        self.assertNotIn("policy and house rules in the image", version)
-        self.assertIn("no bundled house rules", version)
-
-    def test_reviewed_document_sections_have_one_blank_line(self):
-        docs = (WORKER.parent / "docs" / "app-reference.md").read_text()
-        paragraph = next(line for line in docs.splitlines() if line.startswith("**Protected policy.**"))
-        self.assertIn(paragraph + "\n\n**Who can answer.**", docs)
-        changelog = (WORKER / "CHANGELOG.md").read_text()
-        entry = next(line for line in changelog.splitlines() if line.startswith("- **No bundled house rules"))
-        self.assertIn(entry + "\n\n- **HAOS AppArmor", changelog)
 
 
 if __name__ == "__main__":

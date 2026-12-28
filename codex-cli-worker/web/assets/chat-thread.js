@@ -180,7 +180,7 @@ function renderVerification(turn) {
   }
   return section;
 }
-/** Return "Worked for 1m 21s" from the exchange's times, or "" when one is missing (a chat of an older version). */
+/** Format the exchange's duration, or return "" when its start or end was not saved. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
   const completed = Date.parse(turn?.completed_at || "");
@@ -327,6 +327,7 @@ function renderTask(force = false) {
   const turns = task.turns || [];
   let newCard = null;
   let waitsAboveAnswer = false;
+  let hintWaits = false;
   state.latestChecks = null;
   for (const [index, turn] of turns.entries()) {
     const latest = index === turns.length - 1;
@@ -346,6 +347,7 @@ function renderTask(force = false) {
     const cards = (turn.approvals || []).map(approval => {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
       if (active && approval.status === "pending") {
+        hintWaits = true; // The note above the message box stays away while this card waits (studio.js).
         if (hasAnswer) waitsAboveAnswer = true;
         // Bring each new request into view once, even if the owner scrolled up.
         if (!state.approvalsShown.has(approval.approval_id)) {
@@ -391,6 +393,8 @@ function renderTask(force = false) {
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (offered) {
         const waits = latest && task.status === "waiting_for_input";
+        // A question of Codex waits for its answer too, so the note above the message box stays away while it waits.
+        if (waits) hintWaits = true;
         // While an answer waits in the queue, the question is still open but takes no second answer.
         answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
       } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
@@ -418,6 +422,8 @@ function renderTask(force = false) {
     area.append(exchange);
   }
   if (queued) renderQueued(area, task.task_id, queued);
+  // The note above the message box takes its turn: it shows once nothing in this chat waits for an answer.
+  setAgentsHintWaiting(hintWaits);
   placeStatus();
   renderActivity();
   // Before the scroll: Stop can make its line higher.

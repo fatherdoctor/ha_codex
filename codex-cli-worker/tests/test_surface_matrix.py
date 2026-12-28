@@ -50,20 +50,16 @@ MCP_DASHBOARD = tuple(MCP + tool for tool in (
 # Each request kind and the tools that serve it on each way in.
 WAYS_IN = {
     "Read an entity's state or find an entity": {
-        PAGE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND),
-        SERVICE: ("home_assistant.verify", "home_assistant_data.house_reference", *MCP_FIND)},
+        PAGE: MCP_FIND,
+        SERVICE: MCP_FIND},
     "Read history or long-term statistics": {
-        PAGE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY),
-        SERVICE: ("home_assistant_data.history", "home_assistant_data.statistics", *MCP_HISTORY)},
+        PAGE: MCP_HISTORY,
+        SERVICE: MCP_HISTORY},
     "Read automations, dashboards or the error log": {PAGE: MCP_SETUP, SERVICE: MCP_SETUP},
     "Control a device or call a service": {
-        PAGE: ("home_assistant_call.call", *MCP_CONTROL), SERVICE: ("home_assistant_call.call", *MCP_CONTROL)},
+        PAGE: MCP_CONTROL, SERVICE: MCP_CONTROL},
     "Change a dashboard": {PAGE: MCP_DASHBOARD, SERVICE: MCP_DASHBOARD},
-    "Send a notification": {PAGE: ("home_assistant_call.call",), SERVICE: ("home_assistant_call.call",)},
-    "Install, update, start, stop, restart or uninstall an app (add-on)": {
-        PAGE: ("home_assistant_call.app",), SERVICE: ("home_assistant_call.app",)},
-    "Read the list of apps, one app's info or its logs": {
-        PAGE: ("home_assistant_call.app_read",), SERVICE: ("home_assistant_call.app_read",)},
+    "Send a notification": {PAGE: (MCP + "call_service_tool",), SERVICE: (MCP + "call_service_tool",)},
     "Ask the owner a question or report the turn's state": {
         PAGE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info"),
         SERVICE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info")},
@@ -75,28 +71,14 @@ WAYS_IN["Propose a schedule"] = {
     SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
 
 PENDING_WAYS_IN = {
-    "Save or change an automation": {
-        PAGE: ("home_assistant_setup.automation",), SERVICE: ("home_assistant_setup.automation",), "ChatGPT app": ()},
-    "Read an automation or what a chat saved": {
-        PAGE: ("home_assistant_setup.automation_read",), SERVICE: ("home_assistant_setup.automation_read",),
-        "ChatGPT app": ()},
-    "Read found and new devices and the rooms": {
-        PAGE: ("home_assistant_setup.device_read",), SERVICE: ("home_assistant_setup.device_read",), "ChatGPT app": ()},
-    "Name a device and set its room": {
-        PAGE: ("home_assistant_setup.device",), SERVICE: ("home_assistant_setup.device",), "ChatGPT app": ()},
     # github_write is listed too while the owner has turned on pull requests or issues.
     "Push to a GitHub repository": {
         PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",), "ChatGPT app": ()},
 }
 
 
-# The app's own tool that changes the house: Codex asks for it each time, so only a launch that can ask gets it.
-CALL_TOOL = "home_assistant_call.call"
-# The tool of the same server that changes an app; app_read beside it only reads and is approved ahead.
-APP_TOOL = "home_assistant_call.app"
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
-ASKING_TOOLS = {CALL_TOOL, APP_TOOL, "home_assistant_setup.automation", "home_assistant_setup.device", *MCP_CONTROL,
-                *MCP_DASHBOARD}
+ASKING_TOOLS = {*MCP_CONTROL, *MCP_DASHBOARD}
 # Codex asks about this one too, and keeps the answer "Allow for this chat" ("auto").
 CHAT_TOOLS = {"codex_github.github_push"}
 
