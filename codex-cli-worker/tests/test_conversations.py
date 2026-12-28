@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
-from chat_scripts import CHAT_SCRIPTS
+from chat_scripts import CHAT_SCRIPTS, chat_script, chat_source
 from test_server import server
 from chat_stores import own_runners
 
@@ -778,6 +778,44 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(asset.status_code, 200)
                 self.assertTrue(asset.data.startswith(b'"use strict";\n'), name)
                 self.assertLess(len(asset.data.splitlines()), 1500, name)
+
+
+class EarlierAnswerStepsTests(unittest.TestCase):
+    """The work log of an earlier answer, and the "Worked for" line that opens it.
+
+    `renderTask` in chat-thread.js calls `renderWorked` for every turn that has an answer and is not the latest one,
+    and the cut moved the group that draws it out of that script and into chat-activity.js, which holds the rest of
+    the work log. The group holds the declarations that line needs: `SAVED_TURN_ID` says whether a turn id of this
+    worker can have saved steps at all, `earlierSteps` keeps one cache entry per chat and turn
+    (`state.earlierSteps`, made in chat-core.js), `earlierStepRows` draws what that entry holds,
+    `loadEarlierSteps` fills it from the worker once, and `renderWorked` builds the line. Nothing in a Python run
+    executes the page, so the scripts are read as text, as the other page tests do. Each name below is declared
+    exactly once in the page, so taking a declaration out or leaving a copy of one behind is red; the group is held
+    by chat-activity.js and called from chat-thread.js, so moving it back is red too.
+    """
+
+    GROUP = ("SAVED_TURN_ID", "earlierSteps", "earlierStepRows", "loadEarlierSteps", "renderWorked")
+    CALLER = "chat-thread.js"
+    HOLDER = "chat-activity.js"
+
+    def test_each_name_of_the_group_is_declared_once_by_one_file(self):
+        """Each name is declared once in the page, and chat-activity.js is the one script that holds the group."""
+        texts = {script: chat_script(script) for script in CHAT_SCRIPTS}
+        patterns = {name: re.compile(rf"^(?:async\s+)?(?:const|let|var|function)\s+{name}\b", re.M)
+                    for name in self.GROUP}
+        held = set()
+        for name in self.GROUP:
+            with self.subTest(name=name):
+                declared = len(patterns[name].findall(chat_source()))
+                # Taken out of the page it is declared no time; a copy left in another script makes it two.
+                self.assertEqual(declared, 1, f"{name} is declared {declared} times in the chat scripts")
+                for script, text in texts.items():
+                    if patterns[name].search(text):
+                        held.add(script)
+        # The work log's own script holds the whole group, and the script that draws the answer holds none of it.
+        self.assertEqual(held, {self.HOLDER}, f"the group is held by {sorted(held)}, not by {self.HOLDER}")
+        # The caller still calls the line it builds, so the group has somewhere to be called from.
+        self.assertIn("renderWorked(", texts[self.CALLER])
 
 
 if __name__ == "__main__":
