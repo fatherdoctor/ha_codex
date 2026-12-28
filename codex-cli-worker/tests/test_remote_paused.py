@@ -340,9 +340,11 @@ class RouteTests(RemoteCase):
         When the host does not stop in time the cause is not seen: the route says so, and the page keeps the
         message and starts the host all the same.
         """
+        release = threading.Event()
+
         def slow_stop(*_args, **_options):
             """A stop that outlasts the route's short wait."""
-            time.sleep(5)
+            release.wait(5)
             return 0, json.dumps({"status": "stopped"})
 
         cases = (  # name, the request, the person, the host's run, the route's wait, the status,
@@ -356,6 +358,7 @@ class RouteTests(RemoteCase):
         )
         for name, request, person, run, wait, status, stopped_in_time, message, stops in cases:
             with self.subTest(name):
+                release.clear()
                 host = self.new_host(True)
                 self.admin.return_value = person
                 if run is not None:
@@ -375,6 +378,12 @@ class RouteTests(RemoteCase):
                 else:
                     self.assertFalse(reply.get_json()["ok"])
                     self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
+                # The route leaves a slow stop running; end it here, so no test leaves a thread behind.
+                release.set()
+                for thread in threading.enumerate():
+                    if thread.name.startswith("take-back-stop-"):
+                        thread.join(5)
+                        self.assertFalse(thread.is_alive())
 
     def test_a_step_that_fails_answers_409_with_its_line(self) -> None:
         host = self.new_host(True, stop_code=1)
