@@ -9,10 +9,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import requests
 
 from app_server_fixture import StubAppServer
 from chat_scripts import chat_source
@@ -20,13 +23,52 @@ import test_backups
 from test_server import server
 
 WORKER = Path(server.__file__).parent
+KEY_NAME = "SUPERVISOR_TOKEN"
+DASHBOARD = {"data": {"config": {"views": [{"path": "home"}]}}}
 
 
 class NoChecksAfterTheTurnTests(unittest.TestCase):
-    """A whole exchange in which only someone other than Codex changes configuration files."""
+    """A whole exchange in which Codex, or only someone else, changes configuration files."""
 
     setUp = test_backups.RunTests.setUp
     steps = test_backups.RunTests.steps
+
+    @contextlib.contextmanager
+    def home_assistant_calls(self):
+        """Give the worker a key and record every call it sends, by REST or WebSocket; no call gets an answer.
+
+        A dashboard save, a readback and a configuration check all go out this way. The result event has a stand-in
+        in setUp, and the address lookup before the turn is not part of what follows an answer.
+        """
+        calls = []
+
+        def refuse(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise requests.ConnectionError("no Home Assistant in this test")
+
+        with patch.dict(os.environ, {KEY_NAME: "x" * 40}), \
+             patch.object(server, "refresh_core_address"), \
+             patch.object(requests.Session, "request", side_effect=refuse), \
+             patch.object(server.ha_client.websocket, "create_connection", side_effect=refuse, create=True):
+            yield calls
+
+    def test_a_dashboard_file_that_codex_changed_is_not_checked_or_saved(self):
+        """The answer of a message that changed a dashboard file causes no call to Home Assistant, so no save."""
+        path = self.config / ".storage" / "lovelace"
+        process = StubAppServer(
+            "019fc242-910a-7c92-a17d-54c014e19fc4",
+            {"status": "completed", "summary": "Added the view", "question": "", "details": "Notes"},
+            items=[{"id": "item_0", "type": "fileChange", "status": "completed",
+                    "changes": [{"path": str(path), "kind": {"type": "add"}}]}],
+            on_turn=lambda: path.write_text(json.dumps(DASHBOARD), encoding="utf-8"),
+        )
+        with patch.object(server.subprocess, "Popen", return_value=process), self.home_assistant_calls() as calls:
+            server.run_task(self.task_id, "Add a view to my dashboard")
+        task = server.tasks[self.task_id]
+        self.assertEqual(calls, [])
+        self.assertEqual((task["status"], task["summary"], task["details"]), ("completed", "Added the view", "Notes"))
+        self.assertEqual(task["lovelace_results"], [])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), DASHBOARD)
 
     def codex_that_edits_nothing(self, *, outside_writes):
         """A fake Codex that only answers, while another writer changes files under /homeassistant during the turn."""
@@ -45,18 +87,15 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
 
     def test_a_config_file_changed_outside_the_turn_gives_no_warning(self):
         """Files another writer changed get no 'previous version' line, no review note, no screenshot and no save."""
-        dashboard = {"data": {"config": {"views": [{"path": "home"}]}}}
         outside = {
             "automations.yaml": "- alias: written by something else\n",
             "scripts_manual.yaml": "b: 2\n",
-            ".storage/lovelace.kitchen": json.dumps(dashboard),
+            ".storage/lovelace.kitchen": json.dumps(DASHBOARD),
         }
-        with self.codex_that_edits_nothing(outside_writes=outside), \
-             patch.object(server, "save_lovelace_dashboard") as save, \
-             patch.object(server.verification, "run", side_effect=AssertionError("no check may run after the turn")):
+        with self.codex_that_edits_nothing(outside_writes=outside), self.home_assistant_calls() as calls:
             server.run_task(self.task_id, "What does the kitchen dashboard show?")
         task = server.tasks[self.task_id]
-        save.assert_not_called()
+        self.assertEqual(calls, [])
         self.assertEqual(task["lovelace_results"], [])
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["summary"], "Here is the answer")
@@ -70,11 +109,10 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
     def test_a_broken_file_from_another_writer_does_not_fail_the_turn(self):
         """A turn in which Codex edits nothing ends as completed, also when another writer leaves broken YAML."""
         outside = {"automations.yaml": "- alias: [broken\n", "configuration.yaml": "homeassistant: {\n"}
-        with self.codex_that_edits_nothing(outside_writes=outside), \
-             patch.object(server, "check_home_assistant_config") as config_check:
+        with self.codex_that_edits_nothing(outside_writes=outside), self.home_assistant_calls() as calls:
             server.run_task(self.task_id, "How many automations do I have?")
         task = server.tasks[self.task_id]
-        config_check.assert_not_called()
+        self.assertEqual(calls, [])
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["error"], "")
         self.assertEqual(task["details"], "Notes")
@@ -123,8 +161,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         self.assertFalse((self.run_dir / server.BACKUP_DIR / "secrets.yaml").exists())
 
     def test_the_removed_layer_stays_removed(self):
-        """No code path is left that takes screenshots after a turn or words a verdict on it."""
-        self.assertFalse(hasattr(server.verification, "after_changes"))
+        """No code path is left that words a verdict on a turn."""
         self.assertFalse(hasattr(server, "review_backups"))
         for module in sorted(WORKER.glob("*.py")):
             self.assertNotIn("Verification needs review", module.read_text(encoding="utf-8"), module.name)
