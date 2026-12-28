@@ -202,3 +202,41 @@ class AddressTests(unittest.TestCase):
         self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', 'HA_TOKEN', 'HA_URL')],
                          [value, value, 'http://supervisor/core'])
         self.assertNotIn('HA_RELAY_CAPABILITY', environment)
+
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+class RetiredAddressLinesTest(unittest.TestCase):
+    """The page shows neither the banner of a blocked address nor a Core address line; the banner style stays.
+
+    Codex reaches Home Assistant through the Supervisor, so a block of the direct address stops nothing there. One
+    table of the files the page is built from: a text each holds, and whether it must still be there. A row that
+    must be gone turns red when that line comes back; a row that must stay turns red when its line is taken out,
+    so the guidance in Settings, Remote Control and the style the other banners share cannot quietly disappear.
+    """
+
+    # (file under web/, text, must it still be there)
+    CASES = (
+        ("index.html", 'id="core-access-banner"', False),
+        ("index.html", 'id="core-access-message"', False),
+        ("index.html", 'id="core-access-steps"', False),
+        ("index.html", 'id="remote-core-address"', False),
+        ("index.html", 'id="remote-read-tools"', True),
+        ("index.html", 'id="update-banner" class="page-banner"', True),
+        ("assets/chat-shell.js", "renderCoreAccess", False),
+        ("assets/chat-shell.js", "core-access-banner", False),
+        ("assets/chat-connections.js", "core_address", False),
+        ("assets/chat-connections.js", "remote-core-address", False),
+        ("assets/chat-connections.js", '$("remote-read-tools").textContent', True),
+        ("assets/chat-dialogs.css", ".page-banner {", True),
+    )
+
+    def test_each_page_file_holds_what_it_must(self):
+        for name, text, stays in self.CASES:
+            with self.subTest(file=name, text=text):
+                self.assertEqual(text in (WEB / name).read_text(encoding="utf-8"), stays)
+
+
+if __name__ == "__main__":
+    unittest.main()
