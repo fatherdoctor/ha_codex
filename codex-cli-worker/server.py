@@ -6218,6 +6218,26 @@ def record_background_start_failure(task_id: str, exc: Exception) -> None:
         )
 
 
+def fail_phone_holds_chat(task_id: str, exc: Exception) -> None:
+    """Record that the phone holds this chat's thread: the page's sentence takes the place of the raw error.
+
+    The raw error stays in the task log only. The message is kept in the chat: the page offers Take back, which
+    stops the host, sends the message and starts the host again.
+    """
+    record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
+    if task_cancellation_requested(task_id):
+        return
+    write_task_log(task_id, "worker", f"The phone holds this chat's thread ({redact(str(exc))}).")
+    result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
+    if not update_task(task_id, **result, completed_at=utc_now(), returncode=None, error="", phone_holds_chat=True):
+        return
+    # An automation that waits for the result gets one, as after any other failure.
+    ok, detail = fire_ha_event("codex_cli_task_result", {
+        "task_id": task_id, "codex_status": "failed", "returncode": None, **result, "response": result})
+    if not ok:
+        print(f"Codex task result event failed: {detail}", flush=True)
+
+
 # The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
@@ -6331,6 +6351,10 @@ def run_live_exchange(
             open_thread=lambda params: live_thread(task_id, params))
         live_codex.attach(task_id, session)
     except codex_host.HostError as exc:
+        if PHONE_THREAD_HELD in str(exc):
+            # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
+            # sentence for the page; the raw error goes to the task log only.
+            raise PhoneHolds(exc) from exc
         write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
                                           "starting Codex for it.")
         return None
@@ -6442,6 +6466,23 @@ class LaunchRefused(Exception):
         self.cause = cause
         self.summary = summary
         self.detail_prefix = detail_prefix
+
+
+# The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
+# live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
+# raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
+# answer, starts the host again (take_back_chat).
+PHONE_THREAD_HELD = "already has an active writer"
+PHONE_HAS_CHAT = "Your phone has this chat."
+PHONE_NOT_STOPPED = "Codex did not stop in time. Your phone may still be working in this chat. Your message is kept."
+
+
+class PhoneHolds(Exception):
+    """The chat's thread has an active writer: the phone holds the chat. run_task records the sentence, not the error."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
 
 
 def checkpoint(task_id: str) -> None:
@@ -6736,6 +6777,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
                          detail_prefix=refused.detail_prefix)
         return
+    except PhoneHolds as held:
+        # The phone holds this chat's thread. The page keeps the message and offers Take back.
+        fail_phone_holds_chat(task_id, held.cause)
+        return
     set_activity_base(task_id, "answer_processing")
     approval_session, returncode, timed_out, stalled, lifecycle_error = ended
     task_dir, final_file = prepared.task_dir, prepared.final_file
@@ -6750,6 +6795,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     if task_cancellation_requested(task_id):
         return
     if lifecycle_error is not None and not approval_session.turn_id:
+        if PHONE_THREAD_HELD in str(lifecycle_error):
+            # A process of its own met the phone's hold, for example with warm_start off.
+            fail_phone_holds_chat(task_id, lifecycle_error)
+            return
         fail_task_launch(
             task_id,
             lifecycle_error,
@@ -7254,6 +7303,7 @@ def _run_background_task(
         finish_activity(task_id)
         remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
         start_next_queued(release=task_id)
+        start_host_after_take_back(task_id)
         if check_access:
             check_core_access()
         try:
@@ -7334,7 +7384,7 @@ def open_turn(task_id: str, task: dict[str, Any], turn: dict[str, Any], settings
         cancellation_event_emitted=False, turns=turns,
         current_turn_id=turn["turn_id"], history_incomplete=incomplete,
         reply_history=reply_history, summary="", question="", choices=[], details="",
-        error="", started_at="", completed_at="", returncode=None,
+        error="", started_at="", completed_at="", returncode=None, phone_holds_chat=False,
         changes={}, validation_errors=[], lovelace_results=[], attachments=[],
         config_check=dict(EMPTY_CONFIG_CHECK), recovery_files=[], backups=[],
         verification=[], verification_attachments=[], approvals=[],
@@ -8709,7 +8759,7 @@ def stop_remote_control_for_sign_out() -> None:
     """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in."""
     try:
         if remote_control_supervisor.enabled():
-            remote_control_supervisor.stop_for_sign_out()
+            remote_control_supervisor.stop_keeping_choice()
     except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
         print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
@@ -8910,6 +8960,78 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     if problem:
         return jsonify({"ok": False, "error": problem, "remote_control": state}), 409
     return jsonify({"ok": True, "remote_control": state})
+
+
+# The chats whose Take back is under way: the host stays down until the last of them has its answer.
+taken_back: set[str] = set()
+
+
+def start_host_after_take_back(task_id: str) -> None:
+    """Start the host again once the chat that was taken back is done, if the saved choice is still on."""
+    with lock:
+        if task_id not in taken_back:
+            return
+        taken_back.discard(task_id)
+        if taken_back:
+            return
+    if not remote_control_refusal():
+        remote_control_supervisor.resume()
+
+
+def send_held_message(task_id: str) -> None:
+    """Run the message that the phone's hold stopped, in its own place, with its files, mode and command."""
+    with lock:
+        task = tasks[task_id]
+        turns = task_turns(task)
+        held = turns.pop()
+        kept = {key: value for key, value in held.items()
+                if key not in TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
+        # open_turn adds the exchange and its reply again, so both leave the record it starts from.
+        before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
+        prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")
+        open_turn(task_id, before, {**new_turn(held["message"]), **kept},
+                  task.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS))
+    start_background_task(task_id, prompt, session_id=session_id, reply=held["message"])
+
+
+@app.post("/tasks/<task_id>/take-back")
+@require_auth
+@require_ingress
+def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
+    """Take this chat back from the phone: stop the host, send the kept message, and start the host after its answer.
+
+    Only an administrator on the page may press it, as for Turn off. The order matters: a host that stops in good
+    order saves its loaded chats and loads them again at its start, so a host that started first could take the chat
+    again. The worker does all of it, so the host comes back also when the page is closed (_run_background_task).
+    While the phone's turn runs, the host may wait up to 60 seconds for it, but the stop has
+    remote_host.STOP_SECONDS. When the host does not stop in time the cause is not seen: the page says so, the
+    message stays and the host starts again.
+    """
+    admin, refusal = ingress_admin("take this chat back from the phone")
+    if admin is None:
+        return jsonify({"ok": False, "error": refusal}), 403
+    with lock:
+        task = tasks.get(task_id)
+        if task is None:
+            return jsonify({"ok": False, "error": "This chat does not exist."}), 404
+        if not task.get("phone_holds_chat") or task.get("status") != "failed":
+            return jsonify({"ok": False, "error": "Your phone does not have this chat now."}), 409
+        if full_locked(task_id):
+            return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
+        # The place is taken before the stop, so no other message can take it and a second press is refused.
+        active_task_runners.add(task_id)
+        taken_back.add(task_id)
+    error, code = PHONE_NOT_STOPPED, 409
+    try:
+        if remote_control_supervisor.stop_keeping_choice()["state"] == "off":
+            send_held_message(task_id)
+            return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
+    except Exception as exc:
+        record_background_start_failure(task_id, exc)
+        error, code = "Could not send the message. Try again.", 500
+    start_next_queued(release=task_id)
+    start_host_after_take_back(task_id)
+    return jsonify({"ok": False, "error": error}), code
 
 
 def full_access_payload() -> dict[str, Any]:
