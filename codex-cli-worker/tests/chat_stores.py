@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,33 +28,6 @@ def chat_store(tasks: dict[str, dict[str, Any]] | None = None, root: Path | None
     )
     store.tasks.update(tasks or {})
     return store
-
-
-def fresh_verification(server: Any, config_root: Path | None = None) -> Any:
-    """Return a new check tool wired as the worker's own, so a test does not share its exchanges.
-
-    config_root replaces the configuration folder that a pending dashboard save reads.
-    """
-    from verification import Verification
-
-    own = server.verification
-    dashboards = replace(own.dashboards, **({} if config_root is None else {"config_root": config_root}))
-    return Verification(server.store, ha_token=own.ha_token, api_token=own.api_token, redact=own.redact,
-                        check_config=own.check_config, task_options=own.task_options, dashboards=dashboards)
-
-
-def plain_verification(store: task_store.TaskStore, ha_token: Any, api_token: Any = lambda: "") -> Any:
-    """Return a check tool over the store with no worker behind it: no redaction, no options, no dashboards."""
-    from verification import DashboardFiles, Verification
-
-    return Verification(
-        store, ha_token=ha_token, api_token=api_token, redact=lambda text: text, check_config=lambda: {},
-        task_options=lambda task_id: {},
-        dashboards=DashboardFiles(
-            config_root=Path("/nonexistent"), find_refs=lambda: [], validate=lambda changes: [],
-            save=lambda ref: (False, ""),
-        ),
-    )
 
 
 def fresh_data(server: Any, export_root: Path) -> Any:
