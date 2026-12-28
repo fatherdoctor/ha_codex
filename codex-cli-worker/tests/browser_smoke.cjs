@@ -653,9 +653,9 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       }),
       ["message", 0, 48000, "message", 0],
     );
-    // At phone and desktop widths a finished reply (its "Worked for" line, its text and its
+    // At phone and desktop widths a finished reply (its activity line, its text and its
     // "Completed" line) starts at the left edge of the message column, with no indent, and no part of it is cut off.
-    await page.locator('[data-task-id="preview-01"]').click();
+    await page.locator('[data-task-id="preview-00"]').click();
     await page.locator("#activity.worked .activity-toggle").waitFor();
     await page.locator("#messages .answer .turn-meta").waitFor();
     for (const width of [320, 390, 700, 1280]) {
@@ -2024,51 +2024,18 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     // The tap kept the side bar open; close it to reach the chat area.
     await phone.locator("#scrim").click({ position: { x: 380, y: 600 } });
     // The screenshot the user attached shows with their message.
-    // No bold Verification box under the answer: the checks sit in one closed block, readback and note inside.
-    // That block is inside the answer's closed "Worked for" line, and a failed check keeps one
-    // short line under the answer, in the error color.
-    const errorColor = await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
-      document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
-    const failedLine = phone.locator(".answer .check-failed-line");
-    await failedLine.waitFor();
-    assert.equal(await failedLine.textContent(), "1 check failed");
-    assert.equal(await failedLine.evaluate(node => getComputedStyle(node).color), errorColor);
-    const failedHeight = await failedLine.evaluate(node => node.getBoundingClientRect().height);
-    assert.ok(failedHeight >= 44 && failedHeight < 50, `a finger can press the failed check: ${failedHeight}`);
-    assert.equal(await phone.locator(".verification > summary").isVisible(), false);
-    await phone.locator("#activity > .activity-toggle").click();
-    await phone.locator(".verification > summary").waitFor();
-    assert.equal(await phone.locator(".verification h3").count(), 0);
-    assert.equal(await phone.locator(".verification").evaluate(node => node.open), false);
-    // The closed line names the check that needs review, in the error color, and keeps one line of height.
-    const closedLine = phone.locator(".verification > summary");
-    assert.equal(await closedLine.textContent(), "Checks and readback (2) · 1 failed");
-    assert.equal(await closedLine.evaluate(node => node.classList.contains("has-failed")), true);
-    assert.equal(await closedLine.evaluate(node => getComputedStyle(node).color),
-      await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
-        document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; }));
-    assert.ok(await closedLine.evaluate(node => node.getBoundingClientRect().height) <= 24);
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), false);
-    await phone.locator(".verification > summary").click();
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), true);
-    assert.equal(await phone.locator(".verification-result").count(), 2);
-    await phone.locator(".verification-result").nth(1).locator("summary").click();
-    assert.equal(await phone.locator(".verification-result").nth(1).locator("summary").textContent(), "Failed · /lovelace/energy");
-    assert.equal(await phone.locator(".verification").getByText("Fresh dashboard configuration readback differs from the saved configuration.", {exact:true}).isVisible(), true);
-    // No dashboard is rendered: no screenshot and no screenshot note in the checks.
-    assert.equal(await phone.locator(".verification img").count(), 0);
-    assert.equal(await phone.locator(".verification").getByText(/screenshot/i).count(), 0);
-    await phone.screenshot({path: path.join(output, "verification-mobile.png"), fullPage: true});
-    // From a closed "Worked for" line, the failed-check line opens the line and the checks in one tap.
-    await phone.locator("#activity > .activity-toggle").click();
-    await phone.locator(".verification").evaluate(node => { node.open = false; });
-    assert.equal(await phone.locator(".verification > summary").isVisible(), false);
-    await failedLine.click();
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), true);
     assert.equal(
       await phone.locator("#messages .user-attachments img").count(),
       1,
     );
+    // A chat saved before 0.7 holds a readback of its exchange: it draws nothing, and no line stands under the
+    // answer for it. Its configuration check still shows.
+    assert.equal(await phone.locator(".verification, .check-failed-line").count(), 0);
+    assert.equal(
+      await phone.locator("#messages .check.check-valid").textContent(),
+      "✓Home Assistant configuration check passed",
+    );
+    await phone.screenshot({path: path.join(output, "saved-checks-mobile.png"), fullPage: true});
     await touch.close();
     // Android WebViews get a single-select file input; everyone else keeps multiple.
     assert.equal(await page.locator("#file-input").getAttribute("multiple"), "");
