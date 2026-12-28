@@ -1,4 +1,4 @@
-"""Core discovery, the Supervisor transport under it, and launch integration."""
+"""Core discovery, the Supervisor transport under it, and that a start and a message do without the discovery."""
 import json
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from app_folders import isolated_app_folders
 from test_server import server
 import core_address
 
@@ -154,34 +155,45 @@ class AddressTests(unittest.TestCase):
         value = 'x' * 40
         for saved in ({option: '', 'ha_url': ''}, {option: 'y' * 40, 'ha_url': 'https://ha.example.test:8443'}):
             with self.subTest(options_set=bool(saved[option])), \
-                 patch.object(server, 'core_address', core_address.CoreAddress()), \
                  patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, **saved}), \
-                 patch.object(core_address, 'get_json', return_value=info(80)), \
-                 patch.object(server, 'check_core_access'), \
                  patch.dict(os.environ, {'SUPERVISOR_TOKEN': value, option: 'inherited',
                                          'HA_URL': 'http://stale.example.test', 'HA_RELAY_CAPABILITY': 'stale'}):
-                # The worker's own reading of Core's address ignores the option too.
-                self.assertEqual(server.refresh_core_address()['url'], 'http://homeassistant:80')
-                self.assertEqual(server.codex_ha_url(server.read_options()), 'http://homeassistant:80')
                 environment = server.codex_env()
                 self.assertEqual([environment[name] for name in ('SUPERVISOR_TOKEN', option, 'HA_URL')],
                                  [value, value, 'http://supervisor/core'])
                 self.assertNotIn('HA_RELAY_CAPABILITY', environment)
 
-    def test_task_launch_refreshes_before_the_snapshot_and_process_start(self):
+    def test_a_start_and_a_message_send_no_request_for_the_address(self):
+        """Neither asks the Supervisor for Core's address or probes Core, also with the key to Home Assistant there."""
         class Boundary(BaseException):
-            pass
-        # This test is about the order of the launch, not about the tools an exchange opens at its start. A stand-in
-        # for that one step stays whatever the tools are, and it keeps the test off the disk and off Home Assistant.
-        with tempfile.TemporaryDirectory() as temp, \
-             patch.object(server, 'task_cancellation_requested', return_value=False), \
-             patch.object(server, 'get_run_dir', return_value=Path(temp)), \
-             patch.object(server, 'begin_exchange'), \
-             patch.object(server, 'refresh_core_address') as refresh, \
-             patch.object(server, 'record_before_state', side_effect=Boundary):
-            with self.assertRaises(Boundary):
-                server.run_task('sample-task', 'Inspect the sample configuration.')
-            refresh.assert_called_once()
+            """Ends each run at the step that came right after the old lookup."""
+
+        def message():
+            server.run_task('sample-task', 'Inspect the sample configuration.')
+
+        for name, run, next_step in (('start', server.main, 'codex_version_status'),
+                                     ('message', message, 'record_before_state')):
+            asked = []
+
+            def refuse(_session, method, url, **_options):
+                asked.append((method, url))
+                raise core_address.requests.ConnectionError('no Home Assistant in this test')
+
+            # The tools an exchange opens at its start have a stand-in, so the test stays off the disk.
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp, \
+                 isolated_app_folders(server, Path(temp)), \
+                 patch.dict(os.environ, {'SUPERVISOR_TOKEN': 'x' * 40}), \
+                 patch.object(server, 'read_options', return_value=dict(server.DEFAULT_OPTIONS)), \
+                 patch.object(server, 'make_worker_undumpable', return_value=True), \
+                 patch.object(server, 'write_full_access_requirements_at_start'), \
+                 patch.object(server, 'task_cancellation_requested', return_value=False), \
+                 patch.object(server, 'get_run_dir', return_value=Path(temp)), \
+                 patch.object(server, 'begin_exchange'), \
+                 patch.object(server, next_step, side_effect=Boundary), \
+                 patch.object(core_address.requests.Session, 'request', refuse):
+                with self.assertRaises(Boundary):
+                    run()
+                self.assertEqual(asked, [])
 
     def test_a_remote_host_command_gets_the_key_and_the_address(self):
         """Run a real command as the Remote Control host does, with Python in the place of Codex.

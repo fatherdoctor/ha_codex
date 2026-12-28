@@ -128,7 +128,6 @@ class TurnLatencyTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="ha-test-token"))
-        self.stack.enter_context(patch.object(server, "refresh_core_address", return_value={"url": "http://supervisor/core", "source": "test"}))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
         self.stack.enter_context(patch.object(server, "notify"))
         self.stack.enter_context(patch.object(server, "notify_permission_async"))

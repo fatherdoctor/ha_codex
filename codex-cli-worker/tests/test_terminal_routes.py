@@ -73,7 +73,7 @@ SUPERVISOR_NAMES = ("SUPERVISOR_TOKEN", "HASSIO_TOKEN")
 OTHER_STEPS = (
     "make_worker_undumpable", "migrate_agents_file", "write_starter_agents_file", "migrate_task_folders",
     "retire_public_sign_in_images", "ensure_runtime_files", "link_agents_file", "write_full_access_requirements_at_start",
-    "apply_interaction_limit", "interaction_logs", "refresh_core_address", "load_task_index", "load_message_queue",
+    "apply_interaction_limit", "interaction_logs", "load_task_index", "load_message_queue",
     "schedule_service", "old_path_scan", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
     "migrate_attachments", "attachment_cleanup_loop", "github_service",
     "auto_start_login_if_needed", "account_access_loop",
