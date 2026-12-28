@@ -1,6 +1,6 @@
 """Quiet Studio keeps native boundaries while adding files and conversation controls.
-The words a permission card shows, the five page-script lines this change re-wrote, and the page files the audit
-rows name are checked here too.
+The words a permission card shows, the statements the card is built from, the five page-script lines this change
+re-wrote, and the page files the audit rows name are checked here too.
 """
 import base64
 import json
@@ -160,15 +160,14 @@ class CardWordsTests(unittest.TestCase):
         self.css = (WEB / "assets" / "chat.css").read_text(encoding="utf-8")
 
     def test_each_sentence_of_codex_carries_its_label(self):
-        # The reason of a request and the sentence of a save card are words Codex wrote, not the worker's.
+        # The reason of a request is a word Codex wrote, not the worker's.
         cases = (
             ("the reason of a request", 'body.append(textNode("p", `Codex says: ${approval.reason}`))'),
-            ("the sentence of a save card", '`Codex says: ${sentence}`'),
         )
         for what, line in cases:
             with self.subTest(what):
                 self.assertIn(line, self.chat)
-        # The same two words are not shown a second time, without the label.
+        # The same words are not shown a second time, without the label.
         self.assertNotIn('textNode("p", approval.reason)', self.chat)
 
     def test_each_box_that_scrolls_says_so_in_words(self):
@@ -189,7 +188,6 @@ class CardWordsTests(unittest.TestCase):
     def test_each_redraw_keeps_the_details_the_owner_opened(self):
         # A redraw builds every card again, so the place each one was opened to is kept beside the page.
         cases = (
-            ("the waiting card's details", 'openDetails[open ? "add" : "delete"](id)'),
             ("an answered card", 'openedCards[card.open ? "add" : "delete"](approval.approval_id)'),
         )
         for what, line in cases:
@@ -198,15 +196,56 @@ class CardWordsTests(unittest.TestCase):
         self.assertIn("card.open = openedCards.has(approval.approval_id)", self.chat)
 
 
+class PermissionCardLinesTests(unittest.TestCase):
+    """The statements a permission card is built from, each pinned as text.
+
+    Nothing in a Python run executes the page, so the script is read as text, as the other page tests do
+    (chat_scripts.chat_source). Taking a statement out turns its test red; a re-wrap that keeps the
+    statement keeps it green.
+    """
+
+    def setUp(self):
+        self.chat = chat_source()
+
+    def test_the_closed_line_names_what_the_request_asked_for(self):
+        # The closed line of a request is the request itself: the command, the action, the worker's words,
+        # the tool and the network host come before the changes' path and the scope. The chunk names the
+        # array's opening line too, so putting back the save request's headline entry turns it red: the
+        # list would start with that entry, and a command's closed line would no longer name the command.
+        self.assertIn(
+            "const first = [\n    approval.command, approval.action, plain.what, approval.tool, approval.network,",
+            self.chat)
+
+    def test_a_waiting_request_shows_its_status_and_plain_answers(self):
+        # The waiting card's status, its two plain answers, the button each answer is built with, and the
+        # line that joins the answers to the card. Take any of them out and the waiting card throws or
+        # shows no answers at all. The last case is the card's own closing lines, so it is not the same
+        # line the stopped-early card uses inside its loop.
+        cases = (
+            ("the waiting status", 'const status = pending ? "Permission needed" : answered || "Expired";'),
+            ("the two plain answers", 'const answers = [["allow", "Allow once"], ["deny", "Deny"]];'),
+            ("the answer button", 'const button = pushButton(label, "subtle permission-action",'),
+            ("the answers joined to the card", "    card.append(actions);\n  }\n  return card;\n}"),
+        )
+        for what, line in cases:
+            with self.subTest(what):
+                self.assertIn(line, self.chat)
+
+    def test_the_waiting_answers_and_the_answered_details_share_one_place(self):
+        # Both are built into one node, the card itself. Take the alias out and every card render throws
+        # at the first line that appends to it.
+        self.assertIn("const body = card;", self.chat)
+
+
 class RewrittenPageLinesTests(unittest.TestCase):
     """Five statements of the page script that this change re-wrote onto fewer lines, and what each one does.
 
-    chat-thread.js is exactly at the 1,000-line limit of scripts/code_checks.py, so the change put these five
-    statements back on single lines. What is tested here is the statement, not the wrapping: the re-wrap changes
-    no behavior, a later re-wrap keeps these green, and taking a statement out turns them red. Nothing in a
-    Python run executes the page, so the script is read as text, as the other page tests do
-    (chat_scripts.chat_source); each comment follows the statement through the code and says what the page would
-    show without it.
+    chat-thread.js stood exactly at the 1,000-line limit of scripts/code_checks.py when this change re-wrapped these
+    five statements back onto single lines, so they are held there: the file is shorter now, and a later re-wrap keeps
+    these green while taking a statement out turns them red. What is tested here is the statement, not the wrapping:
+    the re-wrap changes no behavior. Nothing in a Python run executes the page, so the script is read as text, as the
+    other page tests do (chat_scripts.chat_source); each comment follows the statement through the code and says what
+    the page would show without it.
     """
 
     def setUp(self):
