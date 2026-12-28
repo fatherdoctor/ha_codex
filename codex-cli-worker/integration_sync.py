@@ -245,14 +245,18 @@ def notice_for(result: SyncResult, app_version: str) -> tuple[str, str, str] | N
     """Return the notification to show for a sync result as (id, title, message), or None for none."""
     folder = TARGET_DIR.as_posix()
     if result.action == "installed":
+        # Chat is ready at once through the app's page; the restart is for automations, and a later
+        # restart loads the integration for its actions and sensors. No version and no folder path:
+        # a recovered copy may already be set up, so the discovery step stays conditional.
         return (
             NOTICE_RESTART,
-            "Codex: restart Home Assistant to finish setup",
+            "Codex is ready to chat",
             (
-                f"The Codex app installed its integration (version {result.version}) in `{folder}`. "
-                "Restart Home Assistant once to load it: **Settings** > **System** > restart. "
-                "If Codex is not set up yet, **Settings** > **Devices & services** then shows "
-                "**Discovered: Codex**; choose **Add** to finish setup."
+                "Open the Codex app and choose **Open Web UI** to chat with Codex. "
+                "To use Codex in automations, restart Home Assistant once; a later restart loads the "
+                "integration for its actions and sensors. If Codex is not set up yet, "
+                "**Settings** > **Devices & services** then shows **Discovered: Codex**; choose **Add** "
+                "to finish setup."
             ),
         )
     if result.action == "updated":

@@ -4681,10 +4681,10 @@ def logout_codex() -> dict[str, Any]:
 
 
 def auto_start_login_if_needed() -> None:
-    """At start, refresh the usage status when signed in; otherwise point to Sign in without starting a sign-in.
+    """At start, refresh the usage status when signed in; otherwise point to the sign-in steps without starting one.
 
     A one-time code works for a few minutes and only while the sign-in that printed it runs, so a code made
-    at start was often stale before anyone opened the app. The owner starts a sign-in with Sign in when ready.
+    at start was often stale before anyone opened the app. The owner starts a sign-in when ready.
     """
     try:
         AUTO_SIGN_IN_MARK.unlink(missing_ok=True)
@@ -4696,11 +4696,14 @@ def auto_start_login_if_needed() -> None:
         update_auth_state(status="authenticated", message=status.get("message", ""))
         refresh_usage_status_async(force=False)
         return
-    print("Codex is not authenticated; waiting for Sign in.", flush=True)
+    print("Codex is not authenticated; waiting for the owner to start a sign-in.", flush=True)
+    # The sign-in page starts with the ChatGPT setting, not a code, so the notice points to the page and
+    # its on-screen steps, and to the two other ways in. It never asks for a code at startup.
     create_persistent_notification(
         "Codex CLI is not signed in",
-        "Codex is not signed in. Open the Codex app and choose **Sign in** when you are ready. "
-        "The app then shows a one-time code and how long it works.",
+        "Codex is not signed in. Open the Codex app and choose **Open Web UI**; the page shows each step "
+        "on screen. An existing account signs in from **Settings**, and saved chats offer **Sign in again** "
+        "above the message box. The app never asks for a code until you start a sign-in.",
         AUTH_NOTIFY_ID,
     )
 

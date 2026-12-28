@@ -144,19 +144,25 @@ function renderIntegration(integration) {
   if (state === "not_installed") reason = "is not installed.";
   else if (state === "outdated")
     reason = `is out of date. Update it${minimum ? ` to ${minimum} or newer` : ""}, then restart Home Assistant.`;
-  else if (state === "not_connected")
-    reason = "is installed but not connected. Restart Home Assistant, then add Codex under Settings > Devices & services.";
   // Read every minute: an unchanged line is left alone, so that a screen reader does not announce it again.
-  const signature = reason ? `${state} ${minimum || ""}` : "";
+  const signature = reason ? `${state} ${minimum || ""}` : `${state}`;
   if (notice.dataset.shown !== signature) {
     notice.dataset.shown = signature;
     notice.replaceChildren();
-    if (reason) {
+    if (state === "not_connected") {
+      // Chat works while the integration is not in touch, which covers a first setup and a lost contact
+      // alike. First setup adds it under Settings > Devices & services after one restart; an entry that
+      // is already set up shows its status there, so nobody is told to add it twice.
+      notice.append(
+        "You can chat now. To let automations use Codex, restart Home Assistant once, then add Codex " +
+        "under Settings > Devices & services. An entry that is already set up shows its status there."
+      );
+    } else if (reason) {
       notice.append(`Some features are not available because the Codex integration ${reason}`);
       if (state === "not_installed") notice.append(" ", outsideLink("How to install it", INTEGRATION_INSTALL_URL));
     }
   }
-  notice.hidden = !reason;
+  notice.hidden = !(reason || state === "not_connected");
 }
 /**
  * Fetch the worker status every minute, show its quota and the integration line, and reload the chat options. A failed
