@@ -231,8 +231,8 @@ function showRetentionWarning(warning) {
 }
 // The phone holds the chat: the ChatGPT app works in this chat's thread, so the worker records this sentence in
 // place of the raw "active writer" error, and the note below offers one button that takes the chat back.
-const PHONE_HAS_CHAT = "Your phone has this chat.";
-const PHONE_TAKE_BACK_PRICE = "Your phone is cut off until the host is back, after the answer here.";
+const PHONE_HAS_CHAT = "Remote Control has this chat.";
+const PHONE_TAKE_BACK_PRICE = "Remote Control is cut off until the host is back, after the answer here.";
 /** Whether the worker says the phone holds this chat's thread; the note with the button takes its place. */
 function phoneHolds(task) {
   return Boolean(task?.phone_holds_chat) && task.status === "failed";
