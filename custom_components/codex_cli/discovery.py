@@ -15,6 +15,25 @@ from homeassistant.exceptions import HomeAssistantError
 from .api import CodexCliApiClient, CodexCliApiError, CodexCliAuthError
 from .const import WORKER_ADDON_NAME, WORKER_ADDON_SLUG
 
+# The setup form shows one error text per cause of a failed pair. These four are the causes discovery knows; an
+# error with no cause keeps the form's generic "cannot_connect" text.
+ERROR_SUPERVISOR_QUERY = "supervisor_query_failed"
+ERROR_CREDENTIALS = "credentials_not_shared"
+ERROR_NO_APP = "app_not_installed"
+ERROR_WORKER_SILENT = "worker_unreachable"
+DISCOVERY_CAUSES = frozenset(
+    {ERROR_SUPERVISOR_QUERY, ERROR_CREDENTIALS, ERROR_NO_APP, ERROR_WORKER_SILENT}
+)
+
+
+class CodexCliDiscoveryError(CodexCliApiError):
+    """A discovery failure that names its cause, so the setup form can show the right text."""
+
+    def __init__(self, message: str, cause: str) -> None:
+        """Keep the message and the cause, which is the setup form's error key for it."""
+        super().__init__(message)
+        self.cause = cause
+
 
 @dataclass(slots=True, frozen=True)
 class WorkerConnection:
@@ -64,7 +83,9 @@ async def _async_worker_addons(hass: HomeAssistant) -> list[InstalledAddonComple
         ]
     except (SupervisorError, LookupError, ValueError):
         # LookupError: Home Assistant has no Supervisor. LookupError and ValueError: an answer the client cannot read.
-        raise CodexCliApiError("Could not query Supervisor for the Codex worker") from None
+        raise CodexCliDiscoveryError(
+            "Could not query Supervisor for the Codex worker", ERROR_SUPERVISOR_QUERY
+        ) from None
 
 
 async def _async_provision_worker_token(hass: HomeAssistant, addon_slug: str, api_token: str) -> None:
@@ -83,14 +104,16 @@ async def _async_provision_worker_token(hass: HomeAssistant, addon_slug: str, ap
             blocking=True,
         )
     except HomeAssistantError as exc:
-        raise CodexCliApiError("Could not provision the Codex worker API token") from exc
+        raise CodexCliDiscoveryError(
+            "Could not provision the Codex worker API token", ERROR_CREDENTIALS
+        ) from exc
 
 
 async def async_discover_worker(hass: HomeAssistant, session: ClientSession) -> WorkerConnection:
-    """Find the reachable worker app and its generated API token."""
+    """Find the reachable worker app and give it a new API token."""
     workers = await _async_worker_addons(hass)
     if not workers:
-        raise CodexCliApiError("Codex for Home Assistant app is not installed")
+        raise CodexCliDiscoveryError("Codex for Home Assistant app is not installed", ERROR_NO_APP)
 
     last_error: CodexCliApiError | None = None
     auth_error: CodexCliAuthError | None = None
@@ -121,5 +144,10 @@ async def async_discover_worker(hass: HomeAssistant, session: ClientSession) -> 
     if auth_error is not None:
         raise CodexCliAuthError("Worker authentication failed") from auth_error
     if last_error is not None:
-        raise CodexCliApiError(f"Could not connect to the Codex worker: {last_error}") from last_error
+        # A cause discovery already named keeps its own text; only an answer the worker never gave is new here.
+        if isinstance(last_error, CodexCliDiscoveryError):
+            raise last_error
+        raise CodexCliDiscoveryError(
+            f"Could not connect to the Codex worker: {last_error}", ERROR_WORKER_SILENT
+        ) from last_error
     raise CodexCliApiError("Could not discover the Codex worker app")

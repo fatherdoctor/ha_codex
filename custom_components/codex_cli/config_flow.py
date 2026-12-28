@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant import config_entries
@@ -11,7 +12,12 @@ import voluptuous as vol
 
 from .api import CodexCliApiError, CodexCliAuthError
 from .const import CONF_BASE_URL, DOMAIN
-from .discovery import async_discover_worker
+from .discovery import DISCOVERY_CAUSES, CodexCliDiscoveryError, async_discover_worker
+
+_LOGGER = logging.getLogger(__name__)
+
+# Home Assistant refused the reload, so the new data is stored but the integration still runs the old one.
+ERROR_RELOAD_REFUSED = "reload_refused"
 
 
 def _schema() -> vol.Schema:
@@ -25,11 +31,17 @@ async def _discover_input(hass: HomeAssistant) -> dict[str, Any]:
     return {CONF_BASE_URL: worker.base_url}
 
 
-def _error_for_exception(exc: CodexCliApiError) -> str:
-    """Map API exceptions to config-flow error keys."""
+def _form_errors(exc: CodexCliApiError) -> dict[str, str]:
+    """Log the text of the exception, which the owner's log keeps, and return the error the form must show.
+
+    Each cause discovery names has its own key; an error with no known cause keeps "cannot_connect".
+    """
+    _LOGGER.warning("Codex discovery failed: %s", exc)
     if isinstance(exc, CodexCliAuthError):
-        return "invalid_auth"
-    return "cannot_connect"
+        return {"base": "invalid_auth"}
+    if isinstance(exc, CodexCliDiscoveryError) and exc.cause in DISCOVERY_CAUSES:
+        return {"base": exc.cause}
+    return {"base": "cannot_connect"}
 
 
 class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -56,7 +68,7 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 data = await self._async_discover_entry_data()
             except CodexCliApiError as exc:
-                errors["base"] = _error_for_exception(exc)
+                errors = _form_errors(exc)
             else:
                 return self.async_create_entry(title="Codex", data=data)
 
@@ -72,7 +84,7 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         try:
             data = await self._async_discover_entry_data()
         except CodexCliApiError as exc:
-            errors["base"] = _error_for_exception(exc)
+            errors = _form_errors(exc)
         else:
             return self.async_create_entry(title="Codex", data=data)
 
@@ -98,11 +110,15 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 data = await _discover_input(self.hass)
             except CodexCliApiError as exc:
-                errors["base"] = _error_for_exception(exc)
+                errors = _form_errors(exc)
             else:
                 self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
+                if not await self.hass.config_entries.async_reload(entry.entry_id):
+                    # The new data is stored, but the integration still runs what it ran before: not a success.
+                    _LOGGER.warning("Home Assistant refused to reload the Codex entry after reauthentication")
+                    errors = {"base": ERROR_RELOAD_REFUSED}
+                else:
+                    return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -122,11 +138,15 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 data = await _discover_input(self.hass)
             except CodexCliApiError as exc:
-                errors["base"] = _error_for_exception(exc)
+                errors = _form_errors(exc)
             else:
                 self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reconfigure_successful")
+                if not await self.hass.config_entries.async_reload(entry.entry_id):
+                    # The new data is stored, but the integration still runs what it ran before: not a success.
+                    _LOGGER.warning("Home Assistant refused to reload the Codex entry after reconfiguration")
+                    errors = {"base": ERROR_RELOAD_REFUSED}
+                else:
+                    return self.async_abort(reason="reconfigure_successful")
 
         return self.async_show_form(
             step_id="reconfigure",

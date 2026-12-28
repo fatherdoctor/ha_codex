@@ -103,7 +103,11 @@ class CodexCliCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return data
 
     def _update_repair_issue(self, data: dict[str, Any]) -> None:
-        """Create a repair issue if Codex CLI needs sign-in."""
+        """Create a repair issue if Codex CLI needs sign-in.
+
+        The repair text must not say the worker is reachable: a failed poll raises before the repairs are looked at,
+        and the entities say unavailable at that moment while this repair is still on the screen.
+        """
         login = data.get("codex_login") or {}
         access = data.get("account_access")
         needs_sign_in = access.get("needs_sign_in") if isinstance(access, dict) else not login.get("status_ok")
