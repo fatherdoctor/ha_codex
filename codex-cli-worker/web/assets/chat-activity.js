@@ -1,6 +1,7 @@
 "use strict";
-// Follow the open chat's work: the live steps, the saved work log, the Stop button and the reads of the chat. Its last
-// part is the card of a question of Codex with choices, which renderTask puts under the answer.
+// Follow the open chat's work: the live steps, the saved work log, the Stop button and the reads of the chat. The last
+// two parts are the cards renderTask adds to a turn that has an answer: a question of Codex with choices inside the
+// answer, and the work log of an earlier answer above it.
 // Loads right after chat-thread.js, whose functions use the names below only once every script has loaded.
 
 // Steps Codex reports while it works on the latest message: reasoning
@@ -638,4 +639,72 @@ function renderChoiceCard(turn, next, waits, open) {
   card.append(renderMarkdown(turn.question, "message question"));
   if (open) card.append(renderChoices(turn));
   return card;
+}
+// Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
+const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
+/** Return the cache entry for an earlier answer's saved steps, made empty the first time. */
+function earlierSteps(taskId, turnId) {
+  const key = `${taskId}/${turnId}`;
+  const entry = state.earlierSteps.get(key) ||
+    {steps: null, loading: false, failed: false, open: new Set(), redraws: new Set()};
+  state.earlierSteps.set(key, entry);
+  return entry;
+}
+/**
+ * Fetch an earlier answer's saved steps once, then redraw its list. A chat redrawn while the fetch runs adds its own list
+ * to the ones redrawn after it. A failed fetch leaves the steps unknown, so the next opening tries again.
+ */
+async function loadEarlierSteps(taskId, turn, entry, redraw) {
+  if (entry.steps) return;
+  entry.redraws.add(redraw);
+  if (entry.loading) return;
+  entry.loading = true;
+  try {
+    const data = await api(`tasks/${encodeURIComponent(taskId)}/activity?turn=${encodeURIComponent(turn.turn_id)}`);
+    entry.steps = workLogEntries(data.steps, turn);
+    entry.failed = false;
+  } catch (error) {
+    entry.failed = true;
+  } finally {
+    entry.loading = false;
+  }
+  const redraws = [...entry.redraws];
+  entry.redraws.clear();
+  for (const draw of redraws) draw();
+}
+/** Build the work log of an earlier answer, or one line that says why there is none. */
+function earlierStepRows(entry, redraw) {
+  if (entry.steps === null)
+    return [textNode("p", entry.failed ? "Could not load the steps. Close and open this line to try again." : "Loading steps…", "muted")];
+  if (!entry.steps.length)
+    return [textNode("p", "No steps were saved for this answer.", "muted")];
+  return entry.steps.map(step => workLogNode(step, entry.open, redraw));
+}
+/**
+ * Build the "Worked for" line of an earlier answer: closed, like the latest answer's line, and opening the same list of
+ * steps. The steps load from the worker the first time the line opens. An answer with no saved steps possible (an old
+ * chat) keeps the plain line, and with no times either it is left out.
+ */
+function renderWorked(turn, taskId) {
+  const label = workedLabel(turn);
+  const saved = SAVED_TURN_ID.test(turn.turn_id || "");
+  if (!(saved && label)) return label ? textNode("p", label, "worked-line") : null;
+  const block = textNode("div", "", "activity worked");
+  const toggle = textNode("button", "", "activity-toggle");
+  toggle.type = "button";
+  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label));
+  const list = textNode("div", "", "activity-steps");
+  const entry = earlierSteps(taskId, turn.turn_id);
+  const fill = () => list.replaceChildren(...groupWorkLog(earlierStepRows(entry, fill), entry.open, fill));
+  const show = open => {
+    state.workedOpen[open ? "add" : "delete"](turn.turn_id);
+    toggle.setAttribute("aria-expanded", String(open));
+    list.hidden = !open;
+    if (open) loadEarlierSteps(taskId, turn, entry, fill);
+  };
+  fill();
+  show(state.workedOpen.has(turn.turn_id));
+  toggle.onclick = () => show(list.hidden);
+  block.append(toggle, list);
+  return block;
 }
