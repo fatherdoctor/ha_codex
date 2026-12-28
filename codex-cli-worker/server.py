@@ -32,7 +32,6 @@ from functools import wraps
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple, TextIO
-from urllib.parse import urlparse
 
 import requests
 import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
@@ -58,8 +57,6 @@ import task_store
 import terminal_door
 import tool_threads
 import update_status
-from core_address import CoreAddress, probe_core
-import core_access as core_access_module
 import retention
 import schedule_api
 import scheduling
@@ -2515,13 +2512,6 @@ def record_activity_event(task_id: str, event: Any) -> None:
         item = event.get("item")
         if isinstance(item, dict):
             set_activity_base(task_id, "other_turn", after="session_setup")
-            if item.get("type") == "command_execution" and core_access_module.text_has_auth_response(
-                item.get("aggregated_output")
-            ):
-                with lock:
-                    record = task_activity.get(task_id)
-                    if record is not None:
-                        record["auth_response"] = True
             step = activity_step_from_item(item)
             if step is not None:
                 append_activity_step(task_id, step)
@@ -4476,46 +4466,6 @@ def auto_start_login_if_needed() -> None:
     )
 
 
-core_address = CoreAddress()
-core_access = core_access_module.CoreAccess(
-    state_path=lambda: DATA_ROOT / core_access_module.STATE_FILE,
-    create_notification=create_persistent_notification,
-    dismiss_notification=dismiss_persistent_notification,
-)
-
-
-def check_core_access(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Check whether Home Assistant Core counts failed sign-ins from this app's direct address or has blocked it."""
-    opts = read_options() if options is None else options
-    return core_access.check(codex_ha_url(opts), ha_token())
-
-
-def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Read Supervisor metadata at startup and each actual task or relay launch."""
-    opts = read_options() if options is None else options
-    token = ha_token()
-    # No options: the ha_url option has no effect since 0.7.
-    value = core_address.refresh({}, token,
-                                 probe=probe_core if token else None,
-                                 retry_wait=(lambda: time.sleep(1)) if token else None)
-    source = value['source']
-    if source == 'fallback':
-        print(f"Core address source: verified fallback API probe on port {urlparse(value['url']).port}.", flush=True)
-    else:
-        print(f"Core address source: {source}.", flush=True)
-    check_core_access(opts)
-    return value
-
-
-def codex_ha_url(options: dict[str, Any]) -> str | None:
-    """Return Core's own address from the latest verified Supervisor discovery, for the check of a blocked address.
-
-    Codex does not get it: its HA_URL is the Supervisor proxy (codex_env). options are not read, because the ha_url
-    option has no effect since 0.7.
-    """
-    return core_address.snapshot({})['url']
-
-
 def codex_env() -> dict[str, str]:
     """Return the environment Codex processes run in.
 
@@ -5995,7 +5945,6 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     checkpoint(task_id)
     options = task_options(task_id)
     record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
-    refresh_core_address(options)
     record_before_state(task_id, options)
     checkpoint(task_id)
     backup_dir = make_backup_dir(task_id, task_dir, options)
@@ -6667,14 +6616,11 @@ def _run_background_task(
             tool_threads.CHATS.release(task_id)
         with lock:
             result = tasks.get(task_id, {}).get("status")
-            check_access = core_access_module.exchange_had_auth_response(task_activity.get(task_id))
         record_diagnostic("finish", task_id, {"completed": "done", "waiting_for_input": "done", "cancelled": "stopped",
                                      "failed": "failed"}.get(result, "unknown"))
         finish_activity(task_id)
         remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
         start_next_queued(release=task_id)
-        if check_access:
-            check_core_access()
         try:
             cleanup_backups()
         except Exception as exc:
@@ -7082,7 +7028,6 @@ def status() -> Response:
             "remote_control": remote_control_summary(),
             "github": github_service.status(),
             "full_access": full_access_payload(),
-            "core_access": core_access.snapshot(),
         }
     )
 
@@ -8135,7 +8080,6 @@ def get_remote_control() -> Response:
     token. Nobody else gets the pairing code.
     """
     state = dict(remote_control_supervisor.snapshot())
-    state["core_address"] = core_address.snapshot({})  # The ha_url option has no effect.
     state["read_tools"] = REMOTE_CHAT_TOOLS
     state["policy_warning"] = remote_control_refusal()
     if state["policy_warning"] and state["enabled"]:
@@ -8418,27 +8362,6 @@ def restart_remote_control() -> None:
     if remote_control_supervisor.enabled() and not remote_control_refusal():
         remote_control_supervisor.stop()
         remote_control_supervisor.start()
-
-
-@app.get("/core-access")
-@require_auth
-def get_core_access() -> Response:
-    """Return whether Home Assistant blocks the app, whether this person can lift that, and the last repair."""
-    return jsonify({"ok": True, **core_access.page_view(ingress_admin("restore access")[0] is not None)})
-
-
-@app.post("/core-access/restore")
-@require_auth
-@require_ingress
-def restore_core_access() -> Response | tuple[Response, int]:
-    """Lift Home Assistant's block of this app and restart Home Assistant: only an administrator on the app page."""
-    admin, refusal = ingress_admin("restore access")
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    payload = request.get_json(silent=True)
-    address = payload.get("address") if isinstance(payload, dict) else None
-    code, reply = core_access.start_restore(address, admin["user_id"], codex_ha_url(read_options()), ha_token())
-    return jsonify({"ok": code == 200, **reply}), code
 
 
 @app.post("/tasks/<task_id>/reply")
@@ -8757,7 +8680,6 @@ def main() -> None:
     write_full_access_requirements_at_start()
     apply_interaction_limit(read_options())
     interaction_logs.close_abandoned()
-    refresh_core_address()
     version = codex_version_status()
     sandbox = sandbox_readiness()
     if version["version"]:

@@ -37,8 +37,8 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
     def home_assistant_calls(self):
         """Give the worker a key and record every call it sends, by REST or WebSocket; no call gets an answer.
 
-        A dashboard save, a readback and a configuration check all go out this way. The result event has a stand-in
-        in setUp, and the address lookup before the turn is not part of what follows an answer.
+        A dashboard save, a readback and a configuration check all go out this way, and so would a lookup of Home
+        Assistant's address before the turn. The result event has a stand-in in setUp.
         """
         calls = []
 
@@ -47,7 +47,6 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
             raise requests.ConnectionError("no Home Assistant in this test")
 
         with patch.dict(os.environ, {KEY_NAME: "x" * 40}), \
-             patch.object(server, "refresh_core_address"), \
              patch.object(requests.Session, "request", side_effect=refuse), \
              patch.object(server.ha_client.websocket, "create_connection", side_effect=refuse, create=True):
             yield calls
