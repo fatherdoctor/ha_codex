@@ -66,15 +66,13 @@ WAYS_IN = {
     "Work with a GitHub repository": {PAGE: ("codex_github.github_git",), SERVICE: ("codex_github.github_git",)},
 }
 
+# github_write is listed too while the owner has turned on pull requests or issues, so the table leaves it out.
+WAYS_IN["Push to a GitHub repository"] = {
+    PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",)}
+
 WAYS_IN["Propose a schedule"] = {
     PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
     SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
-
-PENDING_WAYS_IN = {
-    # github_write is listed too while the owner has turned on pull requests or issues.
-    "Push to a GitHub repository": {
-        PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",), "ChatGPT app": ()},
-}
 
 
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.
@@ -133,7 +131,7 @@ def tools_of(args: list[str]) -> set[str]:
 
 
 def table_tools(way: str) -> set[str]:
-    return {tool for row in (WAYS_IN | PENDING_WAYS_IN).values() for tool in row[way]}
+    return {tool for row in WAYS_IN.values() for tool in row[way]}
 
 
 def page_args() -> list[str]:
@@ -228,7 +226,7 @@ class WaysInTests(unittest.TestCase):
         asyncio.run(api.CodexCliApiClient(session, "http://worker", "token").start_task("Turn on a light"))
         self.assertEqual(session.request.call_args.args, ("POST", "http://worker/tasks"))
         self.assertRegex(chat_source(), r':\s*"tasks"')
-        for request, row in (WAYS_IN | PENDING_WAYS_IN).items():
+        for request, row in WAYS_IN.items():
             with self.subTest(request=request):
                 self.assertEqual(row[SERVICE], row[PAGE])
 

@@ -438,9 +438,12 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Send a notification | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` |
 | Ask the owner a question or report the turn's state | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` | not available | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` |
 | Work with a GitHub repository | `codex_github.github_git` | not available | `codex_github.github_git` |
+| Push to a GitHub repository | `codex_github.github_push` | not available | `codex_github.github_push` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
 - `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
+- The `codex_github` server also lists `github_write` while the owner has turned on the Pull requests or Issues
+  switch; `github_git` and `github_push` are always listed.
 - For a Home Assistant MCP write tool, in Ask for approval and
   Read only, Codex asks you; in Approve for me, Codex's reviewer can allow it without asking you; in Full access, it
   runs without a question ([Permission modes](#permission-modes)). The
