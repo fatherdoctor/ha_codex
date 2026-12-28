@@ -1,4 +1,4 @@
-"""The rules editor can load the shipped starter text; browser_studio.cjs checks the button in a real page."""
+"""The rules editor can load the shipped starter text; browser_smoke.cjs checks the button in a real page."""
 import secrets
 import tempfile
 import unittest

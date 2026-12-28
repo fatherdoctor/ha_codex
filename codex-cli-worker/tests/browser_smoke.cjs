@@ -1459,6 +1459,80 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       await page.locator("#error").textContent(),
       /cloud-photo\.jpg is empty or could not be read/,
     );
+    // Pasting into the message box attaches images only when the clipboard holds no text.
+    const pasteCases = [
+      {
+        name: "image only",
+        text: null,
+        files: [{ name: "pasted.png", type: "image/png", bytes: [...shot] }],
+        attached: "pasted.png",
+      },
+      {
+        name: "empty text with image",
+        text: "",
+        files: [{ name: "pasted-empty-text.png", type: "image/png", bytes: [...shot] }],
+        attached: "pasted-empty-text.png",
+      },
+      {
+        name: "untyped image",
+        text: null,
+        files: [{ name: "pasted-untyped", type: "", bytes: [...shot] }],
+        attached: "pasted-untyped",
+      },
+      {
+        name: "text with image",
+        text: "Keep this text",
+        files: [{ name: "ignored.png", type: "image/png", bytes: [...shot] }],
+        attached: null,
+      },
+      {
+        name: "non-image file",
+        text: null,
+        files: [{ name: "notes.txt", type: "text/plain", bytes: [...Buffer.from("plain")] }],
+        attached: null,
+      },
+    ];
+    for (const item of pasteCases) {
+      const prevented = await page.evaluate(({ text, files }) => {
+        const data = new DataTransfer();
+        if (text !== null) data.setData("text/plain", text);
+        for (const file of files)
+          data.items.add(
+            new File([new Uint8Array(file.bytes)], file.name, { type: file.type }),
+          );
+        const event = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        });
+        return !document.getElementById("message").dispatchEvent(event);
+      }, item);
+      assert.equal(prevented, Boolean(item.attached), `paste ${item.name}`);
+      if (item.attached) {
+        await page.waitForFunction(
+          () =>
+            document.querySelectorAll(".pending-file:not(.preparing)").length === 1 &&
+            document.querySelectorAll(".pending-file.preparing").length === 0,
+        );
+        assert.equal(
+          await page.locator(".pending-name").textContent(),
+          item.attached,
+          `paste ${item.name}`,
+        );
+        await page.getByRole("button", { name: `Remove ${item.attached}` }).click();
+        assert.equal(
+          await page.locator(".pending-file").count(),
+          0,
+          `paste ${item.name} removed`,
+        );
+      } else {
+        assert.equal(
+          await page.locator(".pending-file").count(),
+          0,
+          `paste ${item.name}`,
+        );
+      }
+    }
     // Queue: while one chat works, messages sent elsewhere wait in line. The
     // fixture keeps a chat whose message starts with "Take your time" working until
     // it is released.
@@ -1752,12 +1826,111 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await page
       .getByText("Signed in (local preview)", { exact: true })
       .waitFor();
-    await page.locator("#workspace-section .settings-toggle").click();
-    await page.locator("#workspace-open").click();
-    await page.locator("#agents").fill("Keep edits focused.");
-    await page.getByRole("button", { name: "Save instructions" }).click();
-    await page.getByText("Instructions saved.").waitFor();
-    await page.getByRole("button", { name: "Close workspace rules" }).click();
+    let confirmAction = null;
+    let confirmCount = 0;
+    const onDialog = async (dialog) => {
+      confirmCount += 1;
+      if (confirmAction === "accept") await dialog.accept();
+      else await dialog.dismiss();
+    };
+    page.on("dialog", onDialog);
+    try {
+      await page.locator("#workspace-section .settings-toggle").click();
+      await page.locator("#workspace-open").click();
+      await page.waitForFunction(
+        () =>
+          document.getElementById("workspace-dialog").open &&
+          !document.getElementById("load-starter").disabled,
+      );
+      const starter = await page.evaluate(async () => (await api("agents/starter")).content);
+      assert.ok(starter.length > 0, "starter text is non-empty");
+      assert.equal(await page.locator("#agents").inputValue(), "", "editor starts empty");
+      // Empty editor: Load starter fills the box without asking or writing AGENTS.md, and marks the dialog dirty.
+      await Promise.all([
+        page.waitForResponse((response) => response.url().endsWith("/agents/starter")),
+        page.locator("#load-starter").click(),
+      ]);
+      await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+      assert.equal(confirmCount, 0, "empty editor loads starter without confirmation");
+      assert.equal(await page.locator("#agents").inputValue(), starter);
+      assert.deepEqual(
+        await page.evaluate(async () => {
+          const data = await api("agents");
+          return { exists: data.exists, content: data.content };
+        }),
+        { exists: false, content: "" },
+        "Load starter does not write AGENTS.md",
+      );
+      await page.mouse.click(2, 2);
+      assert.equal(
+        await page.locator("#workspace-dialog").evaluate((node) => node.open),
+        true,
+        "outside click keeps loaded starter text",
+      );
+      // Non-empty editor: Load starter asks first; dismissing keeps the text, accepting replaces it without saving.
+      for (const [action, expected] of [
+        ["dismiss", "Keep edits focused."],
+        ["accept", starter],
+      ]) {
+        await page.locator("#agents").fill("Keep edits focused.");
+        confirmAction = action;
+        const before = confirmCount;
+        await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith("/agents/starter")),
+          page.locator("#load-starter").click(),
+        ]);
+        await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+        assert.equal(confirmCount, before + 1, `Load starter asks before replacing (${action})`);
+        assert.equal(await page.locator("#agents").inputValue(), expected, `Load starter (${action})`);
+        assert.equal(
+          await page.evaluate(async () => (await api("agents")).exists),
+          false,
+          `Load starter (${action}) does not save`,
+        );
+      }
+      await page.getByRole("button", { name: "Save instructions" }).click();
+      await page.getByText("Instructions saved.").waitFor();
+      const savedAgents = await page.evaluate(async () => {
+        const data = await api("agents");
+        return { exists: data.exists, content: data.content };
+      });
+      assert.equal(savedAgents.exists, true, "Save instructions writes AGENTS.md");
+      assert.equal(savedAgents.content.trim(), starter.trim(), "saved AGENTS.md matches starter text");
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
+      // A starter answer that arrives after its editor was closed leaves the next editor alone.
+      let release;
+      let arrived;
+      const held = new Promise((resolve) => (release = resolve));
+      const requestedStarter = new Promise((resolve) => (arrived = resolve));
+      const hold = async (route) => {
+        arrived();
+        await held;
+        await route.continue();
+      };
+      const openEditor = async () => {
+        await page.getByRole("button", { name: "Open settings" }).click();
+        if (!(await page.locator("#workspace-open").isVisible()))
+          await page.locator("#workspace-section .settings-toggle").click();
+        await page.locator("#workspace-open").click();
+        await page.waitForFunction(() => !document.getElementById("load-starter").disabled);
+      };
+      await page.route("**/agents/starter", hold);
+      await openEditor();
+      await page.locator("#load-starter").click();
+      await requestedStarter;
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
+      await openEditor();
+      await page.locator("#agents").fill("");
+      const lateAnswer = page.waitForResponse((response) => response.url().endsWith("/agents/starter"));
+      release();
+      await (await lateAnswer).finished();
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator("#agents").inputValue(), "", "a late starter answer is ignored");
+      await page.unroute("**/agents/starter", hold);
+      await page.getByRole("button", { name: "Close workspace rules" }).click();
+    } finally {
+      page.off("dialog", onDialog);
+    }
     // The open chat, here the one created by sending a message above, is
     // remembered across a reload of the panel.
     const openTitle = await page.locator("#chat-title").textContent();
@@ -2086,6 +2259,34 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_unread.cjs")(browser, output, errors);
     await require("./browser_drafts.cjs")(browser, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
+    // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
+    for (const [darkMode, color, fill, text] of [
+      [false, "#009ac7", "#00708f", "#ffffff"],
+      [false, "#6344ff", "#6344ff", "#212121"],
+      [true, "#009ac7", "#009ac7", "#212121"],
+    ]) {
+      const host = await browser.newPage();
+      const url = "http://127.0.0.1:9137/preview/theme-host";
+      await host.route(url, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><home-assistant style="--primary-color:${color};--text-light-primary-color:#212121"></home-assistant><script>document.querySelector("home-assistant").hass={themes:{darkMode:${darkMode}}};</script><iframe src="./"></iframe>`,
+        }),
+      );
+      await host.goto(url);
+      const frame = await (await host.waitForSelector("iframe")).contentFrame();
+      await frame.waitForFunction((theme) => document.documentElement.dataset.theme === theme, darkMode ? "dark" : "light");
+      assert.deepEqual(
+        await frame.evaluate(() =>
+          ["--primary-color", "--text-light-primary-color"].map((name) =>
+            document.documentElement.style.getPropertyValue(name).trim(),
+          ),
+        ),
+        [fill, text],
+        `${color}, dark mode ${darkMode}`,
+      );
+      await host.close();
+    }
     assert.deepEqual(errors, []);
     console.log(
       "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, save cards (Save, Change, Cancel, their details and their closed lines), resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
