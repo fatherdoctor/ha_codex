@@ -337,7 +337,8 @@ def main():
                             "mode": "form", "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
                             "requestedSchema": {"type": "object", "properties": {}},
                             "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {
-                                "service": "notify.notify", "data": {"title": "Kitchen", "message": text}}}}})
+                                "domain": "notify", "service": "notify",
+                                "data": {"title": "Kitchen", "message": text}}}}})
                     else:
                         if file_permission:
                             session.receive({"method": "item/started", "params": {
