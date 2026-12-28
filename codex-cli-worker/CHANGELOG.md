@@ -4,12 +4,6 @@
 
 A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.3 are listed here.
 
-### Before you update
-
-- **Turn on the backup in the update window.** To go back, restore that backup.
-- **Codex now gets the app's own access to Home Assistant, as in the Claude Code add-on.**
-- **If your own AGENTS.md names `verify config_check`, replace that paragraph with "run `ha core check`".**
-
 ### All changes
 
 - **A clear request is carried out without a second "Go ahead" question.**
