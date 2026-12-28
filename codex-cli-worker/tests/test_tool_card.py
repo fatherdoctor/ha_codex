@@ -267,13 +267,12 @@ class HassMcpWriteCardTests(unittest.TestCase):
         self.ask(tool, arguments, request_id=self.asked)
         return self.record()["confirmation"]
 
-    def test_plain_words_name_the_one_device_a_call_by_name_reaches(self):
-        """Arguments that do not fit the tool's form still get plain words: a name with no target says the one
-        entity the call reaches, never every entity of the domain."""
-        plain = self.words("call_service_tool", {"service": "light.turn_on", "name": "Kitchen ceiling"})
-        self.assertEqual(plain["what"], "Run the Home Assistant action light.turn_on.")
-        self.assertEqual(plain["where"], 'The one light named "Kitchen ceiling".')
-        self.assertEqual(plain["effect"], "This turns on that light.")
+    def test_a_legacy_service_call_shape_is_shown_as_raw_arguments(self):
+        arguments = {"service": "light.turn_on", "name": "Kitchen ceiling"}
+        plain = self.words("call_service_tool", arguments)
+        self.assertIn("home_assistant_mcp.call_service_tool", plain["what"])
+        self.assertNotIn("Kitchen ceiling", plain["where"])
+        self.assertEqual(json.loads(self.record()["arguments"]), arguments)
 
     def test_entity_action_names_the_action_and_every_target_params_add(self):
         plain = self.words("entity_action", {"entity_id": "light.desk_lamp", "action": "on", "params": {"brightness": 90}})

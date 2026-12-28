@@ -222,7 +222,7 @@ _DASHBOARD_WORDS = {
 def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
     """Plain words for a write tool of the Home Assistant MCP server, or None when the arguments do not fit its form.
 
-    entity_action and call_service_tool are Home Assistant actions and get the same words as home_assistant_call.
+    entity_action and call_service_tool are Home Assistant service actions.
     entity_action sends {"entity_id": entity_id, **params} (hass-mcp 0.6.0, app/server.py), so a target inside
     params replaces the entity id, and the card names what params holds.
     """
@@ -255,7 +255,7 @@ def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
         return {"what": _DASHBOARD_WORDS[tool], "where": where, "effect": effect}
     return None
 
-# What each action of the app tool does (ha_call.py), in the card's words: the verb, and the effect in one sentence.
+# What each action of the shell command ha apps does, in the card's words: the verb, and the effect in one sentence.
 _APP_WORDS = {
     "install": ("Install", "The Supervisor downloads the app and installs it; the app is not started."),
     "update": ("Update", "The app is replaced by its newest version, and starts again if it was running."),
@@ -266,7 +266,7 @@ _APP_WORDS = {
                                "its entry, so it can be installed again."),
 }
 def _app_confirmation(parsed: Any) -> dict[str, str] | None:
-    """Plain words for one change of an app (the app tool, ha_call.py), or None when the arguments do not fit its form."""
+    """Plain words for one change of an app (ha apps), or None when the arguments do not fit its form."""
     action, slug = (parsed.get("action"), parsed.get("slug")) if isinstance(parsed, dict) else (None, None)
     words = _APP_WORDS.get(action) if isinstance(action, str) else None
     if not words or not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9_-]+", slug):
@@ -274,13 +274,11 @@ def _app_confirmation(parsed: Any) -> dict[str, str] | None:
     return {"what": f"{words[0]} the app {slug}.", "where": "This Home Assistant.", "effect": words[1]}
 
 def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]:
-    """Plain words for a tool request: the Home Assistant action or app change it names, else the tool and its arguments."""
+    """Plain words for a tool request: the Home Assistant action it names, else the tool and its arguments."""
     try:
         parsed = json.loads(arguments)
     except ValueError:
         parsed = None
-    if tool == "home_assistant_call.app" and (words := _app_confirmation(parsed)):
-        return words
     server, _, name = tool.partition(".")
     if server == hass_mcp.SERVER_NAME:
         words = _hass_mcp_confirmation(name, parsed)
@@ -288,15 +286,6 @@ def _tool_confirmation(tool: str, arguments: str, alone: bool) -> dict[str, str]
             if alone and name in _DASHBOARD_WORDS:  # A dashboard tool names no Home Assistant action.
                 words["what"] = f"Run the tool {tool} with {_one_line(arguments)}."
             return words
-    service = parsed.get("service") if isinstance(parsed, dict) else None
-    call = _SERVICE_NAME.fullmatch(service) if isinstance(service, str) else None
-    if call:
-        # Only the target or the name says what the action reaches; an entity id inside data (a message, say) does not.
-        domain = call.group(1)
-        label = _one_line(parsed["name"]) if isinstance(parsed.get("name"), str) else ""
-        if label and "target" not in parsed and call.groups() not in _RELOADS:  # ha_call.py sends it to one entity or none.
-            return {**_service_confirmation(*call.groups(), [f"that {domain}"]), "where": f'The one {domain} named "{label}".'}
-        return _service_confirmation(domain, call.group(2), _target_names(domain, parsed.get("target")))
     what = f"Run the tool {tool} with {_one_line(arguments)}." if alone else f"Run the tool {tool}, with the arguments shown below."
     return {"what": what, "where": "This Home Assistant.", "effect": "Only what the tool does with these arguments."}
 
