@@ -232,7 +232,7 @@ function showRetentionWarning(warning) {
 // The phone holds the chat: the ChatGPT app works in this chat's thread, so the worker records this sentence in
 // place of the raw "active writer" error, and the note below offers one button that takes the chat back.
 const PHONE_HAS_CHAT = "Your phone has this chat.";
-const PHONE_TAKE_BACK_PRICE = "Your phone is cut off from this chat until the host is back.";
+const PHONE_TAKE_BACK_PRICE = "Your phone is cut off until the host is back, after the answer here.";
 /** Whether the worker says the phone holds this chat's thread; the note with the button takes its place. */
 function phoneHolds(task) {
   return Boolean(task?.phone_holds_chat) && task.status === "failed";
@@ -243,38 +243,35 @@ function renderPhoneHolds(task) {
   card.setAttribute("role", "status");
   card.append(textNode("p", task.summary || PHONE_HAS_CHAT, "phone-holds-sentence"));
   const row = textNode("div", "", "phone-holds-actions");
-  const button = pushButton("Take back", "choice", () => busyAction(button, () => takeBackChat(task), showError));
-  row.append(button, textNode("span", PHONE_TAKE_BACK_PRICE, "phone-holds-price"));
+  row.append(pushButton("Take back", "choice", () => takeBackChat(task.task_id)),
+    textNode("span", PHONE_TAKE_BACK_PRICE, "phone-holds-price"));
   card.append(row);
   return card;
 }
 /**
- * Take this chat back from the phone, in this order: stop the host (the worker keeps the saved choice), load the
- * chat and send the kept message, then start the host again. A host that stops in good order saves its loaded
- * chats and loads them again at its start, so the host must not start before the message goes. While the stop
- * runs the phone is cut off until the host is back. When the host does not stop in time, the worker says so, the
- * message stays and the host starts all the same. Only an administrator on the page may press the button; the
- * worker refuses any other press, as it does for Turn off.
+ * Take this chat back from the phone. The worker stops the host, sends the kept message and starts the host again
+ * after the answer (take_back_chat in server.py), so closing the page does not leave the phone cut off. When the
+ * host does not stop in time, the worker's sentence shows and the message stays. The worker refuses anyone but an
+ * administrator on the page, as it does for Turn off.
  */
-async function takeBackChat(task) {
-  const id = task.task_id;
-  const turns = task.turns || [];
-  const message = turns.length ? turns[turns.length - 1].message || "" : "";
+async function takeBackChat(id) {
+  if (state.busy) return;
+  let failure = null;
+  state.busy = true; // Keeps the button and the message box locked, and this chat open.
+  controls();
   showError(null);
-  // The worker waits for the host's stop longer than the default request limit.
-  const data = await api(`tasks/${encodeURIComponent(id)}/take-back`, {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
-  if (data.stopped_in_time && message) {
-    try {
-      await fetchSelected(true); // Load the chat on the page now that the host has let the thread go.
-      await api(`tasks/${encodeURIComponent(id)}/continue`, { message });
-    } catch (error) {
-      showError(error); // The kept message could not go; the host starts all the same.
-    }
-  } else if (data.message) {
-    showError(new Error(data.message)); // The host did not stop in time; the message is kept.
+  try {
+    // The worker waits for the host's stop longer than the default request limit.
+    await api(`tasks/${encodeURIComponent(id)}/take-back`, {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
+    noteStarted(id);
+  } catch (error) {
+    failure = error;
+  } finally {
+    state.busy = false;
   }
-  await api("remote-control/start", {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
-  await Promise.allSettled([loadList(), fetchSelected(true)]);
+  await selectChat(id);
+  await Promise.allSettled([loadList()]);
+  if (failure && state.id === id) showError(failure);
 }
 /** Draw the open chat: every exchange with its answer, checks, saved copies, and steps. */
 function renderTask(force = false) {

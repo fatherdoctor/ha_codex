@@ -6228,8 +6228,14 @@ def fail_phone_holds_chat(task_id: str, exc: Exception) -> None:
     if task_cancellation_requested(task_id):
         return
     write_task_log(task_id, "worker", f"The phone holds this chat's thread ({redact(str(exc))}).")
-    update_task(task_id, status="failed", completed_at=utc_now(), returncode=None,
-               summary=PHONE_HAS_CHAT, question="", details="", error="", phone_holds_chat=True)
+    result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
+    if not update_task(task_id, **result, completed_at=utc_now(), returncode=None, error="", phone_holds_chat=True):
+        return
+    # An automation that waits for the result gets one, as after any other failure.
+    ok, detail = fire_ha_event("codex_cli_task_result", {
+        "task_id": task_id, "codex_status": "failed", "returncode": None, **result, "response": result})
+    if not ok:
+        print(f"Codex task result event failed: {detail}", flush=True)
 
 
 # The live Codex process: one `codex app-server` stays up between messages and each
@@ -6464,8 +6470,8 @@ class LaunchRefused(Exception):
 
 # The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
 # live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
-# raw error; the page keeps the message and offers Take back, which stops the host, sends the message and starts the
-# host again (take_back_chat).
+# raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
+# answer, starts the host again (take_back_chat).
 PHONE_THREAD_HELD = "already has an active writer"
 PHONE_HAS_CHAT = "Your phone has this chat."
 PHONE_NOT_STOPPED = "Codex did not stop in time. Your phone may still be working in this chat. Your message is kept."
@@ -6789,6 +6795,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     if task_cancellation_requested(task_id):
         return
     if lifecycle_error is not None and not approval_session.turn_id:
+        if PHONE_THREAD_HELD in str(lifecycle_error):
+            # A process of its own met the phone's hold, for example with warm_start off.
+            fail_phone_holds_chat(task_id, lifecycle_error)
+            return
         fail_task_launch(
             task_id,
             lifecycle_error,
@@ -7293,6 +7303,7 @@ def _run_background_task(
         finish_activity(task_id)
         remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
         start_next_queued(release=task_id)
+        start_host_after_take_back(task_id)
         if check_access:
             check_core_access()
         try:
@@ -8951,18 +8962,50 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     return jsonify({"ok": True, "remote_control": state})
 
 
+# The chats whose Take back is under way: the host stays down until the last of them has its answer.
+taken_back: set[str] = set()
+
+
+def start_host_after_take_back(task_id: str) -> None:
+    """Start the host again once the chat that was taken back is done, if the saved choice is still on."""
+    with lock:
+        if task_id not in taken_back:
+            return
+        taken_back.discard(task_id)
+        if taken_back:
+            return
+    if not remote_control_refusal():
+        remote_control_supervisor.resume()
+
+
+def send_held_message(task_id: str) -> None:
+    """Run the message that the phone's hold stopped, in its own place, with its files, mode and command."""
+    with lock:
+        task = tasks[task_id]
+        turns = task_turns(task)
+        held = turns.pop()
+        kept = {key: value for key, value in held.items()
+                if key not in TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
+        # open_turn adds the exchange and its reply again, so both leave the record it starts from.
+        before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
+        prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")
+        open_turn(task_id, before, {**new_turn(held["message"]), **kept},
+                  task.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS))
+    start_background_task(task_id, prompt, session_id=session_id, reply=held["message"])
+
+
 @app.post("/tasks/<task_id>/take-back")
 @require_auth
 @require_ingress
 def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
-    """Take this chat back from the phone: stop the host, keep the saved choice, and say how the stop went.
+    """Take this chat back from the phone: stop the host, send the kept message, and start the host after its answer.
 
-    Only an administrator on the page may press it, as for Turn off. The page then loads the chat, sends the kept
-    message and starts the host again, in this order: a host that stops in good order saves its loaded chats and
-    loads them again at its start, so a host that started first could take the chat again. While the phone's turn
-    runs, the host may wait up to 60 seconds for it, but this route waits remote_host.STOP_SECONDS; when the host
-    does not stop in time the cause is not seen, and the page says so, keeps the message and starts the host all
-    the same.
+    Only an administrator on the page may press it, as for Turn off. The order matters: a host that stops in good
+    order saves its loaded chats and loads them again at its start, so a host that started first could take the chat
+    again. The worker does all of it, so the host comes back also when the page is closed (_run_background_task).
+    While the phone's turn runs, the host may wait up to 60 seconds for it, but the stop has
+    remote_host.STOP_SECONDS. When the host does not stop in time the cause is not seen: the page says so, the
+    message stays and the host starts again.
     """
     admin, refusal = ingress_admin("take this chat back from the phone")
     if admin is None:
@@ -8971,14 +9014,24 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
         task = tasks.get(task_id)
         if task is None:
             return jsonify({"ok": False, "error": "This chat does not exist."}), 404
-    stopping = threading.Thread(target=remote_control_supervisor.stop_keeping_choice,
-                                name=f"take-back-stop-{task_id}", daemon=True)
-    stopping.start()
-    stopping.join(remote_host.STOP_SECONDS)
-    stopped_in_time = not stopping.is_alive()
-    return jsonify({"ok": True, "stopped_in_time": stopped_in_time,
-                    "message": "" if stopped_in_time else PHONE_NOT_STOPPED,
-                    "remote_control": remote_control_supervisor.snapshot()})
+        if not task.get("phone_holds_chat") or task.get("status") != "failed":
+            return jsonify({"ok": False, "error": "Your phone does not have this chat now."}), 409
+        if full_locked(task_id):
+            return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
+        # The place is taken before the stop, so no other message can take it and a second press is refused.
+        active_task_runners.add(task_id)
+        taken_back.add(task_id)
+    error, code = PHONE_NOT_STOPPED, 409
+    try:
+        if remote_control_supervisor.stop_keeping_choice()["state"] == "off":
+            send_held_message(task_id)
+            return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
+    except Exception as exc:
+        record_background_start_failure(task_id, exc)
+        error, code = "Could not send the message. Try again.", 500
+    start_next_queued(release=task_id)
+    start_host_after_take_back(task_id)
+    return jsonify({"ok": False, "error": error}), code
 
 
 def full_access_payload() -> dict[str, Any]:

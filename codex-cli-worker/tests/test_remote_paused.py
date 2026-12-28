@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app_folders import isolated_app_folders
+from chat_stores import own_runners
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
@@ -85,6 +86,13 @@ class RemoteCase(unittest.TestCase):
         while host.snapshot()["state"] == "starting" and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(host.snapshot()["state"], "ready")
+
+    def wait_for_state(self, host, state: str) -> None:
+        """Wait for a state that another thread brings, from any state before it."""
+        deadline = time.monotonic() + 10
+        while host.snapshot()["state"] != state and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(host.snapshot()["state"], state)
 
 
 class PageTests(unittest.TestCase):
@@ -334,56 +342,65 @@ class RouteTests(RemoteCase):
                 refused = self.client.post("/remote-control/stop", json={}, **request).status_code
                 self.assertEqual(refused, 200 if expected else 403)
 
-    def test_take_back_stops_the_host_and_says_how_the_stop_went(self) -> None:
-        """The page's Take back: only an administrator on the page may press it; the host stops, the choice stays.
-
-        When the host does not stop in time the cause is not seen: the route says so, and the page keeps the
-        message and starts the host all the same.
-        """
-        release = threading.Event()
-
-        def slow_stop(*_args, **_options):
-            """A stop that outlasts the route's short wait."""
-            release.wait(5)
-            return 0, json.dumps({"status": "stopped"})
-
-        cases = (  # name, the request, the person, the host's run, the route's wait, the status,
-                   # stopped in time, the message, the stop command runs
-            ("an administrator, the host stops in good order", self.page, ADMIN, None, None, 200, True, "", True),
-            ("the host does not stop in time", self.page, ADMIN, slow_stop, 0.05, 200, False,
-             server.PHONE_NOT_STOPPED, False),
-            ("another person", self.page, OTHER_PERSON, None, None, 403, None, None, False),
-            ("the worker token", self.by_token, ADMIN, None, None, 403, None, None, False),
-            ("a chat that does not exist", self.page, ADMIN, None, None, 404, None, None, False),
+    def test_take_back_stops_the_host_sends_the_message_and_starts_the_host_after_the_answer(self) -> None:
+        """Only an administrator on the page may press it. A host that does not stop keeps the message unsent."""
+        start, stop = " ".join(remote_host.START), " ".join(remote_host.STOP)
+        cases = (  # name, the request, the person, whether the phone holds the chat, exit code of the stop, the status
+            ("the host stops in good order", self.page, ADMIN, True, 0, 200),
+            ("the host does not stop in time", self.page, ADMIN, True, remote_host.NO_ANSWER, 409),
+            ("the phone does not hold the chat", self.page, ADMIN, False, 0, 409),
+            ("another person", self.page, OTHER_PERSON, True, 0, 403),
+            ("the worker token", self.by_token, ADMIN, True, 0, 403),
+            ("a chat that does not exist", self.page, ADMIN, True, 0, 404),
         )
-        for name, request, person, run, wait, status, stopped_in_time, message, stops in cases:
-            with self.subTest(name):
-                release.clear()
-                host = self.new_host(True)
+        picture = {"attachment_id": "a" * 32, "kind": "image", "path": "lamp.png"}
+        for index, (name, request, person, held, stop_code, status) in enumerate(cases):
+            with self.subTest(name), own_runners(server), patch.dict(server.tasks, clear=True), \
+                    patch.object(server, "cleanup_backups"):
+                host = self.new_host(True, stop_code)
                 self.admin.return_value = person
-                if run is not None:
-                    host.run = run
-                task_id = "chat-missing" if status == 404 else "chat-one"
+                task_id = f"chat-{index}"
                 if status != 404:
-                    server.update_task(task_id, title="A chat", status="failed", phone_holds_chat=True)
-                with patch.object(remote_host, "STOP_SECONDS", remote_host.STOP_SECONDS if wait is None else wait):
+                    server.update_task(
+                        task_id, title="A chat", status="failed", phone_holds_chat=held, session_id="session",
+                        prompt="first", current_turn_id="t2", turns=[
+                            {"turn_id": "t1", "message": "first"},
+                            {"turn_id": "t2", "message": "kept", "prompt_attachments": [picture]}])
+                ran, answer = [], threading.Event()
+
+                def exchange(*arguments, ran=ran, answer=answer):
+                    """An exchange that works until the test lets it end; it notes what the host did before it."""
+                    ran.append((arguments, list(self.codex.commands)))
+                    answer.wait(10)
+                    server.update_task(arguments[0], status="completed", summary="Done")
+
+                with patch.object(server, "run_task", side_effect=exchange):
                     reply = self.client.post(f"/tasks/{task_id}/take-back", json={}, **request)
-                self.assertEqual(reply.status_code, status)
-                if status == 200:
-                    answer = reply.get_json()
-                    self.assertEqual((answer["ok"], answer["stopped_in_time"], answer["message"]),
-                                     (True, stopped_in_time, message))
-                    self.assertEqual(self.codex.commands == [" ".join(remote_host.STOP)], stops)
-                    self.assertTrue(host.enabled(), "the saved choice stays")
-                else:
-                    self.assertFalse(reply.get_json()["ok"])
-                    self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
-                # The route leaves a slow stop running; end it here, so no test leaves a thread behind.
-                release.set()
-                for thread in threading.enumerate():
-                    if thread.name.startswith("take-back-stop-"):
-                        thread.join(5)
-                        self.assertFalse(thread.is_alive())
+                    self.assertEqual((reply.status_code, reply.get_json()["ok"]), (status, status == 200))
+                    if status == 200:
+                        self.assertNotIn(start, self.codex.commands, "the host waits for the answer")
+                        answer.set()
+                        self.wait_for_state(host, "ready")
+                        self.assertEqual(ran, [((task_id, "first", "session", "kept"), [stop])])
+                        turns = server.tasks[task_id]["turns"]
+                        self.assertEqual([turn["message"] for turn in turns], ["first", "kept"])
+                        self.assertEqual(turns[-1]["prompt_attachments"], [picture])
+                        self.assertIn("cut off for", " ".join(host.snapshot()["log"]))
+                    elif stop_code:
+                        self.assertEqual(reply.get_json()["error"], server.PHONE_NOT_STOPPED)
+                        self.wait_for_state(host, "error")  # The new start meets the same stop that fails.
+                        self.assertEqual(self.codex.commands, [stop, stop])
+                        self.assertTrue(server.tasks[task_id]["phone_holds_chat"])
+                    else:
+                        self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
+                    if status != 200:
+                        self.assertEqual(ran, [])
+                    # The runner tidies up after it started the host: let it end inside this test's folders.
+                    for thread in threading.enumerate():
+                        if "_run_background_task" in thread.name:
+                            thread.join(10)
+                self.assertTrue(host.enabled(), "the saved choice stays")
+                self.assertEqual((server.taken_back, server.active_task_runners), (set(), set()))
 
     def test_a_step_that_fails_answers_409_with_its_line(self) -> None:
         host = self.new_host(True, stop_code=1)

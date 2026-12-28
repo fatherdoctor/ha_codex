@@ -208,6 +208,7 @@ class RemoteHost:
         self.code_end = 0.0
         self.down_since: float | None = None
         self.down_reason = ""
+        self.cut_off: float | None = None  # When a stop that keeps the choice began, until the host is back.
 
     def prepare(self) -> None:
         """Make the socket's folders, mode 0700, before any sandbox starts: codex-bwrap hides only what exists."""
@@ -416,6 +417,7 @@ class RemoteHost:
             self.cancel.set()
             self.cancel = threading.Event()
             self.starting = None
+            self.cut_off = self.ticks() if keep_choice else None
             starts = self.starts
             # Until the stop has answered: a start that gets the turn first then stops the host itself.
             self.host = "old"
@@ -531,6 +533,9 @@ class RemoteHost:
         """Record a good start or a good check; the caller holds the lock."""
         if self.state != "ready":
             self.log.append(READY)
+        if self.cut_off is not None:
+            self.log.append(f"The phone was cut off for {self.ticks() - self.cut_off:.0f} seconds.")
+            self.cut_off = None
         self.host = "up"
         self.state, self.message = "ready", READY
         self.down_since, self.down_reason = None, ""

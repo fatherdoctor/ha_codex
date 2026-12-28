@@ -58,7 +58,7 @@ async function checkPhoneHolds(browser) {
   const url = `http://127.0.0.1:${port}/preview/`;
   const fixture = spawn(process.env.PYTHON || 'python', [path.join(__dirname, 'web_fixture.py')], {
     stdio: 'ignore',
-    env: {...process.env, ADDON_VERSION: '0.6.0', CODEX_FIXTURE_PORT: String(port)},
+    env: {...process.env, ADDON_VERSION: '0.6.0-beta.1', CODEX_FIXTURE_PORT: String(port)},
   });
   let failure;
   fixture.on('error', error => { failure = error; });
@@ -75,26 +75,22 @@ async function checkPhoneHolds(browser) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    // The worker answers the stop; a host that stops in good order keeps the saved choice on.
-    let stopsInTime = true;
-    const posts = [];
-    const sent = [];
-    await page.route('**/tasks/*/take-back', route => {
-      posts.push('take-back');
-      return route.fulfill({json:{ok:true, stopped_in_time:stopsInTime, message:stopsInTime?'':PHONE_NOT_STOPPED,
-        remote_control:{enabled:true, state:'ready', message:''}}});
-    });
-    // The kept message goes to the fixture itself, which answers it; the order of the three posts is what matters.
-    await page.route('**/tasks/*/continue', async route => {
-      posts.push('continue');
-      sent.push(route.request().postDataJSON().message);
-      await route.continue();
-    });
-    await page.route('**/remote-control/start', route => {
-      posts.push('start');
-      return route.fulfill({json:{ok:true, remote_control:{enabled:true, state:'ready', message:''}}});
-    });
-    const opened = await (await fetch(`${url}fixture/phone-holds`, {method:'POST'})).json();
+    // The worker's own route runs, against a stand-in host that notes its steps.
+    const open = async slowStop => (await fetch(`${url}fixture/phone-holds`, {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({slow_stop:slowStop})})).json();
+    /** Wait until the host is back; return the steps that led there and whether the choice is still on. */
+    const hostIsBack = async () => {
+      let found;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        found = await (await fetch(`${url}fixture/phone-holds`)).json();
+        if (found.state === 'ready') break;
+        await new Promise(done => setTimeout(done, 250));
+      }
+      assert.equal(found.state, 'ready', 'the host is back');
+      assert.equal(found.enabled, true, 'the saved choice is still on');
+      return found.steps;
+    };
+    const opened = await open(false);
     assert.ok(opened.ok);
     await page.goto(url);
     await page.evaluate(id => selectChat(id), opened.task_id);
@@ -102,28 +98,25 @@ async function checkPhoneHolds(browser) {
     const note = page.locator('.phone-holds');
     await note.waitFor({state:'visible'});
     assert.equal(await note.locator('.phone-holds-sentence').textContent(), PHONE_HAS_CHAT);
-    assert.match(await note.locator('.phone-holds-price').textContent(), /cut off .* until the host is back/);
+    assert.match(await note.locator('.phone-holds-price').textContent(), /cut off until the host is back/);
     const messages = await page.locator('#messages').textContent();
     assert.ok(messages.includes(opened.message), 'the kept message stands in the chat');
     assert.ok(!messages.includes('active writer'), 'the raw error is nowhere');
     // 2. The button when the phone is idle: the message is answered, the host is back, the choice is still on.
     await note.getByRole('button', {name:'Take back', exact:true}).click();
-    await page.waitForFunction(() => !document.querySelector('.phone-holds'));
-    assert.deepEqual(posts, ['take-back', 'continue', 'start'], 'stop, then the message, then the host again');
-    assert.deepEqual(sent, [opened.message], 'the kept message is the one sent');
-    assert.ok((await page.locator('#messages').textContent()).includes(`Preview response: ${opened.message}`),
-      'the message is answered');
+    await page.locator('#messages .answer').filter({hasText:`Preview response: ${opened.message}`}).waitFor();
+    assert.equal(await note.count(), 0, 'the note is gone');
+    assert.equal(await page.locator('#messages .message.user').count(), 1, 'the kept message stands in the chat once');
+    assert.deepEqual(await hostIsBack(), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
     // 3. A host that does not stop in time: the page says so, keeps the message and starts the host again.
-    stopsInTime = false;
-    posts.length = 0;
-    const second = await (await fetch(`${url}fixture/phone-holds`, {method:'POST'})).json();
+    const second = await open(true);
     await page.evaluate(id => selectChat(id), second.task_id);
     const secondNote = page.locator('.phone-holds');
     await secondNote.waitFor({state:'visible'});
     await secondNote.getByRole('button', {name:'Take back', exact:true}).click();
-    await page.waitForFunction(() => !document.querySelector('#error')?.hidden);
-    assert.equal(await page.locator('#error').textContent(), PHONE_NOT_STOPPED);
-    assert.deepEqual(posts, ['take-back', 'start'], 'no message is sent while the phone may still work');
+    await page.locator('#error').filter({hasText:PHONE_NOT_STOPPED}).waitFor();
+    assert.deepEqual(await hostIsBack(), ['slow stop', 'stop', 'start'],
+      'no message is sent while the phone may still work');
     assert.ok((await page.locator('#messages').textContent()).includes(second.message), 'the message is kept');
     assert.equal(await secondNote.isVisible(), true, 'the note stays while the message is kept');
     assert.deepEqual(errors, []);

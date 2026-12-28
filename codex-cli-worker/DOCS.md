@@ -365,9 +365,10 @@ Assistant administrator turns it on. Sign in to ChatGPT here first.
   ChatGPT app, not with a card on this page.
 - **When your phone has a chat:** while the ChatGPT app works in a chat of this page, a message you send here cannot
   load that chat's thread, and the page says **Your phone has this chat.** beside one button, **Take back**, and the
-  price: your phone is cut off from the chat until the host is back. Only a Home Assistant administrator on the page
-  can press it. The button stops the host, keeps your saved choice, sends your kept message and starts the host again,
-  in that order. If the page says that Codex did not stop in time, your phone may still be working in the chat: the
+  price: your phone is cut off until the host is back. Only a Home Assistant administrator on the page can press it.
+  The button stops the host, keeps your saved choice, sends your kept message and, after the answer, starts the host
+  again. This also works when you close the page. The log of the remote connection says how long the phone was cut
+  off. If the page says that Codex did not stop in time, your phone may still be working in the chat: the
   message is kept, and the host starts again.
   A message from your phone uses the access that this chat had last.
 - **Turn it off:** choose **Turn off** in the same window or under **ChatGPT app pairing**. The ChatGPT app then cannot

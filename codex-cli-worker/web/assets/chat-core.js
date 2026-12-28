@@ -232,19 +232,19 @@ let sessionGeneration = 0;
 // passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
 // request arrived. The page never sends the request again by itself.
 const REQUEST_TIMEOUT_MS = 15000;
-// Eight requests are known to take longer, each named here. Two get this limit: the download of a file for
+// Seven requests are known to take longer, each named here. Two get this limit: the download of a file for
 // the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
 const LONG_REQUEST_TIMEOUT_MS = 60000;
 // The third is the clone of a repository: the worker answers when git ends, and stops git after 300 seconds.
 const CLONE_PATH = "github/repos/clone";
 const CLONE_TIMEOUT_MS = 310000;
-// The other five are Remote Control requests (remote_host.py): a new pairing code, a stop, Full access, and
-// the two a Take back press sends. The worker gives a new pairing code 90 seconds and a stop 30 seconds;
+// The other four are Remote Control requests (remote_host.py): a new pairing code, a stop, Full access, and
+// Take back. The worker gives a new pairing code 90 seconds and a stop 30 seconds;
 // ending a command that passed its limit takes up to 6 seconds more.
 const REMOTE_PAIR_TIMEOUT_MS = 110000;
 // A stop takes up to 30 seconds plus cleanup, and two can run back to back. Full access uses this limit
-// because changing it restarts Remote Control when it is on; a Take back uses it for the stop its route
-// runs and for the start that follows it (chat-thread.js).
+// because changing it restarts Remote Control when it is on; Take back uses it for the stop its route runs
+// (chat-thread.js).
 const REMOTE_STOP_TIMEOUT_MS = 90000;
 /** The plain error of a request that reached its limit: nobody knows whether it arrived. */
 function timeoutError(limitMs) {
