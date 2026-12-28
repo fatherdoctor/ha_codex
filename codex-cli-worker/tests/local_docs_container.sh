@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, "/")
 import server
 
-info = server.download_ha_docs(server.HA_DOCS_ROOT)
+info = server.ha_docs.download(server.ha_docs.root)
 print("Downloaded documentation commit", info["commit"])
 EOF
 

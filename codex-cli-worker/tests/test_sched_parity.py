@@ -82,7 +82,7 @@ class LaunchParityTests(unittest.TestCase):
             "sandbox_readiness": {"required": False, "ready": True},
         }
         quiet = ("record_diagnostic", "write_task_log", "update_task", "note_task_sign_in", "start_activity",
-                 "refresh_core_address", "start_phase", "prepare_ha_docs")
+                 "refresh_core_address", "start_phase")
         with ExitStack() as stack:
             # Beginning an exchange saves the chat through the store, so the store's folders are the test's own.
             stack.enter_context(isolated_app_folders(server, temp))
@@ -93,6 +93,8 @@ class LaunchParityTests(unittest.TestCase):
                     stack.enter_context(patch.object(server, name, return_value=value))
             for name in quiet:
                 stack.enter_context(patch.object(server, name))
+            # Switching the documentation copy is one method of the worker's documentation object.
+            stack.enter_context(patch.object(server.ha_docs, "prepare"))
             stack.enter_context(patch.object(server.ha_data, "set_exchange_info"))
             stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=popen))
             with self.assertRaises(Launched):
