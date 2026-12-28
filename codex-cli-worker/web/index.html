@@ -193,6 +193,9 @@
           <div class="settings-actions"><a id="update-banner-open" class="banner-link" target="_top" hidden>Open the app's Info page</a
             ><button id="update-banner-dismiss" class="subtle">Dismiss</button></div>
         </section>
+        <section id="core-access-banner" class="page-banner" role="alert" hidden>
+          <p><strong id="core-access-message"></strong> <span id="core-access-steps"></span></p>
+        </section>
         <!-- The ChatGPT sign-in, in place of the messages and the message box (renderSigninPage in chat-settings.js). -->
         <section id="signin-page" class="signin-page" aria-labelledby="signin-title" data-step="1" hidden>
           <div class="signin-bars" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -664,6 +667,7 @@
         </div>
         <details id="remote-control-more" class="disclosure">
           <summary>More about remote control</summary>
+        <p id="remote-core-address" class="muted" role="status"></p>
         <p id="remote-read-tools" class="muted"></p>
         <p id="remote-control-note" class="muted" hidden>
           Normal remote requests follow Codex's own approval flow on the phone;

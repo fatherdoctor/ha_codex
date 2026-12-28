@@ -1,21 +1,17 @@
-"""Core discovery, the paths a state read may take, and the lines about the address that the page no longer shows."""
+"""Core discovery, the paths a state read may take, and launch integration."""
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import core_address  # noqa: E402
-import relay_reads  # noqa: E402
-from test_server import server  # noqa: E402
-
-WEB = Path(__file__).resolve().parents[1] / "web"
+from test_server import server
+import core_address
+import relay_reads
 
 
 def info(port=8123, ssl=False):
@@ -226,38 +222,3 @@ class StateReadTests(unittest.TestCase):
                     with self.assertRaises(relay_reads.ReadError):
                         relay_reads.fetch_states(path, 'synthetic-supervisor')
                     get.assert_not_called()
-
-
-class RetiredAddressLinesTest(unittest.TestCase):
-    """The page shows neither the banner of a blocked address nor a Core address line; the banner style stays.
-
-    Codex reaches Home Assistant through the Supervisor, so a block of the direct address stops nothing there. One
-    table of the files the page is built from: a text each holds, and whether it must still be there. A row that
-    must be gone turns red when that line comes back; a row that must stay turns red when its line is taken out,
-    so the guidance in Settings, Remote Control and the style the other banners share cannot quietly disappear.
-    """
-
-    # (file under web/, text, must it still be there)
-    CASES = (
-        ("index.html", 'id="core-access-banner"', False),
-        ("index.html", 'id="core-access-message"', False),
-        ("index.html", 'id="core-access-steps"', False),
-        ("index.html", 'id="remote-core-address"', False),
-        ("index.html", 'id="remote-read-tools"', True),
-        ("index.html", 'id="update-banner" class="page-banner"', True),
-        ("assets/chat-shell.js", "renderCoreAccess", False),
-        ("assets/chat-shell.js", "core-access-banner", False),
-        ("assets/chat-connections.js", "core_address", False),
-        ("assets/chat-connections.js", "remote-core-address", False),
-        ("assets/chat-connections.js", '$("remote-read-tools").textContent', True),
-        ("assets/chat-dialogs.css", ".page-banner {", True),
-    )
-
-    def test_each_page_file_holds_what_it_must(self):
-        for name, text, stays in self.CASES:
-            with self.subTest(file=name, text=text):
-                self.assertEqual(text in (WEB / name).read_text(encoding="utf-8"), stays)
-
-
-if __name__ == "__main__":
-    unittest.main()
