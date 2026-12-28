@@ -164,5 +164,14 @@ class ChangelogNotesTests(unittest.TestCase):
                 self.assertEqual(self.run_script(*args)[0], 2)
 
 
+class RepositoryNotesTests(unittest.TestCase):
+    def test_repository_notes_pass_check(self) -> None:
+        output = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = notes.main(["--root", str(ROOT), "check"])
+        self.assertEqual(code, 0, output.getvalue() + errors.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
