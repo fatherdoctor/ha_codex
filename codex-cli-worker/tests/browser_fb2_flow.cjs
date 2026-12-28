@@ -181,7 +181,7 @@ async function checkEarlierAnswer(page) {
   await worked.click();
   assert.equal(await worked.getAttribute("aria-expanded"), "true");
   assert.equal(await first.locator(".activity.worked .activity-steps").isVisible(), true);
-  await first.locator(".activity-steps .step").first().waitFor();
+  await first.locator(".activity-steps .step-group-head").waitFor();
   assert.equal(await first.locator(".activity-steps p.muted").count(), 0, "the loading line is gone");
   assert.equal(requests.length, 1, "the steps load from the worker the first time the line opens");
   assert.deepEqual(requests[0], { chat: chatId, turn: SAVED_TURN_ID }, "the request names the chat and the exchange");
