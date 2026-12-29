@@ -107,7 +107,7 @@ class BuiltinInSettings(unittest.TestCase):
 
 
 class ManagedConfigTests(unittest.TestCase):
-    """The shipped managed config keeps the tool keys out of commands for every client, and holds nothing else."""
+    """The shipped managed config keeps the tool keys out of commands and outside feature decisions off, and no more."""
 
     def setUp(self):
         self.data = tomllib.loads((ROOT / "gate" / "managed_config.toml").read_text(encoding="utf-8"))
@@ -120,7 +120,11 @@ class ManagedConfigTests(unittest.TestCase):
 
     def test_the_managed_config_has_no_hooks(self):
         # 0.3.6 removed the command check; allow_managed_hooks_only with no managed hooks keeps every hook off.
-        self.assertEqual(set(self.data), {"shell_environment_policy"})
+        self.assertEqual(set(self.data), {"shell_environment_policy", "features"})
+
+    def test_the_managed_config_only_turns_the_outside_feature_decisions_off(self):
+        # That the pinned Codex takes the setting is proved in test_live_proofs_more.py.
+        self.assertEqual(self.data["features"], {"statsig_gates": False})
 
     def test_the_image_installs_it_where_codex_reads_managed_config(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

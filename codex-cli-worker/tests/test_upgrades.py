@@ -4,6 +4,9 @@ fixtures/data_0_6_0.json holds the files that 0.6.0 leaves in /data, one key for
 Its @CREATED@ and @COMPLETED@ become times just before the test runs, and the schedules database is made here with
 the SQL of 0.6.0, so no fixed date can make a test fail later.
 
+0.6.0 holds Codex 0.179.0. That the pinned Codex goes on with a chat of 0.179.0 needs the real program, so that proof
+is in test_live_proofs_more.py.
+
 What 0.7 stores and 0.6.0 did not has its own cases: new options, new chat and queue fields, the picked permission
 mode, the deletion note, the wider schedule modes, the skills folder and the chosen working folder. The last case goes
 back by restoring the backup from before the update, and then updates again.

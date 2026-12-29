@@ -209,6 +209,23 @@ class BubblewrapCompatibilityTests(unittest.TestCase):
         masks = [word for folder in folders for word in ("--tmpfs", str(folder))]
         self.assertEqual(record["args"], ["--cap-drop", "ALL", *args[:6], *masks, *args[6:]])
 
+    def test_the_masks_come_after_every_mount_in_any_order(self) -> None:
+        """Codex may change the order of its mounts with a version; no mount may come after the app's masks."""
+        root = Path(self.directory.name)
+        (root / "data" / "github").mkdir(parents=True)
+        (root / "data" / "options.json").write_text("{}", encoding="utf-8")
+        masks = ["--tmpfs", str(root / "data" / "github"), "--ro-bind", "/dev/null", str(root / "data" / "options.json")]
+        read, write = ["--ro-bind", "/", "/"], ["--bind", str(root / "data"), str(root / "data")]
+        closed = ["--perms", "555", "--tmpfs", "/closed", "--remount-ro", "/closed"]
+        proc = ["--proc", "/proc"]
+        command = ["--", "/usr/local/bin/codex", "--apply-seccomp-then-exec", "--", "/bin/true"]
+        for name, mounts in (("read first", [*read, *write, *closed, *proc]),
+                             ("write first", [*write, *read, *proc, *closed]),
+                             ("closed folder first", [*read, *closed, *proc, *write])):
+            with self.subTest(name):
+                _, record = self.run_wrapper([*mounts, *command], stderr=b"", exit_code=0)
+                self.assertEqual(record["args"], ["--cap-drop", "ALL", *mounts, *masks, *command])
+
     def test_version_and_help_remain_usable(self) -> None:
         """The --version and --help options still reach Bubblewrap and return its output."""
         for option in ("--version", "--help"):

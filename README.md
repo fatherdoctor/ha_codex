@@ -37,7 +37,7 @@ on a test Home Assistant first.
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
 - Codex is told to check YAML changes; some changes need Home Assistant's full configuration check. The app runs no
   check of its own when a turn ends ([Validation](docs/app-reference.md#validation)).
-- The Codex program is pinned and never updates itself.
+- The Codex program is pinned and never updates itself. It does not fetch feature switches from outside either.
 
 ## Quick start
 
