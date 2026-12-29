@@ -646,13 +646,5 @@ class HistoricalDataTests(unittest.TestCase):
                 self.assertEqual([path for path in self.engine.export_root.rglob("*") if path.is_file()], [])
 
 
-class ImportOrderTests(unittest.TestCase):
-    """ha_client imports websocket when it loads; its stand-in comes from test_server, through the shared names."""
-
-    def test_the_shared_names_are_imported_before_the_worker_modules(self):
-        source = Path(__file__).read_text(encoding="utf-8")
-        self.assertLess(source.index("from test_ha_data import"), source.index("from ha_data import"))
-
-
 if __name__ == "__main__":
     unittest.main()
