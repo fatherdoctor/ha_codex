@@ -77,7 +77,7 @@ OTHER_STEPS = (
     "schedule_service", "old_path_scan", "verification", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
     "migrate_attachments", "attachment_cleanup_loop", "ha_call", "github_service",
     "prepare_ha_docs", "ha_docs_refresh_loop", "auto_start_login_if_needed", "account_access_loop",
-    "remote_control_supervisor", "stdin_reader", "live_codex", "start_next_queued",
+    "resume_remote_control", "stdin_reader", "live_codex", "start_next_queued",
 )
 
 

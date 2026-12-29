@@ -81,6 +81,7 @@ class PrivateControlTests(unittest.TestCase):
 
 class AdministratorPairingTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
         self.server = server
         self.client = self.server.app.test_client()
         self.state = {"state": "ready", "pairing_code": FIXTURE_CODE, "pairing_qr": "data:image/svg+xml;base64,fixture"}
@@ -155,6 +156,7 @@ class RouteTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
         self.client = server.app.test_client()
         self.ingress = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
                         "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}

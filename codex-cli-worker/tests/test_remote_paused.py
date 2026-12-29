@@ -86,6 +86,8 @@ class RemoteCase(unittest.TestCase):
     """A worker on temporary folders, with a new host on FakeCodex in the place of the real one."""
 
     def setUp(self) -> None:
+        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
+        self.enterContext(patch.object(server, "begin_shared_handoff"))  # FakeCodex has no page socket.
         self.enterContext(patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}))
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(isolated_app_folders(server, self.base))
@@ -394,8 +396,10 @@ class RouteTests(RemoteCase):
                     self.wait_until_ready(host)
                 self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
                 self.codex.commands.clear()
+                # FakeCodex has no host socket, so no host is asked for its work.
                 with patch.object(server.full_access, "set_enabled"), \
-                        patch.object(server.full_access, "write_requirements"):
+                        patch.object(server.full_access, "write_requirements"), \
+                        patch.object(server, "host_works", return_value=False):
                     changed = self.client.post("/full-access", **self.page, json={
                         "enabled": True, "confirm": server.full_access.WARNING_ID,
                     })
@@ -501,8 +505,8 @@ class RouteTests(RemoteCase):
                         self.assertIn("cut off for", " ".join(host.snapshot()["log"]))
                     elif stop_code:
                         self.assertEqual(reply.get_json()["error"], server.PHONE_NOT_STOPPED)
-                        self.wait_for_state(host, "error")  # The new start meets the same stop that fails.
-                        self.assertEqual(self.codex.commands, [stop, stop])
+                        self.assertEqual(host.snapshot()["state"], "error")
+                        self.assertEqual(self.codex.commands, [stop])
                         self.assertTrue(server.tasks[task_id]["phone_holds_chat"])
                     else:
                         self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
@@ -519,11 +523,13 @@ class RouteTests(RemoteCase):
         host = self.new_host(True, stop_code=1)
         reply = self.client.post("/remote-control/stop", json={}, **self.page)
         self.assertEqual((reply.status_code, reply.get_json()["error"]), (409, remote_host.STOP_FAILED))
-        for action in ("start", "stop"):
-            with self.subTest(action=action), patch.object(host, action, return_value={"error": "It did not work."}):
-                reply = self.client.post(f"/remote-control/{action}", json={}, **self.page)
-                self.assertEqual((reply.status_code, reply.get_json()["ok"]), (409, False))
-                self.assertEqual(reply.get_json()["error"], "It did not work.")
+        with patch.object(host, "start") as start:
+            reply = self.client.post("/remote-control/start", json={}, **self.page)
+        self.assertEqual(reply.status_code, 409)
+        start.assert_not_called()
+        with patch.object(host, "stop", return_value={"error": "It did not work."}):
+            reply = self.client.post("/remote-control/stop", json={}, **self.page)
+        self.assertEqual((reply.status_code, reply.get_json()["error"]), (409, "It did not work."))
 
     def test_the_read_only_option_keeps_the_host_away_and_stop_still_works(self) -> None:
         """The host's own settings let a chat write, and a command allowed on the phone leaves the sandbox."""
