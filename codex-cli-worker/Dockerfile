@@ -118,7 +118,7 @@ RUN chmod 0555 /usr/share/ha_codex/hass_mcp_launch.py && chown root:root /usr/sh
 WORKDIR /data
 
 COPY run.sh /
-COPY server.py account_access.py auto_review.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
+COPY server.py account_access.py auto_review.py safety_block.py codex_host.py codex_host_parts.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
 COPY turn_answer.py /
