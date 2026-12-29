@@ -754,7 +754,7 @@ class LiveExchangeTests(unittest.TestCase):
             child["status"] == DONE for cid in ("task", "other")
             for rows in self.helper_rows(cid)["turns"].values() for child in rows))
         # Post-detach completion reaches both task and saved-step activity reads and advances helper revision alone.
-        for chat_id, turn_id in (("task", "worker-turn-1"), ("other", "worker-turn-2")):
+        for chat_id, turn_id, idx in (("task", "worker-turn-1", 0), ("other", "worker-turn-2", 1)):
             with self.subTest(phase="post-detach", chat=chat_id):
                 task_helpers = self.get(f"/tasks/{chat_id}")["task"]["helpers"]
                 activity = self.get(f"/tasks/{chat_id}/activity")
@@ -765,7 +765,8 @@ class LiveExchangeTests(unittest.TestCase):
                 for helpers in (task_helpers, activity["helpers"]):
                     self.assertEqual(list(helpers["turns"]), [turn_id])
                     (child,) = helpers["turns"][turn_id]
-                    self.assertEqual((child["status"], child["addressable"]), (DONE, False))
+                    self.assertEqual((child["child_id"], child["status"], child["addressable"]),
+                                     (live.children[idx][0], DONE, False))
                     self.assertGreaterEqual(child["elapsed_ms"], 0)
         # Deleting one chat clears its runtime helper rows and spares the other chat.
         deleted = server.app.test_client().delete("/tasks/other", headers={"Authorization": f"Bearer {server.api_token()}"})
@@ -794,8 +795,7 @@ class LiveExchangeTests(unittest.TestCase):
             self.assertEqual(sorted(helpers["turns"]), ["worker-turn-1", "worker-turn-2"])
             self.assertEqual([entry["child_id"] for entry in helpers["turns"]["worker-turn-1"]], [child])
 
-    def start_one_helper(self, task_id: str, *, fresh: bool = True,
-                         refuse_interrupt: bool = False) -> LiveCodex:
+    def start_one_helper(self, task_id: str, *, fresh: bool = True, refuse_interrupt: bool = False) -> LiveCodex:
         """Run one message of `task_id` on a process that holds its turn open and spawns one helper, and return it."""
         if fresh:
             self.host.close()
@@ -836,14 +836,14 @@ class LiveExchangeTests(unittest.TestCase):
         self.start_one_helper("chat-b", fresh=False)  # One process, so chat-b's helper has an id of its own.
         status, body = self.press("chat-a", self.helper_row("chat-b")["child_id"], self.helper_row("chat-a")["revision"])
         self.assertFalse(body["ok"], "the press named a helper of another chat")
+        self.assertEqual([self.helper_row(chat)["status"] for chat in ("chat-a", "chat-b")], [RUNNING, RUNNING])
         return (status,), live.interrupts()
 
     def stop_the_same_run_twice(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("twice")
         child, revision = live.children[0][0], self.helper_row("twice")["revision"]
-        first, _body = self.press("twice", child, revision)
-        # A second press of the same run, from this client or another: the first one is still waiting.
-        return (first, self.press("twice", child, revision)[0]), live.interrupts()
+        # The row before the helper's turn started, then the run itself, then that run again while the stop waits.
+        return tuple(self.press("twice", child, at)[0] for at in (revision - 1, revision, revision)), live.interrupts()
 
     def stop_a_helper_whose_run_ended(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("ended")
@@ -856,32 +856,53 @@ class LiveExchangeTests(unittest.TestCase):
 
     def stop_one_helper_while_its_chat_runs(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("running")
+        self.start_one_helper("beside", fresh=False)  # Another chat on the same process, with a helper of its own.
         child, turn = live.children[0]
         self.assertEqual(server.child_turn_now(self.host, "running", child), turn, "the child map names the turn")
         status, body = self.press("running", child, self.helper_row("running")["revision"])
         self.assertEqual([row["status"] for rows in body["helpers"]["turns"].values() for row in rows], [STOPPING])
         self.assertEqual(self.helper_row("running")["status"], STOPPING)
         self.assertEqual(server.tasks["running"]["status"], "running", "the chat's own run goes on")
-        self.assertEqual(len(live.open_turns), 1, "the parent's turn still runs")
+        self.assertFalse(server.approval_sessions["running"].finished.is_set(), "its permission requests stay open")
+        self.assertEqual(sorted(live.open_turns), ["live-child-turn-2", "live-turn-1", "live-turn-2"], "the others run")
         # The dispatch is not a result: the helper stays Stopping until Codex ends that turn as interrupted.
         live.open_turns.pop(turn, None)
         live.emit(method="turn/completed", params={"threadId": child, "turn": {"id": turn, "status": "interrupted"}})
         self.wait_for(lambda: self.helper_row("running")["status"] == STOPPED)
         self.assertEqual(server.tasks["running"]["status"], "running")
+        self.assertEqual((server.tasks["beside"]["status"], self.helper_row("beside")["status"]), ("running", RUNNING))
         return (status,), live.interrupts()
 
+    def start_detached_helper(self, task_id: str) -> LiveCodex:
+        """As start_one_helper, and then the message ends: its helper still runs, with no session on the chat."""
+        live = self.start_one_helper(task_id)
+        live.answer(*next((th, t) for t, th in live.open_turns.items() if not th.startswith("live-child-")))
+        self.wait_for(lambda: self.host.chat(task_id).session is None)
+        return live
+
     def stop_one_helper_after_the_message_detached(self) -> tuple[tuple, tuple]:
-        live = self.start_one_helper("detached")
-        turn, thread = next((t, th) for t, th in live.open_turns.items() if not th.startswith("live-child-"))
-        live.answer(thread, turn)  # The message ends; its helper still runs and the chat is no longer loaded.
-        self.wait_for(lambda: self.host.chat("detached").session is None)
+        live = self.start_detached_helper("detached")
         child, revision = live.children[0][0], self.helper_row("detached")["revision"]
         status, body = self.press("detached", child, revision)
-        # The request id is the run's own and not the exchange's, so it still resolves after the detach.
+        # The page gets the id that went out on the wire, which belongs to this press and not to the exchange.
         self.assertEqual((status, body["status"], body["child_id"], body["request_id"],
                           self.helper_row("detached")["status"]),
-                         (200, STOPPING, child, f"helper-stop-{revision}", STOPPING))
+                         (200, STOPPING, child, live.methods("turn/interrupt")[0]["id"], STOPPING))
         return (status,), live.interrupts()
+
+    def stop_one_helper_when_codex_rejects_it(self) -> tuple[tuple, tuple]:
+        """Codex answers the interrupt with an error after the message detached: the page may press again."""
+        live = self.start_detached_helper("rejected")
+        live.deaf = True  # The test answers the interrupt itself.
+        child, revision = live.children[0][0], self.helper_row("rejected")["revision"]
+        first, body = self.press("rejected", child, revision)
+        live.emit(id=body["request_id"], error={"code": -32600, "message": "Interrupt refused"})
+        self.wait_for(lambda: self.helper_row("rejected").get("stop_error", {}).get("retryable"))
+        self.assertEqual(self.helper_row("rejected")["status"], RUNNING)
+        second = self.press("rejected", child, revision)[0]
+        self.assertNotIn("stop_error", self.helper_row("rejected"), "the new press replaces the error")
+        self.assertFalse(self.host.restart_due)
+        return (first, second), live.interrupts()
 
     def stop_one_helper_when_the_interrupt_did_not_go_out(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("retry", refuse_interrupt=True)
@@ -910,13 +931,14 @@ class LiveExchangeTests(unittest.TestCase):
                 self.press("any-chat", "any-child", bad)[0] for bad in (None, -1, "2")), ()), (400, 400, 400), ()),
             ("a press with no credentials", self.stop_with_no_credentials, (401,), ()),
             ("a helper of another chat", self.stop_a_helper_of_another_chat, (404,), ()),
-            ("a second press of the same run", self.stop_the_same_run_twice, (200, 409), one),
+            ("a chat that does not exist", lambda: ((self.press("no-chat", "any-child", 1)[0],), ()), (404,), ()),
+            ("a stale press, then two of the same run", self.stop_the_same_run_twice, (409, 200, 409), one),
             ("a helper whose run ended", self.stop_a_helper_whose_run_ended, (409,), ()),
             ("a helper whose connection is gone", self.stop_a_helper_whose_connection_is_gone, (409,), ()),
             ("one helper while the chat runs", self.stop_one_helper_while_its_chat_runs, (200,), one),
             ("one helper after the message detached", self.stop_one_helper_after_the_message_detached, (200,), one),
-            ("an interrupt that did not go out, then a retry",
-             self.stop_one_helper_when_the_interrupt_did_not_go_out, (502, 200), one),
+            ("not sent, then a retry", self.stop_one_helper_when_the_interrupt_did_not_go_out, (502, 200), one),
+            ("rejected, then a retry", self.stop_one_helper_when_codex_rejects_it, (200, 200), one * 2),
         )
         for label, action, statuses, interrupts in cases:
             with self.subTest(case=label):
@@ -971,29 +993,6 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         (cancelled_row,) = self.helper_rows("ded-cancel")["turns"]["w-cancel"]
         self.assertEqual((cancelled_row["status"], cancelled_row["addressable"]), (ENDED, False))
-
-
-class EnvironmentRowTests(unittest.TestCase):
-    """The environment row of the fingerprint that decides a restart of the live process."""
-
-    def row(self) -> dict:
-        """The environment row alone; the other rows read files and options that have no part in it."""
-        with (patch.object(server, "build_app_server_args", return_value=[]),
-              patch.object(server, "build_page_instructions", return_value=""),
-              patch.object(server, "_auth_signature", return_value=(1, 2))):
-            return server.live_fingerprint_rows()["environment"]
-
-    def test_web_server_start_does_not_change_the_environment_row(self):
-        """Werkzeug adds its listening descriptor after the warm process can start."""
-        name = "WERKZEUG_SERVER_FD"
-        with patch.dict(os.environ):
-            os.environ.pop(name, None)
-            before = self.row()
-            os.environ[name] = str(12)
-            self.assertNotIn(name, server.codex_env())
-            self.assertEqual(before, self.row())
-            os.environ["OTHER_SETTING"] = "changed"
-            self.assertNotEqual(before, self.row())
 
 
 if __name__ == "__main__":

@@ -9076,16 +9076,16 @@ def stop_one_helper(task_id: str, child_id: str, revision: int) -> tuple[int, di
     # The map is the source of the turn. The row's own notice is the fallback for when the map holds no entry for it:
     # a session on a process of its own holds none, and pause clears the host's.
     turn_id = child_turn_now(connection, task_id, child_id) or row.turn
-    # The request id is the run's own and the mark is keyed by the chat and the child, so it still resolves after the
-    # message that started the helper detached.
-    request_id = f"helper-stop-{row.revision}"
-    outcome = helper_tracker.ask_stop(task_id, child_id, revision, turn_id)
+    # The id of this one interrupt on the wire. The tracker holds it with the mark, so the reply still resolves after
+    # the message that started the helper detached, and a late reply to an earlier press does not touch this one.
+    request_id = f"{helper_activity.STOP_REQUEST}{uuid.uuid4().hex}"
+    outcome = helper_tracker.ask_stop(task_id, child_id, revision, turn_id, request_id)
     if outcome != helper_activity.STOP_ASKED:
         return 409, {"ok": False, "error": HELPER_STOP_REFUSALS[outcome]}
     # The one-turn write of the connection that owns the helper: the shared host's own writer on its connection, and
     # the one-turn write of a session on a process of its own. The payload names this helper's thread and its turn
-    # alone, and the request id stays the one of that connection, so no other chat or session can take it for its own.
-    if not connection.interrupt_turn(child_id, turn_id):
+    # alone, and no other request has its id. When Codex refuses it, the row gets a retryable stop_error (snapshot).
+    if not connection.interrupt_turn(child_id, turn_id, request_id):
         helper_tracker.end_stop(task_id, child_id)  # Nothing went out: the page may press again.
         return 502, {"ok": False, "error": HELPER_STOP_TRY_AGAIN, "retryable": True}
     return 200, {"ok": True, "task_id": task_id, "child_id": child_id, "status": helper_activity.STOPPING,

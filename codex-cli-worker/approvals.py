@@ -209,15 +209,15 @@ class AppServerSession(SessionCards):
             return False
         return True
 
-    def interrupt_turn(self, thread_id: str, turn_id: str) -> bool:
+    def interrupt_turn(self, thread_id: str, turn_id: str, request_id: str) -> bool:
         """Ask Codex to stop the one running turn a caller named, and say whether the request went out. Lock held.
 
         The same one-turn write the interrupt loop of close() uses, for the one turn the caller named: the stop of one
-        helper leaves the rest of the chat alone. The request id carries this session's prefix, so the reply of the
-        shared output goes to no other session.
+        helper leaves the rest of the chat alone. The request id is the caller's, and _reply gives the answer to it to
+        the helper tracker, so a refusal never ends the exchange.
         """
         with self.lock:
-            return self._write_interrupt(thread_id, turn_id, f"{self.request_prefix}-stop-child")
+            return self._write_interrupt(thread_id, turn_id, request_id)
 
     @property
     def generation(self) -> int:
@@ -538,6 +538,8 @@ class AppServerSession(SessionCards):
         """Advance initialization only after the preceding request succeeded; a steer reply is settled, never raised."""
         method = self._requests.pop(message["id"], None)
         if method is None:
+            # Not a request of the exchange itself: the stop of one helper (interrupt_turn), or nothing that waits.
+            self.helpers.stop_answered(message["id"], failed=bool(message.get("error")), connection=self)
             return
         if method == STEER_REQUEST:  # A steer refusal is that steer's answer here; the run stays usable.
             steer = self._steers.get(message["id"])

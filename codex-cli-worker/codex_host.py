@@ -51,7 +51,7 @@ from codex_host_parts import (AllChatsBusy, CRASH_LIMIT, CRASH_PAUSE, CRASH_WIND
                               HostError, HostReader, INTERRUPT_TIMEOUT, LIVE_CHATS_MAX, REPLY_TIMEOUT, READY_TIMEOUT,
                               STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
                               changed_rows, file_signature, fingerprint, spawned_threads)
-from helper_activity import HelperTracker
+from helper_activity import STOP_REQUEST, HelperTracker
 
 
 class CodexHost(HostChats, HostReader):
@@ -342,10 +342,10 @@ class CodexHost(HostChats, HostReader):
         self.writer.write(json.dumps(message) + "\n")
         self.writer.flush()
 
-    def _write_interrupt(self, thread_id: str, turn_id: str) -> bool:
+    def _write_interrupt(self, thread_id: str, turn_id: str, request_id: str = "") -> bool:
         """Write one turn/interrupt for one turn; False when the write failed, which means the process is gone. Lock held."""
         try:
-            self._write({"id": f"host-stop-{thread_id}", "method": "turn/interrupt",
+            self._write({"id": request_id or f"host-stop-{thread_id}", "method": "turn/interrupt",
                          "params": {"threadId": thread_id, "turnId": turn_id}})
         except (OSError, ValueError):
             return False
@@ -355,14 +355,15 @@ class CodexHost(HostChats, HostReader):
         """Ask Codex to stop one running turn; when the write fails, the process is gone and the turn with it. Lock held."""
         self._write_interrupt(thread_id, turn_id)
 
-    def interrupt_turn(self, thread_id: str, turn_id: str) -> bool:
+    def interrupt_turn(self, thread_id: str, turn_id: str, request_id: str) -> bool:
         """Ask Codex to stop the one running turn a caller named, and say whether the request went out. Lock held.
 
         This is the one turn the caller named, on this host's connection: the whole-chat stop keeps its own path. A
-        False means the write did not reach the process, so no interrupt was sent for it.
+        False means the write did not reach the process, so no interrupt was sent for it. The caller's request_id
+        starts with STOP_REQUEST, so the reply goes to the helper tracker (_reply_owner), with or without a session.
         """
         with self.lock:
-            return self._write_interrupt(thread_id, turn_id)
+            return self._write_interrupt(thread_id, turn_id, request_id)
 
     @property
     def generation(self) -> int:
@@ -542,9 +543,12 @@ class CodexHost(HostChats, HostReader):
     # The reader: the reply of a host request ------------------------------------------------------------------
 
     def _reply_owner(self, request_id: Any) -> Any:
-        """Take a reply for the host, or return the session that sent the request (None: drop it). Lock held."""
+        """Take a reply for the host or for the stop of one helper, or return the session that sent the request (None:
+        drop it). Lock held."""
         if isinstance(request_id, str) and request_id in self._waiting:
             return _HostReply(self, request_id)
+        if isinstance(request_id, str) and request_id.startswith(STOP_REQUEST):
+            return _HelperStopReply(self, request_id)
         for chat in self.chats.values():
             if chat.session is not None and chat.session.owns_request(request_id):
                 return chat.session
@@ -600,3 +604,11 @@ class _HostReply:
 
     def fail(self, _message: str) -> None:
         """A reply cannot fail; nothing to do."""
+
+
+class _HelperStopReply(_HostReply):
+    """Stands in for a session when a reply answers the interrupt of one helper: the tracker holds the stop that waits,
+    so the reply finds it also when no session is attached to the chat any more."""
+
+    def receive(self, message: dict[str, Any]) -> None:
+        self.host.helpers.stop_answered(self.request_id, failed=bool(message.get("error")), connection=self.host)

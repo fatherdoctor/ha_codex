@@ -16,7 +16,8 @@ owns). It keeps four things and nothing else:
 - Stops: one mark per child run whose stop was asked for, naming that run's turn. The press carries the revision of
   its row, so a press on a run that has moved on is stale and a second press of the same run is refused; the
   snapshot shows the run as Stopping until the run ends, and the mark gives way to a new run of the same helper or
-  to its end.
+  to its end. The mark holds the id of the interrupt it sent, so an interrupt that Codex refuses lets go of that press
+  alone, and the row then says that the stop failed and may be asked for again.
 
 The tracker writes no record of the host or of a session: `note` returns what one notice changed, and the caller
 puts it in its own records. `snapshot` is the projection the API sends, and the elapsed time is worked out on the
@@ -49,6 +50,10 @@ STOP_STALE = "stale"  # The press names a run that has moved on: its revision is
 STOP_PENDING = "pending"  # A stop of this run already waits, so this client's press adds nothing.
 
 STOP_TIMEOUT = 30.0  # How long a stop that got neither an end nor a new run keeps its mark.
+# How the id of the interrupt of one helper starts. No request of a host or of a session starts so, so the reply to it
+# is known by its id alone, also when the message that started the helper has detached.
+STOP_REQUEST = "helper-stop-"
+STOP_FAILED = "Codex did not stop this helper. Try again."  # The row's text after a refusal, or after STOP_TIMEOUT.
 
 # The status of the turn Codex reported, and the word the row of that helper carries.
 TURN_STATUS = {"completed": DONE, "interrupted": STOPPED, "failed": FAILED}
@@ -70,16 +75,16 @@ class HelperNotes:
 
 @dataclass
 class HelperStop:
-    """One child run whose stop was asked for: the turn it names and when the press came.
+    """One child run whose stop was asked for: the turn it names, when the press came and the id of its interrupt.
 
     The mark is keyed by the chat and the child and not by the session or the exchange, so it still names its run
-    after the message that started the helper detached, and a press of a later run does not meet it. The press's own
-    request id is the run's revision, which server.py echoes to the page; the ids on the wire belong to the
-    connection that wrote them, so no reply comes back to one press.
+    after the message that started the helper detached, and a press of a later run does not meet it. Each press has a
+    request id of its own, so a late reply to an earlier press of the same run says nothing about this one.
     """
 
     turn: str
     at: float
+    request_id: str = ""
 
 
 @dataclass
@@ -98,6 +103,7 @@ class HelperRow:
     revision: int = 0
     connection: Any = None  # The connection that owns this helper while live.
     seen_turns: set[str] = field(default_factory=set)  # Child turn ids already observed on this row.
+    stop_failed: str = ""  # The child turn whose last stop was refused or timed out; another turn does not match it.
 
 
 class HelperTracker:
@@ -547,13 +553,14 @@ class HelperTracker:
         with self.lock:
             return self._row(chat_id, child_id)
 
-    def ask_stop(self, chat_id: str, child_id: str, revision: int, turn_id: str) -> str:
+    def ask_stop(self, chat_id: str, child_id: str, revision: int, turn_id: str, request_id: str = "") -> str:
         """Ask for the stop of one child run and mark it, or say why the press is refused.
 
         The press names the run by the revision of its row and by the turn the worker's child map holds for it, so a
         press that arrived after the helper moved on is stale. A press while a stop of this run waits is refused, so
-        two clients cannot stop the same run twice. The mark is cleared when the run ends or a new one starts, and
-        by `end_stop` when the interrupt could not be sent.
+        two clients cannot stop the same run twice. The mark is cleared when the run ends or a new one starts, by
+        `end_stop` when the interrupt could not be sent, and by `stop_answered` when Codex refuses the interrupt
+        that request_id names.
         """
         with self.lock:
             row = self._row(chat_id, child_id)
@@ -565,7 +572,7 @@ class HelperTracker:
                 return STOP_STALE
             if self._waited_stop(chat_id, child_id) is not None:
                 return STOP_PENDING
-            self.stops[(chat_id, child_id)] = HelperStop(turn=row.turn, at=self.clock())
+            self.stops[(chat_id, child_id)] = HelperStop(row.turn, self.clock(), request_id)
             self._touch(chat_id)
             return STOP_ASKED
 
@@ -578,6 +585,28 @@ class HelperTracker:
         with self.lock:
             return self.stops.pop((chat_id, child_id), None) is not None
 
+    def stop_answered(self, request_id: str, *, failed: bool, connection: Any = None) -> None:
+        """Take Codex's reply to the interrupt of one helper, from the connection that the interrupt went out on.
+
+        A refusal lets go of the stop that waits under this very request id, and the row says so. A reply that names
+        no waiting stop changes nothing: the run has ended or moved on, or its stop timed out. An accepted interrupt
+        changes nothing either, because only the end of the turn is the result.
+        """
+        with self.lock:
+            key = next((key for key, stop in self.stops.items() if request_id and stop.request_id == request_id), None)
+            if key is None or not failed:
+                return
+            row = self._row(*key)
+            if row is not None and self._same_connection(row.connection, connection):
+                self._fail_stop(key)
+
+    def _fail_stop(self, key: tuple[str, str]) -> None:
+        """Let go of a waiting stop that did not work, and have its row say so until the next press or run. Lock held."""
+        stop, row = self.stops.pop(key), self._row(*key)
+        if row is not None:
+            row.stop_failed = stop.turn
+        self._touch(key[0])  # The page sees the change by the revision of the chat.
+
     def _waited_stop(self, chat_id: str, child_id: str) -> HelperStop | None:
         """The stop of one child that still waits, or None once its time is up. Lock held.
 
@@ -589,11 +618,15 @@ class HelperTracker:
         if stop is None:
             return None
         if self.clock() - stop.at >= self.stop_timeout:
-            del self.stops[key]
+            self._fail_stop(key)
         return self.stops.get(key)
 
     def snapshot(self, chat_id: str) -> dict[str, Any]:
-        """Return the helper snapshot of one chat: its revision and its rows, keyed by originating worker turn id."""
+        """Return the helper snapshot of one chat: its revision and its rows, keyed by originating worker turn id.
+
+        A row whose last stop failed while the same run goes on also has `stop_error`, with the fields of a refused
+        press (`error` and `retryable`): the press got its answer at the dispatch, before Codex refused it.
+        """
         with self.lock:
             now = self.clock()
             turns: dict[str, list[dict[str, Any]]] = {}
@@ -601,14 +634,17 @@ class HelperTracker:
                 if row.chat_id != chat_id:
                     continue
                 stop = self._waited_stop(chat_id, row.child_id)
-                turns.setdefault(str(row.turn_id), []).append({
+                shown: dict[str, Any] = {
                     "child_id": row.child_id,
                     "label": row.label,
                     "status": STOPPING if stop is not None and stop.turn == row.turn else row.status,
                     "elapsed_ms": self.elapsed(row, now=now),
                     "addressable": row.status == RUNNING and bool(row.turn),
                     "revision": row.revision,
-                })
+                }
+                if stop is None and shown["addressable"] and row.stop_failed == row.turn:
+                    shown["stop_error"] = {"error": STOP_FAILED, "retryable": True}
+                turns.setdefault(str(row.turn_id), []).append(shown)
             return {"revision": self.revisions.get(chat_id, 0), "turns": turns}
 
     # The end of a connection or of a chat --------------------------------------------------------------------
