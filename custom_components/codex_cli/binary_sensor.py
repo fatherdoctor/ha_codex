@@ -101,10 +101,17 @@ class CodexGitHubConnectedBinarySensor(CoordinatorEntity[CodexCliCoordinator], B
         self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "entry_type": DeviceEntryType.SERVICE}
 
     @property
-    def is_on(self) -> bool:
-        """Return true only when the worker reports GitHub access as OK."""
+    def is_on(self) -> bool | None:
+        """Return on while GitHub access works or is near expiry, unknown when it cannot be checked or given.
+
+        "failed" means the check could not run (for example GitHub down), so it is unknown, not off.
+        Every other state (disconnected, connecting, expired, revoked, access_changed) is off.
+        """
         github = (self.coordinator.data or {}).get("github") or {}
-        return github.get("state") == "ok"
+        state = github.get("state")
+        if state is None or state == "failed":
+            return None
+        return state in ("ok", "near_expiry")
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
