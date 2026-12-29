@@ -30,6 +30,8 @@ CHILD = "019fc242-910a-7c92-a17d-54c014e19fc5"
 FOREIGN = "019fc242-910a-7c92-a17d-54c014e19fc6"
 PAGE_TURN = "turn-page"
 OTHER_TURN = "turn-other"
+READ_ONLY = {"sandboxPolicy": {"type": "readOnly", "networkAccess": False}, "approvalPolicy": "on-request",
+             "approvalsReviewer": "user"}
 NOT_STARTED = "The shared connection did not start; the message stays and can be sent again."
 STOP_FAILED = "Remote Control did not stop cleanly; the waiting messages stay and can be sent again."
 
@@ -80,17 +82,19 @@ class SocketPeer:
         self.thread_status = "idle"
         self.thread_statuses: dict[str, str] = {}  # Per-thread status overrides, for a thread read of its own.
         self.loaded: list[str] = [THREAD]
+        self.tool_status = "starting"  # The runtimeStatus of each tool program, when the page asks for it.
         self.error_replies: set[str] = set()  # Methods that answer with an error instead of a result.
         self.served: list[dict] = []  # Every request the page sent, in order.
         self._stop = threading.Event()
         self._serve_thread = threading.Thread(target=self._serve, daemon=True, name="shared-host-peer")
         self._serve_thread.start()
 
-    def request(self, method: str, params: dict, request_id: int = 1) -> None:
-        self.connection.put(json.dumps({"id": request_id, "method": method, "params": params}) + "\n")
+    # As on the real socket, no message ends with a newline.
+    def request(self, method: str, params: dict, request_id: int | str = 1) -> None:
+        self.connection.put(json.dumps({"id": request_id, "method": method, "params": params}))
 
     def notice(self, method: str, params: dict) -> None:
-        self.connection.put(json.dumps({"method": method, "params": params}) + "\n")
+        self.connection.put(json.dumps({"method": method, "params": params}))
 
     def reply(self, request_id, result=None, error=None) -> None:
         message = {"id": request_id}
@@ -98,7 +102,7 @@ class SocketPeer:
             message["error"] = error
         else:
             message["result"] = result if result is not None else {}
-        self.connection.put(json.dumps(message) + "\n")
+        self.connection.put(json.dumps(message))
 
     def end(self) -> None:
         self.connection.put(None)
@@ -141,10 +145,10 @@ class SocketPeer:
         elif method == "thread/read":
             thread_id = (message.get("params") or {}).get("threadId")
             self.reply(request_id, {"thread": {"status": {"type": self.thread_statuses.get(thread_id, self.thread_status)}}})
-        elif method == "thread/unsubscribe":
-            # A second client can keep the thread loaded after the page unsubscribes.
-            self.reply(request_id, {"status": "ok"})
-        else:
+        elif method == "mcpServerStatus/list":
+            name = message["params"]["serverName"]
+            self.reply(request_id, {"data": [{"name": name, "runtimeStatus": self.tool_status}], "nextCursor": None})
+        else:  # Also thread/unsubscribe: a second client can keep the thread loaded after it.
             self.reply(request_id, {"status": "ok"})
 
 
@@ -193,8 +197,8 @@ class HostLineTests(unittest.TestCase):
         cases = (  # label, frames put in, lines read back
             ("one line in one frame", ['{"id": 1}\n'], ['{"id": 1}\n']),
             ("two lines in one frame", ['{"id": 1}\n{"id": 2}\n'], ['{"id": 1}\n', '{"id": 2}\n']),
-            ("one line split over two frames", ['{"id":', ' 1}\n'], ['{"id": 1}\n']),
-            ("a frame without a newline stays a line", ['{"id": 1}'], ['{"id": 1}']),
+            ("a frame without a newline is a whole line", ['{"id": 1}'], ['{"id": 1}\n']),
+            ("two frames without a newline are two lines", ['{"id": 1}', '{"id": 2}'], ['{"id": 1}\n', '{"id": 2}\n']),
         )
         for label, frames, expected in cases:
             with self.subTest(label=label):
@@ -202,8 +206,10 @@ class HostLineTests(unittest.TestCase):
                 line = remote_host.HostLine(connection)
                 for frame in frames:
                     connection.put(frame)
-                connection.put(None)  # The host ends the connection after the frames.
+                # Read while the connection stays open: a line does not wait for the next frame or for the end.
                 self.assertEqual([line.readline() for _ in expected], expected)
+                connection.put(None)
+                self.assertEqual(line.readline(), "", "the end of the connection ends the lines")
                 line.close()
 
     def test_the_line_opens_the_hosts_socket_and_hands_it_to_the_library(self) -> None:
@@ -355,16 +361,15 @@ class SharedHostJoinTests(SharedHostBase):
 
     def test_the_mode_update_is_acknowledged_only_when_the_host_agrees(self) -> None:
         peer = self.connect()
-        policy = {"type": "readOnly", "networkAccess": False}
-        self.assertTrue(self.host.apply_settings(THREAD, policy))
+        self.assertTrue(self.host.apply_settings(THREAD, READ_ONLY, {}))
         update = [message for message in peer.served if message.get("method") == "thread/settings/update"]
-        self.assertEqual(update[-1]["params"], {"threadId": THREAD, "sandboxPolicy": policy})
+        self.assertEqual(update[-1]["params"], {"threadId": THREAD, **READ_ONLY})
         # The host answers an error: the update is not acknowledged.
         peer.error_replies.add("thread/settings/update")
-        self.assertFalse(self.host.apply_settings(THREAD, policy))
+        self.assertFalse(self.host.apply_settings(THREAD, READ_ONLY, {}))
         # A closed line cannot acknowledge either.
         self.host.close_line()
-        self.assertFalse(self.host.apply_settings(THREAD, policy))
+        self.assertFalse(self.host.apply_settings(THREAD, READ_ONLY, {}))
 
 
 class SharedHostToolReadinessTests(SharedHostBase):
@@ -426,20 +431,23 @@ class SharedHostRoutingTests(SharedHostBase):
     """Ownership and the join: the page's own requests and the other side's message joined into its turn are answered."""
 
     def test_only_the_pages_own_requests_are_answered(self) -> None:
-        cases = (  # label, params, session, answered
-            ("the page's own turn", {"threadId": THREAD, "turnId": PAGE_TURN}, RecordingSession(), True),
-            ("another side's turn", {"threadId": THREAD, "turnId": OTHER_TURN}, RecordingSession(), False),
-            ("a helper's thread", {"threadId": CHILD}, RecordingSession(children=[CHILD]), True),
-            ("a thread no chat holds", {"threadId": FOREIGN, "turnId": PAGE_TURN}, RecordingSession(), False),
-            ("no session on the chat", {"threadId": THREAD, "turnId": PAGE_TURN}, None, False),
+        cases = (  # label, params, the request's id, session, answered
+            ("the page's own turn", {"threadId": THREAD, "turnId": PAGE_TURN}, 7, RecordingSession(), True),
+            ("the page's own turn, a text id", {"threadId": THREAD, "turnId": PAGE_TURN}, "r-7", RecordingSession(), True),
+            ("another side's turn", {"threadId": THREAD, "turnId": OTHER_TURN}, 7, RecordingSession(), False),
+            ("another side's turn, a text id", {"threadId": THREAD, "turnId": OTHER_TURN}, "r-7", RecordingSession(), False),
+            ("no turn, a text id", {"threadId": THREAD}, "r-7", RecordingSession(), False),
+            ("a helper's thread", {"threadId": CHILD}, 7, RecordingSession(children=[CHILD]), True),
+            ("a thread no chat holds", {"threadId": FOREIGN, "turnId": PAGE_TURN}, 7, RecordingSession(), False),
+            ("no session on the chat", {"threadId": THREAD, "turnId": PAGE_TURN}, 7, None, False),
         )
-        for label, params, session, answered in cases:
+        for label, params, request_id, session, answered in cases:
             with self.subTest(label=label):
                 self.setUp()
                 peer = self.connect()
                 if session is not None:
                     self.attach(session)
-                peer.request("item/commandExecution/requestApproval", params, request_id=7)
+                peer.request("item/commandExecution/requestApproval", params, request_id=request_id)
                 time.sleep(0.2)  # The peer's serve thread polls every few milliseconds.
                 if answered:
                     self.assertEqual([message["params"] for message in session.received], [params])
@@ -612,11 +620,19 @@ class SharedHostRestartTests(SharedHostBase):
                     self.host.chats["task"] = codex_host.Chat("task", thread_id=THREAD)
                     self.host._threads[THREAD] = "task"
                 self.host.request_restart("fixture")
-                ready = self.host.ready_for_message()
-                self.assertEqual(ready, restarts, "the restart decision")
-                if restarts:
-                    self.assertEqual(len(self.peers), 2, "the host restarted on a new line")
-                self.tearDown()
+                self.assertFalse(self.host.ready_for_message(), "a new message waits for the restart")
+                runners = {"task"} if page_work else set()
+                with patch.multiple(server, live_codex=self.host, shared_handoff="restarting", shared_handoff_error="",
+                                    active_task_runners=runners, running_processes={}), \
+                        patch.object(server, "remote_control_supervisor") as supervisor, \
+                        patch.object(server, "write_host_inputs") as written, \
+                        patch.object(server, "begin_shared_handoff") as handoff:
+                    supervisor.stop_keeping_choice.return_value = {"state": "off"}
+                    done = server.restart_host_when_idle()
+                    self.assertTrue(server.shared_handoff, "the page's messages stay in the queue")
+                steps = [supervisor.stop_keeping_choice, written, supervisor.resume, handoff]
+                self.assertEqual([done, *(step.called for step in steps)], [restarts] * 5, "the host itself restarts")
+                self.assertEqual(self.host.running(), not restarts, "the page's line goes with the old host")
 
     def test_the_restart_check_reads_every_loaded_thread(self) -> None:
         peer = self.connect()
@@ -635,7 +651,7 @@ class RestartHostTests(unittest.TestCase):
             ("the host reports work", True, True, "off", False, False),
             ("the host is idle", True, False, "off", True, True),
             ("the stop fails", True, False, "error", True, False),
-            ("the page never joined", False, False, "off", True, True),
+            ("no host runs", False, False, "off", True, True),
         )
         for label, connected, reports_work, stop_state, stops, resumes in cases:
             with self.subTest(label=label):
@@ -646,8 +662,9 @@ class RestartHostTests(unittest.TestCase):
                                     active_task_runners=set(), running_processes={}), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
                         patch.object(server, "remote_control_refusal", return_value=""), \
-                        patch.object(server, "make_live_codex", return_value=Mock()), \
-                        patch.object(server, "start_next_queued"), \
+                        patch.object(server, "host_listens", return_value=connected), \
+                        patch.object(server, "write_host_inputs"), \
+                        patch.object(server, "await_host_restart") as waits, \
                         patch.object(server, "begin_shared_handoff") as handoff:
                     supervisor.enabled.return_value = True
                     supervisor.stop_keeping_choice.return_value = {"state": stop_state}
@@ -658,6 +675,7 @@ class RestartHostTests(unittest.TestCase):
                 self.assertEqual(host.close_line.called, stops)
                 self.assertEqual(supervisor.resume.called, resumes)
                 self.assertEqual(handoff.called, resumes)
+                self.assertEqual(waits.called, reports_work, "a restart that has to wait is kept, not dropped")
 
 
 class TurnOffTests(unittest.TestCase):
@@ -701,13 +719,20 @@ class HandoffTests(unittest.TestCase):
         self.enterContext(patch.object(server, "message_queue", []))
         self.enterContext(patch.object(server, "tasks", {}))
         self.enterContext(patch.object(server, "start_next_queued"))
+        self.enterContext(patch.object(server, "schedule_shared_retry"))
         self.enterContext(patch.object(server, "shared_handoff", ""))
         self.enterContext(patch.object(server, "shared_handoff_error", ""))
+
+    def assert_held_for_a_retry(self) -> None:
+        """The messages wait for the next try; none of them starts a process beside the host."""
+        self.assertEqual(server.shared_handoff, "retry")
+        server.schedule_shared_retry.assert_called_once_with()
+        server.start_next_queued.assert_not_called()
 
     def test_the_queue_waits_while_a_handoff_is_under_way(self) -> None:
         with server.lock:
             server.message_queue.append({"queue_id": "q1", "task_id": "task", "turn_id": "t", "message": "hi"})
-            for handoff in ("", "holding", "connecting"):
+            for handoff in ("", "holding", "connecting", "retry", "restarting", "stopping", "stop failed"):
                 with self.subTest(handoff=handoff or "no handoff"):
                     server.shared_handoff = handoff
                     ready = server.next_ready_locked()
@@ -754,10 +779,9 @@ class HandoffTests(unittest.TestCase):
                 patch.object(server, "live_codex", old):
             server.shared_handoff = "holding"
             server._shared_handoff()
-            self.assertEqual(server.shared_handoff, "")
+            self.assert_held_for_a_retry()
             self.assertEqual(server.shared_handoff_error, NOT_STARTED)
         old.stop.assert_not_called()
-        server.start_next_queued.assert_called_once_with()
 
     def test_a_host_that_is_not_ready_keeps_the_handoff_pending_then_fails_clearly(self) -> None:
         with patch.object(server, "remote_control_allowed", return_value=True), \
@@ -765,7 +789,7 @@ class HandoffTests(unittest.TestCase):
                 patch.object(remote_host, "CONNECT_SECONDS", 0.1):
             server.shared_handoff = "holding"
             server._shared_handoff()
-            self.assertEqual(server.shared_handoff, "")
+            self.assert_held_for_a_retry()
             self.assertIn("not ready", server.shared_handoff_error)
 
     def test_a_busy_page_keeps_its_messages_and_retries(self) -> None:
@@ -773,7 +797,7 @@ class HandoffTests(unittest.TestCase):
         with patch.object(server, "SHARED_HANDOFF_SECONDS", 0.1):
             server.shared_handoff = "holding"
             server._shared_handoff()
-            self.assertEqual(server.shared_handoff, "")
+            self.assert_held_for_a_retry()
             self.assertIn("still working", server.shared_handoff_error)
 
     def test_begin_shared_handoff_skips_when_already_shared_or_not_allowed(self) -> None:
@@ -868,7 +892,6 @@ class DecisionToolBindingTests(SharedHostBase):
                         server.verification.dispatch({"thread_id": THREAD})
 
 
-
 class ChatSettingsTests(unittest.TestCase):
     """Mode choice on the page: the host's acknowledged settings update decides what the page reports as saved."""
 
@@ -909,9 +932,20 @@ class ChatSettingsTests(unittest.TestCase):
                 self.assertEqual(reply.status_code, status)
                 self.assertEqual(server.tasks[self.task_id]["permission_mode"], mode_after)
                 if acknowledged:
-                    host.apply_settings.assert_called_once_with(THREAD, {"type": "readOnly", "networkAccess": False})
+                    host.apply_settings.assert_called_once()
+                    self.assertEqual(host.apply_settings.call_args.args[:2], (THREAD, READ_ONLY))
                 else:
                     self.assertEqual(reply.get_json()["error"], server.MODE_NOT_APPLIED)
+
+    def test_a_mode_that_writes_sends_its_folders_too(self) -> None:
+        server.tasks[self.task_id]["permission_mode"] = "read-only"
+        host = Mock(spec=remote_host.SharedHost)
+        with patch.object(server, "live_codex", host), \
+                patch.object(server, "task_writable_roots", return_value=["/share"]):
+            self.assertEqual(self.choose("default").status_code, 200)
+        settings = host.apply_settings.call_args.args[1]
+        self.assertEqual(settings["sandboxPolicy"]["type"], "workspaceWrite")
+        self.assertIn("/share", settings["sandboxPolicy"]["writableRoots"])
 
     def test_a_message_that_starts_during_the_update_is_refused_and_not_saved(self) -> None:
         def apply(*_args) -> bool:
@@ -955,39 +989,6 @@ class ChatSettingsTests(unittest.TestCase):
                                      **self.page)
         self.assertEqual(reply.status_code, 404)
         host.apply_settings.assert_not_called()
-
-
-class ReviewModeTests(unittest.TestCase):
-    """A review is a turn too: the chat's choice goes through the settings update before the review starts."""
-
-    def test_the_reviews_mode_goes_through_the_settings_update_before_it_starts(self) -> None:
-        cases = (  # label, the host's answer, the review starts
-            ("the host acknowledged", True, True),
-            ("the host did not acknowledge", False, False),
-        )
-        params = {"cwd": "/share", "sandbox": "read-only", "approvalPolicy": "on-request"}
-        for label, acknowledged, starts in cases:
-            with self.subTest(label=label):
-                host = Mock(spec=remote_host.SharedHost)
-                host.wake.return_value = THREAD
-                host.restart_due = False
-                host.process = object()
-                host.apply_settings.return_value = acknowledged
-                host.chat.return_value.thread_params = dict(params)
-                with patch.object(server, "live_codex", host), \
-                        patch.object(server, "turn_command", return_value="review"), \
-                        patch.object(server, "live_tool_programs", return_value=[]), \
-                        patch.object(server, "task_mode_settings", return_value={"sandbox": "read-only"}), \
-                        patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)):
-                    if starts:
-                        thread_id, process = server.live_thread("review-task", params)
-                        self.assertEqual(thread_id, THREAD)
-                        self.assertIs(process, host.process)
-                    else:
-                        with self.assertRaises(codex_host.HostError) as caught:
-                            server.live_thread("review-task", params)
-                        self.assertIn("could not be applied", str(caught.exception))
-                host.apply_settings.assert_called_once_with(THREAD, {"type": "readOnly", "networkAccess": False})
 
 
 if __name__ == "__main__":

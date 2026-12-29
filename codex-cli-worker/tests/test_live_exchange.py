@@ -274,7 +274,8 @@ class LiveExchangeTests(unittest.TestCase):
             remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
             with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
                     patch.dict(os.environ, {"ADDON_VERSION": version}), \
-                    patch.object(server, "remote_control_supervisor", remote):
+                    patch.object(server, "remote_control_supervisor", remote), \
+                    patch.object(server, "begin_shared_handoff"):  # No host listens here; the page stays as it is.
                 self.host.close()
                 self.host = server.make_live_codex(**LIMITS)
                 server.live_codex = self.host
