@@ -219,10 +219,10 @@ class DeviceCallContractTests(unittest.TestCase):
         self.assertIn('mcp_servers.home_assistant_mcp.tools.call_service_tool.approval_mode="prompt"',
                       server.build_app_server_args())
 
-    def hass_codex(self, mode):
+    def hass_codex(self, mode, tool="call_service_tool"):
         codex = self.codex(mode)
-        codex.server_name = "home_assistant_mcp"
-        codex.tool = "call_service_tool"
+        codex.server_name = hass_mcp.SERVER_NAME
+        codex.tool = tool
 
         def run(arguments):
             self.requests.append((f"/api/services/{arguments['domain']}/{arguments['service']}", arguments["data"]))
@@ -296,6 +296,33 @@ class DeviceCallContractTests(unittest.TestCase):
                 self.assertEqual(result, {"status": "ok"} if runs else None)
                 expected = [("/api/services/light/turn_off", {"entity_id": "light.kitchen_ceiling"})]
                 self.assertEqual(self.sent(), expected if runs else [])
+
+    def test_every_write_tool_asks_in_the_two_asking_modes_and_runs_only_when_the_mode_allows_it(self):
+        """Each write tool of the bundled server in each mode: a card of its own name in Ask for approval and Read
+        only, nothing sent before the yes, no card at all in Approve for me with an approved review or in Full
+        access, and the request sent only when the mode allows it.
+
+        This takes the place of the table of app changes that this file held: each action of home_assistant_call's app
+        tool asked the same of the launch's one mode, and a write tool of the bundled server is one request of that mode.
+        """
+        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
+        expected = [("/api/services/light/turn_off", {"entity_id": "light.kitchen_ceiling"})]
+        for tool in hass_mcp.WRITE_TOOLS:
+            for mode in ("default", "read-only", "auto-review", "full-access"):
+                with self.subTest(tool=tool, mode=mode):
+                    self.requests.clear()
+                    codex = self.hass_codex(mode, tool=tool)
+                    answer = codex.call(self.REQUEST, review_status="approved")
+                    if answer is None:  # Ask for approval and Read only: one card, nothing sent before the yes.
+                        self.assertEqual((self.card()["status"], self.card()["tool"]),
+                                         ("pending", f"{hass_mcp.SERVER_NAME}.{tool}"))
+                        self.assertEqual(self.sent(), [])
+                        self.session.decide(self.card()["approval_id"], "allow")
+                        answer = codex.answered()
+                    else:  # Approve for me with an approved review, and Full access: the tool runs at once.
+                        self.assertEqual(self.records, [])
+                    self.assertEqual(answer, {"status": "ok"})
+                    self.assertEqual(self.sent(), expected)
 
 
 class GitHubPushContractTests(unittest.TestCase):
