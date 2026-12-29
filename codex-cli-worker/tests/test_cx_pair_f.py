@@ -155,6 +155,7 @@ class RouteTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
+        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
         self.client = server.app.test_client()
         self.ingress = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
                         "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}

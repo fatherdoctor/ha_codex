@@ -41,6 +41,8 @@ class SwitchTests(unittest.TestCase):
     ingress = admin.AdministratorPairingTests.ingress
 
     def setUp(self):
+        self.enterContext(patch.object(server, "shared_handoff", ""))
+        self.enterContext(patch.object(server, "shared_handoff_error", ""))
         self.setUp_launch()
         self.queue = []
         self.stack.enter_context(patch.object(server, "message_queue", self.queue))
@@ -104,16 +106,17 @@ class SwitchTests(unittest.TestCase):
         supervisor = server.remote_control_supervisor
         for body in ({"enabled": True, "confirm": full_access.WARNING_ID}, {"enabled": False}):
             with self.subTest(body=body), patch.object(supervisor, "enabled", return_value=True), \
-                    patch.object(supervisor, "stop") as stop, patch.object(supervisor, "start") as start:
+                    patch.object(supervisor, "stop_keeping_choice", return_value={"state": "off"}) as stop, \
+                    patch.object(supervisor, "resume") as resume, patch.object(server, "begin_shared_handoff"):
                 self.assertEqual(self.switch(body).status_code, 200)
                 stop.assert_called_once_with()
-                start.assert_called_once_with()
+                resume.assert_called_once_with()
 
     def test_remote_control_that_is_off_stays_off(self):
         supervisor = server.remote_control_supervisor
-        with patch.object(supervisor, "enabled", return_value=False), patch.object(supervisor, "start") as start:
+        with patch.object(supervisor, "enabled", return_value=False), patch.object(supervisor, "resume") as resume:
             self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
-        start.assert_not_called()
+        resume.assert_not_called()
 
     def test_the_start_of_the_app_writes_the_requirements_for_the_saved_setting(self):
         full_access.set_enabled(True, "admin-fixture")

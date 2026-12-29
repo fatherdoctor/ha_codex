@@ -6440,7 +6440,10 @@ def _shared_handoff() -> None:
         if active_task_runners or running_processes:
             fail_shared_handoff("The page is still working; the message stays and can be sent again.")
             return
-        shared_handoff = "connecting"
+        with lock:
+            if shared_handoff != "holding":
+                return
+            shared_handoff = "connecting"
         # The host may still be starting: its socket is joined only once it reports ready. A host that is off or
         # in error has nothing to join, so the handoff gives up at once.
         deadline = time.monotonic() + remote_host.CONNECT_SECONDS
@@ -6462,9 +6465,13 @@ def _shared_handoff() -> None:
         else:
             old.stop("Remote Control takes the page")
         with lock:
-            live_codex = host
-            shared_handoff = ""
-            shared_handoff_error = ""
+            if shared_handoff == "connecting" and remote_control_allowed():
+                live_codex = host
+                shared_handoff = ""
+                shared_handoff_error = ""
+            else:
+                host.leave()
+                return
     except Exception as exc:
         fail_shared_handoff(f"The shared connection did not start: {exc}")
         return
@@ -6484,10 +6491,20 @@ def fail_shared_handoff(status: str) -> None:
     with a clear status."""
     global shared_handoff, shared_handoff_error
     with lock:
+        if shared_handoff not in ("holding", "connecting"):
+            return
         shared_handoff = ""
         shared_handoff_error = status
     print(f"Shared host handoff: {status}", flush=True)
     start_next_queued()
+
+
+def hold_for_remote_stop() -> None:
+    """Hold page sends before closing the client and asking the host to stop."""
+    global shared_handoff
+    with lock:
+        shared_handoff = "stopping"
+    close_shared_line()
 
 
 def close_shared_line() -> None:
@@ -6508,8 +6525,9 @@ def finish_shared_host(confirmed: bool) -> None:
     with lock:
         if isinstance(live_codex, remote_host.SharedHost):
             live_codex.leave()
-            live_codex = make_live_codex()
-        shared_handoff = ""
+            if confirmed:
+                live_codex = make_live_codex(local_only=True)
+        shared_handoff = "" if confirmed else "stop failed"
         if confirmed:
             shared_handoff_error = ""
         else:
@@ -9008,10 +9026,11 @@ def stop_remote_control_for_sign_out() -> None:
     """
     try:
         if remote_control_supervisor.enabled():
-            close_shared_line()
+            hold_for_remote_stop()
             state = remote_control_supervisor.stop_keeping_choice()
             finish_shared_host(state.get("state") == "off")
     except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
+        finish_shared_host(False)
         print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
 
@@ -9193,6 +9212,9 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     if action in ("start", "pair") and (refusal := remote_control_refusal()):
         return jsonify({"ok": False, "error": refusal, "remote_control": remote_control_supervisor.snapshot()}), 409
     if action == "start":
+        with lock:
+            if shared_handoff in ("stopping", "stop failed"):
+                return jsonify({"ok": False, "error": shared_handoff_error or remote_host.STOP_FAILED}), 409
         was_enabled = remote_control_supervisor.enabled()
         state = remote_control_supervisor.start()
         if not was_enabled and remote_control_supervisor.enabled():
@@ -9204,7 +9226,7 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     elif action == "stop":
         # The page's attached line closes before the existing stop path; the local process becomes eligible only
         # after the host confirms stop.
-        close_shared_line()
+        hold_for_remote_stop()
         state = remote_control_supervisor.stop()
         finish_shared_host(state.get("state") == "off")
     elif action == "pair":
@@ -9229,15 +9251,19 @@ def start_host_after_take_back(task_id: str) -> None:
 
     The page joins the host again once it is up, so the chat the phone took back goes on shared.
     """
+    global shared_handoff
     with lock:
         if task_id not in taken_back:
             return
         taken_back.discard(task_id)
-        if taken_back:
+        if taken_back or shared_handoff == "stop failed":
             return
-    if not remote_control_refusal():
-        remote_control_supervisor.resume()
-        begin_shared_handoff()
+        shared_handoff = ""
+        if remote_control_allowed():
+            remote_control_supervisor.resume()
+            begin_shared_handoff()
+            return
+    start_next_queued()
 
 
 def send_held_message(task_id: str) -> None:
@@ -9285,10 +9311,12 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
         taken_back.add(task_id)
     global live_codex
     error, code = PHONE_NOT_STOPPED, 409
+    confirmed = False
     try:
         # The page's attached line closes before the existing stop path; the host serves the other client on.
-        close_shared_line()
-        if remote_control_supervisor.stop_keeping_choice()["state"] == "off":
+        hold_for_remote_stop()
+        confirmed = remote_control_supervisor.stop_keeping_choice()["state"] == "off"
+        if confirmed:
             if isinstance(live_codex, remote_host.SharedHost):
                 # The kept message sends locally while the host is down; the page joins again after its answer.
                 live_codex.leave()
@@ -9298,8 +9326,13 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
     except Exception as exc:
         record_background_start_failure(task_id, exc)
         error, code = "Could not send the message. Try again.", 500
+    if confirmed:
+        start_host_after_take_back(task_id)
+    else:
+        with lock:
+            taken_back.discard(task_id)
+        finish_shared_host(False)
     start_next_queued(release=task_id)
-    start_host_after_take_back(task_id)
     return jsonify({"ok": False, "error": error}), code
 
 
@@ -9417,7 +9450,7 @@ def restart_remote_control() -> None:
     if not remote_control_supervisor.enabled() or remote_control_refusal():
         return
     with lock:
-        if active_task_runners or running_processes:
+        if shared_handoff or active_task_runners or running_processes:
             return
         host = live_codex
         shared_handoff = "holding"
@@ -9428,10 +9461,10 @@ def restart_remote_control() -> None:
         print("Remote Control restart waits for work the host reports on its loaded threads.", flush=True)
         start_next_queued()
         return
-    close_shared_line()
+    hold_for_remote_stop()
     state = remote_control_supervisor.stop_keeping_choice()
     if state.get("state") != "off":
-        fail_shared_handoff(str(state.get("error") or remote_host.STOP_FAILED))
+        finish_shared_host(False)
         return
     remote_control_supervisor.resume()
     with lock:

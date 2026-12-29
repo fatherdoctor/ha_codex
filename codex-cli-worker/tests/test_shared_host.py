@@ -676,6 +676,7 @@ class TurnOffTests(unittest.TestCase):
 
                 with patch.object(server, "ingress_admin", return_value=({"user_id": "rivet-id"}, "")), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
+                        patch.object(server, "shared_handoff", ""), \
                         patch.object(server, "close_shared_line", side_effect=lambda: calls.append("line")), \
                         patch.object(server, "finish_shared_host") as finish:
                     supervisor.stop.side_effect = stop
@@ -802,7 +803,7 @@ class HandoffTests(unittest.TestCase):
                                                                               return_value=local), \
                         patch.object(server, "start_next_queued") as queued:
                     server.finish_shared_host(confirmed)
-                self.assertEqual(server.shared_handoff, "")
+                self.assertEqual(bool(server.shared_handoff), not confirmed)
                 self.assertEqual(server.shared_handoff_error, error)
                 shared.leave.assert_called_once_with()
                 self.assertEqual(queued.call_count, 1 if resumed else 0)
