@@ -59,7 +59,7 @@ function effectiveEffort(settings = selectedSettings()) {
   const effort =
     settings.reasoning_effort ||
     (settings.model && selectedModel(settings)?.default_effort) ||
-    state.catalog?.defaults.reasoning_effort ||
+    state.catalog?.defaults?.reasoning_effort ||
     "medium";
   return selectedModel(settings) && !selectedEfforts(settings).includes(effort)
     ? "medium"
@@ -112,14 +112,30 @@ function closePicker(focus = false) {
   renderSheetScrim();
   if (focus && wasOpen) $("picker-button").focus();
 }
+let pendingRefocusClear = null;
+const INTERACTIVE_TARGET = "button, a, input, textarea, select, summary";
 /**
  * After a press outside closed a panel, give the focus back to the panel's
  * button, unless the press was on another control. It waits for the click,
  * because the browser moves the focus itself between the press and the click.
  */
 function refocusAfterPress(event, button) {
-  if (event.target.closest("button, a, input, textarea, select, summary")) return;
-  document.addEventListener("click", () => button.focus(), { once: true });
+  pendingRefocusClear?.();
+  if (event.target.closest(INTERACTIVE_TARGET)) return;
+  const finish = (clickEvent) => {
+    clear();
+    if (!clickEvent.target?.closest?.(INTERACTIVE_TARGET)) button.focus();
+  };
+  const clear = () => {
+    document.removeEventListener("click", finish);
+    document.removeEventListener("pointercancel", clear);
+    document.removeEventListener("pointerdown", clear, true);
+    pendingRefocusClear = null;
+  };
+  pendingRefocusClear = clear;
+  document.addEventListener("click", finish);
+  document.addEventListener("pointercancel", clear);
+  document.addEventListener("pointerdown", clear, true);
 }
 /**
  * Fill the "How long it thinks" part for a level, by default the one that

@@ -744,6 +744,7 @@ class CloseWaitsForChildren(unittest.TestCase):
 
     def test_close_ends_the_children_before_the_folder_goes(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="ha-live-proofs-close-")
+        self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / "workspace").mkdir()
         program = root / "codex"
@@ -762,6 +763,7 @@ class CloseWaitsForChildren(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         app = AppServer(root, model)
+        self.addCleanup(app.close)
         pids = root / "codex-home" / "pids"
         deadline = time.monotonic() + WAIT
         while not pids.exists() and time.monotonic() < deadline:

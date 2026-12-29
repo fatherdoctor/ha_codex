@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import approvals
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
 
@@ -618,6 +619,7 @@ class ApprovalTests(unittest.TestCase):
     def test_reasoning_summary_stream_updates_one_activity_step_until_completion(self):
         """Summary deltas reach the live activity, while other turns and raw content do not."""
         server.start_activity("stream-test", "turn")
+        self.addCleanup(self.drop_stream_activity)
         self.session.on_event = lambda event: server.record_activity_event("stream-test", event)
         def receive(method, **fields):
             self.session.receive({"method": method, "params": {"threadId": "thread", "turnId": "turn", **fields}})
@@ -645,6 +647,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "done")
         self.assertNotIn("private-content", json.dumps(payload))
+
+    def drop_stream_activity(self):
         with server.lock:
             server.task_activity.pop("stream-test", None)
 
@@ -927,3 +931,11 @@ class SharedConnectionTests(unittest.TestCase):
         self.assertEqual([item.get("method") for item in writer.messages()],
                          ["initialize", "initialized", "thread/start", "turn/start"])
 
+    def test_question_fields_rejects_falsy_non_list_required(self):
+        for bad_required in (False, 0, ""):
+            with self.subTest(required=bad_required), self.assertRaises(ValueError):
+                approvals._question_fields({
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": bad_required,
+                })

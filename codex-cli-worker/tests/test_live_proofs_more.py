@@ -712,8 +712,9 @@ class RemoteControlFolder(unittest.TestCase):
     def setUp(self) -> None:
         allow_local_sockets()
         cache = Path.home() / ".cache"
-        cache.mkdir(exist_ok=True)
-        folder = tempfile.TemporaryDirectory(dir=cache)
+        with contextlib.suppress(OSError):
+            cache.mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=cache if os.access(cache, os.W_OK | os.X_OK) else None)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.home = self.root / "codex-home"

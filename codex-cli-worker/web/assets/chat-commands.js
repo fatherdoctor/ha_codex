@@ -101,11 +101,9 @@ const SLASH_COMMANDS = [
     run: () => openDelete(state.id),
   },
 ];
-/** Open Settings with one section open and in view, as the GitHub banner does. */
+/** Open Settings with one section open and in view. */
 async function openSettingsAt(sectionId) {
-  await $("settings-button").onclick();
-  openSettingsSection($(sectionId));
-  $(sectionId).scrollIntoView({ block: "start" });
+  return openAccountItem(sectionId);
 }
 /** The open chat, also when it is too old for the loaded list; null when it is new or waits for its first start. */
 function savedChat() {
@@ -122,7 +120,7 @@ function chatIdle() {
     chat &&
       !["queued", "running"].includes(chat.status) &&
       !chatWorks(state.id) &&
-      !state.task?.queued_message,
+      !chatQueued(state.id),
   );
 }
 /** Whether the open chat can run a command of Codex now. Such a command takes no files, so with files it is text. */

@@ -43,7 +43,7 @@ $("permission-button").onclick = () => {
     return;
   }
   $("permission-result").textContent = "";
-  // One menu at a time: the model and reasoning picker closes (chat.js).
+  // One menu at a time: the model and reasoning picker closes (chat-compose.js).
   closePicker();
   updateStudio();
   placePermissions();
@@ -164,12 +164,12 @@ retryConnection.onclick = async () => {
     // The worker's start ends an earlier host itself, and it keeps the owner's choice on.
     const data = await api("remote-control/start", {});
     renderRemoteControl(data.remote_control);
+    $("connection-result").textContent = "";
   } catch (error) { $("connection-result").textContent = error.message; }
   finally { retryConnection.disabled = false; }
 };
 $("connection-content").append(retryConnection);
 let connectionTimer;
-let lastRemoteState = null;
 function connectionLabel(rc) {
   if (!rc.enabled && !remoteStopFailed(rc)) return {state: "off", text: "Off"};
   if (rc.state === "starting") return {state: "starting", text: "Starting"};
@@ -186,7 +186,6 @@ function remoteFootRow(rc, label) {
   return [label.state, label.text];
 }
 function renderStudioRemote(rc) {
-  lastRemoteState = rc;
   const label = connectionLabel(rc);
   $("remote-control-pair").disabled = label.state !== "ready";
   retryConnection.hidden = label.state !== "error" || !rc.enabled;

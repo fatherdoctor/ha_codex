@@ -2,7 +2,6 @@
 import io
 import json
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -48,7 +47,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             with ExitStack() as stack:
                 for name, value in {'tasks': {'sample': task}, 'running_processes': {}, 'approval_sessions': {}}.items():
                     stack.enter_context(patch.object(server, name, value))
-                for name in ('finish_phase', 'append_activity_step', 'finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
+                for name in ('append_activity_step', 'finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
                     stack.enter_context(patch.object(server, name))
                 stack.enter_context(patch.object(server.ha_data, 'end'))
                 stack.enter_context(patch.object(server, 'get_run_dir', return_value=Path('/synthetic')))

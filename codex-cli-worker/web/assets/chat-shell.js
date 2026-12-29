@@ -385,6 +385,7 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
   state.files = state.draftFiles.get(id) || [];
   renderPending();
   state.task = null;
+  showRetentionWarning(null);
   state.edit = null;
   state.generation++;
   state.signature = "";
@@ -514,7 +515,7 @@ function openChatMenu(id, trigger, point = null) {
   for (const action of ["pin", "rename", "share", "schedule", "select", "delete", "archive"])
     panel.querySelector(`[data-action="${action}"]`)?.toggleAttribute("disabled", !id ||
       (action === "select" && chatBatch.listPending) ||
-      (["delete", "archive"].includes(action) && (working || Boolean(state.task?.queued_message))));
+      (["delete", "archive"].includes(action) && (working || chatQueued(id))));
   panel.querySelector('[data-action="archive"]').textContent = chat?.archived ? "Restore chat" : "Archive";
   menuItems()[0]?.focus();
 }
@@ -763,6 +764,9 @@ async function forgetChat(id, keepSidebar = false) {
   state.chatSettings.delete(id);
   if (state.id === id) await selectChat(null, false, keepSidebar);
   state.drafts.delete(id);
+  for (const upload of state.draftFiles.get(id) || []) {
+    if (upload.url) URL.revokeObjectURL(upload.url);
+  }
   state.draftFiles.delete(id);
   renderList();
 }

@@ -668,7 +668,7 @@ for (const [id, action, prepare] of [
       if (prepare && !(await prepare())) return;
       const data = await api(`remote-control/${action}`, {}, "POST", { limitMs: REMOTE_ACTION_LIMITS[action] });
       renderRemoteControl(data.remote_control);
-      $("settings-result").textContent = "";
+      settingsError("");
     }, settingsError);
     polls.remote.run().catch(settingsError);
   };
@@ -700,8 +700,6 @@ $("settings-button").onclick = async () => {
   haTheme();
   $("settings").showModal();
   $("settings-result").textContent = "";
-  $("agents").disabled = true;
-  $("save-agents").disabled = true;
   const results = await Promise.allSettled(
     [polls.login.run(), polls.github.run(), polls.remote.run(), loadAddonConfiguration()]);
   for (const result of results)

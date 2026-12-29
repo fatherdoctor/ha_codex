@@ -211,9 +211,11 @@ class CancelTests(unittest.TestCase):
     def test_a_cancel_during_the_start_leaves_the_state_canceled(self):
         """Cancel waits for the start's lock, then stops the process the start stored; no failure is reported."""
         process = Process()
+        cancels = []
 
         def start(*args, **kwargs):
             cancel = threading.Thread(target=server.cancel_codex_login, daemon=True)
+            cancels.append(cancel)
             cancel.start()
             cancel.join(timeout=0.2)  # The start still holds the lock; Cancel waits for it.
             return process
@@ -224,7 +226,12 @@ class CancelTests(unittest.TestCase):
               patch.object(server, "codex_login_status", return_value={"status_ok": False}),
               patch.object(server, "dismiss_persistent_notification"),
               patch.object(server, "notify") as notify):
-            server.run_codex_device_login("L1")
+            try:
+                server.run_codex_device_login("L1")
+            finally:
+                for cancel in cancels:
+                    cancel.join(timeout=10)
+            self.assertFalse(any(cancel.is_alive() for cancel in cancels))
             self.assertTrue(process.stopped.is_set())
             self.assertEqual(server.auth_state["status"], "canceled")
             self.assertIsNone(server.get_auth_process())
@@ -371,6 +378,87 @@ class MovedBehaviourTests(unittest.TestCase):
                 self.assertIsNone(server.get_auth_process())
                 if stopped is not None:
                     self.assertTrue(process.stopped.is_set(), "the running sign-in was stopped")
+
+
+class WorkerSignInReaderRaceTests(unittest.TestCase):
+    """A canceled or replaced login reader never restores codes or leaves a stale notice."""
+
+    def test_reader_canceled_during_notify_clears_state_and_dismisses_notice(self):
+        events: list[str] = []
+
+        def cancel_on_notify(title, message, notify_id):
+            events.append("notify")
+            server.cancel_codex_login()
+            return True
+
+        def record_dismiss(notify_id):
+            events.append("dismiss")
+
+        line = "Visit https://sign-in.example/value and enter the code ABCD-EFGH2 (expires in 15 minutes)\n"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(server, "auth_process", None))
+            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server, "codex_login_status", return_value={"status_ok": False}))
+            stack.enter_context(patch.object(server, "write_task_log"))
+            stack.enter_context(patch.object(server, "create_persistent_notification", side_effect=cancel_on_notify))
+            stack.enter_context(patch.object(server, "dismiss_persistent_notification", side_effect=record_dismiss))
+
+            server.auth_reader_thread(io.StringIO(line), "L1")
+
+            self.assertEqual(server.auth_state["status"], "canceled")
+            self.assertEqual(server.auth_state["user_code"], "")
+            self.assertEqual(server.auth_state["verification_url"], "")
+            self.assertEqual(events, ["notify", "dismiss", "dismiss"])
+
+    def test_reader_does_not_write_old_code_into_replacement_login(self):
+        def replace_login(*_args):
+            with server.auth_lock:
+                server.auth_state.clear()
+                server.auth_state.update(
+                    login_id="L2", status="queued", verification_url="", user_code="", output=""
+                )
+
+        line = "Visit https://sign-in.example/value and enter the code ABCD-EFGH2 (expires in 15 minutes)\n"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(server, "auth_process", None))
+            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server, "write_task_log", side_effect=replace_login))
+            notify = stack.enter_context(patch.object(server, "create_persistent_notification"))
+            dismiss = stack.enter_context(patch.object(server, "dismiss_persistent_notification"))
+
+            server.auth_reader_thread(io.StringIO(line), "L1")
+
+            notify.assert_not_called()
+            dismiss.assert_not_called()
+            self.assertEqual(server.auth_state["login_id"], "L2")
+            self.assertEqual(server.auth_state["status"], "queued")
+            self.assertEqual(server.auth_state["user_code"], "")
+            self.assertEqual(server.auth_state["verification_url"], "")
+
+    def test_reader_else_branch_does_not_write_output_after_cancel(self):
+        calls = 0
+
+        def cancel_on_second_redact(text):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                server.cancel_codex_login()
+            return text
+
+        lines = "Visit https://sign-in.example/value\nwaiting for code\n"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(server, "auth_process", None))
+            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server, "codex_login_status", return_value={"status_ok": False}))
+            stack.enter_context(patch.object(server, "write_task_log"))
+            stack.enter_context(patch.object(server, "create_persistent_notification", return_value=True))
+            stack.enter_context(patch.object(server, "dismiss_persistent_notification"))
+            stack.enter_context(patch.object(server, "redact", side_effect=cancel_on_second_redact))
+
+            server.auth_reader_thread(io.StringIO(lines), "L1")
+
+            self.assertEqual(server.auth_state["status"], "canceled")
+            self.assertEqual(server.auth_state["output"], "")
 
 
 if __name__ == "__main__":

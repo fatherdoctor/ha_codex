@@ -338,11 +338,19 @@ def notify_codex_login_ready(worker: WorkerNames, login_id: str, url: str, code:
     return ""
 
 
+def _reader_active(worker: WorkerNames, login_id: str | None) -> bool:
+    """Return True while this reader's login_id has not been canceled or replaced. Call with auth_lock held."""
+    if login_id is None:
+        return True
+    state = worker.auth_state()
+    return state.get("login_id") == login_id and state.get("canceled_login_id") != login_id
+
+
 def auth_reader_thread(worker: WorkerNames, handle, login_id: str | None = None) -> None:
     """Follow `codex login` output: log it, update the sign-in state, and notify the user when the link or code appears.
 
-    With a login_id, the reader stops once another sign-in has replaced that one, so the output of a
-    canceled sign-in never lands in the state of the next.
+    With a login_id, the reader stops once another sign-in has canceled or replaced that one, so the output of a
+    canceled sign-in never lands in the state of the next or restores cleared codes.
     """
     buffer = ""
     notified = False
@@ -350,43 +358,65 @@ def auth_reader_thread(worker: WorkerNames, handle, login_id: str | None = None)
     for line in iter(handle.readline, ""):
         if not line:
             break
-        if login_id is not None:
-            with worker.auth_lock():
-                if (worker.auth_state().get("login_id") != login_id
-                        or worker.auth_state().get("canceled_login_id") == login_id):
-                    return
+        with worker.auth_lock():
+            if not _reader_active(worker, login_id):
+                return
         cleaned = worker.clean_cli_text(line)
         buffer += cleaned
         worker.write_task_log("auth", "codex-login", cleaned)
         parsed = parse_login_output(worker, buffer)
         if parsed["url"] and (not notified or (parsed["code"] and not notified_code)):
             with worker.auth_lock():
-                login_id = str(worker.auth_state().get("login_id") or uuid.uuid4().hex[:8])
-            qr_url = notify_codex_login_ready(worker, login_id, parsed["url"], parsed["code"])
-            worker.update_auth_state(
-                status="waiting_for_user",
-                login_id=login_id,
-                verification_url=parsed["url"],
-                user_code=parsed["code"],
-                qr_url=qr_url,
-                output=worker.redact(buffer)[-4000:],
-                **(code_expiry_updates(parsed["minutes"]) if parsed["code"] else {}),
-            )
+                if not _reader_active(worker, login_id):
+                    return
+                active_id = login_id if login_id is not None else str(
+                    worker.auth_state().get("login_id") or uuid.uuid4().hex[:8]
+                )
+            qr_url = notify_codex_login_ready(worker, active_id, parsed["url"], parsed["code"])
+            output_text = worker.redact(buffer)[-4000:]
+            canceled_during_notify = False
+            stopped = False
+            with worker.auth_lock():
+                if not _reader_active(worker, login_id):
+                    state = worker.auth_state()
+                    canceled_during_notify = (
+                        login_id is not None
+                        and state.get("login_id") == login_id
+                        and state.get("canceled_login_id") == login_id
+                    )
+                    stopped = True
+                else:
+                    worker.update_auth_state(
+                        status="waiting_for_user",
+                        login_id=active_id,
+                        verification_url=parsed["url"],
+                        user_code=parsed["code"],
+                        qr_url=qr_url,
+                        output=output_text,
+                        **(code_expiry_updates(parsed["minutes"]) if parsed["code"] else {}),
+                    )
+            if canceled_during_notify:
+                worker.dismiss_persistent_notification(worker.auth_notify_id())
+            if stopped:
+                return
             notified = True
             notified_code = parsed["code"]
         else:
-            updates: dict[str, Any] = {"output": worker.redact(buffer)[-4000:]}
-            # The code and link shown for a sign-in stay as first shown until it
-            # ends or is canceled; only a missing one is filled in.
+            output_text = worker.redact(buffer)[-4000:]
             with worker.auth_lock():
+                if not _reader_active(worker, login_id):
+                    return
+                updates: dict[str, Any] = {"output": output_text}
+                # The code and link shown for a sign-in stay as first shown until it
+                # ends or is canceled; only a missing one is filled in.
                 shown_url = str(worker.auth_state().get("verification_url") or "")
                 shown_code = str(worker.auth_state().get("user_code") or "")
-            if parsed["url"] and not shown_url:
-                updates["verification_url"] = parsed["url"]
-            if parsed["code"] and not shown_code:
-                updates["user_code"] = parsed["code"]
-                updates.update(code_expiry_updates(parsed["minutes"]))
-            worker.update_auth_state(**updates)
+                if parsed["url"] and not shown_url:
+                    updates["verification_url"] = parsed["url"]
+                if parsed["code"] and not shown_code:
+                    updates["user_code"] = parsed["code"]
+                    updates.update(code_expiry_updates(parsed["minutes"]))
+                worker.update_auth_state(**updates)
 
 
 def run_codex_device_login(worker: WorkerNames, login_id: str) -> None:

@@ -18,6 +18,7 @@ import queue
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, Callable, NamedTuple, TextIO
 
@@ -175,19 +176,26 @@ def without_remote_control(env: dict[str, str]) -> dict[str, str]:
     return {**env, NO_REMOTE_CONTROL_ENV: "1"}
 
 
-def read_codex_rate_limits(worker: WorkerNames, codex: str) -> dict[str, Any]:
-    """Ask `codex app-server` for the account's rate limits (`account/rateLimits/read`) and return its result."""
+def _with_app_server(
+    worker: WorkerNames,
+    codex: str,
+    timeout: float,
+    request_fn: Callable[[Callable[[dict[str, Any]], None], queue.Queue[str | None], float], Any],
+) -> Any:
+    """Start `codex app-server`, complete initialization, run `request_fn`, and clean up the child and its pipes."""
     proc = subprocess.Popen(
         [codex, "app-server", "--config", "check_for_update_on_startup=false"],
         cwd=worker.codex_workdir(), env=without_remote_control(worker.codex_env()),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, bufsize=1,
     )
+    reader: threading.Thread | None = None
     try:
         assert proc.stdin is not None and proc.stdout is not None
-        deadline = time.monotonic() + worker.rate_limits_timeout_seconds()
+        deadline = time.monotonic() + timeout
         lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=_queue_app_server_lines, args=(proc.stdout, lines), daemon=True).start()
+        reader = threading.Thread(target=_queue_app_server_lines, args=(proc.stdout, lines), daemon=True)
+        reader.start()
 
         def send(message: dict[str, Any]) -> None:
             proc.stdin.write(json.dumps(message) + "\n")
@@ -197,34 +205,33 @@ def read_codex_rate_limits(worker: WorkerNames, codex: str) -> dict[str, Any]:
             "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}}})
         _read_app_server_reply(lines, 1, deadline)
         send({"method": "initialized"})
+        return request_fn(send, lines, deadline)
+    finally:
+        if proc.stdin is not None:
+            with suppress(OSError, ValueError):
+                proc.stdin.close()
+        terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
+        if reader is not None:
+            reader.join(timeout=1)
+        if (reader is None or not reader.is_alive()) and proc.stdout is not None:
+            with suppress(OSError, ValueError):
+                proc.stdout.close()
+
+
+def read_codex_rate_limits(worker: WorkerNames, codex: str) -> dict[str, Any]:
+    """Ask `codex app-server` for the account's rate limits (`account/rateLimits/read`) and return its result."""
+    def request(send: Callable[[dict[str, Any]], None], lines: queue.Queue[str | None],
+                deadline: float) -> dict[str, Any]:
         send({"id": 2, "method": "account/rateLimits/read", "params": {}})
         return _read_app_server_reply(lines, 2, deadline)
-    finally:
-        terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
+
+    return _with_app_server(worker, codex, worker.rate_limits_timeout_seconds(), request)
 
 
 def read_codex_models(worker: WorkerNames, codex: str) -> list[dict[str, Any]]:
     """Ask `codex app-server` for the account's model list (`model/list`, every page) and return its entries."""
-    proc = subprocess.Popen(
-        [codex, "app-server", "--config", "check_for_update_on_startup=false"],
-        cwd=worker.codex_workdir(), env=without_remote_control(worker.codex_env()),
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True, bufsize=1,
-    )
-    try:
-        assert proc.stdin is not None and proc.stdout is not None
-        deadline = time.monotonic() + worker.model_list_timeout_seconds()
-        lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=_queue_app_server_lines, args=(proc.stdout, lines), daemon=True).start()
-
-        def send(message: dict[str, Any]) -> None:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {
-            "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}}})
-        _read_app_server_reply(lines, 1, deadline)
-        send({"method": "initialized"})
+    def request(send: Callable[[dict[str, Any]], None], lines: queue.Queue[str | None],
+                deadline: float) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         cursor = None
         for page in range(worker.model_list_max_pages()):
@@ -238,8 +245,8 @@ def read_codex_models(worker: WorkerNames, codex: str) -> list[dict[str, Any]]:
             if not isinstance(cursor, str) or not cursor:
                 break
         return entries
-    finally:
-        terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
+
+    return _with_app_server(worker, codex, worker.model_list_timeout_seconds(), request)
 
 
 def parse_fast_tier(worker: WorkerNames, entry: dict[str, Any]) -> bool | None:

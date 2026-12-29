@@ -85,7 +85,7 @@ textarea:focus-visible,
 [hidden] {
   display: none !important;
 }
-/* Remote Control is paused in this version: the worker marks the page root and every part of it is hidden. */
+/* When the page root carries data-remote-paused, every Remote Control part is hidden. */
 [data-remote-paused] [data-remote] {
   display: none !important;
 }

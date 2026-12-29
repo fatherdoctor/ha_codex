@@ -170,8 +170,6 @@ def _command_confirmation(command: str, cwd: str, network: str, alone: bool, who
     return {"what": what, "where": where,
             "effect": "Only what that command does; it may read files and use the network."}
 
-_SERVICE_NAME = re.compile(r"([a-z0-9_]+)\.([a-z0-9_]+)")
-
 # The id fields a target can hold besides entity_id, and how the card names each of their ids.
 _TARGET_WORDS = {"device_id": "of device", "area_id": "in area", "floor_id": "on floor", "label_id": "with label"}
 
@@ -230,7 +228,8 @@ def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
     if tool == "restart_ha":
         return _service_confirmation("homeassistant", "restart", [])
     if tool == "entity_action":
-        entity_id, params = arguments.get("entity_id"), arguments.get("params") or {}
+        entity_id = arguments.get("entity_id")
+        params = {} if arguments.get("params") is None else arguments.get("params")
         service = _ENTITY_ACTIONS.get(arguments.get("action"))
         if not isinstance(entity_id, str) or not _ENTITY_ID.fullmatch(entity_id):
             return None
@@ -239,7 +238,8 @@ def _hass_mcp_confirmation(tool: str, parsed: Any) -> dict[str, str] | None:
         domain = entity_id.split(".")[0]
         return _service_confirmation(domain, service, _data_targets(domain, {"entity_id": entity_id, **params}))
     if tool == "call_service_tool":
-        domain, service, data = arguments.get("domain"), arguments.get("service"), arguments.get("data") or {}
+        domain, service = arguments.get("domain"), arguments.get("service")
+        data = {} if arguments.get("data") is None else arguments.get("data")
         if not all(isinstance(name, str) and _SERVICE_NAME_PART.fullmatch(name) for name in (domain, service)):
             return None
         if not isinstance(data, dict):

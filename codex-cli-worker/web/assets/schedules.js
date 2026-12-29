@@ -510,7 +510,11 @@
     clearInterval(timer);
     if (dialog.open) { refresh(); timer = setInterval(refresh, 15000); }
   }).observe(dialog, {attributes: true, attributeFilter: ["open"]});
-  dialog.addEventListener("close", () => clearInterval(timer));
+  dialog.addEventListener("close", () => {
+    clearInterval(timer);
+    chatTitles.clear();
+  });
+  editor.addEventListener("close", () => chatTitles.clear());
   showTrigger();
   watchProposals();
 })();

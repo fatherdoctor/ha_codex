@@ -20,7 +20,7 @@ rules:
   has-entity-name: done
   runtime-data:
     status: done
-    comment: Typed entry runtime owns the client, coordinator and browser-session broker; HTTP views use loaded entries.
+    comment: Typed entry runtime owns the client and coordinator; services use loaded entries.
   test-before-configure: done
   test-before-setup:
     status: done

@@ -528,7 +528,8 @@ function questionContent(fields, box) {
 }
 /** Show a tool's own question as text: with its form or its link while it waits, else as a closed line with the answer. */
 function renderQuestion(approval, taskId, turnId, active) {
-  const {approval_id: id, question, server, link, fields = [], answer = {}} = approval;
+  const {approval_id: id, question, server, link, fields = [], answer} = approval;
+  const answers = answer || {};
   const pending = active && approval.status === "pending";
   const status = {allowed: "Answered", denied: "Declined"}[approval.status] || "Expired";
   const card = approvalCard(approval, pending, status, question.trim().split("\n")[0]);
@@ -540,9 +541,9 @@ function renderQuestion(approval, taskId, turnId, active) {
   if (link) card.append(textNode("p", `Host: ${link.host}`), ...cardBox(link.address, "permission-command"));
   if (!pending) {
     questionFields.delete(id);
-    for (const {name, label, options} of fields.filter(field => Object.hasOwn(answer, field.name))) {
-      const value = typeof answer[name] === "boolean" ? (answer[name] ? "Yes" : "No") : answer[name];
-      const chosen = options.find(option => option.value === value);
+    for (const {name, label, options = []} of (fields || []).filter(field => Object.hasOwn(answers, field.name))) {
+      const value = typeof answers[name] === "boolean" ? (answers[name] ? "Yes" : "No") : answers[name];
+      const chosen = (options || []).find(option => option.value === value);
       card.append(textNode("p", `${label}: ${chosen ? chosen.label : value}`, "question-text"));
     }
     return card;

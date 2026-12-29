@@ -43,10 +43,5 @@ class ParityReviewDocsTests(unittest.TestCase):
         self.assert_normal_approval_contract(parser.text())
 
 
-    def test_no_house_practice_is_bundled(self):
-        self.assertFalse((ROOT / 'policy/house-rules.md').exists())
-        self.assertIn('/addon_config/AGENTS.md', (ROOT / 'server.py').read_text())
-
-
 if __name__ == '__main__':
     unittest.main()

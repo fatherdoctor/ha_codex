@@ -166,8 +166,7 @@ class WorkerTests(unittest.TestCase):
         self.addCleanup(lambda: (server.tasks.clear(), server.tasks.update(saved)))
         self.addCleanup(server.active_task_runners.clear)
         self.started = []
-        for name, value in (('save_task_index', None), ('read_options', {})):
-            self.enter(patch.object(server, name, return_value=value))
+        self.enter(patch.object(server, 'read_options', return_value={}))
         # The worker's own objects and functions, except the four that would read the options or start Codex.
         self.worker = schedule_api.Worker(replace(
             server.schedule_service.worker, read_options=server.read_options, session_available=lambda session_id: True,

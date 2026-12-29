@@ -1,12 +1,12 @@
 """Schedule time edges, durable reservations, owner authority and agent boundaries."""
 import ast
 import concurrent.futures
-import copy
 import dataclasses
 from datetime import datetime, timezone
 import io
 import os
 from pathlib import Path
+import socket
 import tempfile
 import time
 import types
@@ -485,6 +485,7 @@ class SchedulingApiTests(unittest.TestCase):
         # transport, keeping all IP networking blocked for this test.
         if os.environ.get('PYTEST_CURRENT_TEST'):
             import pytest_socket
+            self.addCleanup(setattr, socket.socket, 'connect', socket.socket.connect)
             pytest_socket.socket_allow_hosts([], allow_unix_socket=True)
         task_id = 'synthetic-task'; server.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         thread = open_exchange(self, task_id)
