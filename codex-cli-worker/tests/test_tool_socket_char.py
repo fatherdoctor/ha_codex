@@ -14,14 +14,12 @@ if str(WORKER) not in sys.path:
     sys.path.insert(0, str(WORKER))
 
 from github_access import GitHubService  # noqa: E402
-from ha_call import HomeAssistantCall  # noqa: E402
 from ha_data import HomeAssistantData  # noqa: E402
 from schedule_api import Service  # noqa: E402
 
 
 SERVERS = [
     (HomeAssistantData, 16384, {"status": "unavailable", "message": "Invalid or expired data request"}),
-    (HomeAssistantCall, 65536, {"status": "unavailable", "message": "Invalid call request"}),
     (GitHubService, 65536, {"ok": False, "text": "The request is not valid JSON."}),
     (Service, 65536, {"ok": False, "error": "The request is not valid JSON."}),
 ]

@@ -17,13 +17,12 @@ if str(ROOT) not in sys.path:
 import approvals
 import full_access
 import github_mcp
-import ha_call
+import hass_mcp
 import tool_threads
 import test_approvals as approval_tests
 import test_attachments as attachments
 import test_cx_pair_f as admin
 import test_four_modes as four_modes
-import test_ha_call as ha_calls
 from test_server import server
 
 SHIPPED = four_modes.SHIPPED
@@ -156,9 +155,9 @@ class StandInCodex:
     Running the tool is a real request through the worker's call service, so the fake Home Assistant records it.
     """
 
-    # The tool of the home_assistant_call server that is asked about and run: "call", or "app" for a change of an app.
-    tool = "call"
-    server_name = "home_assistant_call"
+    # The tool of the home_assistant_mcp server that is asked about and run.
+    tool = "call_service_tool"
+    server_name = "home_assistant_mcp"
     # A tool in the approval mode "auto": the question offers the session answer, and that answer ends the questions
     # (session_mcp_tool_approval_key and normalize_approval_decision_for_mode, at rust-v0.179.0).
     auto = remembered = False
@@ -168,7 +167,7 @@ class StandInCodex:
         self.asked = None
 
     def run(self, arguments):
-        return self.calls.dispatch({"tool": self.tool, "thread_id": ha_calls.THREAD, "arguments": arguments})
+        return self.calls.dispatch({"tool": self.tool, "thread_id": four_modes.THREAD, "arguments": arguments})
 
     def call(self, arguments, review_status=None):
         """Ask to run the tool. Return the tool's result when it ran now, else None."""
@@ -299,104 +298,6 @@ class DeviceCallContractTests(unittest.TestCase):
                 self.assertEqual(self.sent(), expected if runs else [])
 
 
-class AppChangeContractTests(unittest.TestCase):
-    """The same contract for one change of an app: what reaches a stand-in Supervisor in each mode, and when.
-
-    The tool is "app" of the same server, with the launch's own approval mode; the request is the worker's own.
-    """
-
-    setUp_base = attachments.AttachmentTests.setUp
-    setUp_launch = four_modes.LaunchTests.setUp
-    create = attachments.AttachmentTests.create
-    switch = four_modes.LaunchTests.switch
-    choose = four_modes.LaunchTests.choose
-    ingress = admin.AdministratorPairingTests.ingress
-    start_codex = DeviceCallContractTests.codex
-    card = DeviceCallContractTests.card
-    REQUEST: ClassVar[dict] = {"action": "restart", "slug": "example_app"}
-    SENT: ClassVar[list] = [("POST", "/addons/example_app/restart"), ("GET", "/addons/example_app/info")]
-
-    def setUp(self):
-        self.setUp_launch()
-        self.sent = []
-
-        def supervisor(method):
-            def answer(url, **options):
-                self.sent.append((method, url.removeprefix("http://supervisor")))
-                data = ({"addons": [{"slug": "example_app", "installed": False}]}  # A removal reads the store back.
-                        if url.endswith("/store/addons") else {"slug": "example_app", "state": "started"})
-                return Mock(status_code=200, text="", json=Mock(return_value={"result": "ok", "data": data}))
-            return answer
-
-        for method, name in (("POST", "post"), ("GET", "get")):
-            self.stack.enter_context(patch.object(ha_call.requests, name, supervisor(method)))
-        self.calls = ha_calls.chat_calls()
-        tool_threads.CHATS.bind("t1", ha_calls.THREAD)
-        self.addCleanup(tool_threads.CHATS.release, "t1")
-        self.key = self.calls.begin("t1")
-        self.assertIn('mcp_servers.home_assistant_call.tools.app.approval_mode="prompt"', server.call_mcp_args())
-
-    def codex(self, mode):
-        """The stand-in Codex of the device-call tests, asking about and running the app tool."""
-        codex = self.start_codex(mode)
-        codex.tool = "app"
-        return codex
-
-    def test_the_owner_is_asked_and_nothing_is_sent_before_a_yes(self):
-        for mode in ("default", "read-only"):
-            with self.subTest(mode=mode):
-                self.sent.clear()
-                codex = self.codex(mode)
-                self.assertIsNone(codex.call(self.REQUEST))
-                self.assertEqual((self.card()["status"], self.card()["tool"]), ("pending", "home_assistant_call.app"))
-                self.assertEqual(self.sent, [])
-                self.session.decide(self.card()["approval_id"], "allow")
-                self.assertEqual(codex.answered()["status"], "ok")
-                self.assertEqual(self.sent, self.SENT)
-
-    def test_nothing_is_sent_after_a_denial_or_when_the_exchange_ends_unanswered(self):
-        for ending in ("deny", "close"):
-            with self.subTest(ending=ending):
-                codex = self.codex("default")
-                codex.call(self.REQUEST)
-                if ending == "deny":
-                    self.session.decide(self.card()["approval_id"], "deny")
-                else:
-                    self.session.close()
-                self.assertIsNone(codex.answered())
-                self.assertEqual(self.sent, [])
-
-    def test_full_access_sends_the_request_with_no_question(self):
-        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
-        codex = self.codex("full-access")
-        self.assertEqual(codex.call(self.REQUEST)["status"], "ok")
-        self.assertEqual(self.records, [])
-        self.assertEqual(self.sent, self.SENT)
-
-    def test_the_owner_is_asked_for_every_action_and_the_other_two_modes_run_it_at_once(self):
-        self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
-        for mode in ("default", "read-only", "auto-review", "full-access"):
-            for action in ("install", "update", "start", "stop", "restart", "uninstall"):
-                with self.subTest(mode=mode, action=action):
-                    self.sent.clear()
-                    codex = self.codex(mode)
-                    answer = codex.call({"action": action, "slug": "example_app"}, review_status="approved")
-                    if answer is None:  # Ask for approval and Read only: one card, nothing sent before the yes.
-                        self.assertEqual((self.card()["status"], self.card()["tool"], self.sent),
-                                         ("pending", "home_assistant_call.app", []))
-                        self.session.decide(self.card()["approval_id"], "allow")
-                        answer = codex.answered()
-                    else:  # Approve for me with an approved review, and Full access: the tool runs at once.
-                        self.assertEqual(self.records, [])  # No card at all.
-                    self.assertEqual(answer["status"], "ok")
-
-    def test_auto_review_sends_nothing_after_a_denied_review_and_makes_no_card(self):
-        codex = self.codex("auto-review")
-        self.assertIsNone(codex.call(self.REQUEST, review_status="denied"))
-        self.assertEqual(self.records, [])
-        self.assertEqual(self.sent, [])
-
-
 class GitHubPushContractTests(unittest.TestCase):
     """The same contract for a push and a text for GitHub: what reaches the worker's GitHub service, and when."""
 
@@ -436,7 +337,7 @@ class GitHubPushContractTests(unittest.TestCase):
         self.sent.clear()
         codex = self.start_codex(mode)
         codex.server_name, codex.tool, codex.auto = "codex_github", tool, True
-        codex.run = lambda arguments: github_mcp.fetch(tool, arguments, ha_calls.THREAD)
+        codex.run = lambda arguments: github_mcp.fetch(tool, arguments, four_modes.THREAD)
         return codex
 
     def test_ask_for_approval_shows_a_card_first_and_one_answer_can_hold_for_the_chat(self):
@@ -470,8 +371,8 @@ class GitHubPushContractTests(unittest.TestCase):
     def test_the_tool_that_never_asks_takes_no_push_and_no_text(self):
         for operation in ("push", *github_mcp.WRITING):
             with self.subTest(operation=operation), self.assertRaises(ValueError):
-                github_mcp.fetch("github_git", {"operation": operation}, ha_calls.THREAD)
-        github_mcp.fetch("github_git", {"operation": "fetch", "path": "/share/house"}, ha_calls.THREAD)
+                github_mcp.fetch("github_git", {"operation": operation}, four_modes.THREAD)
+        github_mcp.fetch("github_git", {"operation": "fetch", "path": "/share/house"}, four_modes.THREAD)
         self.assertEqual(self.sent, ["fetch"])
 
 

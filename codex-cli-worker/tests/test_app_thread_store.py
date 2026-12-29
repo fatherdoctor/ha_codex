@@ -156,7 +156,7 @@ class FixedTextTests(unittest.TestCase):
         self.assertIn("A message you can answer from what you know and from the chat needs no call.", description)
 
     def test_the_tool_needs_no_approval(self):
-        """exchange_info is approved like history."""
+        """exchange_info is approved in the worker's launch arguments, and only reads."""
         args = server.data_mcp_args()
         self.assertIn('mcp_servers.home_assistant_data.tools.exchange_info.approval_mode="approve"', args)
         tool = next(tool for tool in ha_data_mcp.TOOLS if tool["name"] == "exchange_info")
@@ -317,7 +317,7 @@ class ExchangeRecordTests(unittest.TestCase):
 
 
 class ExchangeInfoToolTests(unittest.TestCase):
-    """The worker side of exchange_info: the running exchange's capability, no arguments, no query budget."""
+    """The worker side of exchange_info: the running exchange only, and no arguments."""
 
     def setUp(self):
         """Begin an isolated exchange with its own data capability and recorded details."""
@@ -335,12 +335,11 @@ class ExchangeInfoToolTests(unittest.TestCase):
         return self.engine.dispatch({"operation": "exchange_info", "thread_id": data.THREAD, **fields})
 
     def test_the_running_exchange_reads_its_own_details(self):
-        """The reply holds the recorded details, reads no Home Assistant data and uses no query budget."""
+        """The reply holds the recorded details and reads no Home Assistant data."""
         result = self.call()
         self.assertEqual(result, {"status": "observed", "operation": "exchange_info", "task_id": "chat",
                                   "backups": "Copy files to /homeassistant/backup-a."})
         self.engine.ha_token.assert_not_called()
-        self.assertEqual(self.engine.queries["chat"], 0)
 
     def test_arguments_and_a_wrong_thread_or_ended_exchange_are_refused(self):
         """Arguments are refused; a wrong thread and an ended or released exchange get nothing."""
@@ -361,10 +360,12 @@ class ExchangeInfoToolTests(unittest.TestCase):
         with self.assertRaises(DataError):
             self.call()
 
-    def test_the_bridge_accepts_the_longer_reply_only_for_exchange_info(self):
-        """The rules pass 8 KiB, so exchange_info has its own limit; history keeps the old one."""
-        reply = json.dumps({"status": "observed", "rules": "x" * (ha_data_mcp.MAX_RESPONSE_BYTES + 100)}) + "\n"
-        self.assertGreater(len(server.PAGE_INSTRUCTIONS), ha_data_mcp.MAX_RESPONSE_BYTES // 2)
+    def test_the_bridge_accepts_a_reply_with_the_rules_and_refuses_one_over_the_limit(self):
+        """The rules can pass 8 KiB, so exchange_info takes a reply of that size; a reply over its limit is refused."""
+        long_rules = "x" * (8 * 1024 + 100)
+        replies = [json.dumps({"status": "observed", "rules": rules}) + "\n"
+                   for rules in (long_rules, "x" * ha_data_mcp.MAX_INFO_RESPONSE_BYTES)]
+        self.assertGreater(len(server.PAGE_INSTRUCTIONS), 4 * 1024)
         self.assertLess(len(json.dumps({"rules": server.PAGE_INSTRUCTIONS}).encode()) + 4096,
                         ha_data_mcp.MAX_INFO_RESPONSE_BYTES)
         if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -380,8 +381,8 @@ class ExchangeInfoToolTests(unittest.TestCase):
             self.addCleanup(listener.close)
 
             def answer_twice():
-                """Answer two connections with the same long line."""
-                for _ in range(2):
+                """Answer two connections, each with its own long line."""
+                for reply in replies:
                     connection, _ = listener.accept()
                     with connection:
                         connection.makefile("rb").readline()
@@ -390,9 +391,9 @@ class ExchangeInfoToolTests(unittest.TestCase):
             answering = threading.Thread(target=answer_twice, daemon=True)
             answering.start()
             with patch.dict("os.environ", {"HA_DATA_SOCKET": path}):
-                self.assertEqual(len(ha_data_mcp.fetch("exchange_info", {}, data.THREAD)["rules"]), ha_data_mcp.MAX_RESPONSE_BYTES + 100)
+                self.assertEqual(ha_data_mcp.fetch("exchange_info", {}, data.THREAD)["rules"], long_rules)
                 with self.assertRaises(ValueError):
-                    ha_data_mcp.fetch("history", {}, data.THREAD)
+                    ha_data_mcp.fetch("exchange_info", {}, data.THREAD)
             answering.join(timeout=5)
             self.assertFalse(answering.is_alive())
 
@@ -477,7 +478,7 @@ class StatusCallTests(unittest.TestCase):
             {**ASK, "status": "failed"},
             {**ASK, "server": "home_assistant"},
             {**ASK, "type": "command_execution"},
-            {**ASK, "tool": "history"},
+            {**ASK, "tool": "exchange_info"},
             {**ASK, "arguments": {"question": "Which?", "choices": ["a", "b", "c", "d"]}},
             {**ASK, "arguments": {"question": "x" * (ha_data_mcp.QUESTION_MAX_LENGTH + 1)}},
             {**ASK, "arguments": "Which?"},

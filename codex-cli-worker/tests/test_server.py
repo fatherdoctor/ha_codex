@@ -1,14 +1,15 @@
 """Model choice, runtime config, health route, background start failure, and task cancellation."""
 from __future__ import annotations
 
+import copy
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
-from threading import Event, Thread
 from unittest.mock import patch
 
 from app_folders import isolated_app_folders
@@ -57,15 +58,13 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(config["schema"]["codex_model"], "str?")
 
     def test_home_assistant_api_url_defaults_to_core(self) -> None:
-        """An empty override must not invent a Core port before Supervisor discovery."""
+        """The option ha_url ships empty, and its description names HA_URL."""
         config = server.yaml.safe_load(
             (SERVER_PATH.parent / "config.yaml").read_text(encoding="utf-8")
         )
 
         self.assertEqual(config["options"]["ha_url"], "")
         self.assertEqual(server.DEFAULT_OPTIONS["ha_url"], "")
-        with patch.object(server, "core_address", server.CoreAddress()):
-            self.assertIsNone(server.codex_ha_url(config["options"]))
         translations = server.yaml.safe_load(
             (SERVER_PATH.parent / "translations" / "en.yaml").read_text(encoding="utf-8")
         )
@@ -152,6 +151,44 @@ class RuntimeConfigTests(unittest.TestCase):
                 config = (root / "codex-home" / "config.toml").read_text(encoding="utf-8")
 
         self.assertIn("check_for_update_on_startup = false", config)
+
+    def test_the_apparmor_profile_names_no_browser(self) -> None:
+        """The app may run no browser: its AppArmor profile has a rule for none."""
+        profile = (SERVER_PATH.parent / "apparmor.txt").read_text(encoding="utf-8").lower()
+        for name in ("chromium", "chrome", "playwright"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, profile)
+
+
+class CodexEnvironmentTests(unittest.TestCase):
+    """The key to Home Assistant in the environment of Codex, and its value in what the worker writes."""
+
+    SUPERVISOR_NAME, OLD_NAME, CODEX_NAME = "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN"
+
+    def setUp(self) -> None:
+        """Give the worker its default options, which a test may change."""
+        self.options = dict(server.DEFAULT_OPTIONS)
+        self.enterContext(patch.object(server, "read_options", return_value=self.options))
+
+    def test_the_supervisor_key_is_in_the_codex_environment_and_masked_in_the_log(self) -> None:
+        """Codex runs with the key, under both names; the worker still hides its value in what it writes."""
+        value = "x" * 40
+        with patch.dict(os.environ, dict.fromkeys((self.SUPERVISOR_NAME, self.OLD_NAME), value)):
+            environment = server.codex_env()
+            self.assertNotIn(value, server.redact(f"the command printed {value}"))
+        self.assertEqual([environment[name] for name in (self.SUPERVISOR_NAME, self.CODEX_NAME)], [value, value])
+        self.assertNotIn(self.OLD_NAME, environment)
+
+    def test_without_a_supervisor_key_no_other_value_takes_its_place(self) -> None:
+        """An inherited HA_TOKEN or HA_URL never reaches Codex, and neither does a saved option, whatever it holds."""
+        inherited = {self.SUPERVISOR_NAME: "", self.CODEX_NAME: "inherited", "HA_URL": "http://stale.example.test"}
+        with patch.dict(os.environ, inherited):
+            for address in (None, "  ", "http://homeassistant:8123/", "https://ha.example.test:8443/"):
+                with self.subTest(ha_url=address), \
+                        patch.dict(self.options, {self.CODEX_NAME: "y" * 40, "ha_url": address}):
+                    environment = server.codex_env()
+                    self.assertNotIn(self.CODEX_NAME, environment)
+                    self.assertEqual(environment["HA_URL"], "http://supervisor/core")
 
 
 class HealthRouteTests(unittest.TestCase):
@@ -306,296 +343,6 @@ class BackgroundStartFailureTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "failed")
         self.assertEqual(events[0]["session_id"], session_id)
-
-
-class TaskCancellationTests(unittest.TestCase):
-    """Cancelling a task while queued, during preflight or while Codex runs, and stopping a process that resists."""
-
-    def setUp(self) -> None:
-        """Start with no tasks, running processes or task runners, and keep the existing ones to restore."""
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        # A run writes the interaction log under DATA_ROOT; here it goes to a temporary folder.
-        self.addCleanup(isolated_app_folders(server, Path(temporary.name)).close)
-        self.saved_tasks = dict(server.tasks)
-        self.saved_processes = dict(server.running_processes)
-        self.saved_runners = set(server.active_task_runners)
-        server.tasks.clear()
-        server.running_processes.clear()
-        server.active_task_runners.clear()
-
-    def tearDown(self) -> None:
-        """Put back the tasks, running processes and task runners from before the test."""
-        server.tasks.clear()
-        server.tasks.update(self.saved_tasks)
-        server.running_processes.clear()
-        server.running_processes.update(self.saved_processes)
-        server.active_task_runners.clear()
-        server.active_task_runners.update(self.saved_runners)
-
-    @staticmethod
-    def capture_event(events: list[dict[str, object]]):
-        """Return a stand-in for fire_ha_event that adds each event's data to the given list."""
-        def _capture(_event_type: str, data: dict[str, object]) -> tuple[bool, str]:
-            """Keep the event data and report the event as sent."""
-            events.append(data)
-            return True, ""
-
-        return _capture
-
-    def test_queued_cancellation_is_terminal_and_event_is_emitted_once(self) -> None:
-        """A cancelled queued task never starts Codex and fires one cancelled event, also when cancelled twice."""
-        task_id = "queued-task"
-        events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (
-                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server.store, "save_index"),
-                patch.object(server, "api_token", return_value="test-token"),
-                patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
-                patch.object(server, "notify"),
-                patch.object(server, "refresh_usage_status_async"),
-                patch.object(server.subprocess, "Popen") as popen,
-            ):
-                client = server.app.test_client()
-                headers = {"Authorization": "Bearer test-token"}
-                first = client.post(f"/tasks/{task_id}/cancel", headers=headers)
-                server.run_task(task_id, "must not start")
-                second = client.post(f"/tasks/{task_id}/cancel", headers=headers)
-
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual(second.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertTrue(server.tasks[task_id]["cancellation_requested"])
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["status"], "cancelled")
-        self.assertEqual(events[0]["response"]["status"], "cancelled")
-        popen.assert_not_called()
-
-    def test_preflight_cancellation_cannot_be_overwritten_by_failure(self) -> None:
-        """A task cancelled during the sandbox check stays cancelled when the check then fails; Codex never starts."""
-        task_id = "preflight-task"
-        events: list[dict[str, object]] = []
-        cancel_statuses: list[int] = []
-        overlap_statuses: list[int] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (
-                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server.store, "save_index"),
-                patch.object(server, "api_token", return_value="test-token"),
-                patch.object(server, "page_message", return_value="prompt"),
-                patch.object(
-                    server,
-                    "read_options",
-                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30},
-                ),
-                patch.object(server, "write_task_log"),
-                patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
-                patch.object(server, "notify"),
-                patch.object(server, "refresh_usage_status_async"),
-                patch.object(server.subprocess, "Popen") as popen,
-            ):
-                client = server.app.test_client()
-
-                def cancel_during_preflight() -> dict[str, object]:
-                    """Cancel the task and try to start another one mid-check, then report the sandbox as not ready."""
-                    response = client.post(
-                        f"/tasks/{task_id}/cancel",
-                        headers={"Authorization": "Bearer test-token"},
-                    )
-                    cancel_statuses.append(response.status_code)
-                    overlap = client.post(
-                        "/tasks",
-                        headers={"Authorization": "Bearer test-token"},
-                        json={"prompt": "must remain blocked"},
-                    )
-                    overlap_statuses.append(overlap.status_code)
-                    return {"required": True, "ready": False, "message": "preflight failed"}
-
-                with patch.object(server, "sandbox_readiness", side_effect=cancel_during_preflight):
-                    thread = server.start_background_task(task_id, "cancel during preflight")
-                    thread.join(timeout=5)
-
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(cancel_statuses, [200])
-        self.assertEqual(overlap_statuses, [409])
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertEqual(server.tasks[task_id]["summary"], server.CANCELLED_TASK_SUMMARY)
-        self.assertIsNone(server.active_task_id())
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["status"], "cancelled")
-        popen.assert_not_called()
-
-    def test_running_cancellation_reaps_process_and_wins_final_state(self) -> None:
-        """Cancelling a running task terminates and reaps Codex, blocks new tasks meanwhile, and ends as cancelled."""
-        task_id = "running-task"
-        events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
-
-        class FakeProcess(StubAppServer):
-            """An app-server stand-in that holds its turn and lets the test control when the process exits."""
-
-            def __init__(self):
-                super().__init__("019fc242-910a-7c92-a17d-54c014e19fc4", hold=True)
-                self.reaping = Event()
-                self.release_exit = Event()
-
-            def wait(self, timeout=None):
-                self.reaping.set()
-                if not self.release_exit.wait(5):
-                    raise subprocess.TimeoutExpired("codex", timeout)
-                return super().wait(timeout)
-
-        proc = FakeProcess()
-        with tempfile.TemporaryDirectory() as temp_dir:
-            with (
-                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id),
-                patch.object(server.store, "save_index"),
-                patch.object(server, "api_token", return_value="test-token"),
-                patch.object(server, "page_message", return_value="prompt"),
-                patch.object(
-                    server,
-                    "read_options",
-                    return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30},
-                ),
-                patch.object(
-                    server,
-                    "sandbox_readiness",
-                    return_value={"required": True, "ready": True},
-                ),
-                patch.object(server, "write_task_log"),
-                patch.object(server.subprocess, "Popen", return_value=proc),
-                patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
-                patch.object(server, "notify"),
-                patch.object(server, "refresh_usage_status_async"),
-            ):
-                headers = {"Authorization": "Bearer test-token"}
-                thread = server.start_background_task(task_id, "cancel while running")
-                self.assertTrue(proc.started.wait(5))
-                cancelled = []
-                cancel_thread = Thread(target=lambda: cancelled.append(
-                    server.app.test_client().post(f"/tasks/{task_id}/cancel", headers=headers).status_code))
-                cancel_thread.start()
-                try:
-                    self.assertTrue(proc.reaping.wait(5))
-                    overlap = server.app.test_client().post("/tasks", headers=headers, json={"prompt": "must remain blocked"})
-                    self.assertEqual(overlap.status_code, 409)
-                finally:
-                    proc.release_exit.set()
-                    thread.join(timeout=5)
-                    cancel_thread.join(timeout=5)
-
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(cancelled, [200])
-        # The worker stops an app-server turn by interrupting it and waiting for the process to exit;
-        # it terminates only when that wait runs out (reap_approval_process).
-        self.assertIn("turn/interrupt", [message.get("method") for message in proc.requests])
-        self.assertTrue(proc.reaping.is_set())
-        self.assertIsNotNone(proc.poll())
-        self.assertNotIn(task_id, server.running_processes)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["status"], "cancelled")
-
-    def test_terminate_and_reap_escalates_after_timeout(self) -> None:
-        """A process that ignores terminate is killed and reaped, and its exit is confirmed."""
-        class StubbornProcess:
-            """A process that ignores terminate and exits only when killed."""
-
-            def __init__(self) -> None:
-                """Start as a running process that has received no signal."""
-                self.returncode: int | None = None
-                self.terminated = False
-                self.killed = False
-                self.wait_calls = 0
-
-            def poll(self) -> int | None:
-                """Return the exit code, or None while the process runs."""
-                return self.returncode
-
-            def terminate(self) -> None:
-                """Record the request and keep running."""
-                self.terminated = True
-
-            def kill(self) -> None:
-                """Record the request and exit as killed."""
-                self.killed = True
-                self.returncode = -9
-
-            def wait(self, timeout: float | None = None) -> int:
-                """Time out on the first call, then return the exit code."""
-                self.wait_calls += 1
-                if self.wait_calls == 1:
-                    raise subprocess.TimeoutExpired("codex", timeout)
-                return self.returncode if self.returncode is not None else 0
-
-        proc = StubbornProcess()
-        reaped = server.terminate_and_reap_process(
-            proc,
-            terminate_timeout=0.01,
-            kill_timeout=0.01,
-        )
-
-        self.assertTrue(reaped)
-        self.assertTrue(proc.terminated)
-        self.assertTrue(proc.killed)
-        self.assertEqual(proc.wait_calls, 2)
-        self.assertEqual(proc.returncode, -9)
-
-    def test_unkillable_process_remains_registered_and_blocks_new_tasks(self) -> None:
-        """A process that survives terminate and kill stays registered, so its task stays active and blocks new ones."""
-        class UnkillableProcess:
-            """A process that keeps running through terminate and kill."""
-
-            def __init__(self) -> None:
-                """Start as a running process that has received no signal."""
-                self.returncode: int | None = None
-                self.terminated = False
-                self.killed = False
-                self.wait_calls = 0
-
-            def poll(self) -> int | None:
-                """Report the process as still running."""
-                return None
-
-            def terminate(self) -> None:
-                """Record the request and keep running."""
-                self.terminated = True
-
-            def kill(self) -> None:
-                """Record the request and keep running."""
-                self.killed = True
-
-            def wait(self, timeout: float | None = None) -> int:
-                """Count the call and time out."""
-                self.wait_calls += 1
-                raise subprocess.TimeoutExpired("codex", timeout)
-
-        task_id = "unkillable-task"
-        proc = UnkillableProcess()
-        server.tasks[task_id] = {
-            "task_id": task_id,
-            "status": "cancelled",
-            "cancellation_requested": True,
-        }
-        server.running_processes[task_id] = proc
-        server.active_task_runners.add(task_id)
-
-        with patch.object(server, "run_task"):
-            server._run_background_task(task_id, "cancelled", None, None)
-
-        self.assertTrue(proc.terminated)
-        self.assertTrue(proc.killed)
-        self.assertEqual(proc.wait_calls, 2)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertIs(server.running_processes[task_id], proc)
-        self.assertEqual(server.active_task_id(), task_id)
-        self.assertEqual(server.active_task_count(), 1)
 
 
 if __name__ == "__main__":

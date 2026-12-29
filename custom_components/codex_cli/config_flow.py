@@ -104,9 +104,12 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return "reload_failed"
         return None
 
-    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None):
-        """Confirm new worker credentials."""
-        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+    async def _async_reconnect_step(
+        self, *, step_id: str, reason: str, user_input: dict[str, Any] | None = None
+    ):
+        """Rediscover the worker and reload the existing config entry for reauth or reconfigure."""
+        entry_id = self.context.get("entry_id")
+        entry = self.hass.config_entries.async_get_entry(entry_id) if isinstance(entry_id, str) else None
         if entry is None:
             return self.async_abort(reason="unknown")
 
@@ -115,31 +118,23 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             error = await self._async_reconnect(entry)
             if error is None:
-                return self.async_abort(reason="reauth_successful")
+                return self.async_abort(reason=reason)
             errors["base"] = error
 
         return self.async_show_form(
-            step_id="reauth_confirm",
+            step_id=step_id,
             data_schema=_schema(),
             errors=errors,
         )
 
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None):
+        """Confirm new worker credentials."""
+        return await self._async_reconnect_step(
+            step_id="reauth_confirm", reason="reauth_successful", user_input=user_input
+        )
+
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
         """Handle UI reconfiguration."""
-        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
-        if entry is None:
-            return self.async_abort(reason="unknown")
-
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            error = await self._async_reconnect(entry)
-            if error is None:
-                return self.async_abort(reason="reconfigure_successful")
-            errors["base"] = error
-
-        return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=_schema(),
-            errors=errors,
+        return await self._async_reconnect_step(
+            step_id="reconfigure", reason="reconfigure_successful", user_input=user_input
         )

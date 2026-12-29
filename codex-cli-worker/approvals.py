@@ -22,11 +22,9 @@ from urllib.parse import urlsplit
 # shapes of a request and the card methods that read them are in approvals_parts.py, and the import below hands each of
 # those names back to this module.
 import github_mcp
-import ha_setup
-import ha_setup_mcp
 import hass_mcp
 import policy
-from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
+from approval_words import CODEX_APPS_SERVER, confirmation
 from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_APPROVAL, QUESTION_FIELD_LIMIT,
                              QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT, SESSION_DECISION, SessionCards,
                              TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION, _DIRECTION_MARKS, _NOT_LOG_NAME,
@@ -132,7 +130,6 @@ class AppServerSession(SessionCards):
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
         self._steers: dict[Any, dict[str, Any]] = {}  # Each steer that waits for its answer, by its request id.
-        self._naming: set[Any] = set()  # The ids of the save requests whose card waits for a name (_publish_tool).
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
@@ -278,6 +275,7 @@ class AppServerSession(SessionCards):
                 if self.owns_connection:
                     with suppress(OSError, ValueError):
                         self.writer.close()
+
 
     def _hold_question(self, request_id: Any, params: dict[str, Any]) -> bool:
         """Save a tool server's own question as a waiting record; return False when it must be declined instead."""
@@ -465,8 +463,6 @@ class AppServerSession(SessionCards):
                             if child != self.thread_id)
             if method == "serverRequest/resolved":
                 changed = False
-                if params.get("threadId") == self.thread_id:
-                    self._naming.discard(params.get("requestId"))
                 for approval_id, request_id in list(self._pending.items()):
                     if request_id == params.get("requestId") and params.get("threadId") == self.thread_id:
                         self._pending.pop(approval_id)
@@ -670,9 +666,6 @@ class AppServerSession(SessionCards):
                 self._file_changes.pop(str(item["id"]), None)
                 self._file_texts.pop(str(item["id"]), None)
             event_item["changes"] = [{"path": c["path"], "kind": c["kind"], "move_path": c["move_path"]} for c in changes]
-        elif kind == "mcpToolCall" and item.get("server") == ha_setup_mcp.SERVER_NAME:
-            # As on the card: the worker finds a finished save's card by its arguments (server.py: note_save_result).
-            event_item["arguments"] = json.loads(show_direction_marks(json.dumps(item.get("arguments"), ensure_ascii=False)))
         elif kind == "reasoning":
             if method == "item/started" and len(self._reasoning_summaries) < REQUEST_LIMIT:
                 self._reasoning_summaries[str(item["id"])] = []

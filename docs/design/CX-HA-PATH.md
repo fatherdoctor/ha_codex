@@ -5,7 +5,7 @@ Design only. Nothing in this document is built yet. Base: `release/0.6` at `d130
 ## Goal
 
 The app maps Home Assistant's configuration folder at `/homeassistant`, the Supervisor's default mount point for
-`homeassistant_config` and the place the Claude add-on uses. Today `config.yaml` overrides that default with
+`homeassistant_config`. Today `config.yaml` overrides that default with
 `path: /config`. After the change:
 
 - `/homeassistant` is Home Assistant's configuration folder inside the container.
@@ -14,8 +14,8 @@ The app maps Home Assistant's configuration folder at `/homeassistant`, the Supe
 - Home Assistant, the Samba share, the file editor and other apps see no change. The mount point is inside this
   app's container only.
 
-Why: an owner who uses both assistants copies paths between them. Today `/homeassistant/automations.yaml` from the
-Claude add-on fails here, and `/config/automations.yaml` from this app fails there.
+Why: Home Assistant and Supervisor paths use `/homeassistant`, so using the Supervisor default avoids path mismatches
+between `/homeassistant/automations.yaml` and `/config/automations.yaml`.
 
 ## 1. Where /config is named today
 
@@ -34,7 +34,7 @@ container. Three groups:
 | `remote_control.py` | `cwd="/config"` (2 calls) | `CONFIG_ROOT`, imported. Remote Control is paused in 0.6, but its code stays correct |
 | `integration_sync.py` | `TARGET_DIR`, `WORK_DIR`, one message string | Built from the same root. This writes the bundled integration to `/homeassistant/custom_components/codex_cli`, which is the same folder on the host |
 | `github_access.py` | `config_root: Path = Path("/config")`, three refusal messages ("under /share or /config") | The default from the caller; the messages name `/homeassistant` |
-| `codex-bwrap` | `HIDDEN_FILES` (`/config/secrets.yaml`, `/config/.storage/auth`, ...), `READ_ONLY_DIRS="/config/.storage"`, one comment | Same files under `/homeassistant`. `release/0.4` removed these `/config` masks (nothing in the configuration folder is hidden, as in the Claude add-on); after the sync of `release/0.4` into `release/0.6` only the comment may remain. The build rebases on that sync and changes what is there then |
+| `codex-bwrap` | `HIDDEN_FILES` (`/config/secrets.yaml`, `/config/.storage/auth`, ...), `READ_ONLY_DIRS="/config/.storage"`, one comment | Same files under `/homeassistant`. `release/0.4` removed these `/config` masks (nothing in the configuration folder is hidden); after the sync of `release/0.4` into `release/0.6` only the comment may remain. The build rebases on that sync and changes what is there then |
 | `apparmor.txt` | `/config/ rw`, `/config/** rwk`, `/config/** rix` (2) | The same rules for `/homeassistant`. No rule for `/config` stays |
 | `run.sh`, `Dockerfile` | comments only | Name `/homeassistant`. Neither creates `/config`; the build adds no line that does |
 | `web/index.html` | the GitHub link form: "Existing folder under /share or /config", placeholder | `/homeassistant` |
@@ -94,12 +94,12 @@ When the count is zero, the app writes one log line and no notification.
 
 **Upgrade note** (CHANGELOG, under `## 0.6.0 (unreleased)`, and one line for the drop list):
 
-> Home Assistant's configuration folder is now at `/homeassistant` inside the app, as in the Claude add-on and the
-> Supervisor's default. `/config` no longer exists inside the app. Home Assistant and your files do not move. If your
+> Home Assistant's configuration folder is now at `/homeassistant` inside the app, the Supervisor's
+> default. `/config` no longer exists inside the app. Home Assistant and your files do not move. If your
 > workspace instructions, your working folder's notes or a scheduled prompt say `/config/...`, change them to
 > `/homeassistant/...`; the app tells you once where it found such a line.
 
-Drop list line: `Config folder now /homeassistant inside the app (like the Claude add-on); edit /config/ paths in your
+Drop list line: `Config folder now /homeassistant inside the app; edit /config/ paths in your
 own instructions and schedules.`
 
 ## 3. What can go wrong
@@ -110,15 +110,15 @@ own instructions and schedules.`
 | A frontend URL such as `/config/app/<slug>/config` is changed by mistake, so the Configuration link breaks | The stay list is in the test, and `browser_fb2_split.cjs` and `browser_update_banner.cjs` already assert the two URLs |
 | The sandbox roots, masks or AppArmor rules still name `/config`, so writes fail or a mask covers nothing | `test_bwrap.py`, `test_tasks_home.py` and `apparmor_317_check.py` assert `/homeassistant`; the lab pass repeats the sandbox write in `SANDBOX_TESTING.md` |
 | An old chat resumes and Codex uses `/config/...` from its earlier turns | `cwd` is sent on resume; the page-instruction sentence maps the old path; the command fails with "No such file", never writes elsewhere |
-| A compatibility link `/config -> /homeassistant` is added "to be safe" | Not allowed: the goal is one name for the folder, as in the Claude add-on, and a link keeps paths working here that fail there, so the move stays hidden. The container check asserts `/config` does not exist |
+| A compatibility link `/config -> /homeassistant` is added "to be safe" | Not allowed: the goal is one name for the folder, and a link keeps stale `/config` paths working so the move stays hidden. The container check asserts `/config` does not exist |
 | Codex "fixes" `/config/...` in Home Assistant's own YAML to `/homeassistant/...`, which breaks Home Assistant | The page-instruction sentence says that `/config/` in Home Assistant's YAML is Home Assistant's own path; a test checks the sentence. The lab step asks for a YAML edit and checks the path is kept |
 | The app rewrites owner text wrongly | It never rewrites; the scan only counts and reports |
 | The scan reports a secret or a prompt's text | The log and the notification hold counts, place names and schedule names only; a test checks that the text of a planted line is not in either |
 | The integration is installed into a folder that is not Home Assistant's | `integration_sync.py` uses the one constant; its tests read `/homeassistant/custom_components/codex_cli` |
 | A rollback to 0.5 after the move | 0.5 maps `/config` again and works; the scan marker is ignored by 0.5; the owner's edited text says `/homeassistant/`, which 0.5 cannot read. The rollback section of `docs/updates-and-rollback.md` says so |
-| Parity: the Claude add-on maps another path in a later version | The goal is the Supervisor default; the document says so, and a later change is one line in `config.yaml` plus the constant |
+| Supervisor maps another default path in a later version | The goal is the Supervisor default; the document says so, and a later change is one line in `config.yaml` plus the constant |
 
-No new limit is added (rule of parity with the Claude add-on): the same folders are writable, under a new name.
+No new limit is added: the same folders are writable, under a new name.
 
 ## 4. Build plan
 

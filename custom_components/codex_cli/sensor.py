@@ -120,7 +120,10 @@ class CodexTaskCountSensor(_CodexSensor):
     def native_value(self) -> int:
         """Return the worker's active task count, falling back to its task_count field, or 0 when neither is set."""
         data = self.coordinator.data or {}
-        return int(data.get("active_task_count") or data.get("task_count") or 0)
+        count = data.get("active_task_count")
+        if count is None:
+            count = data.get("task_count")
+        return int(count or 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -153,7 +156,7 @@ class CodexPromptCountSensor(_CodexSensor):
     def native_value(self) -> int:
         """Return the latest conversation's total number of permission requests, 0 when it raised none."""
         total = self._counts().get("total")
-        return total if isinstance(total, int) else 0
+        return total if type(total) is int else 0
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -204,6 +207,16 @@ class CodexAuthSensor(_CodexSensor):
         }
 
 
+def _parse_percent(value: Any) -> int | None:
+    """Return an integer percentage, or None when it is missing, a boolean, or not an integer."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        return int(str(value))
+    except ValueError:
+        return None
+
+
 class CodexFiveHourLimitSensor(_CodexSensor):
     """Show Codex 5-hour usage line from interactive status."""
 
@@ -220,10 +233,7 @@ class CodexFiveHourLimitSensor(_CodexSensor):
     def native_value(self) -> int | None:
         """Return the percentage of the 5-hour limit that is left, or None when it is missing or not an integer."""
         usage = (self.coordinator.data or {}).get("codex_usage") or {}
-        try:
-            return int(str(usage.get("five_hour_percent") or ""))
-        except ValueError:
-            return None
+        return _parse_percent(usage.get("five_hour_percent"))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -231,7 +241,7 @@ class CodexFiveHourLimitSensor(_CodexSensor):
         usage = (self.coordinator.data or {}).get("codex_usage") or {}
         return {
             "usage_status": usage.get("status"),
-            "reported": bool(usage.get("five_hour_percent")),
+            "reported": _parse_percent(usage.get("five_hour_percent")) is not None,
             "updated_at": usage.get("updated_at"),
             "error": usage.get("error"),
             "limit": usage.get("five_hour_limit"),
@@ -315,10 +325,7 @@ class CodexWeeklyLimitSensor(_CodexSensor):
     def native_value(self) -> int | None:
         """Return the percentage of the weekly limit that is left, or None when it is missing or not an integer."""
         usage = (self.coordinator.data or {}).get("codex_usage") or {}
-        try:
-            return int(str(usage.get("weekly_percent") or ""))
-        except ValueError:
-            return None
+        return _parse_percent(usage.get("weekly_percent"))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -326,7 +333,7 @@ class CodexWeeklyLimitSensor(_CodexSensor):
         usage = (self.coordinator.data or {}).get("codex_usage") or {}
         return {
             "usage_status": usage.get("status"),
-            "reported": bool(usage.get("weekly_percent")),
+            "reported": _parse_percent(usage.get("weekly_percent")) is not None,
             "updated_at": usage.get("updated_at"),
             "error": usage.get("error"),
             "limit": usage.get("weekly_limit"),

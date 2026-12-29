@@ -183,6 +183,15 @@ class ChangelogNotesTests(unittest.TestCase):
                 self.assertEqual(self.run_script(*args)[0], 2)
 
 
+class RepositoryNotesTests(unittest.TestCase):
+    def test_repository_notes_pass_check(self) -> None:
+        output = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = notes.main(["--root", str(ROOT), "check"])
+        self.assertEqual(code, 0, output.getvalue() + errors.getvalue())
+
+
 class RepositoryChangelogTests(unittest.TestCase):
     def test_the_changelog_is_one_short_version_and_the_link(self) -> None:
         """Home Assistant shows this file whole in its update window."""

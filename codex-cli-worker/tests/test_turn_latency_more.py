@@ -89,11 +89,11 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
     """The replay of the two-turn light request: step counts, durations, the approval wait, and the log line."""
 
     def test_replay_turn_records_timings_under_five_seconds_without_adding_readback(self):
-        """Replay the two-turn light request with real tool dispatch and approval."""
+        """Replay the two-turn light request with the page's own tools and a real approval."""
         task_id = self._create_chat("Turn on the office overhead light")
         turn1_id = server.tasks[task_id]["current_turn_id"]
         exchange_info_results: list[dict] = []
-        call_results: list[dict] = []
+        writes: list[tuple[str, dict]] = []
         ticks = itertools.count()
         wait_offset = 0.0
         self.stack.enter_context(patch.object(server, "time", Mock(
@@ -105,51 +105,32 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
                 server.ha_data.dispatch({"operation": "exchange_info", "thread_id": SESSION_ID})
             )
 
-        def do_verify_find():
-            time.sleep(0.01)
-
-        def do_call_service():
-            with (
-                patch.object(server.ha_call, "send", return_value={
-                    "status": "ok", "service": "light.turn_on", "changed_entities": ["light.office_overhead"],
-                }),
-                patch.object(server.ha_call, "read_back", return_value=[
-                    {"entity_id": "light.office_overhead", "state": "on", "name": "Office Overhead"},
-                ]),
-            ):
-                call_results.append(server.ha_call.dispatch({
-                    "thread_id": SESSION_ID,
-                    "arguments": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-                }))
+        def do_write_service():
+            """What a write tool of the bundled Home Assistant MCP server sends when it runs."""
+            writes.append(("/api/services/light/turn_on", {"entity_id": "light.office_overhead"}))
 
         turn1_stub = ReplayAppServer(
             SESSION_ID,
             steps=[
                 {"id": "ei-1", "server": "home_assistant_data", "tool": "exchange_info", "action": do_exchange_info},
-                {"id": "vf-1", "server": "home_assistant", "tool": "verify",
-                 "arguments": {"operation": "find", "name": "office overhead light", "domain": "light"},
-                 "action": do_verify_find},
                 {"id": "ask-1", "server": "home_assistant_data", "tool": "ask_owner",
                  "arguments": {"question": "Turn on light.office_overhead?", "choices": ["Yes", "No"]}},
             ],
             final_text="Turn on light.office_overhead?",
         )
 
+        arguments = {"domain": "light", "service": "turn_on", "data": {"entity_id": "light.office_overhead"}}
         approval_params = {
-            "serverName": "home_assistant_call",
+            "serverName": "home_assistant_mcp",
             "mode": "form",
-            "message": 'Allow the home_assistant_call MCP server to run tool "call"?',
-            "_meta": {
-                "codex_approval_kind": "mcp_tool_call",
-                "tool_params": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-            },
+            "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments},
         }
         turn2_stub = ReplayAppServer(
             SESSION_ID,
             steps=[
-                {"id": "call-1", "server": "home_assistant_call", "tool": "call",
-                 "arguments": {"service": "light.turn_on", "target": {"entity_id": "light.office_overhead"}},
-                 "approval": True, "action": do_call_service},
+                {"id": "write-1", "server": "home_assistant_mcp", "tool": "call_service_tool",
+                 "arguments": arguments, "approval": True, "action": do_write_service},
             ],
             final_text="**The office overhead light is on.**",
             approval_params=approval_params,
@@ -167,12 +148,10 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
             self.assertIsNotNone(turn1_activity)
             turn1_timings = turn1_activity["timings"]
             self.assertEqual(turn1_timings["steps"]["exchange_info"]["count"], 1)
-            self.assertEqual(turn1_timings["steps"]["verify"]["count"], 1)
-            self.assertEqual(turn1_timings["steps"]["call"]["count"], 0)
             self.assertEqual(turn1_timings["steps"]["checking_changes"]["count"], 1)
             self.assertIsNone(turn1_timings["approval_to_answer_ms"])
 
-            # Turn 2: confirm and approve the service call without calling exchange_info again.
+            # Turn 2: confirm and approve the write tool without calling exchange_info again.
             self._queue_reply(task_id, "Yes", route="reply")
             turn2_id = server.tasks[task_id]["current_turn_id"]
             admin_id = "a" * 32
@@ -202,7 +181,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
                             approval_id = pending[0]["approval_id"]
                             break
                         time.sleep(0.01)
-                    self.assertTrue(approval_id, "expected pending home_assistant_call approval")
+                    self.assertTrue(approval_id, "expected a pending approval of the bundled write tool")
                     # The tool is already open. Advance only the worker clock while permission is pending.
                     wait_offset += 0.25
                     approved_at = time.monotonic()
@@ -221,8 +200,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
 
         # exchange_info was built once and invoked once for the entire session.
         self.assertEqual(info_spy.call_count, 1)
-        self.assertEqual(len(call_results), 1)
-        self.assertEqual(call_results[0]["status"], "ok")
+        self.assertEqual(writes, [("/api/services/light/turn_on", {"entity_id": "light.office_overhead"})])
         self.assertEqual(server.tasks[task_id]["status"], "completed")
         self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
 
@@ -230,9 +208,6 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
         self.assertIsNotNone(turn2_activity)
         turn2_timings = turn2_activity["timings"]
         self.assertEqual(turn2_timings["steps"]["exchange_info"]["count"], 0)
-        self.assertEqual(turn2_timings["steps"]["verify"]["count"], 0)
-        self.assertEqual(turn2_timings["steps"]["call"]["count"], 1)
-        self.assertIn("after_approval_ms", turn2_timings["steps"]["call"])
         self.assertEqual(turn2_timings["steps"]["checking_changes"]["count"], 1)
         self.assertIsInstance(turn2_timings["approval_to_answer_ms"], int)
         self.assertGreaterEqual(turn2_timings["approval_to_answer_ms"], 0)
@@ -243,7 +218,6 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
         self.assertEqual(len(timing_lines), 2)
         self.assertIn("approval_to_answer=", timing_lines[1])
         self.assertIn("exchange_info=0x/", timing_lines[1])
-        self.assertIn("call=1x/", timing_lines[1])
         self.assertIn("checking_changes=1x/", timing_lines[1])
 
         for turn_id, timing_line, expected in zip(
@@ -263,4 +237,3 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
         self.assertGreaterEqual(turn2_timings["phases_ms"]["approval_wait"], 250)
         self.assertGreater(turn2_timings["phases_ms"]["execution"], 0)
         self.assertLess(turn2_timings["phases_ms"]["execution"], 250)
-        self.assertGreaterEqual(turn2_timings["steps"]["call"]["duration_ms"], 250)

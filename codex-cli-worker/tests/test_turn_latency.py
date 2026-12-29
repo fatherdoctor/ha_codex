@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -19,10 +17,7 @@ from unittest.mock import Mock, patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
-from chat_stores import fresh_data, fresh_verification
-import relay_reads
 import tool_threads
-import verification
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1aaaa"
 OTHER_SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1bbbb"
@@ -67,7 +62,6 @@ class TurnLatencyCase:
         self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="ha-test-token"))
-        self.stack.enter_context(patch.object(server, "refresh_core_address", return_value={"url": "http://supervisor/core", "source": "test"}))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
         self.stack.enter_context(patch.object(server, "notify"))
         self.stack.enter_context(patch.object(server, "notify_permission_async"))
@@ -102,9 +96,7 @@ class TurnLatencyCase:
         self.assertEqual(response.status_code, 200, response.json)
 
     def _finish_exchange(self, task_id: str) -> None:
-        server.verification.end(task_id)
         server.ha_data.end(task_id)
-        server.ha_call.end(task_id)
         tool_threads.CHATS.release(task_id)
         server.finish_activity(task_id)
         server.active_task_runners.discard(task_id)
@@ -316,10 +308,10 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
                 self.assertEqual(timings["phases_ms"], phases)
                 self.assertEqual(sum(phases.values()), timings["total_ms"])
 
-    def test_repeated_completion_keeps_the_first_post_approval_duration(self):
-        task_id = self._create_chat("Check the call duration")
+    def test_a_repeated_completion_keeps_the_first_duration(self):
+        task_id = self._create_chat("Check the duration of one step")
         turn_id = server.tasks[task_id]["current_turn_id"]
-        item = {"id": "call", "type": "mcp_tool_call", "server": "home_assistant_call", "tool": "call"}
+        item = {"id": "info", "type": "mcp_tool_call", "server": "home_assistant_data", "tool": "exchange_info"}
         with patch.object(server.time, "monotonic", return_value=0) as clock:
             server.start_activity(task_id, turn_id)
             server.start_phase(task_id, "launch", "")
@@ -327,8 +319,6 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
             server.record_activity_event(task_id, {
                 "type": "item.started", "item": {**item, "status": "in_progress"},
             })
-            clock.return_value = 0.25
-            server.note_activity_approvals(task_id, turn_id, [{"status": "allowed"}], True)
             for instant in (0.5, 1):
                 clock.return_value = instant
                 server.record_activity_event(task_id, {
@@ -336,87 +326,8 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
                 })
             server.finish_activity(task_id)
         timings = server.load_stored_activity(task_id, turn_id)["timings"]
-        self.assertEqual(timings["steps"]["call"], {"count": 1, "duration_ms": 500, "after_approval_ms": 250})
+        self.assertEqual(timings["steps"]["exchange_info"], {"count": 1, "duration_ms": 500})
         self.assertEqual(timings["phases_ms"]["execution"], 500)
-
-    def test_one_house_reference_replaces_repeated_full_reads(self):
-        """The same three searches find the same IDs with one full read, and local command time counts as execution.
-
-        The clock is scripted: a full state read takes 500 ms and a local search 125 ms. The totals show what the
-        worker counts for each way, not how fast a real home answers.
-        """
-        task_id = self._create_chat("Which lights and fans do I have?")
-        turn_id = server.tasks[task_id]["current_turn_id"]
-        searches = ("kitchen ceiling", "desk lamp", "hall fan")
-        house = [{"entity_id": entity_id, "state": "on", "attributes": {"friendly_name": name}} for entity_id, name in (
-            ("light.kitchen_ceiling", "Kitchen Ceiling"), ("light.desk", "Desk Lamp"), ("switch.desk", "Desk Lamp"),
-            ("fan.hall", "Hall Fan"), ("sensor.porch", "Porch"))]
-        script = ("import json, sys\n"
-                  "for row in json.load(open(sys.argv[1], encoding='utf-8'))['entities']:\n"
-                  "    text = (row['name'] + ' ' + row['entity_id']).lower()\n"
-                  "    if all(word in text for word in sys.argv[2].split()):\n"
-                  "        print(row['entity_id'])\n")
-        checks = fresh_verification(server)
-        data = fresh_data(server, self.root / "exports")
-        checks.ha_token = data.ha_token = lambda: "synthetic"
-        server.tasks[task_id]["status"] = "running"
-        checks.begin(task_id)
-        data.begin(task_id)
-        self.addCleanup(data.end, task_id)
-        tool_threads.CHATS.bind(task_id, SESSION_ID)
-        clock = self.stack.enter_context(patch.object(server.time, "monotonic", return_value=0))
-
-        def read_house(*_args):
-            clock.return_value += 0.5
-            return house
-
-        reads = Mock(side_effect=read_house)
-        self.stack.enter_context(patch.object(verification, "fetch_states", reads))
-        self.stack.enter_context(patch.object(relay_reads, "fetch_states", reads))
-
-        def step(kind, text, action, *args):
-            item = {"id": f"{text} {args}", "kind": kind, "text": text}
-            server.append_activity_step(task_id, {**item, "status": "running"})
-            result = action(*args)
-            server.append_activity_step(task_id, {**item, "status": "done"})
-            return result
-
-        def find(name):
-            answer = checks.dispatch({"operation": "find", "name": name, "thread_id": SESSION_ID})
-            return sorted(row["entity_id"] for row in answer["matches"])
-
-        def search_file(path, name):
-            clock.return_value += 0.125
-            output = subprocess.run([sys.executable, "-c", script, path, name], capture_output=True, text=True, check=True)
-            return sorted(output.stdout.split())
-
-        def before():
-            return [step("tool_call", "home_assistant · verify", find, name) for name in searches]
-
-        def after():
-            receipt = step("tool_call", "home_assistant_data · house_reference", data.dispatch,
-                           {"operation": "house_reference", "thread_id": SESSION_ID})
-            return [step("command", "search", search_file, receipt["file"]["path"], name) for name in searches]
-
-        found, counts, phases = {}, {}, {}
-        for way, run in (("before", before), ("after", after)):
-            reads.reset_mock()
-            server.tasks[task_id]["status"] = "running"
-            server.start_activity(task_id, turn_id)
-            server.start_phase(task_id, "launch", "")
-            server.record_activity_event(task_id, {"type": "turn.started"})
-            found[way] = run()
-            server.tasks[task_id]["status"] = "completed"
-            server.finish_activity(task_id)
-            timings = server.load_stored_activity(task_id, turn_id)["timings"]
-            self.assertEqual(sum(timings["phases_ms"].values()), timings["total_ms"])
-            counts[way] = {"full_reads": reads.call_count, "verify": timings["steps"]["verify"]["count"]}
-            phases[way] = timings["phases_ms"]["execution"]
-
-        self.assertEqual(found["before"], [["light.kitchen_ceiling"], ["light.desk", "switch.desk"], ["fan.hall"]])
-        self.assertEqual(found["after"], found["before"])
-        self.assertEqual(counts, {"before": {"full_reads": 3, "verify": 3}, "after": {"full_reads": 1, "verify": 0}})
-        self.assertEqual(phases, {"before": 1500, "after": 875})
 
     def test_capped_activity_flags_partial_phase_coverage(self):
         task_id = self._create_chat("Check the activity limit")

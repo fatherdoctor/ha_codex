@@ -268,7 +268,7 @@ class StartOrder(unittest.TestCase):
 
         steps = ["write_starter_agents_file", "migrate_task_folders", "retire_public_sign_in_images",
                  "ensure_runtime_files", "write_full_access_requirements_at_start", "apply_interaction_limit",
-                 "refresh_core_address", "codex_version_status", "sandbox_readiness",
+                 "codex_version_status", "sandbox_readiness",
                  # Steps a later version of main() adds around these; replaced when present so the test never
                  # touches the real /homeassistant or /data.
                  "migrate_agents_file", "link_agents_file"]

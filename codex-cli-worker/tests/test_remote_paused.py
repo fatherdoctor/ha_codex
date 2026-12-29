@@ -350,7 +350,6 @@ class SharedToolTests(RemoteCase):
             session.on_event({"type": "thread.started", "thread_id": thread})
             check("page turn", True)
 
-        self.enterContext(patch.object(server, "refresh_core_address"))
         self.enterContext(patch.object(server, "record_before_state", side_effect=snapshot))
         self.enterContext(patch.object(server, "run_task", side_effect=run))
         self.enterContext(patch.object(server, "start_next_queued"))
@@ -387,7 +386,6 @@ class RouteTests(RemoteCase):
     def setUp(self) -> None:
         super().setUp()
         self.admin = self.enterContext(patch.object(server, "ingress_admin", return_value=ADMIN))
-        self.enterContext(patch.object(server.core_address, "snapshot", return_value={}))
         self.client = server.app.test_client()
         self.page = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
                      "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}

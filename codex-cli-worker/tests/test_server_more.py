@@ -1,6 +1,7 @@
 """Session ids, Codex binary and runtime diagnostics, and task launch failure."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
@@ -84,7 +85,6 @@ class SessionIdParsingTests(unittest.TestCase):
                         return_value={"required": True, "ready": True},
                     ),
                     patch.object(server, "codex_env", return_value={}),
-                    patch.object(server, "validate_changed_files", return_value=[]),
                     patch.object(server, "write_task_log"),
                     patch.object(
                         server.subprocess,
@@ -116,23 +116,74 @@ class SessionIdParsingTests(unittest.TestCase):
 
         return result, events
 
+    def run_with_saved_checks(self, checks: list[object]) -> tuple[dict[str, object], list[dict[str, object]]]:
+        """Run a completed exchange whose record holds the given checks, as a chat of an older version does."""
+        real_begin = server.ha_data.begin
+
+        def begin_with_checks(task_id):
+            """Open the data tools, then put the checks in the record of the running exchange."""
+            capability = real_begin(task_id)
+            server.update_task(task_id, verification=copy.deepcopy(checks))
+            return capability
+
+        with patch.object(server.ha_data, "begin", side_effect=begin_with_checks):
+            return self.run_resumed_task(
+                final_payload={"status": "completed", "summary": "Done", "details": "Original details"},
+            )
+
     def test_checks_during_the_turn_add_no_review_note(self) -> None:
-        """A check Codex ran during the turn, whatever its result, adds nothing to the answer's text."""
+        """A check in the record, whatever its result, adds nothing to the answer's text."""
         for check_status in ("disabled", "captured", "passed", "failed", "issues", "unavailable"):
             with self.subTest(check_status=check_status):
-                real_begin = server.verification.begin
-
-                def begin_with_check(task_id):
-                    """Start the turn's verification record with one check of the status under test."""
-                    real_begin(task_id)
-                    server.update_task(task_id, verification=[{"status": check_status}])
-
-                with patch.object(server.verification, "begin", side_effect=begin_with_check):
-                    task, _ = self.run_resumed_task(
-                        final_payload={"status": "completed", "summary": "Done", "details": "Original details"},
-                    )
+                checks = [{"status": check_status}]
+                task, _ = self.run_with_saved_checks(checks)
                 self.assertEqual(task["status"], "completed")
                 self.assertEqual(task["details"], "Original details")
+                self.assertEqual(task["verification"], checks)
+                self.assertEqual(task["summary"], "Done")
+
+    def test_an_old_check_gives_request_labels_only_outside_the_page(self) -> None:
+        """A caller with the API credential and the result event get the label of a blocked request, never the request.
+        The page still gets the whole saved check.
+        """
+        exact = "https://kitchen.example.test/feed?item=private-value"
+        label = "Feed of kitchen.example.test"
+        request = {"label": label, "url": exact, "method": "GET"}
+        shown = {"label": label}
+        # name, saved check, the check outside the page
+        cases = [
+            ("a check with no request", {"status": "passed", "message": "Fine"}, {"status": "passed", "message": "Fine"}),
+            ("candidates", {"status": "issues", "permission_candidates": [{"id": "one", "kind": "request", **request}]},
+             {"status": "issues", "permission_candidates": [{"id": "one", "kind": "request", **shown}]}),
+            ("a review", {"permission_review": {"state": "open", "approved": [request], "carried": [request]}},
+             {"permission_review": {"state": "open", "approved": [shown], "carried": [shown]}}),
+            ("a decision", {"permission_decision": {"state": "allowed", "approved": [request]}},
+             {"permission_decision": {"state": "allowed", "approved": [shown]}}),
+            ("scope and grants", {"status": "captured", "permission_scope": exact, "permission_grants": [request]},
+             {"status": "captured"}),
+            ("a request with no label", {"permission_candidates": [{"id": "one", "url": exact}],
+                                         "permission_review": {"approved": [{"url": exact}]}},
+             {"permission_candidates": [{"id": "one", "kind": None, "label": ""}],
+              "permission_review": {"approved": [{"label": ""}]}}),
+            ("lists of another shape", {"permission_candidates": [exact], "permission_review": {"approved": exact},
+                                        "permission_decision": {"carried": [exact]}},
+             {"permission_candidates": [], "permission_review": {"approved": []}, "permission_decision": {"carried": []}}),
+            ("no candidates", {"permission_candidates": None}, {"permission_candidates": []}),
+            ("not a check", "text", "text"),
+        ]
+        for name, saved, expected in cases:
+            with self.subTest(name):
+                task = {"task_id": "old", "status": "completed", "verification": [saved],
+                        "turns": [{"turn_id": "one", "verification": [saved]}]}
+                public = server.task_payload(task, private=False)
+                page = server.task_payload(task)
+                _, events = self.run_with_saved_checks([saved])
+                self.assertEqual(public["verification"], [expected])
+                self.assertEqual(public["turns"][0]["verification"], [expected])
+                self.assertEqual(events[-1]["verification"], [expected])
+                self.assertNotIn(exact, json.dumps([public, events]))
+                self.assertEqual(page["verification"], [saved])
+                self.assertEqual(page["turns"][0]["verification"], [saved])
 
     def test_resume_rejects_a_different_thread(self) -> None:
         """A resumed task fails, and keeps its own session id, when Codex answers from another conversation."""

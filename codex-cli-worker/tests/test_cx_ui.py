@@ -183,13 +183,53 @@ class CardWordsTests(unittest.TestCase):
     def test_each_redraw_keeps_the_details_the_owner_opened(self):
         # A redraw builds every card again, so the place each one was opened to is kept beside the page.
         cases = (
-            ("the waiting card's details", 'openDetails[open ? "add" : "delete"](id)'),
             ("an answered card", 'openedCards[card.open ? "add" : "delete"](approval.approval_id)'),
         )
         for what, line in cases:
             with self.subTest(what):
                 self.assertIn(line, self.chat)
         self.assertIn("card.open = openedCards.has(approval.approval_id)", self.chat)
+
+
+class PermissionCardLinesTests(unittest.TestCase):
+    """The statements a permission card is built from, each pinned as text.
+
+    Nothing in a Python run executes the page, so the script is read as text, as the other page tests do
+    (chat_scripts.chat_source). Taking a statement out turns its test red; a re-wrap that keeps the
+    statement keeps it green.
+    """
+
+    def setUp(self):
+        self.chat = chat_source()
+
+    def test_the_closed_line_names_what_the_request_asked_for(self):
+        # The closed line of a request is the request itself: the command, the action, the worker's words,
+        # the tool and the network host come before the changes' path and the scope. The chunk names the
+        # array's opening line too, so putting back the save request's headline entry turns it red: the
+        # list would start with that entry, and a command's closed line would no longer name the command.
+        self.assertIn(
+            "const first = [\n    approval.command, approval.action, plain.what, approval.tool, approval.network,",
+            self.chat)
+
+    def test_a_waiting_request_shows_its_status_and_plain_answers(self):
+        # The waiting card's status, its two plain answers, the button each answer is built with, and the
+        # line that joins the answers to the card. Take any of them out and the waiting card throws or
+        # shows no answers at all. The last case is the card's own closing lines, so it is not the same
+        # line the stopped-early card uses inside its loop.
+        cases = (
+            ("the waiting status", 'const status = pending ? "Permission needed" : answered || "Expired";'),
+            ("the two plain answers", 'const answers = [["allow", "Allow once"], ["deny", "Deny"]];'),
+            ("the answer button", 'const button = pushButton(label, "subtle permission-action",'),
+            ("the answers joined to the card", "    card.append(actions);\n  }\n  return card;\n}"),
+        )
+        for what, line in cases:
+            with self.subTest(what):
+                self.assertIn(line, self.chat)
+
+    def test_the_waiting_answers_and_the_answered_details_share_one_place(self):
+        # Both are built into one node, the card itself. Take the alias out and every card render throws
+        # at the first line that appends to it.
+        self.assertIn("const body = card;", self.chat)
 
 
 class RewrittenPageLinesTests(unittest.TestCase):
@@ -240,6 +280,17 @@ class AuditingRowsTests(unittest.TestCase):
         # The old name of the chat script, and a slash command the page does not have.
         self.assertNotIn("web/assets/chat.js", self.page)
         self.assertNotIn("`connection` command", self.page)
+
+    def test_no_row_names_a_file_the_removed_code_took_with_it(self):
+        """Cards 1 to 8 removed the call, app, verify, name-match, relay-read and setup code and their tests, and
+        the rows name the current code instead; none may name a file those cards removed."""
+        removed = ("ha_call.py", "ha_call_mcp.py", "name_match.py", "relay_reads.py", "verification.py",
+                   "verification_mcp.py", "ha_setup.py", "test_ha_call.py", "test_verification.py",
+                   "test_name_match.py", "test_app_manage.py", "test_ha_setup.py", "test_proc_assertion.py",
+                   "browser_journey_cards.cjs")
+        for name in removed:
+            with self.subTest(removed=name):
+                self.assertNotIn(name, self.page)
 
     def test_one_row_says_that_a_message_never_becomes_markup(self):
         rows = self.rows("markdown.js")

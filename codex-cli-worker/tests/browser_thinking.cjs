@@ -8,19 +8,27 @@
 // 5. The line is gone once the turn ends, and absent while no reasoning step has text.
 // 6. While the turn runs, its four rows (the steps line, the Thinking line, the progress text and the footer) have
 //    vertical room; a finished reply keeps its own spacing.
+// 7. The list holds its rows, and a finished list with nothing to open shows its total time as plain text.
+// 8. A finished list that saved no time and holds only a text message is named; the block shows only while there is
+//    something to show.
 const assert = require("node:assert/strict");
 
 const WIDTHS = [320, 1280];
 const CHAT = "preview-00";
 const PAGE = "http://127.0.0.1:9137/preview/";
 
-/** Replace the chat's live steps with the given ones and draw the activity block again. */
-async function showSteps(page, steps, running = true) {
+/**
+ * Replace the chat's live steps with the given ones and draw the activity block again. `times` sets the latest
+ * exchange's start and end, so a finished exchange can have a "Worked for" time or none.
+ */
+async function showSteps(page, steps, running = true, times = null) {
   await page.evaluate(
-    ({ steps, running }) => {
+    ({ steps, running, times }) => {
       polls.activity.stop();
       state.task.status = running ? "running" : "completed";
-      state.latestChecks = null;
+      const turn = state.task.turns.at(-1);
+      turn.started_at = times?.started_at || "";
+      turn.completed_at = times?.completed_at || "";
       const activity = state.activity?.id === state.id ? state.activity : null;
       state.activity = {
         id: state.id,
@@ -34,7 +42,7 @@ async function showSteps(page, steps, running = true) {
       };
       renderActivity();
     },
-    { steps, running },
+    { steps, running, times },
   );
 }
 
@@ -82,6 +90,12 @@ async function checkWidth(page, label) {
     await page.evaluate(() => document.querySelector("#activity-steps").nextElementSibling?.classList.contains("activity-thinking")),
     `${label}: the line sits under the open step list`,
   );
+  assert.equal(await page.locator("#activity-steps .step").count(), 2, `${label}: the list holds the steps`);
+  assert.deepEqual(
+    await page.locator("#activity-steps .step-text").allTextContents(),
+    ["Checking the results", "Latest summary"],
+    `${label}: in the order they ran`,
+  );
 
   await showSteps(page, [step(1, "reasoning", "Latest summary", "done")], false);
   assert.equal(await thinkingText(page), null, `${label}: gone once the turn ends`);
@@ -90,6 +104,22 @@ async function checkWidth(page, label) {
 
   await showSteps(page, [step(3, "command", "Checking")]);
   assert.equal(await thinkingText(page), null, `${label}: absent without a summary`);
+
+  // A finished exchange with a time and no steps: the time alone, as plain text with nothing to open.
+  await showSteps(page, [], false,
+    { started_at: "2026-01-01T10:00:00+00:00", completed_at: "2026-01-01T10:01:26+00:00" });
+  assert.equal(await page.locator("#activity > .worked-line").textContent(), "Worked for 1m 26s",
+    `${label}: the total time alone`);
+  assert.equal(await page.locator("#activity .activity-toggle").count(), 0, `${label}: nothing to open`);
+  // A finished exchange that saved no time and holds only a text message: the list is still named.
+  await showSteps(page, [step(1, "message", "Reading the files")], false);
+  assert.equal(await page.locator("#activity .activity-toggle").textContent(), "Activity",
+    `${label}: a list with no steps keeps its name`);
+  // The block shows only while there is something to show.
+  await showSteps(page, [], false);
+  assert.equal(await page.locator("#activity").isVisible(), false, `${label}: nothing to show`);
+  await showSteps(page, [step(1, "reasoning", "Checking")], false);
+  assert.equal(await page.locator("#activity").isVisible(), true, `${label}: the steps show`);
 }
 
 module.exports = async function checkThinking(browser, output, errors) {

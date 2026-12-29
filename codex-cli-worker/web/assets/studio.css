@@ -124,9 +124,6 @@ body[data-full-access="on"] .permission-option[data-mode="full-access"] strong {
   -webkit-mask: var(--mdi-check) center / 18px no-repeat;
   mask: var(--mdi-check) center / 18px no-repeat;
 }
-#status-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; font-size: calc(13px * var(--text-scale)); }
-#status-details dt { color: var(--muted); }
-#status-details dd { margin: 0; overflow-wrap: anywhere; }
 #remote-control-section > h3 { display: none; }
 #remote-control-card { text-align: center; }
 .pairing-continue { display: flex; align-items: center; justify-content: center; background-color: var(--accent); color: var(--on-accent); text-decoration: none; margin: 16px 0; }

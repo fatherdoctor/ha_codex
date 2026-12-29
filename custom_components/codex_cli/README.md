@@ -1,60 +1,74 @@
 # Codex integration
 
-Codex connects Home Assistant to the local Codex for Home Assistant app. It lets Home Assistant start Codex tasks against the configuration folder, monitor active work, reply to tasks that need input, and start the Codex sign-in flow.
+The Codex integration connects Home Assistant to the local **Codex for Home Assistant** app. It lets automations, scripts, and Assist start Codex tasks on your configuration folder, check running work, reply to questions, and start the Codex sign-in flow.
 
 ## Installation
 
-If you came from Marketplace or HACS, the integration alone provides no chat. Follow
-[Install and sign in](../../codex-cli-worker/DOCS.md#install-and-sign-in) to check the requirements, open the
-app, and verify a first answer. The app can install the matching integration for you. When you want entities,
-automation actions, repairs, or notification buttons, follow
-[Add the integration](../../codex-cli-worker/DOCS.md#5-add-the-integration-when-you-want-it).
+You don't need to install this integration by hand. The **Codex for Home Assistant** app installs and updates it for you.
 
-To install the integration yourself, first turn off the app option **Install the Codex integration**. Then add `https://github.com/fatherdoctor/ha_codex` as a custom repository of the category **Integration**, in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases; **Codex for Home Assistant** is not in the default list, so a search finds it only after that step. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`. Restart Home Assistant, and add **Codex for Home Assistant** from **Settings** > **Devices & services**. That route needs a GitHub release of this repository that holds `codex_cli.zip`; if the download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing image of the app is a different problem: the store still shows the app and its version, but the install or update of the app fails until that image is published.
+Before you start, check [what you need](../../codex-cli-worker/DOCS.md#before-you-start) in [the app's guide](../../codex-cli-worker/DOCS.md#install-and-sign-in). The chat itself lives on the app's web page and works on its own. Adding the integration gives you the Codex device and entities, `codex_cli.*` actions for automations, Home Assistant repairs, and mobile notification buttons. Full details are in the [repository README](../../README.md#installation).
+
+1. Add `https://github.com/fatherdoctor/ha_codex` as an app repository under **Settings** > **Apps** > **Install app** > menu > **Repositories**.
+2. Install and start **Codex for Home Assistant**. When it starts, it copies this matching version of the integration into `custom_components/codex_cli` inside your configuration folder.
+3. Choose **Open Web UI** and sign in to Codex (see [the sign-in steps](../../codex-cli-worker/DOCS.md#install-and-sign-in) and [sign-in prerequisites](../../README.md#sign-in)).
+4. Restart Home Assistant when the notification asks you to.
+5. Under **Settings** > **Devices & services**, open **Discovered: Codex for Home Assistant** and choose **Add** > **Submit**.
+
+If you don't see it discovered, check that the app option **Install the integration** is turned on, look at the app's **Log** tab, and check whether **Codex for Home Assistant** is already in your integrations list (its entry and device are named **Codex**).
+
+### Installing it yourself
+
+If you'd rather install the integration through the Marketplace, HACS, or by hand:
+
+1. Turn off the app option **Install the integration** first so the app won't manage the folder.
+2. Add `https://github.com/fatherdoctor/ha_codex` as a custom repository (category **Integration**) in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases. Search won't find **Codex for Home Assistant** until you add that repository. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`.
+3. Restart Home Assistant, then add **Codex for Home Assistant** under **Settings** > **Devices & services**.
+
+Marketplace and HACS downloads need a GitHub release that includes `codex_cli.zip`. If a download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing app image is separate: the app store shows the version, but installing or updating the app fails until that image is published.
 
 ## Configuration
 
-The integration auto-detects the installed Codex for Home Assistant app through the local Supervisor API. It also provisions the worker's private API token through Supervisor-managed app stdin, keeps the worker token in memory, and stores only the non-secret worker URL in the Home Assistant config entry.
+The integration finds your local **Codex for Home Assistant** app automatically through Supervisor. It sets up a fresh private API token for the app, keeps that token in memory, and saves only the app's non-secret local URL.
 
-There is no worker URL or API token to enter.
+You don't need to enter a URL or API token.
 
 ## Entities
 
-- Auth status: Shows whether Codex CLI is signed in: Signed in, Saved sign-in does not work, or Not signed in. The sign-in code and its address are not attributes; the app page shows them, and `codex_cli.get_login_status` returns them to an administrator.
-- 5-hour limit: Shows the percentage remaining in the 5-hour window when Codex reports one. The entity remains for compatibility and is `unknown` with `reported: false` when that window is omitted.
-- 5-hour reset: Shows when the 5-hour window resets, if a reset time can be parsed.
-- Weekly limit: Shows the percentage remaining in the weekly window when Codex reports one.
-- Weekly reset: Shows when the weekly window resets, if a reset time can be parsed.
-- Active tasks: Shows the number of currently running Codex tasks. Its attributes are `active_task_id` and `total_task_count`.
-- Permission prompts: Shows how many permission requests the latest conversation raised, 0 when it raised none. Its attributes are `task_id` and one count per prompt kind: `command`, `command_input`, `file_change` and `other`.
-- Last task: Shows the latest task's status (Queued, Running, Waiting for input, Completed, Failed or Cancelled), or unknown when there is no task. Its attributes are `task_id`, `turn_id`, `question`, `choices`, `updated_at`, `active_task_id` and, when that task failed, `error` with the reason.
-- Task running: Binary sensor that is on while a task is active.
-- Signed in: Binary sensor that is on while the worker reports a working Codex sign-in, off otherwise. Its attribute `sign_in_waiting` is true while a sign-in flow runs and waits on the user: from the flow starting, before its code appears, until the flow ends.
-- GitHub connected: Binary sensor that is on while GitHub access works (`ok` or `near_expiry`), off when it does not (for example `disconnected`, `connecting`, `expired`, `revoked` or `access_changed`), and unknown when the check could not run (`failed`) or the worker gives no GitHub data. Its attributes are `state` (`unknown` when the worker reports none), `account` with the GitHub login, and `repository_count`.
+All entities are diagnostic entities on the **Codex** device:
 
-All entities are diagnostic entities on the Codex device.
+- **Last task**: Latest task status (`Queued`, `Running`, `Waiting for input`, `Completed`, `Failed`, or `Cancelled`), or `unknown` if there are no tasks yet. Attributes: `task_id`, `turn_id`, `question`, `choices`, `updated_at`, `active_task_id`, and `error`.
+- **Active tasks**: How many Codex tasks are active right now. Attributes: `active_task_id` and `total_task_count`.
+- **Permission prompts**: How many permission requests the latest conversation raised, with `task_id` and counts by kind (`command`, `command_input`, `file_change`, and `other`).
+- **Auth status**: Whether Codex is signed in (`Signed in`, `Saved sign-in does not work`, or `Not signed in`). Attributes: `message`, `has_auth_file`, and `auth_flow_status`.
+- **5-hour limit**: Percentage left in your 5-hour usage window, or `unknown` with `reported: false` when Codex omits it.
+- **5-hour reset**: When the 5-hour window resets, or `unknown` when unavailable.
+- **Weekly limit**: Percentage left in your weekly usage window, or `unknown` with `reported: false` when Codex omits it.
+- **Weekly reset**: When the weekly window resets, or `unknown` when unavailable.
+- **Task running** (binary sensor): On while a task is active.
+- **Signed in** (binary sensor): On when Codex has a working sign-in (`sign_in_waiting` is true while a sign-in code is waiting).
+- **GitHub connected** (binary sensor): On when the app's GitHub connection is OK. Attributes: `state`, `account`, and `repository_count`.
 
-Every Home Assistant user can read an entity's state and attributes, a child's or guest's account too, and the recorder keeps them. So the entities carry no chat title or summary, no sign-in code and no piece of the Codex status screen. A waiting question and its choices are attributes of **Last task**, because an automation needs them to answer. The `codex_cli_task_result` event carries the full result for automations.
+Every Home Assistant user (including guest or child accounts) can read entity states and attributes, and Home Assistant's recorder saves them. Because of that, entities never hold chat titles, summaries, sign-in codes, or status screen text. Check the app page or call `codex_cli.get_login_status` as an administrator for sign-in codes and URLs.
 
-Reset sensors are `unknown` when no reset time is available. Usage sensors keep the original reset description in `reset_text` and expose a parsed ISO datetime in `reset` when available.
+**Last task** does keep a waiting `question` and its `choices` so automations can answer. Use the `codex_cli_task_result` event for full results. Usage sensors keep the original reset text in `reset_text` and a parsed ISO datetime in `reset` when available.
 
 ## Actions
 
 - `codex_cli.start_task`: Start a Codex task. Requires `prompt`.
-- `codex_cli.continue_task`: Continue a saved task. Requires `task_id` and `message`. Supports completed, failed, cancelled, and waiting tasks with an available Codex session.
-- `codex_cli.start_login`: Start the Codex device-code sign-in flow and return its current state. The optional boolean `force` defaults to `false`: if already signed in, the action returns that state without starting a new flow. Set `force: true` to start a new flow even when already signed in. An already running sign-in flow is reused in either case; this does not restart or cancel it. Complete sign-in using the returned instructions. A worker connection or request failure returns an action error.
-- `codex_cli.logout`: Remove saved Codex CLI credentials from the worker.
-- `codex_cli.get_login_status`: Return current sign-in status.
-- `codex_cli.list_tasks`: Return all tasks or filter with `limit`, `offset`, `status`, `order`, and `summary`. Use `order: updated_desc` for recent activity and `summary: true` for compact entries.
-- `codex_cli.get_task`: Return one task by task ID, including its conversation in `turns`.
-- `codex_cli.cancel_task`: Cancel one task by task ID.
-- `codex_cli.reply_task`: Send a reply to a waiting task. Requires `task_id` and `reply`. The actions that take a `task_id` refuse one that is not in the form the app makes (letters, digits, `.`, `_` and `-`). With the optional `turn_id`, taken from the `codex_cli_task_result` event or the **Last task** sensor, the reply is refused once that question is no longer the one waiting.
+- `codex_cli.continue_task`: Continue a saved task. Requires `task_id` and `message`. Works on completed, failed, cancelled, and waiting tasks that still have a saved Codex session.
+- `codex_cli.start_login`: Start the Codex device-code sign-in flow and return its state. Optional `force` defaults to `false` (returns the current state if you're already signed in; set `true` to start a new flow anyway). If a sign-in flow is already running, either setting reuses it instead of restarting or cancelling it. Follow the returned instructions to finish signing in. Returns an error if the app can't be reached or refuses the request.
+- `codex_cli.logout`: Remove saved Codex sign-in credentials from the app.
+- `codex_cli.get_login_status`: Return the current sign-in status.
+- `codex_cli.list_tasks`: Return all tasks, or filter with `limit` (1 to 500), `offset` (zero-based), `status`, `order` (`created_asc` or `updated_desc`), and `summary` (boolean for compact entries).
+- `codex_cli.get_task`: Return one task by `task_id`, including its conversation in `turns`.
+- `codex_cli.cancel_task`: Cancel one task by `task_id`.
+- `codex_cli.reply_task`: Answer a waiting task. Requires `task_id` and `reply`. Optional `turn_id` (from `codex_cli_task_result` or **Last task**) makes sure the reply is refused if that question is no longer waiting.
 
-All actions require a loaded integration entry; they return an error while it is setting up, retrying or unloading.
+Actions that take `task_id` reject IDs that don't match the app's format (letters, digits, `.`, `_`, and `-`, starting with a letter or digit). Every action requires a loaded integration and returns an error while the integration is setting up, retrying, or unloading.
 
-A call that carries a Home Assistant user is refused unless that user is an active administrator. A call with no user is allowed: an automation that runs by its own trigger has none, so it can start a task while nobody is there. A task still asks for permission in the chat, and no action can answer a permission request.
+If a user triggers an action, that user must be an active Home Assistant administrator. Calls with no user (such as an automation triggered on its own) are allowed so automations can run while nobody is there. Tasks still ask for permission in the chat, and no action can approve a permission card.
 
-These actions do not queue messages. Starting or continuing a task while another task is active or messages are already queued returns an error; the worker chat UI provides the queue.
+Actions don't queue messages. Calling `start_task` or `continue_task` when all active chat slots are full, or when that chat already has a running task or queued message, returns an error. Use the app's chat page when you want to queue messages.
 
 Example automation action:
 
@@ -67,7 +81,7 @@ response_variable: codex_result
 
 ### Action examples
 
-List the 10 most recently active tasks. Optional filters are `limit` (1-500), `offset` (zero-based), `status`, `order` (`created_asc` or `updated_desc`) and `summary`. The response has `tasks`, `total`, `next_offset` and `active_task_id`. With no options, the action returns all tasks, oldest-created first. To read the full conversation, call `codex_cli.get_task` with a `task_id` and read `task.turns`.
+List the 10 most recently active tasks. Without filters, `list_tasks` returns all tasks, oldest first. The response includes `tasks`, `total`, `next_offset`, and `active_task_id`. To read the full conversation, pass a `task_id` to `codex_cli.get_task` and read `task.turns`.
 
 ```yaml
 action: codex_cli.list_tasks
@@ -78,7 +92,7 @@ data:
 response_variable: recent_chats
 ```
 
-Continue a previous task. Completed, failed, cancelled and waiting tasks can continue if their saved Codex session is available. The task ID stays the same, each message adds an exchange, and the task-level status and result describe the latest exchange. A missing session returns an error; it never starts a new conversation. New tasks do not inherit context from other chats.
+Continue a saved task. The `task_id` stays the same, each message adds an exchange, and the task status and result reflect the latest exchange. If the saved session is missing, `continue_task` returns an error instead of starting a new chat. New tasks never share context from older chats.
 
 ```yaml
 action: codex_cli.continue_task
@@ -88,7 +102,7 @@ data:
 response_variable: continued_chat
 ```
 
-Answer a waiting question. `reply` is free text. When Codex offered answers, they are in the event's `choices` list, and sending one of them picks it. With `turn_id`, the reply is refused once that question is no longer the one waiting, so a late reply cannot answer a newer question.
+Answer a waiting question. `reply` is free text, or you can send one of the options from the event's `choices` list. Passing `turn_id` rejects a late reply if a newer question has already replaced it.
 
 ```yaml
 action: codex_cli.reply_task
@@ -100,13 +114,13 @@ data:
 
 ## Events
 
-When a task completes, fails or needs input, the worker fires the event `codex_cli_task_result`, in addition to the notification. An automation that listens for it can read `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments` and the nested `response` object from `trigger.event.data`.
+When a task completes, fails, is cancelled, or needs input, the app fires the `codex_cli_task_result` event (in addition to any notification). In an automation, `trigger.event.data` includes `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments`, and the nested `response` object.
 
 ## Task output
 
-A task returns a structured response with `status`, `summary`, `question`, `details` and `choices`. The first four are plain strings, and the Home Assistant consumer or notification service that receives them decides how they look. `choices` is a list of up to three short answers that Codex offers with a question; it is empty otherwise. The chat page formats Markdown in them (see [Formatted messages](../../docs/app-reference.md#formatted-messages)).
+Every task returns a structured response with `status`, `summary`, `question`, `details`, and `choices`. The first four are plain strings, and whichever automation or notification service receives them decides how to format them. `choices` holds up to three short answers when Codex asks a question, and is empty otherwise. The chat page renders Markdown inside them (see [Formatted messages](../../docs/app-reference.md#formatted-messages)).
 
-To ask for a preferred style, add an instruction to the app's `AGENTS.md`, which you can edit from the app's web page (**Settings** > **Workspace instructions**). Codex treats it as guidance, not as a formatting guarantee. For Markdown-friendly output, add this:
+To ask Codex for a certain style, add an instruction to the app's `AGENTS.md` from the chat page (**Settings** > **Workspace instructions**). Codex treats it as guidance rather than a strict rule. For Markdown-friendly responses, add:
 
 ```md
 For the final structured response, use concise Markdown in summary, question,
@@ -116,28 +130,28 @@ code, and fenced code blocks. Do not use raw HTML, images, or embedded content.
 
 ## Assist example
 
-[examples/scripts.yaml](../../examples/scripts.yaml) is a starter script that you can expose to Assist or another LLM integration.
+[examples/scripts.yaml](../../examples/scripts.yaml) gives you a starter script you can expose to Assist or another LLM integration.
 
 ## Data Updates
 
-The integration polls the worker every 30 seconds. Actions that start, cancel, or reply to tasks request an immediate refresh after the worker responds.
+The integration polls the app every 30 seconds. Actions that start, continue, reply to, or cancel a task, or start or log out of sign-in, request an immediate refresh right after the app responds.
 
 ## Troubleshooting
 
-- If entities are unavailable, check that the Codex for Home Assistant app is running. The integration discovers its internal URL automatically.
-- If the app's web UI says that the integration is not installed, out of date, or not connected, do what the line says: install or update the integration, restart Home Assistant, and add it under **Settings** > **Devices & services**.
-- If setup cannot connect, restart the Codex for Home Assistant app, then reload or add the integration again so it can provision a fresh worker API token.
-- If Codex is signed out, follow the [app sign-in steps](../../codex-cli-worker/DOCS.md#3-sign-in-to-chatgpt). Automations can run `codex_cli.start_login`.
-- If a task needs input, use `codex_cli.reply_task` with the task ID and reply text. The answers Codex offered are in the `choices` attribute of the **Last task** sensor and in the `codex_cli_task_result` event.
-- If the worker's `notify_service` is a mobile app service, a question's notification has a button for each of those answers. The integration sends the tapped one to the worker. If the worker does not take it, for example because the question was already answered, or the tap was not from a Home Assistant administrator, no notification is raised: the integration logs the reason in the Home Assistant log.
+- **Entities are unavailable**: Check that the **Codex for Home Assistant** app is running. The integration finds its internal URL on its own.
+- **The chat page says the integration is missing, out of date, or not connected**: Follow what that banner says: install or update the integration, restart Home Assistant, and add it under **Settings** > **Devices & services**.
+- **Setup can't connect**: Restart the **Codex for Home Assistant** app, then reload or re-add the integration so it can send a fresh API token.
+- **Codex isn't signed in**: Run `codex_cli.start_login`, or choose **Settings** > **Sign in** in the app's chat page.
+- **A task needs input**: Call `codex_cli.reply_task` with the `task_id` and `reply`. Any options Codex offered are in `choices` on **Last task** and in the `codex_cli_task_result` event.
+- **Notification answer buttons**: When `notify_service` is a mobile app service and Codex offers `choices`, the notification includes a button for each option. Tapping one sends that answer to the app (only taps from an active Home Assistant administrator are accepted). If the app rejects the reply, for example because the question was already answered, the integration logs a warning in Home Assistant's log and makes no new notification.
 
 ## Removal
 
-1. Under **Settings > Devices & services**, open **Codex for Home Assistant** and delete its entry, **Codex**.
-2. Stop or uninstall the Codex for Home Assistant app if it is no longer needed.
+1. Under **Settings** > **Devices & services**, open **Codex for Home Assistant** and delete its **Codex** entry.
+2. Stop or uninstall the **Codex for Home Assistant** app if you no longer want it. Uninstalling the app doesn't delete `/config/custom_components/codex_cli`, so delete that folder (or uninstall it in the Marketplace or HACS) and restart Home Assistant if you want everything removed.
 
 ## Known Limitations
 
-- This integration controls a single local Codex for Home Assistant instance.
-- It depends on the worker app for task execution, Codex authentication, and notification delivery.
-- Usage-limit sensors read Codex's own account figures. If that read fails, usage is unavailable: the `error` attribute says why and the `source` attribute is empty (`rate_limits` after a good read). Reported windows vary by account and plan; omitted windows remain `unknown` with `reported: false`.
+- Controls a single local **Codex for Home Assistant** app.
+- Relies on the app for running tasks, Codex sign-in, and sending notifications.
+- Usage-limit sensors read Codex's own account figures. If that read fails, usage is unavailable (`error` explains why and `source` is empty; after a good read, `source` is `rate_limits`). Which windows appear depends on your account and plan; omitted windows stay `unknown` with `reported: false`.

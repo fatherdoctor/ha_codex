@@ -1,15 +1,16 @@
-"""Action, Core log view and discovery boundaries during entry transitions."""
+"""Action and discovery boundaries during entry transitions."""
 import importlib.util
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from aiohttp import web
-from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.auth.const import GROUP_ID_READ_ONLY
 from homeassistant.config_entries import ConfigEntryState, current_entry
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 ROOT = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
@@ -20,7 +21,8 @@ integration = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = integration
 spec.loader.exec_module(integration)
 discovery = sys.modules["quality_ha_test.discovery"]
-core_logs = sys.modules["quality_ha_test.core_logs"]
+
+STORE_KEY = "codex_cli.browser_identity"
 
 CALLS = [
     ("start_task", {"prompt": "fixture"}), ("start_login", {}),
@@ -69,16 +71,6 @@ async def test_loaded_action_passes_default_force(hass, force):
     result = await hass.services.async_call("codex_cli", "start_login", {} if force is None else {"force": force}, blocking=True, return_response=True)
     assert result == {"status": "already_logged_in"}
     client.start_login.assert_awaited_once_with(False if force is None else force)
-
-
-@pytest.mark.parametrize("state", NOT_LOADED)
-async def test_core_log_view_refuses_nonloaded_entry(hass, state):
-    """An entry that is not loaded cannot authorize a Core log read, even with its worker token."""
-    entry = add_entry(hass, state)
-    entry.runtime_data = runtime()
-    request = {KEY_HASS_USER: SimpleNamespace(is_admin=True)}
-    with pytest.raises(web.HTTPServiceUnavailable):
-        core_logs.DiagnosticView(hass).check_caller(request, {"worker_token": "fixture-pairing"})
 
 
 @pytest.mark.parametrize("failure", [None, "refresh", "platforms"])
@@ -133,14 +125,12 @@ async def test_setup_publishes_after_refresh_and_cleans_failed_setup(hass, failu
             current_entry.reset(context)
 
 
-async def test_core_log_view_follows_unload_and_reload(hass):
-    """The view accepts only the loaded entry's worker token: none after unload, the new one after a reload."""
+async def test_loaded_runtime_data_follows_unload_and_reload(hass):
+    """Runtime iteration follows the entry through unload and reload."""
     entry = add_entry(hass)
     client = AsyncMock()
     client.status.return_value = {"codex_login": {"status_ok": True}}
     worker = discovery.WorkerConnection("http://worker", "fixture-first")
-    request = {KEY_HASS_USER: SimpleNamespace(is_admin=True)}
-    view = core_logs.DiagnosticView(hass)
     with (
         patch.object(integration, "async_discover_worker", return_value=worker) as find,
         patch.object(integration, "CodexCliApiClient", return_value=client),
@@ -151,18 +141,18 @@ async def test_core_log_view_follows_unload_and_reload(hass):
         try:
             assert await integration.async_setup_entry(hass, entry)
             entry._async_set_state(hass, ConfigEntryState.LOADED, None)
-            view.check_caller(request, {"worker_token": "fixture-first"})
+            first = entry.runtime_data
+            assert list(integration.loaded_runtime_data(hass)) == [first]
             assert await integration.async_unload_entry(hass, entry)
-            with pytest.raises(web.HTTPServiceUnavailable):
-                view.check_caller(request, {"worker_token": "fixture-first"})
             await entry._async_process_on_unload(hass)
+            entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+            assert not list(integration.loaded_runtime_data(hass))
             entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
             find.return_value = discovery.WorkerConnection("http://worker", "fixture-second")
             assert await integration.async_setup_entry(hass, entry)
             entry._async_set_state(hass, ConfigEntryState.LOADED, None)
-            view.check_caller(request, {"worker_token": "fixture-second"})
-            with pytest.raises(web.HTTPForbidden):
-                view.check_caller(request, {"worker_token": "fixture-first"})
+            assert entry.runtime_data is not first
+            assert list(integration.loaded_runtime_data(hass)) == [entry.runtime_data]
             assert await integration.async_unload_entry(hass, entry)
             await entry._async_process_on_unload(hass)
         finally:
@@ -220,3 +210,99 @@ def test_sign_in_force_metadata_matches_action_default():
     services = yaml.safe_load((ROOT / "services.yaml").read_text())
     assert services["start_login"]["fields"]["force"]["default"] is False
     assert integration.START_LOGIN_SCHEMA({}) == {"force": False}
+
+
+async def test_setup_omits_retired_routes(hass):
+    """Integration setup leaves the retired routes absent."""
+    assert await async_setup_component(hass, "http", {})
+    assert await integration.async_setup(hass, {})
+    paths = {resource.canonical for resource in hass.http.app.router.resources()}
+    assert paths.isdisjoint({
+        "/api/codex_cli/diagnostic_logs",
+        "/api/codex_cli/browser_session",
+        "/api/codex_cli/kiosk_screenshots",
+    })
+
+
+async def test_old_browser_user_and_its_file_are_removed(hass, hass_storage):
+    """The system user that the stored ID names, with the old name, is removed, and so is the file."""
+    user = await hass.auth.async_create_system_user(
+        "Dashboard verification", group_ids=[GROUP_ID_READ_ONLY], local_only=True)
+    other = await hass.auth.async_create_system_user("Another app", group_ids=[GROUP_ID_READ_ONLY])
+    hass_storage[STORE_KEY] = {"version": 1, "data": {"user_id": user.id}}
+    await integration._async_remove_browser_user(hass)
+    assert await hass.auth.async_get_user(user.id) is None
+    assert await hass.auth.async_get_user(other.id) is not None
+    assert STORE_KEY not in hass_storage
+
+
+@pytest.mark.parametrize("kind", ["person", "renamed system user"])
+async def test_a_person_or_renamed_user_is_never_removed(hass, hass_storage, caplog, kind):
+    """A stored ID that names a person's account, or a system user with another name, keeps its user."""
+    if kind == "person":
+        user = await hass.auth.async_create_user("Dashboard verification")
+    else:
+        user = await hass.auth.async_create_system_user("Renamed", group_ids=[GROUP_ID_READ_ONLY])
+    hass_storage[STORE_KEY] = {"version": 1, "data": {"user_id": user.id}}
+    caplog.set_level(logging.INFO)
+    await integration._async_remove_browser_user(hass)
+    assert await hass.auth.async_get_user(user.id) is not None
+    assert STORE_KEY not in hass_storage
+    kept = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Kept user")]
+    assert kept == [f"Kept user {user.id}, which the dashboard screenshot file of an earlier version names: it is "
+                    "not a system user named Dashboard verification"]
+
+
+async def test_stored_id_naming_no_user_removes_nobody_and_deletes_the_file(hass, hass_storage, caplog):
+    """A stored ID that names no user removes nobody, logs no "Kept user" line and still deletes the file."""
+    other = await hass.auth.async_create_system_user("Another app", group_ids=[GROUP_ID_READ_ONLY])
+    hass_storage[STORE_KEY] = {"version": 1, "data": {"user_id": "no-such-user-id"}}
+    caplog.set_level(logging.INFO)
+    with patch.object(hass.auth, "async_remove_user") as remove:
+        await integration._async_remove_browser_user(hass)
+    remove.assert_not_called()
+    assert await hass.auth.async_get_user(other.id) is not None
+    assert not [r for r in caplog.records if r.getMessage().startswith("Kept user")]
+    assert STORE_KEY not in hass_storage
+
+
+async def test_nothing_to_remove_on_a_new_install(hass, hass_storage):
+    """Without the file, no user is looked up or removed."""
+    with patch.object(hass.auth, "async_remove_user") as remove:
+        await integration._async_remove_browser_user(hass)
+    remove.assert_not_called()
+
+
+async def test_uninstall_removes_the_old_browser_user(hass, hass_storage):
+    """Removing the entry also removes a browser user that an earlier version left."""
+    user = await hass.auth.async_create_system_user("Dashboard verification", group_ids=[GROUP_ID_READ_ONLY])
+    hass_storage[STORE_KEY] = {"version": 1, "data": {"user_id": user.id}}
+    entry = MockConfigEntry(domain="codex_cli")
+    await integration.async_remove_entry(hass, entry)
+    assert await hass.auth.async_get_user(user.id) is None
+    assert STORE_KEY not in hass_storage
+
+
+async def test_setup_removes_the_old_browser_user(hass, hass_storage):
+    """Setting up the entry, as after an update, removes the browser user that an earlier version left."""
+    user = await hass.auth.async_create_system_user("Dashboard verification", group_ids=[GROUP_ID_READ_ONLY])
+    hass_storage[STORE_KEY] = {"version": 1, "data": {"user_id": user.id}}
+    entry = MockConfigEntry(domain="codex_cli", data={"base_url": "http://worker"},
+                            state=ConfigEntryState.SETUP_IN_PROGRESS)
+    entry.add_to_hass(hass)
+    client = AsyncMock()
+    client.status.return_value = {"codex_login": {"status_ok": True}}
+    worker = discovery.WorkerConnection("http://worker", "x" * 40)
+    with (
+        patch.object(integration, "async_discover_worker", return_value=worker),
+        patch.object(integration, "CodexCliApiClient", return_value=client),
+        patch.object(hass.config_entries, "async_forward_entry_setups", return_value=None),
+    ):
+        context = current_entry.set(entry)
+        try:
+            assert await integration.async_setup_entry(hass, entry)
+        finally:
+            current_entry.reset(context)
+    assert await hass.auth.async_get_user(user.id) is None
+    assert STORE_KEY not in hass_storage
+    await entry.runtime_data.coordinator.async_shutdown()

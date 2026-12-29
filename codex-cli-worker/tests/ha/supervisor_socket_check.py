@@ -1,4 +1,4 @@
-"""Check discovery, pairing and the Core log read over Supervisor's Unix socket, without a token.
+"""Check discovery and pairing over Supervisor's Unix socket, without a token.
 
 It runs Home Assistant's real Supervisor client and connection (2026.12 or later) against a small Supervisor on a Unix
 socket. Only the worker's own status answer is a stand-in.
@@ -13,17 +13,14 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from homeassistant.components.hassio.services import async_setup_services
-from homeassistant.components.http.const import KEY_HASS_USER
-from homeassistant.config_entries import ConfigEntries, ConfigEntryState
+from homeassistant.config_entries import ConfigEntries
 from homeassistant.core import HomeAssistant
 
-from custom_components.codex_cli import core_logs, discovery
+from custom_components.codex_cli import discovery
 
 SLUG = "local_codex_cli_worker"
 # Every field of aiohasupervisor's InstalledAddonComplete: the client refuses an answer that lacks one.
@@ -44,13 +41,10 @@ WORKER_APP = {
     "system_managed": False, "system_managed_config_entry": None, "log_format": "plain",
 }
 OTHER_APP = {**WORKER_APP, "name": "Other app", "slug": "core_other", "hostname": "core-other"}
-# A Core log longer than the 32768 bytes the view keeps, whose first and last lines differ, so the check can tell
-# the start of the log from the end. 11 + 39990 + 10 = 40011 bytes.
-LOG = "first line\n" + "x" * 39990 + "last line\n"
 
 
 class FakeSupervisor:
-    """The four Supervisor routes that the integration uses, with a record of each request."""
+    """The three Supervisor routes that the integration uses, with a record of each request."""
 
     def __init__(self):
         """Start with no requests."""
@@ -71,33 +65,13 @@ class FakeSupervisor:
             data = WORKER_APP
         elif route == f"POST /addons/{SLUG}/stdin":
             self.pairings.append(json.loads(await request.read()))
-        elif route == "GET /core/logs" and request.query.get("lines") == "100":
-            return web.Response(text=LOG)
         else:
             return web.json_response({"result": "error", "message": "Unknown route"}, status=404)
         return web.json_response({"result": "ok", "data": data})
 
 
-async def read_logs(hass, worker_token):
-    """Post to the Core log view as an administrator; return the status, the headers and the JSON answer."""
-    entry = SimpleNamespace(state=ConfigEntryState.LOADED, runtime_data=SimpleNamespace(worker_token=worker_token))
-    view = core_logs.DiagnosticView(hass)
-
-    async def post(request):
-        """Stand in for Home Assistant's sign-in, then call the view."""
-        request[KEY_HASS_USER] = SimpleNamespace(is_admin=True)
-        return await view.post(request)
-
-    app = web.Application()
-    app.router.add_post("/", post)
-    with patch.object(hass.config_entries, "async_entries", return_value=[entry]):
-        async with TestClient(TestServer(app)) as client:
-            response = await client.post("/", json={"worker_token": worker_token, "target": "core"})
-            return response.status, response.headers, await response.json()
-
-
 async def check(folder):
-    """Run discovery, pairing and one log read against the small Supervisor."""
+    """Run discovery and pairing against the small Supervisor."""
     supervisor = FakeSupervisor()
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", supervisor.handle)
@@ -111,7 +85,6 @@ async def check(folder):
             async_setup_services(hass)
             with patch.object(discovery.CodexCliApiClient, "status", return_value={}):
                 worker = await discovery.async_discover_worker(hass, Mock())
-            status, headers, logs = await read_logs(hass, worker.api_token)
         finally:
             await hass.async_stop(force=True)
     finally:
@@ -119,12 +92,9 @@ async def check(folder):
 
     assert worker.base_url == "http://worker-host:9123", worker.base_url
     assert supervisor.pairings == [{"command": "set_api_token", "token": worker.api_token}], "wrong pairing"
-    assert status == 200, (status, logs)
-    assert headers["Cache-Control"] == "no-store"
-    assert logs == {"text": LOG[-core_logs.KEEP_BYTES:], "truncated": True}, \
-        "the logs keep the newest 32768 bytes and report the cut, not the first lines"
-    assert supervisor.requests == ["GET /addons", f"GET /addons/{SLUG}/info", f"POST /addons/{SLUG}/stdin",
-                                   "GET /core/logs"], supervisor.requests
+    assert supervisor.requests == [
+        "GET /addons", f"GET /addons/{SLUG}/info", f"POST /addons/{SLUG}/stdin",
+    ], supervisor.requests
     assert not supervisor.with_authorization, supervisor.with_authorization
 
 

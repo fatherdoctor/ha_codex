@@ -21,7 +21,6 @@ integration = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = integration
 spec.loader.exec_module(integration)
 coordinator_module = sys.modules["gold_ha_test.coordinator"]
-core_logs = sys.modules["gold_ha_test.core_logs"]
 
 ISSUES = ("codex_not_signed_in", "github_access_lost")
 
@@ -115,6 +114,6 @@ async def test_one_helper_picks_only_loaded_entries(hass, state):
     idle.runtime_data = "not loaded"
     loaded = add_entry(hass)
     loaded.runtime_data = "loaded"
-    assert list(core_logs.loaded_runtime_data(hass)) == ["loaded"]
+    assert list(integration.loaded_runtime_data(hass)) == ["loaded"]
     assert "loaded_runtime_data(" in (ROOT / "__init__.py").read_text()
     assert "async_entries(" not in (ROOT / "__init__.py").read_text().split("def _first_runtime", 1)[1].split("\ndef ", 1)[0]

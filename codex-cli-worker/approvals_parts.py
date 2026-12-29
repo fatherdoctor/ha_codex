@@ -16,11 +16,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import github_mcp
-import ha_setup
-import ha_setup_mcp
 import hass_mcp
 import policy
-from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
+from approval_words import CODEX_APPS_SERVER, confirmation
 
 DISPLAY_LIMIT = 32000
 REQUEST_LIMIT = 50
@@ -38,10 +36,8 @@ QUESTION_LINK_LIMIT = 2000
 SESSION_DECISION = "acceptForSession"
 # The (server, tool) pairs whose action requests get a page card: the tools that change something, those of the other
 # modules by the lists there; the ChatGPT apps get a card too (app_tool_request). Any other question is declined.
-TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
-                        *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
-                        *((github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS),
-                        *((ha_setup_mcp.SERVER_NAME, tool) for tool in ha_setup_mcp.PROMPT_TOOLS)})
+TOOL_CARDS = frozenset({(hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS}
+                        | {(github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS})
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
 # arguments in tool_params; the tool name is only in its message (codex-rs/core/src/mcp_tool_call.rs fallback sentence).
 _TOOL_QUESTION = re.compile(r'Allow the ([A-Za-z0-9_-]{1,64}) MCP server to run tool "([A-Za-z0-9_-]{1,64})"\?')
@@ -62,13 +58,11 @@ def show_direction_marks(text: str) -> str:
     return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
 
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
-    """Describe an editor, device or GitHub change using the same redacted arguments the page displays."""
+    """Describe a Home Assistant or GitHub change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
     words = None
     if record.get("kind") == "tool" and server == github_mcp.SERVER_NAME:
         words = github_mcp.card_words(tool, record)
-    if record.get("kind") == "tool" and record["can_allow"] and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS:
-        words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
     return words or confirmation(record)
 
 def _elicitation_refusal(params: dict[str, Any]) -> str:
@@ -198,7 +192,9 @@ def _question_fields(schema: Any) -> list[dict[str, Any]]:
     """
     if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {"$schema", "type", "properties", "required"}:
         raise ValueError("unsupported form")
-    properties, required = schema.get("properties"), schema.get("required") or []
+    properties, required = schema.get("properties"), schema.get("required")
+    if required is None:
+        required = []
     if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
             or not all(isinstance(name, str) and name in properties for name in required)):
         raise ValueError("unsupported form")
@@ -242,28 +238,15 @@ class SessionCards:
         return shown[:DISPLAY_LIMIT], text != raw or len(shown) > DISPLAY_LIMIT
 
     def _publish_tool(self, request_id: Any, params: dict[str, Any]) -> None:
-        """Publish a tool request; a save that changes an existing thing first gets its name, read without the lock."""
-        (server, tool), args = self._tool_card(params), params["_meta"].get("tool_params")
-        if request_id in self._naming or server != ha_setup_mcp.SERVER_NAME or not ha_setup.can_read_name(tool, args):
-            self._publish_approval(request_id, TOOL_APPROVAL, params)
-            return
-        self._naming.add(request_id)
-        ha_setup.read_name(tool, args, lambda name: self._publish_named(request_id, params, name), self.fail)
+        self._publish_approval(request_id, TOOL_APPROVAL, params)
 
-    def _publish_named(self, request_id: Any, params: dict[str, Any], name: str) -> None:
-        """Publish a save request with the name that was read, unless the request or the exchange ended meanwhile."""
-        with self.lock:
-            if request_id in self._naming and not self._closed and self.is_active():
-                self._naming.remove(request_id)
-                self._publish_approval(request_id, TOOL_APPROVAL, params, _one_line(self._display(name)[0]))
-
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
         """Expose only a request for the active thread and turn, with an opaque UI ID; an unattended session refuses it."""
         # Before the turn starts, turn_id is empty and a request without a turnId would match it.
         if not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id:
             raise ValueError("permission request does not belong to the active exchange")
         # A repeated request id is an error even when the request limit is reached.
-        if request_id in self._pending.values() or request_id in self._naming:
+        if request_id in self._pending.values():
             raise ValueError("duplicate live permission request")
         kind = {COMMAND_APPROVAL: "command", FILE_APPROVAL: "file_change", TOOL_APPROVAL: "tool"}[method]
         if len(self._records) >= REQUEST_LIMIT:
@@ -294,8 +277,6 @@ class SessionCards:
             clipped |= arguments_clipped
             record["scope"] = "Allow this one tool call once. Codex asks again before the next one."
             record["can_allow"] = isinstance(arguments, dict)
-            if present_name:
-                record["present_name"] = present_name
         elif method == COMMAND_APPROVAL:
             record["command"], truncated = self._display(params.get("command"))
             record["cwd"], folder_truncated = self._display(params.get("cwd"))

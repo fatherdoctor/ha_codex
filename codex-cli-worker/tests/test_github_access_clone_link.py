@@ -244,31 +244,6 @@ class DispatchTests(ServiceCase):
                 self.assertFalse(answer["ok"])
                 self.assertIn("thread_id", answer["text"])
 
-    def test_every_operation_reaches_the_runner_in_a_read_only_chat(self):
-        """0.3.6: the GitHub read-only limit is gone; Read only is Codex's read-only sandbox only."""
-        self.connect_app()
-        calls = []
-
-        class Runner:
-            def fetch(self, path):
-                calls.append(("fetch", path))
-                return gh.reply(True, "fetched")
-
-            def pull(self, path, branch=None):
-                calls.append(("pull", path))
-                return gh.reply(True, "pulled")
-
-            def push(self, path, branch=None):
-                calls.append(("push", path))
-                return gh.reply(True, "pushed")
-
-        self.service.runner = Runner()
-        self.assertFalse(hasattr(self.service, "read_only"))
-        for operation in ("fetch", "pull", "push"):
-            answer = self.service.answer(json.dumps(self.payload(operation, path="/homeassistant")).encode())
-            self.assertTrue(answer["ok"], answer)
-        self.assertEqual(calls, [("fetch", "/homeassistant"), ("pull", "/homeassistant"), ("push", "/homeassistant")])
-
     def test_no_reply_ever_holds_the_token(self):
         """F9: the socket has no operation that returns the credential."""
         self.connect_app()
