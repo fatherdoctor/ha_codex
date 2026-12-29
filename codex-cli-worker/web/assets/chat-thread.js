@@ -128,6 +128,7 @@ function tickElapsed() {
   for (const node of document.querySelectorAll(".elapsed")) {
     if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
+  tickHelpers(); // The children's clocks tick beside the parent's, each from its own start.
 }
 /** Whether the question needs its own line: from 0.3.3 the answer text holds it (ask_owner), an older one does not. */
 function showsQuestionApart(turn) {
@@ -217,6 +218,7 @@ function renderTask(force = false) {
   const oldScroll = area.scrollTop;
   const focused = document.activeElement;
   const [stopFocused, typing] = [focused === stopButton, focused?.closest(".question-fields") && focused];
+  const helperFocus = captureHelperFocus();
   area.replaceChildren();
   if (task.history_incomplete)
     area.append(textNode("p", "This chat predates conversation history. Available messages and the latest saved " +
@@ -236,6 +238,7 @@ function renderTask(force = false) {
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    exchange.append(helperMount(turn.turn_id));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
     // A configuration check is an answer of its own, so an exchange that holds one is never drawn empty.
@@ -317,6 +320,7 @@ function renderTask(force = false) {
   // Before the scroll: Stop can make its line higher.
   placeStop();
   if (stopFocused && !stopButton.hidden) stopButton.focus({preventScroll: true});
+  restoreHelperFocus(helperFocus);
   if (typing?.isConnected) typing.focus({preventScroll: true});
   // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
