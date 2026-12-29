@@ -35,8 +35,8 @@ on a test Home Assistant first.
 - Codex is told to save the earlier copy of a file before it changes it, and the chat lists the copies it saved. A
   copy can be missing, and `secrets.yaml` and the files under `.storage` (dashboards kept there too) are never
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
-- After a change to YAML, Codex runs Home Assistant's configuration check itself. The app runs no check of its own
-  when a turn ends ([Validation](docs/app-reference.md#validation)).
+- Codex is told to check YAML changes; some changes need Home Assistant's full configuration check. The app runs no
+  check of its own when a turn ends ([Validation](docs/app-reference.md#validation)).
 - The Codex program is pinned and never updates itself.
 
 ## Quick start
@@ -159,12 +159,12 @@ These are the steps in Ask for approval, the default mode.
 1. You write the request. Codex looks up the light by its name in Home Assistant and asks if the name is ambiguous.
 2. Codex keeps a copy of `automations.yaml` and edits the automation in it. A write in your configuration folder
    needs no card.
-3. Codex runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those
-   steps; **Deny** stops that step, and Codex says so.
+3. Codex checks the automation, reloads it and reads it back. In Ask for approval, Codex asks before running the
+   commands; **Deny** stops that step, and Codex says so.
 4. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
 
 For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
-After a YAML change, Codex runs Home Assistant's configuration check. The app runs no check of its own when the turn ends.
+Codex is told to check YAML changes. The app runs no check of its own when the turn ends.
 
 Screenshots of these screens are in [screenshots/SCREENSHOTS.md](screenshots/SCREENSHOTS.md).
 
