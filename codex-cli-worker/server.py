@@ -9029,6 +9029,89 @@ def cancel_task(task_id: str) -> Response:
     return jsonify(result)
 
 
+# The stop of one helper, which is another thing than the whole-chat Stop above: this one names one child run, and the
+# chat's status, its pending approvals, its queue, its parent turn, its other helpers and the other chats go on. The
+# press names the run by the revision of its row, so a press that arrives after the helper moved on is stale, and a
+# second press of the same run is refused while one waits.
+HELPER_STOP_MISSING = "This helper is no longer part of this conversation."
+HELPER_STOP_IDLE = "This helper has no turn running now."
+HELPER_STOP_GONE = "This helper's connection is gone. Send a new message."
+HELPER_STOP_STALE = "This helper is working on something else now. Reload this chat to stop it."
+HELPER_STOP_PENDING = "This helper is already being stopped."
+HELPER_STOP_TRY_AGAIN = "The stop did not reach Codex. Try again."
+HELPER_STOP_REFUSALS = {helper_activity.STOP_MISSING: HELPER_STOP_MISSING,
+                        helper_activity.STOP_IDLE: HELPER_STOP_IDLE,
+                        helper_activity.STOP_STALE: HELPER_STOP_STALE,
+                        helper_activity.STOP_PENDING: HELPER_STOP_PENDING}
+
+
+def child_turn_now(connection: Any, chat_id: str, child_id: str) -> str:
+    """The turn this helper runs now, from the child map of the connection that owns it, or "" when it holds none.
+
+    Only the host keeps such a map: it records the turn of each helper of each of its chats, and gives that map to the
+    session of a shared exchange. A session on a process of its own owns its connection and is never attached, so it
+    holds no map and its row's own notice is the source of the turn (stop_one_helper falls back to it).
+    Call with the worker lock held: the map is read while that connection's reader updates it.
+    """
+    if isinstance(connection, codex_host.CodexHost):
+        chat = connection.chats.get(chat_id)
+        return str(chat.child_turns.get(child_id) or "") if chat is not None else ""
+    return ""  # A session on a process of its own holds no child map.
+
+
+def stop_one_helper(task_id: str, child_id: str, revision: int) -> tuple[int, dict[str, Any]]:
+    """Stop the turn one helper of one chat runs now, and return (status, body). Call with the worker lock held.
+
+    Four things are checked under the lock: the chat, the connection of the helper (a process of its own generation
+    that can still take a request), that the child is a helper of this chat, and that its turn is the one it runs.
+    A successful dispatch is not a result: the helper shows Stopped only when Codex ends its turn as interrupted.
+    """
+    row = helper_tracker.run(task_id, child_id)
+    if row is None:
+        return 404, {"ok": False, "error": HELPER_STOP_MISSING}
+    connection = row.connection
+    if connection is None or getattr(connection, "generation", -1) < 0:
+        # The connection writes to no process, so an interrupt could not go out and a retry could never work.
+        return 409, {"ok": False, "error": HELPER_STOP_GONE}
+    # The map is the source of the turn. The row's own notice is the fallback for when the map holds no entry for it:
+    # a session on a process of its own holds none, and pause clears the host's.
+    turn_id = child_turn_now(connection, task_id, child_id) or row.turn
+    # The request id is the run's own and the mark is keyed by the chat and the child, so it still resolves after the
+    # message that started the helper detached.
+    request_id = f"helper-stop-{row.revision}"
+    outcome = helper_tracker.ask_stop(task_id, child_id, revision, turn_id)
+    if outcome != helper_activity.STOP_ASKED:
+        return 409, {"ok": False, "error": HELPER_STOP_REFUSALS[outcome]}
+    # The one-turn write of the connection that owns the helper: the shared host's own writer on its connection, and
+    # the one-turn write of a session on a process of its own. The payload names this helper's thread and its turn
+    # alone, and the request id stays the one of that connection, so no other chat or session can take it for its own.
+    if not connection.interrupt_turn(child_id, turn_id):
+        helper_tracker.end_stop(task_id, child_id)  # Nothing went out: the page may press again.
+        return 502, {"ok": False, "error": HELPER_STOP_TRY_AGAIN, "retryable": True}
+    return 200, {"ok": True, "task_id": task_id, "child_id": child_id, "status": helper_activity.STOPPING,
+                 "request_id": request_id, "helpers": helper_tracker.snapshot(task_id)}
+
+
+@app.post("/tasks/<task_id>/helpers/<child_id>/stop")
+@require_auth
+def stop_helper(task_id: str, child_id: str) -> Response:
+    """Stop the turn one helper of this chat runs now, and leave the rest of the chat alone.
+
+    The press carries the revision of the helper's row, so a press that arrived after the helper moved on is refused.
+    Done, Failed or Ended are the statuses of the outcomes that come instead of an interrupted turn. The whole chat
+    keeps its own Stop (cancel_task).
+    """
+    payload = request.get_json(silent=True)
+    revision = payload.get("revision") if isinstance(payload, dict) else None
+    if type(revision) is not int or revision < 0:
+        return jsonify({"ok": False, "error": "revision is required"}), 400
+    with lock:
+        if tasks.get(task_id) is None:
+            return jsonify({"ok": False, "error": "task not found"}), 404
+        status, body = stop_one_helper(task_id, child_id, revision)
+    return jsonify(body), status
+
+
 ADMIN_CACHE_SECONDS = 60
 # Home Assistant user IDs confirmed as active administrators, with when, on the monotonic clock.
 admin_cache: dict[str, tuple[float, dict[str, str]]] = {}

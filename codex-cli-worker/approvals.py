@@ -200,11 +200,37 @@ class AppServerSession(SessionCards):
         self._turn_requested = True
         self._request(self._turn_method, params)
 
+    def _write_interrupt(self, thread_id: str, turn_id: str, request_id: str) -> bool:
+        """Write one turn/interrupt for one turn; False when the write failed, which means the connection is gone."""
+        try:
+            self._write({"id": request_id, "method": "turn/interrupt",
+                         "params": {"threadId": thread_id, "turnId": turn_id}})
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def interrupt_turn(self, thread_id: str, turn_id: str) -> bool:
+        """Ask Codex to stop the one running turn a caller named, and say whether the request went out. Lock held.
+
+        The same one-turn write the interrupt loop of close() uses, for the one turn the caller named: the stop of one
+        helper leaves the rest of the chat alone. The request id carries this session's prefix, so the reply of the
+        shared output goes to no other session.
+        """
+        with self.lock:
+            return self._write_interrupt(thread_id, turn_id, f"{self.request_prefix}-stop-child")
+
+    @property
+    def generation(self) -> int:
+        """The number of this session's process, or -1 once it writes to none: a session on a process of its own
+        writes to the one it started, and to none after its close."""
+        with self.lock:
+            return -1 if self._closed or self.writer is None else 0
+
     def _interrupt(self) -> None:
         """Ask Codex to stop this chat's turn and each running turn of its helpers; a failed write means the process is gone."""
         for count, (thread_id, turn_id) in enumerate([t for t in [(self.thread_id, self.turn_id), *self.child_turns.items()] if t[0] and t[1]]):
-            with suppress(OSError, ValueError):
-                self._write({"id": f"{self.request_prefix}-stop" + (f"-{count}" if count else ""), "method": "turn/interrupt", "params": {"threadId": thread_id, "turnId": turn_id}})
+            self._write_interrupt(thread_id, turn_id,
+                                  f"{self.request_prefix}-stop" + (f"-{count}" if count else ""))
 
     def read(self, handle: TextIO) -> None:
         """Read the JSONL transport until completion or EOF, failing closed on errors."""

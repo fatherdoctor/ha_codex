@@ -2,7 +2,7 @@
 
 One tracker serves both connections of a worker exchange. The shared host connection (codex_host) feeds it from its
 reader, and the process of one exchange feeds it from its session (approvals.AppServerSession on a connection it
-owns). It keeps three things and nothing else:
+owns). It keeps four things and nothing else:
 
 - Ownership: which chat reserved each helper thread. Only a completed spawnAgent item of a thread this chat holds
   reserves one. The first valid owner keeps the id; a parent id, an id another chat holds, and an id some other
@@ -13,6 +13,10 @@ owns). It keeps three things and nothing else:
   that is gone left behind is dropped.
 - Rows: one row per helper of one message, with the child id, a redacted label, its status, how long it ran and
   whether its turn can be addressed. A row carries no transcript, no usage, no model and no effort.
+- Stops: one mark per child run whose stop was asked for, naming that run's turn. The press carries the revision of
+  its row, so a press on a run that has moved on is stale and a second press of the same run is refused; the
+  snapshot shows the run as Stopping until the run ends, and the mark gives way to a new run of the same helper or
+  to its end.
 
 The tracker writes no record of the host or of a session: `note` returns what one notice changed, and the caller
 puts it in its own records. `snapshot` is the projection the API sends, and the elapsed time is worked out on the
@@ -33,6 +37,18 @@ DONE = "Done"
 STOPPED = "Stopped"
 FAILED = "Failed"
 ENDED = "Ended"
+# What a row shows while a stop of its run was asked for and Codex has not ended that turn yet. Only the run that
+# ended as interrupted is Stopped; a run that ends another way takes the status Codex reported.
+STOPPING = "Stopping"
+
+# Why a press on a helper is refused, or that it was taken. server.py turns each into its own text for the page.
+STOP_ASKED = "asked"
+STOP_MISSING = "missing"  # No row of this chat: this child is not a helper of it.
+STOP_IDLE = "idle"  # The row runs no turn now, so there is no turn to interrupt.
+STOP_STALE = "stale"  # The press names a run that has moved on: its revision is not the row's, or another turn runs.
+STOP_PENDING = "pending"  # A stop of this run already waits, so this client's press adds nothing.
+
+STOP_TIMEOUT = 30.0  # How long a stop that got neither an end nor a new run keeps its mark.
 
 # The status of the turn Codex reported, and the word the row of that helper carries.
 TURN_STATUS = {"completed": DONE, "interrupted": STOPPED, "failed": FAILED}
@@ -50,6 +66,20 @@ class HelperNotes:
 
     registered: list[tuple[str, str]] = field(default_factory=list)  # (chat id, child thread id), in item order.
     turns: list[tuple[str, str, str, str]] = field(default_factory=list)  # (chat id, thread id, method, turn id).
+
+
+@dataclass
+class HelperStop:
+    """One child run whose stop was asked for: the turn it names and when the press came.
+
+    The mark is keyed by the chat and the child and not by the session or the exchange, so it still names its run
+    after the message that started the helper detached, and a press of a later run does not meet it. The press's own
+    request id is the run's revision, which server.py echoes to the page; the ids on the wire belong to the
+    connection that wrote them, so no reply comes back to one press.
+    """
+
+    turn: str
+    at: float
 
 
 @dataclass
@@ -75,10 +105,11 @@ class HelperTracker:
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, redact: Callable[[str], str] | None = None,
                  owner_of: Callable[[str], str] | None = None, label_limit: int = LABEL_LIMIT,
-                 lock: Any = None) -> None:
+                 lock: Any = None, stop_timeout: float = STOP_TIMEOUT) -> None:
         self.lock = lock if lock is not None else threading.RLock()
         self.clock = clock
         self.redact = redact if redact is not None else (lambda text: text)
+        self.stop_timeout = stop_timeout
         # Who holds a thread already, from the reader that feeds this tracker (the host's map of its threads), or
         # None when only this tracker's own records say. A thread another chat holds is never reserved again.
         self.owner_of = owner_of
@@ -95,6 +126,7 @@ class HelperTracker:
         self._pending_seq = 0
         self.run_revision = 0
         self.revisions: dict[str, int] = {}
+        self.stops: dict[tuple[str, str], HelperStop] = {}  # (chat id, child id) -> the stop that waits for its run.
 
     @staticmethod
     def _same_connection(held: Any, incoming: Any) -> bool:
@@ -213,6 +245,7 @@ class HelperTracker:
             row.ended = at
             row.turn = ""
             row.revision = self._next_run_revision()
+            self.stops.pop((chat_id, thread_id), None)  # The run is over, so no stop of it waits any more.
             self._touch(chat_id)
             notes.turns.append((chat_id, thread_id, "thread/closed", ""))
 
@@ -374,6 +407,7 @@ class HelperTracker:
         if method == "turn/started":
             if not turn_id or turn_id in row.seen_turns:
                 return  # The same or an earlier superseded run.
+            self.stops.pop((chat_id, thread_id), None)  # A new run of this helper supersedes a stop of the old one.
             row.turn, row.started, row.ended, row.status = turn_id, at, None, RUNNING
             row.seen_turns.add(turn_id)
             row.revision = self._next_run_revision()
@@ -381,6 +415,9 @@ class HelperTracker:
             notes.turns.append((chat_id, thread_id, method, turn_id))
         else:
             # A completion without a start still settles the row; one of a superseded turn is stale.
+            if row.status == RUNNING and (not turn_id or turn_id == row.turn):
+                # The run this stop named is over. Whatever it ends as, no stop of it waits any more.
+                self.stops.pop((chat_id, thread_id), None)
             if not turn_id or (row.turn and row.turn != turn_id) or row.status != RUNNING:
                 return
             row.turn, row.status, row.ended = turn_id, TURN_STATUS.get(status, DONE), at
@@ -503,6 +540,58 @@ class HelperTracker:
         with self.lock:
             return any(row.chat_id == chat_id and row.status == RUNNING for row in self.rows)
 
+    # The stop of one helper ----------------------------------------------------------------------------------
+
+    def run(self, chat_id: str, child_id: str) -> HelperRow | None:
+        """The row of one helper of one chat, or None when this chat started no such helper."""
+        with self.lock:
+            return self._row(chat_id, child_id)
+
+    def ask_stop(self, chat_id: str, child_id: str, revision: int, turn_id: str) -> str:
+        """Ask for the stop of one child run and mark it, or say why the press is refused.
+
+        The press names the run by the revision of its row and by the turn the worker's child map holds for it, so a
+        press that arrived after the helper moved on is stale. A press while a stop of this run waits is refused, so
+        two clients cannot stop the same run twice. The mark is cleared when the run ends or a new one starts, and
+        by `end_stop` when the interrupt could not be sent.
+        """
+        with self.lock:
+            row = self._row(chat_id, child_id)
+            if row is None:
+                return STOP_MISSING
+            if row.status != RUNNING or not row.turn:
+                return STOP_IDLE
+            if row.revision != revision or row.turn != turn_id:
+                return STOP_STALE
+            if self._waited_stop(chat_id, child_id) is not None:
+                return STOP_PENDING
+            self.stops[(chat_id, child_id)] = HelperStop(turn=row.turn, at=self.clock())
+            self._touch(chat_id)
+            return STOP_ASKED
+
+    def end_stop(self, chat_id: str, child_id: str) -> bool:
+        """Let go of the stop that waits for one child, and return whether one waited.
+
+        The stop route calls this when the interrupt of the run it had just marked could not be sent, so the press on
+        that run may be made again. A run that ends, or a new run of the same helper, lets the mark go by itself.
+        """
+        with self.lock:
+            return self.stops.pop((chat_id, child_id), None) is not None
+
+    def _waited_stop(self, chat_id: str, child_id: str) -> HelperStop | None:
+        """The stop of one child that still waits, or None once its time is up. Lock held.
+
+        A stop that got neither an end nor a new run gives way after STOP_TIMEOUT, so the page may press again. No
+        restart is scheduled for it: the run may still be going, and the whole-chat Stop is what ends a hung one.
+        """
+        key = (chat_id, child_id)
+        stop = self.stops.get(key)
+        if stop is None:
+            return None
+        if self.clock() - stop.at >= self.stop_timeout:
+            del self.stops[key]
+        return self.stops.get(key)
+
     def snapshot(self, chat_id: str) -> dict[str, Any]:
         """Return the helper snapshot of one chat: its revision and its rows, keyed by originating worker turn id."""
         with self.lock:
@@ -511,10 +600,11 @@ class HelperTracker:
             for row in self.rows:
                 if row.chat_id != chat_id:
                     continue
+                stop = self._waited_stop(chat_id, row.child_id)
                 turns.setdefault(str(row.turn_id), []).append({
                     "child_id": row.child_id,
                     "label": row.label,
-                    "status": row.status,
+                    "status": STOPPING if stop is not None and stop.turn == row.turn else row.status,
                     "elapsed_ms": self.elapsed(row, now=now),
                     "addressable": row.status == RUNNING and bool(row.turn),
                     "revision": row.revision,
@@ -536,6 +626,7 @@ class HelperTracker:
                 if row.status != RUNNING:
                     continue
                 row.status, row.ended, row.turn, row.revision = status, now, "", self._next_run_revision()
+                self.stops.pop((row.chat_id, row.child_id), None)  # The connection is gone: no stop of it can land.
                 touched.add(row.chat_id)
             for chat_id_done in sorted(touched):
                 self._touch(chat_id_done)
@@ -594,4 +685,6 @@ class HelperTracker:
             self.revisions.pop(chat_id, None)
             for key in [key for key in self.turn_of if key[0] == chat_id]:
                 del self.turn_of[key]
+            for key in [key for key in self.stops if key[0] == chat_id]:
+                del self.stops[key]
             self.forget(chat_id)
