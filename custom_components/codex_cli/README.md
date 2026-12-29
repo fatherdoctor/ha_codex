@@ -25,9 +25,12 @@ There is no worker URL or API token to enter.
 - 5-hour reset: Shows when the 5-hour window resets, if a reset time can be parsed.
 - Weekly limit: Shows the percentage remaining in the weekly window when Codex reports one.
 - Weekly reset: Shows when the weekly window resets, if a reset time can be parsed.
-- Active tasks: Shows the number of currently running Codex tasks.
+- Active tasks: Shows the number of currently running Codex tasks. Its attributes are `active_task_id` and `total_task_count`.
+- Permission prompts: Shows how many permission requests the latest conversation raised, 0 when it raised none. Its attributes are `task_id` and one count per prompt kind: `command`, `command_input`, `file_change` and `other`.
 - Last task: Shows the latest task's status (Queued, Running, Waiting for input, Completed, Failed or Cancelled), or unknown when there is no task. Its attributes are `task_id`, `turn_id`, `question`, `choices`, `updated_at`, `active_task_id` and, when that task failed, `error` with the reason.
 - Task running: Binary sensor that is on while a task is active.
+- Signed in: Binary sensor that is on while the worker reports a working Codex sign-in, off otherwise. Its attribute `sign_in_waiting` is true while a sign-in flow runs and waits on the user: from the flow starting, before its code appears, until the flow ends.
+- GitHub connected: Binary sensor that is on while GitHub access works (`ok` or `near_expiry`), off when it does not (for example `disconnected`, `connecting`, `expired`, `revoked` or `access_changed`), and unknown when the check could not run (`failed`) or the worker gives no GitHub data. Its attributes are `state` (`unknown` when the worker reports none), `account` with the GitHub login, and `repository_count`.
 
 All entities are diagnostic entities on the Codex device.
 
@@ -126,7 +129,7 @@ The integration polls the worker every 30 seconds. Actions that start, cancel, o
 - If setup cannot connect, restart the Codex for Home Assistant app, then reload or add the integration again so it can provision a fresh worker API token.
 - If Codex is signed out, follow the [app sign-in steps](../../codex-cli-worker/DOCS.md#3-sign-in-to-chatgpt). Automations can run `codex_cli.start_login`.
 - If a task needs input, use `codex_cli.reply_task` with the task ID and reply text. The answers Codex offered are in the `choices` attribute of the **Last task** sensor and in the `codex_cli_task_result` event.
-- If the worker's `notify_service` is a mobile app service, a question's notification has a button for each of those answers. The integration sends the tapped one to the worker. If the worker does not take it, for example because the question was already answered, a persistent notification says why.
+- If the worker's `notify_service` is a mobile app service, a question's notification has a button for each of those answers. The integration sends the tapped one to the worker. If the worker does not take it, for example because the question was already answered, or the tap was not from a Home Assistant administrator, no notification is raised: the integration logs the reason in the Home Assistant log.
 
 ## Removal
 
