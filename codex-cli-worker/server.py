@@ -99,6 +99,7 @@ from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIO
                        RULES_POINTER, SCHEDULING_PARAGRAPH, SESSION_EXCHANGE_KEYS, UNATTENDED_NOTE,
                        RunWords, SessionDetails)
 from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
+from task_records import TaskRecords  # noqa: F401
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -835,76 +836,122 @@ FINAL_RESPONSE_SCHEMA = {
 }
 
 
-def save_task_index() -> None:
-    """Write every task, without its prompt, reply history, and turns, to the task index file."""
-    store.save_index()
-
-
-def load_task_index() -> None:
-    """Load the saved tasks into memory at startup, marking any that were still active as failed."""
-    store.load(restore_saved_task, stored_secret_diff, redact)
-
-
-def restore_saved_task(task_id: str, task: dict[str, Any]) -> bool:
-    """Restore a saved task after a restart: its prompts expire and a task that was active has failed.
-
-    A task that waited for a permission decision no longer waits, so its notice
-    is dismissed. A question still waits for its answer and keeps its notice.
-    An expired card keeps no changed lines of a secret file. Returns whether such
-    a diff was emptied, so that the caller writes the saved record again.
-    """
-    waited = task_waits_on_owner(task)
-    expire_saved_approvals(task)
-    secrets_forgotten = False
-    for record in [task, *(task.get("turns") or [])]:
-        approvals = record.get("approvals") or []
-        if stored_secret_diff(record):
-            forget_secret_diffs(approvals)
-            secrets_forgotten = True
-    if task.get("status") in {"queued", "running"}:
-        message = "Worker restarted while this task was active."
-        task_store.record_result(task, {"status": "failed", "summary": message, "error": message},
-                                 str(task.get("updated_at") or utc_now()))
-    if waited and not task_waits_on_owner(task):
-        dismiss_wait_notice_async(task_id)
-    return secrets_forgotten
-
-
-def stored_secret_diff(record: dict[str, Any]) -> bool:
-    """Whether a saved record's answered or expired permission cards still hold changed lines of a secret file."""
-    return any(
-        change.get("diff") and (secret_config_path(change.get("path")) or secret_config_path(change.get("move_path")))
-        for approval in record.get("approvals") or [] if approval.get("status") != "pending"
-        for change in approval.get("changes") or []
-    )
-
-
-def expire_saved_approvals(task: dict[str, Any]) -> None:
-    """Make interrupted permission prompts display-only when restoring history."""
-    for record in [task, *(task.get("turns") or [])]:
-        for approval in record.get("approvals") or []:
-            if approval.get("status") == "pending":
-                approval["status"] = "expired"
+# Task record persistence, snapshots, chat files, active-chat state, and secret-backup guards (task_records.py).
+task_records_engine = TaskRecords(
+    store=lambda: store,
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    active_task_runners=lambda: active_task_runners,
+    running_processes=lambda: running_processes,
+    codex_home=lambda: CODEX_HOME,
+    config_root=lambda: CONFIG_ROOT,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    snapshot_max_bytes=lambda: SNAPSHOT_MAX_BYTES,
+    uuid_re=lambda: UUID_RE,
+    excluded_parts=lambda: EXCLUDED_PARTS,
+    excluded_suffixes=lambda: EXCLUDED_SUFFIXES,
+    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
+    continuable_statuses=lambda: CONTINUABLE_STATUSES,
+    title_max_length=lambda: TITLE_MAX_LENGTH,
+    command_steps=lambda: COMMAND_STEPS,
+    review_read_only=lambda: REVIEW_READ_ONLY,
+    snapshot_file=lambda: SNAPSHOT_FILE,
+    backup_dir=lambda: BACKUP_DIR,
+    chat_files_dir_name=lambda: CHAT_FILES_DIR,
+    chat_files_list_max=lambda: CHAT_FILES_LIST_MAX,
+    launch_refused=lambda: LaunchRefused,
+    time_module=lambda: time,
+    utc_now=lambda: utc_now(),
+    redact=lambda text: redact(text),
+    redact_fn=lambda: redact,
+    task_waits_on_owner=lambda task: task_waits_on_owner(task),
+    dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
+    current_turn=lambda task: current_turn(task),
+    task_mode_settings=lambda task_id, options=None: task_mode_settings(task_id, options),
+    scheduled_chat_activity=lambda: scheduled_chat_activity(),
+    chat_retention_days=lambda: chat_retention_days(),
+    retention_times=lambda: retention_times(),
+    current_chat_settings=lambda settings: current_chat_settings(settings),
+    task_turns=lambda task: task_turns(task),
+    generated_images_dir=lambda session_id: generated_images_dir(session_id),
+    simultaneous_chats=lambda: simultaneous_chats(),
+    task_root=lambda: task_root(),
+    codex_workdir=lambda: codex_workdir(),
+    save_task_index_fn=lambda: save_task_index(),
+    restore_saved_task_fn=lambda: restore_saved_task,
+    stored_secret_diff_fn=lambda: stored_secret_diff,
+    expire_saved_approvals_fn=lambda task: expire_saved_approvals(task),
+    write_task_log_fn=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    get_task_dir_fn=lambda task_id: get_task_dir(task_id),
+    turn_command_fn=lambda task_id: turn_command(task_id),
+    get_run_dir_fn=lambda task_id: get_run_dir(task_id),
+    session_rollout_path_fn=lambda session_id: session_rollout_path(session_id),
+    public_check_fn=lambda entry: public_check(entry),
+    active_task_ids_locked_fn=lambda: _active_task_ids_locked(),
+    ordered_active_ids_locked_fn=lambda: _ordered_active_ids_locked(),
+    full_locked_fn=lambda task_id="", *, reserved=False: full_locked(task_id, reserved=reserved),
+    config_entries_fn=lambda root_path, own_dir: config_entries(root_path, own_dir),
+    secret_file_path_fn=lambda relative: secret_file_path(relative),
+    private_writable_root_fn=lambda folder: private_writable_root(folder),
+    chat_files_dir_fn=lambda task_id: chat_files_dir(task_id),
+    visible_part_fn=lambda name: _visible_part(name),
+    safe_relative_path_fn=lambda rel: safe_relative_path(rel),
+    copied_files_fn=lambda run_dir: copied_files(run_dir),
+    secret_config_path_fn=lambda path: secret_config_path(path),
+    forget_secret_diffs_fn=lambda records: forget_secret_diffs(records),
+)
+save_task_index = task_records_engine.save_task_index
+load_task_index = task_records_engine.load_task_index
+restore_saved_task = task_records_engine.restore_saved_task
+stored_secret_diff = task_records_engine.stored_secret_diff
+expire_saved_approvals = task_records_engine.expire_saved_approvals
+write_task_log = task_records_engine.write_task_log
+get_task_dir = task_records_engine.get_task_dir
+no_turn_checks = task_records_engine.no_turn_checks
+atomic_json_write = task_records_engine.atomic_json_write
+new_turn = task_records_engine.new_turn
+parse_command = task_records_engine.parse_command
+turn_command = task_records_engine.turn_command
+command_fields = task_records_engine.command_fields
+check_command = task_records_engine.check_command
+get_run_dir = task_records_engine.get_run_dir
+session_rollout_path = task_records_engine.session_rollout_path
+session_available = task_records_engine.session_available
+public_check = task_records_engine.public_check
+retention_context = task_records_engine.retention_context
+task_payload = task_records_engine.task_payload
+update_task = task_records_engine.update_task
+normalize_title = task_records_engine.normalize_title
+save_task_fields = task_records_engine.save_task_fields
+remove_session_files = task_records_engine.remove_session_files
+task_cancellation_requested = task_records_engine.task_cancellation_requested
+_active_task_ids_locked = task_records_engine._active_task_ids_locked
+_ordered_active_ids_locked = task_records_engine._ordered_active_ids_locked
+full_locked = task_records_engine.full_locked
+working_chats_locked = task_records_engine.working_chats_locked
+active_task_id = task_records_engine.active_task_id
+active_task_count = task_records_engine.active_task_count
+file_hash = task_records_engine.file_hash
+config_entries = task_records_engine.config_entries
+create_snapshot = task_records_engine.create_snapshot
+secret_file_path = task_records_engine.secret_file_path
+codex_backup_dir = task_records_engine.codex_backup_dir
+private_writable_root = task_records_engine.private_writable_root
+chat_files_dir = task_records_engine.chat_files_dir
+prepare_chat_files_dir = task_records_engine.prepare_chat_files_dir
+_visible_part = task_records_engine._visible_part
+chat_files = task_records_engine.chat_files
+open_chat_file = task_records_engine.open_chat_file
+safe_relative_path = task_records_engine.safe_relative_path
+copied_files = task_records_engine.copied_files
+drop_credential_backups = task_records_engine.drop_credential_backups
+secret_config_path = task_records_engine.secret_config_path
+forget_secret_diffs = task_records_engine.forget_secret_diffs
 
 
 def clean_cli_text(text: str) -> str:
     """Remove ANSI escapes and normalize Codex CLI output."""
     return ANSI_RE.sub("", text).replace("\r", "\n")
-
-
-def write_task_log(task_id: str, stream: str, text: str) -> None:
-    """Append a redacted, timestamped line to the codex.log in the task's folder."""
-    task_dir = get_task_dir(task_id)
-    task_dir.mkdir(parents=True, exist_ok=True)
-    path = task_dir / "codex.log"
-    line = f"[{utc_now()}] {stream}: {redact(text.rstrip())}\n"
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line)
-
-
-def get_task_dir(task_id: str) -> Path:
-    """Return the folder that holds a task's files."""
-    return store.task_dir(task_id)
 
 
 # Live activity: the steps Codex reports for the running exchange. Kept in
@@ -1444,14 +1491,6 @@ TURN_RESULT_FIELDS = task_store.TURN_RESULT_FIELDS
 # The check result recorded when no check ran: launch failures, cancellations, and new turns.
 EMPTY_CONFIG_CHECK = {"result": "skipped", "errors": "", "warnings": ""}
 
-
-def no_turn_checks() -> dict[str, Any]:
-    """The check fields of a finished turn, all empty: the app runs no check of its own after a turn.
-
-    The task API and the task result event keep these fields, so a reader of either finds them as before.
-    """
-    return {"validation_errors": [], "config_check": dict(EMPTY_CONFIG_CHECK), "recovery_files": [], "lovelace_results": []}
-
 CONTINUABLE_STATUSES = frozenset({"completed", "waiting_for_input", "failed", "cancelled"})
 TASK_STATUSES = CONTINUABLE_STATUSES | {"queued", "running"}
 TASK_ORDERS = frozenset({"created_asc", "updated_desc", "pinned_first"})
@@ -1484,211 +1523,6 @@ REVIEW_READ_ONLY = ("Codex cannot run a review in a Read only chat, because this
 
 
 task_turns = task_store.task_turns
-
-
-def atomic_json_write(path: Path, value: Any) -> None:
-    """Replace a JSON file in one step; the worker-owned tools write task.json through this name."""
-    task_store.atomic_json_write(path, value)
-
-
-def new_turn(message: str) -> dict[str, Any]:
-    """Return a new queued turn for a user message, with its own id."""
-    return {"turn_id": uuid.uuid4().hex, "message": message, "created_at": utc_now(), "status": "queued"}
-
-
-def parse_command(payload: dict[str, Any]) -> str | None:
-    """Return the Codex command a message asks for, or None for a plain message; raise ValueError for any other."""
-    command = payload.get("command")
-    if command is None:
-        return None
-    if not isinstance(command, str) or command not in COMMAND_STEPS:
-        raise ValueError("command must be compact or review")
-    if payload.get("choice") is not None or payload.get("attachments"):
-        raise ValueError("A command takes no choice and no attached files.")
-    return command
-
-
-def turn_command(task_id: str) -> str | None:
-    """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
-    with lock:
-        return current_turn(tasks.get(task_id, {})).get("command")
-
-
-def command_fields(command: str, message: str) -> dict[str, Any]:
-    """Return the fields of a command's request besides the thread: none for compact, the target for review."""
-    if command == "compact":
-        return {}
-    text = message.strip().removeprefix("/review").strip()
-    return {"target": {"type": "custom", "instructions": text} if text else {"type": "uncommittedChanges"}}
-
-
-def check_command(task_id: str, options: dict[str, Any]) -> None:
-    """Refuse a review that would run read-only now; a queued one may have been accepted under other settings."""
-    if turn_command(task_id) == "review" and task_mode_settings(task_id, options)["sandbox"] == "read-only":
-        raise LaunchRefused(ValueError(REVIEW_READ_ONLY), REVIEW_READ_ONLY, "Review")
-
-
-def get_run_dir(task_id: str) -> Path:
-    """Keep each exchange's prompts, output and snapshot in its own directory."""
-    return store.run_dir(task_id)
-
-
-def session_rollout_path(session_id: str) -> Path | None:
-    """Locate the rollout file in which Codex records a session's items."""
-    sessions = CODEX_HOME / "sessions"
-    if UUID_RE.fullmatch(session_id) is None or not sessions.is_dir():
-        return None
-    return next(iter(sessions.rglob(f"*-{session_id}.jsonl")), None)
-
-
-def session_available(session_id: str) -> bool:
-    """Avoid CLI fallback to a fresh conversation when a rollout is missing."""
-    return session_rollout_path(session_id) is not None
-
-
-def public_check(entry: Any) -> Any:
-    """Return a check without exact blocked-request details, saved scopes or grants.
-
-    Only dashboard captures of versions before 0.4.0 have these fields, and saved chats keep them. Request
-    parameters can carry values the denylists don't recognize, so the agent, Home Assistant events and
-    token-authenticated API callers get each request's label only.
-    """
-    if not isinstance(entry, dict):
-        return entry
-    result = {key: value for key, value in entry.items() if key not in {"permission_scope", "permission_grants"}}
-
-    def labels(items: Any) -> list[dict[str, Any]]:
-        """Keep only the readable label of each described request."""
-        return [{"label": item.get("label", "")} for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-
-    if "permission_candidates" in entry:
-        result["permission_candidates"] = [{"id": item.get("id"), "kind": item.get("kind"), "label": item.get("label", "")}
-                                           for item in entry["permission_candidates"] or [] if isinstance(item, dict)]
-    for key in ("permission_review", "permission_decision"):
-        if isinstance(entry.get(key), dict):
-            result[key] = {**entry[key], **{name: labels(entry[key][name]) for name in ("approved", "carried") if name in entry[key]}}
-    return result
-
-
-def retention_context() -> tuple[float, int, dict[str, float], float] | None:
-    """What the deletion warning needs (now, days, schedule facts, the end of a wait after a stop), read once per
-    request; None if the schedules are unreadable."""
-    scheduled = scheduled_chat_activity()
-    if scheduled is None:
-        return None
-    return time.time(), chat_retention_days(), scheduled, retention_times()[1]
-
-
-def task_payload(
-    task: dict[str, Any], *, summary: bool = False, private: bool = True,
-    deletion: tuple[float, int, dict[str, float], float] | None = None,
-) -> dict[str, Any]:
-    """Return a task as the API sends it: a short summary for lists, or the full record with its turns.
-
-    A dashboard check saved by a version before 0.4.0 can hold exact blocked browser requests; with `private`
-    False, each verification check carries only their labels.
-    """
-    if summary:
-        fields = ("task_id", "title", "status", "created_at", "updated_at", "summary", "question")
-        result = {key: task.get(key, "") for key in fields}
-        result["summary"] = str(result["summary"] or "")[:240]
-        result["pinned"] = bool(task.get("pinned"))
-        result["archived"] = bool(task.get("archived"))
-        result["unread"] = bool(task.get("unread"))
-    else:
-        result = copy.deepcopy(task)
-        result.pop("token_usage", None)  # Only the status card shows it.
-        result["chat_settings"] = current_chat_settings(task.get("chat_settings") or DEFAULT_CHAT_SETTINGS)
-        result["turns"] = task_turns(task)
-        result["history_incomplete"] = task.get("history_incomplete", "turns" not in task)
-        if not private:
-            for record in [result, *result["turns"]]:
-                if isinstance(record.get("verification"), list):
-                    record["verification"] = [public_check(check) for check in record["verification"]]
-    # Present only in the last days before the chat is deleted: {"deletes_at": ISO time in UTC, "days_left": n}.
-    # A chat that waits on the owner is not deleted, so it has none.
-    result["deletion_warning"] = (
-        retention.deletion_warning(task, *deletion) if deletion and not task_waits_on_owner(task) else None)
-    result["can_continue"] = bool(task.get("session_id")) and task.get("status") in CONTINUABLE_STATUSES
-    result["permission_required"] = task.get("status") == "running" and any(
-        item.get("status") == "pending" for item in task.get("approvals") or []
-    )
-    return result
-
-
-def update_task(task_id: str, **updates: Any) -> bool:
-    """Apply changes to a task, creating it if needed, and save it to task.json and the task index.
-
-    Once cancellation was requested, nothing is changed and False is returned,
-    unless the update sets the cancelled status or clears the request.
-    """
-    return store.update(task_id, updates, touch=True)
-
-
-def normalize_title(value: Any) -> str:
-    """Keep a renamed chat on one line and within the sidebar's limits."""
-    if not isinstance(value, str):
-        raise ValueError("title must be text")
-    title = " ".join(value.split())
-    if not title:
-        raise ValueError("title is required")
-    if len(title) > TITLE_MAX_LENGTH:
-        raise ValueError(f"title must be at most {TITLE_MAX_LENGTH} characters")
-    return title
-
-
-def save_task_fields(task_id: str, **fields: Any) -> tuple[dict[str, Any] | None, str | None]:
-    """Persist sidebar metadata in place without touching updated_at or the current turn.
-
-    Pinning or renaming must neither move a chat in the recent list nor rewrite
-    the outcome of an exchange, so this bypasses update_task on purpose. The
-    task dict is mutated under the lock so a running task's later writes keep
-    the new values.
-    """
-    missing = object()
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return None, "task not found"
-        previous = {key: task.get(key, missing) for key in fields}
-        task.update(fields)
-        try:
-            task_dir = get_task_dir(task_id)
-            task_dir.mkdir(parents=True, exist_ok=True)
-            task_store.atomic_json_write(task_dir / "task.json", task)
-        except OSError:
-            for key, value in previous.items():
-                if value is missing:
-                    task.pop(key, None)
-                else:
-                    task[key] = value
-            return None, "Could not save the conversation. Try again."
-        save_task_index()
-        return task, None
-
-
-def remove_session_files(session_id: str) -> None:
-    """Best-effort removal of the Codex session a deleted chat could resume."""
-    if not session_id:
-        return
-    rollout = session_rollout_path(session_id)
-    targets = [rollout] if rollout else []
-    images = generated_images_dir(session_id)
-    if UUID_RE.fullmatch(session_id) and images.is_dir():
-        targets.append(images)
-    for target in targets:
-        try:
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
-                target.unlink()
-        except OSError as exc:
-            print(f"Could not remove session data {target}: {exc}", flush=True)
-
-
-def task_cancellation_requested(task_id: str) -> bool:
-    """Return whether cancellation won the task's terminal-state race."""
-    return store.cancellation_requested(task_id)
 
 
 def version_tuple(value: Any) -> tuple[int, ...] | None:
@@ -1769,137 +1603,6 @@ def stdin_reader() -> None:
             handle_stdin_message(payload)
 
 
-def _active_task_ids_locked() -> set[str]:
-    """Return the ids of tasks that are queued or running or still hold a runner or process; call with the lock held."""
-    active = set(active_task_runners)
-    active.update(running_processes)
-    active.update(
-        task_id
-        for task_id, task in tasks.items()
-        if task.get("status") in {"queued", "running"}
-    )
-    return active
-
-
-def _ordered_active_ids_locked() -> list[str]:
-    """Return the ids of the active tasks, the oldest chat first; call with the lock held."""
-    active = _active_task_ids_locked()
-    known = [task_id for task_id in tasks if task_id in active]
-    return known + sorted(active.difference(known))
-
-
-def full_locked(task_id: str = "", *, reserved: bool = False) -> bool:
-    """Whether no turn can start in this chat now; call with the lock held.
-
-    True when as many chats work as the simultaneous_chats option allows, or when this chat works itself: one
-    chat never runs two turns. Without a chat it says whether a chat that does not work would have to wait.
-    With reserved, the caller has already taken the place of this chat, so only the other chats count.
-    """
-    active = _active_task_ids_locked()
-    if reserved:
-        active.discard(task_id)
-    return task_id in active or len(active) >= simultaneous_chats()
-
-
-def working_chats_locked() -> dict[str, Any]:
-    """Return the fields that tell a client which chats work and whether one more can; call with the lock held.
-
-    active_task_id is the oldest chat that works. The Home Assistant integration reads only that one.
-    """
-    working = _ordered_active_ids_locked()
-    return {"active_task_id": working[0] if working else None, "active_task_ids": working, "full": full_locked()}
-
-
-def active_task_id() -> str | None:
-    """Return the id of the oldest chat that works, or None when no chat works."""
-    with lock:
-        return next(iter(_ordered_active_ids_locked()), None)
-
-
-def active_task_count() -> int:
-    """Return how many tasks are active."""
-    with lock:
-        return len(_active_task_ids_locked())
-
-
-def file_hash(path: Path) -> str:
-    """Return the SHA-256 hex digest of a file's content."""
-    hasher = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
-def config_entries(root_path: Path, own_dir: str) -> list[tuple[str, Path, os.stat_result]]:
-    """List the files that a full snapshot may hold: no links, no excluded folders or types, no task files, no big files."""
-    own_prefix = own_dir + os.sep
-    entries: list[tuple[str, Path, os.stat_result]] = []
-    root_str = str(root_path)
-    for folder, dirs, names in os.walk(root_str, followlinks=False):
-        if folder == own_dir or (folder + os.sep).startswith(own_prefix):
-            dirs.clear()
-            continue
-        dirs[:] = [
-            name for name in dirs
-            if name not in EXCLUDED_PARTS
-            and not os.path.islink(os.path.join(folder, name))
-            and os.path.join(folder, name) != own_dir
-        ]
-        rel_dir = "" if folder == root_str else os.path.relpath(folder, root_str).replace(os.sep, "/")
-        for name in names:
-            lower = name.lower()
-            if lower.startswith("home-assistant_v2.db") or os.path.splitext(lower)[1] in EXCLUDED_SUFFIXES:
-                continue
-            full = os.path.join(folder, name)
-            try:
-                st = os.lstat(full)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode) or st.st_size > SNAPSHOT_MAX_BYTES:
-                continue
-            rel = f"{rel_dir}/{name}" if rel_dir else name
-            entries.append((rel, Path(full), st))
-    return entries
-
-
-def create_snapshot(task_id: str) -> dict[str, Any]:
-    """Archive the configuration files before an exchange; only done when full snapshots are turned on."""
-    task_dir = get_run_dir(task_id)
-    task_dir.mkdir(parents=True, exist_ok=True)
-    snapshot_path = task_dir / SNAPSHOT_FILE
-    file_count = 0
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{SNAPSHOT_FILE}-", dir=task_dir)
-    try:
-        with os.fdopen(descriptor, "wb") as raw:
-            os.fchmod(raw.fileno(), 0o600)
-            with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-                for rel, path, _stat in sorted(config_entries(CONFIG_ROOT, str(task_root())), key=lambda entry: entry[0]):
-                    if not secret_file_path(rel) and path.exists():
-                        tar.add(path, arcname=rel, recursive=False)
-                        file_count += 1
-        os.replace(temporary, snapshot_path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-    return {"path": str(snapshot_path), "file_count": file_count, "created_at": utc_now()}
-
-
-def secret_file_path(relative: str) -> bool:
-    """Whether a path under CONFIG_ROOT is a secret file, of which the add-on never keeps a readable copy.
-
-    These are every secrets.yaml (or secrets.yml), in any folder, and every file
-    under .storage, where Home Assistant keeps sign-ins, tokens and integration
-    credentials beside dashboards and other state. The full snapshot leaves them
-    out, and a copy in the backup folder is
-    deleted when the exchange ends, whoever made it.
-    """
-    path = Path(relative)
-    if path.name in {"secrets.yaml", "secrets.yml"}:
-        return True
-    return bool(path.parts) and path.parts[0] == ".storage"
-
-
 BASELINE_FILE = "manifest-before.json"  # Versions up to 0.6.0 made it; only cleaned up now.
 SNAPSHOT_FILE = "snapshot-before.tar.gz"
 # Copies Codex makes of files before it changes them.
@@ -1907,168 +1610,12 @@ BACKUP_DIR = "backups"
 # Folder name used for recovery copies before 0.1.63; only cleaned up now.
 RECOVERY_DIR = "recovery"
 
-
-def codex_backup_dir(run_dir: Path, sandbox: str) -> Path | None:
-    """The folder Codex copies files into before changing them, or None when it cannot write there."""
-    if sandbox == "read-only":
-        return None
-    folder = run_dir / BACKUP_DIR
-    # In workspace-write, the exchange's own backup folder is added to the writable roots
-    # (private_writable_root); a folder outside the task folder is never one.
-    if sandbox != "danger-full-access" and not folder.resolve().is_relative_to(task_root().resolve()):
-        return None
-    return folder
-
-
-def private_writable_root(folder: Path) -> list[str]:
-    """A folder of this chat under the app's private /data as an extra writable root for workspace-write.
-
-    Used for the exchange's backup folder and the chat's files folder, when the worker made them. Only that one
-    folder is opened for writing; the rest of /data stays read-only and its hidden files stay hidden (codex-bwrap
-    masks them after Codex's binds).
-    """
-    if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(task_root().resolve()):
-        return []
-    return [str(folder)]
-
-
 # Files Codex makes for the person, such as a spreadsheet or a report, go in the chat's own files folder. The chat
 # page turns a link to a file in it into a download; the worker serves no other file this way. The folder is deleted
 # with the chat, and nothing in it is part of the CONFIG_ROOT change review.
 CHAT_FILES_DIR = "files"
 # The page polls GET /tasks/<id> while a chat is open, and the listing rides on that answer, so it stays bounded.
 CHAT_FILES_LIST_MAX = 200
-
-
-def chat_files_dir(task_id: str) -> Path:
-    """Return the folder that holds the files Codex made for the person in this chat."""
-    return get_task_dir(task_id) / CHAT_FILES_DIR
-
-
-def prepare_chat_files_dir(task_id: str) -> bool:
-    """Create the chat's files folder before a message runs; False when it cannot be used."""
-    folder = chat_files_dir(task_id)
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        write_task_log(task_id, "worker", f"Could not create the files folder: {exc}")
-        return False
-    return bool(private_writable_root(folder))
-
-
-def _visible_part(name: str) -> bool:
-    """Whether one part of a path in the files folder may be listed or served: hidden names never are."""
-    return bool(name) and not name.startswith(".")
-
-
-def chat_files(task_id: str) -> dict[str, Any] | None:
-    """List the files in the chat's files folder for the chat page: {"folder", "files": [{"path", "size"}]}.
-
-    Codex can write in this folder, so links are neither listed nor followed. None when there is no folder.
-    """
-    folder = chat_files_dir(task_id)
-    if folder.is_symlink() or not folder.is_dir():
-        return None
-    found: list[dict[str, Any]] = []
-    for current, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders if _visible_part(name))
-        for name in sorted(filter(_visible_part, names)):
-            path = Path(current) / name
-            if len(found) >= CHAT_FILES_LIST_MAX:
-                return {"folder": str(folder), "files": found}
-            try:
-                info = path.lstat()
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode):
-                found.append({"path": path.relative_to(folder).as_posix(), "size": info.st_size})
-    return {"folder": str(folder), "files": found}
-
-
-def open_chat_file(task_id: str, relative: str) -> tuple[BinaryIO, str] | None:
-    """Open one file of the chat's files folder for download: (binary file, its name), or None.
-
-    The path must stay inside the folder with no hidden part, and the file is opened without following a link;
-    the opened file's real path is checked again, since Codex may change the folder while the worker reads it.
-    """
-    folder = chat_files_dir(task_id)
-    parts = Path(relative).parts
-    if not safe_relative_path(relative) or not parts or not all(map(_visible_part, parts)) or folder.is_symlink():
-        return None
-    try:
-        base = folder.resolve(strict=True)
-        # O_NONBLOCK: a named pipe would otherwise block this thread until a writer appears; fstat refuses it below.
-        descriptor = os.open(folder / relative, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        real = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
-        if stat.S_ISREG(os.fstat(descriptor).st_mode) and real.is_relative_to(base):
-            return os.fdopen(descriptor, "rb"), parts[-1]
-    except OSError:
-        pass
-    os.close(descriptor)
-    return None
-
-
-def safe_relative_path(rel: str) -> bool:
-    """Whether a path from a task result stays inside the folder it is joined to."""
-    return bool(rel) and not rel.startswith("/") and ".." not in Path(rel).parts
-
-
-def copied_files(run_dir: Path) -> dict[str, Path]:
-    """The files in an exchange's backup folder by their path under CONFIG_ROOT.
-
-    Codex can write in this folder, so links to folders are not followed.
-    """
-    root = run_dir / BACKUP_DIR
-    if root.is_symlink() or not root.is_dir():
-        return {}
-    return {
-        Path(folder, name).relative_to(root).as_posix(): Path(folder, name)
-        for folder, _, names in os.walk(root) for name in names
-    }
-
-
-def drop_credential_backups(run_dir: Path) -> None:
-    """Delete copies of secret files (secret_file_path), which Codex is told not to make."""
-    for rel, path in copied_files(run_dir).items():
-        if secret_file_path(rel):
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
-
-def secret_config_path(path: Any) -> bool:
-    """Whether a path Codex names is a secret file under CONFIG_ROOT.
-
-    A relative path is read both against CONFIG_ROOT and against Codex's working folder, and either
-    reading that names a secret file counts: a diff is blanked once too often, never once too few.
-    """
-    text = str(path or "")
-    if not text:
-        return False
-    prefix = CONFIG_ROOT.as_posix() + "/"
-    for base in (CONFIG_ROOT.as_posix(), codex_workdir()):
-        full = os.path.normpath(os.path.join(base, text))
-        if full.startswith(prefix) and secret_file_path(full[len(prefix):]):
-            return True
-    return False
-
-
-def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
-    """Empty the diff of a change to a secret file once its permission request no longer waits.
-
-    The card shows the diff while the person decides; after the answer the app has no use
-    for it, and the chat's task.json must not keep the changed lines of a secret file.
-    """
-    for record in records:
-        if record.get("status") == "pending":
-            continue
-        for change in record.get("changes") or []:
-            if secret_config_path(change.get("path")) or secret_config_path(change.get("move_path")):
-                change["diff"] = ""
 
 
 # Every notification replaces the same persistent notification, so the last one delivered is the
