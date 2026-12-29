@@ -508,6 +508,9 @@ them; **Use the default** in that panel returns new chats to the defaults. A new
 starts in the [permission mode](#permission-modes) you picked last, whatever these options say. Which models you see
 depends on your account. The **minimal** level is listed, but no bundled model supports it yet, so it runs as medium.
 
+The app holds Codex 0.180.0. Codex can fetch decisions from outside that turn its features on or off between versions.
+The app keeps that off, so a feature of Codex changes with an update of the app and not by itself.
+
 The sidebar of the chat shows how much of your ChatGPT usage is left, for 5 hours and for 7 days, with the time it
 resets. Plans differ, so some accounts show only the weekly figure.
 

@@ -245,7 +245,7 @@ class ChatModel(NamedTuple):
 # The service tier Codex names Fast ("2x speed, increased usage"). turn/start's serviceTier sets it for the turn
 # and the turns after it; JSON null sets the standard tier instead, and leaving the field out keeps the last one.
 FAST_SERVICE_TIER = "priority"
-# Choices from the model catalog of the bundled CLI 0.179.0, without the retired ones (RETIRED_MODELS). gpt-6.2-sol is
+# Choices from the model catalog of the bundled CLI 0.180.0, without the retired ones (RETIRED_MODELS). gpt-6.2-sol is
 # first because CLI_DEFAULT_MODEL is the first entry. Availability still depends on the signed-in account; the CLI
 # reports unavailable models normally.
 # Every one offers Fast; gpt-6-sol and gpt-6-luna run on it unless a chat turns it off.
@@ -1646,6 +1646,7 @@ def runtime_config_text() -> str:
         [
             "check_for_update_on_startup = false",
             f'approval_policy = "{default["approval_policy"]}"',
+            # Always named: since 0.180.0 Codex picks its own reviewer for a workspace-write chat that names none.
             f'approvals_reviewer = "{default["approvals_reviewer"]}"',
             f'sandbox_mode = "{default["sandbox"]}"',
             'web_search = "cached"',
