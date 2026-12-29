@@ -15,8 +15,7 @@ The second test is the table of gaps cards 2 and 3 depend on: the page's tool pr
 loaded thread, a mode choice with thread/settings/update, listing every loaded thread, paginated thread/turns/list,
 and a late start that meets a stop. Each row prints the working requests and the returned fields; a row fails only when
 a step could not be made, or when a call did not reach a tool program, and a method the host does not know fails the
-row so the promise that needs it does not ship on it. The readers of those answers have their own test, which needs no
-host, so a wrong assumption about a key fails there and not in the image.
+row so the promise that needs it does not ship on it.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ import importlib.util
 import json
 import os
 import queue
+import signal
 import socket
 import sys
 import threading
@@ -33,8 +33,10 @@ import time
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_live_proofs_more as proofs  # as a module: its test classes must not run again from this file
@@ -43,7 +45,6 @@ from test_live_proofs import (
     THREAD,
     WAIT,
     AppServer,
-    QuietHTTPServer,
     needs_cli,
     pid_alive,
     process_tree,
@@ -121,7 +122,7 @@ def said(found: Any) -> str:
     return "yes" if found else f"no (not within {SEEN_WAIT} s)"
 
 
-def missing_capability(answer: dict[str, Any], method: str) -> str | None:
+def missing_capability(answer: dict[str, Any]) -> str | None:
     """Return the host's words for "this method is not here" when its answer says so; else None.
 
     A method the pinned host does not know is a missing protocol capability: the row that needs it fails, so the
@@ -135,66 +136,16 @@ def missing_capability(answer: dict[str, Any], method: str) -> str | None:
     return None
 
 
-def listed_items(answer: dict[str, Any], *names: str) -> list[Any]:
-    """Return the list one answer holds, from the first of `names` that holds one, and from `data` last.
-
-    The pinned host puts the entries of a list answer in `data` (the first row of the table prints it beside the
-    cursors); the other names are read too, so a row finds the entries whichever name the host gives them.
-    """
-    result = answer.get("result")
-    for name in (*names, "data"):
-        value = (result or {}).get(name)
-        if isinstance(value, list):
-            return value
-    return []
+def turn_ids(entries: list[dict[str, Any]]) -> list[str]:
+    return [entry["id"] for entry in entries]
 
 
-# The fields of a turn entry that can hold the id a client was given: `id` is the host's own, and the resume answer of
-# the first row names `clientTurnId` and `rootTurnId` beside it, so which one carries that id the answer decides.
-TURN_ID_FIELDS = ("id", "clientTurnId", "rootTurnId")
+def turn_entry(entries: list[dict[str, Any]], turn_id: str) -> dict[str, Any] | None:
+    return next((entry for entry in entries if entry["id"] == turn_id), None)
 
 
-def turn_ids(entries: list[Any]) -> list[Any]:
-    """Return the host's own id of each entry, in order."""
-    return [item.get("id") for item in entries if isinstance(item, dict)]
-
-
-def turn_entry(entries: list[Any], turn_id: str) -> dict[str, Any] | None:
-    """Return the entry of one turn by the id a client was given, from any field that holds it; None when there is none.
-
-    A history read must find the turn of a turn that a client started, so it compares with every field that can carry
-    that id instead of assuming the host echoes it in `id` alone.
-    """
-    for item in entries:
-        if isinstance(item, dict) and any(item.get(key) == turn_id for key in TURN_ID_FIELDS):
-            return item
-    return None
-
-
-class AnswerReaders(unittest.TestCase):
-    """Read the answers of the table by their real shape, so a row prints what the host returned.
-
-    These readers need no host: they hold the shape a run of the pinned host showed, so a row keeps working when the
-    host names its keys differently than the reader assumed, and a wrong assumption fails here and not in the image.
-    """
-
-    def test_the_entries_are_read_from_the_key_that_holds_them(self) -> None:
-        entries = [{"id": "first"}, {"id": "second"}]
-        self.assertEqual(listed_items({"result": {"data": entries, "nextCursor": "c"}}, "turns", "items"), entries)
-        self.assertEqual(listed_items({"result": {"turns": entries}}, "turns", "items"), entries)
-        self.assertEqual(listed_items({"result": {"items": entries}, "data": []}, "turns", "items"), entries)
-        for answer in ({}, {"result": None}, {"result": {"data": "not a list"}}, {"result": {"nextCursor": "c"}}):
-            self.assertEqual(listed_items(answer, "turns", "items"), [], f"{answer} holds no entries")
-
-    def test_a_turn_is_found_by_the_id_a_client_was_given(self) -> None:
-        first, second, third = ({"id": "host-1", "clientTurnId": "given-1"},
-                                {"id": "host-2", "rootTurnId": "given-2"},
-                                {"id": "host-3"})
-        entries = [first, second, third, "not an entry"]
-        for wanted, expected in (("host-1", first), ("given-1", first), ("host-2", second),
-                                 ("given-2", second), ("host-3", third), ("unknown", None)):
-            self.assertIs(turn_entry(entries, wanted), expected, f"the id {wanted} found the wrong entry")
-        self.assertEqual(turn_ids(entries), ["host-1", "host-2", "host-3"])
+if os.environ.get("HA_TEST_REQUIRE_CODEX") == "1" and importlib.util.find_spec("websocket") is None:
+    raise RuntimeError("The built-image two-client proof requires websocket-client")
 
 
 @unittest.skipUnless(importlib.util.find_spec("websocket"), "websocket-client is required")
@@ -390,7 +341,6 @@ class TwoClientsOneHost(unittest.TestCase):
         self.chat = self.a.request("thread/start", {**THREAD, **opened})["thread"]["id"]
         # Codex saves a chat at its first turn, and only a saved chat can be opened by the other client.
         self.assertEqual(self.a.ended(self.start(self.a, "opened", {"final": "Chat opened"})), "completed")
-        self.b.request("thread/resume", {**opened, "threadId": self.chat})
         rows = (  # the gap, and the row that asks about it
             ("the page's tools on a chat of the app", self.page_tools_of_an_app_chat),
             ("join an already-loaded thread", self.join_a_loaded_thread),
@@ -401,59 +351,85 @@ class TwoClientsOneHost(unittest.TestCase):
         )
         for name, probe in rows:
             print(f"\nGap for the later cards: {name}.")
-            probe(opened)
+            with self.subTest(gap=name):
+                probe(opened)
 
     def page_tools_of_an_app_chat(self, opened: dict[str, Any]) -> None:
-        """Card 3: one call of each server the host's file registers, from a chat of the ChatGPT app.
+        """Check the real worker guards with the thread identities from live MCP calls."""
+        import server
+        import tool_threads
+        from chat_stores import fresh_data
 
-        The worker binds a thread only for a chat of the page (server.bind_chat_thread), so every thread of the host
-        is one the worker has never bound, and foreign to it besides. What this row proves is the other half: each
-        call carries the chat's own thread id, which is what lets the worker's check refuse it. What each program
-        answers prints here. This proof runs no worker; the worker's refusals of an unbound thread, of a page chat
-        with no running exchange and of another chat's thread are test_tool_requests.py, ModulesFindTheChat.
-        """
-        steps: list[dict[str, Any]] = [
-            {"tool": ("home_assistant_data", "exchange_info"), "arguments": {}},
-            {"tool": ("home_assistant_data", "ask_owner"), "arguments": {"question": "Shall I go ahead?"}},
-            {"tool": ("codex_github", "github_git"), "arguments": {}},
-        ]
+        page = self.chat
+        self.b.request("thread/resume", {**opened, "threadId": page})
+        foreign = self.fresh_chat(opened, "foreign")
+        task_id = "shared-page"
+        data = fresh_data(server, self.root / "exports")
+        schedules = server.schedule_api.Service(replace(
+            server.schedule_service.worker, ha_data=data, data_root=lambda: self.root, schedule_timezone=lambda: "UTC",
+        ))
+        github = server.github_access.GitHubService(
+            self.root / "github", find_task=lambda thread: server.github_access.find_task_by_thread(data, thread),
+        )
+        probes = {
+            "home_assistant_data": ("exchange_info", {}, data.dispatch),
+            "codex_github": ("github_git", {"operation": "repos"},
+                             lambda payload: github.answer(json.dumps(payload).encode())),
+        }
         if "codex_scheduling" in self.names:
-            steps.append({"tool": ("codex_scheduling", "list_schedules"), "arguments": {}})
+            probes["codex_scheduling"] = ("list_schedules", {}, schedules.dispatch)
+        steps = [{"tool": (name, tool), "arguments": args} for name, (tool, args, _) in probes.items()]
 
-        def until_found(read: Callable[[], list[Any]], want: int) -> list[Any]:
-            """Read until `read` holds `want` items or its time is out; a slow runner gives what it had."""
-            deadline = time.monotonic() + 20.0
-            found = read()
-            while len(found) < want and time.monotonic() < deadline:
-                time.sleep(0.1)
-                found = read()
-            return found
-
-        name = "app-chat-tools"
-        self.model.scripts[name] = [*steps, {"final": "called"}]
-        mark = self.a.mark()
-        before = len(tool_calls(self.root, self.names))
-        turn = self.a.turn(self.chat, f"[script:{name}] call each tool", wait=False)
-        # Each relay writes its lines as they arrive and Codex reports each answer while the turn runs.
-        answers = until_found(lambda: [item for item in (notice["params"]["item"]
-                                                          for notice in self.a.notices("item/completed", mark))
-                                       if item.get("type") == "mcpToolCall"], len(steps))
-        status = self.a.ended(turn["id"])
-        calls = until_found(lambda: tool_calls(self.root, self.names)[before:], len(steps))
-        self.assertEqual(len(calls), len(steps),
-                         f"the host did not call every server: {[server for server, _ in calls]}")
-        for server, params in calls:
-            self.assertEqual((params.get("_meta") or {}).get("threadId"), self.chat,
-                             f"{server}'s call did not name the chat's thread")
-        print(f"One call of each server the host registers, from a chat of the app: {[server for server, _ in calls]} "
-              f"(the turn ended as {status}); each named the chat's thread: yes. What the programs answered: "
-              f"{[json.dumps(item) for item in answers]}.")
+        with patch.dict(server.tasks, {task_id: {"status": "completed", "current_turn_id": "page-turn"}}), \
+             patch.object(github, "can_work", return_value=True), \
+             patch.object(github, "status", return_value={"account": None, "repositories": []}), \
+             patch.object(github, "connected_repositories", return_value=[]):
+            self.addCleanup(tool_threads.CHATS.release, task_id)
+            self.addCleanup(data.end, task_id)
+            for case, client, chat, bound, active, accepted in (
+                ("unbound", self.b, page, False, False, False),
+                ("subscribed-idle", self.b, page, True, False, False),
+                ("foreign", self.b, foreign, True, True, False),
+                ("page", self.a, page, True, True, True),
+            ):
+                with self.subTest(case=case):
+                    if bound:
+                        self.assertTrue(tool_threads.CHATS.bind(task_id, page))
+                    task = server.tasks[task_id]
+                    if active and task["status"] != "running":
+                        task["status"] = "running"
+                        data.begin(task_id)
+                        data.set_exchange_info(task_id, {"backup_folder": "fixture-folder"})
+                    before = {name: len(tool_calls(self.root, [name])) for name in probes}
+                    turn = self.start_on(client, chat, case, *steps, {"final": "called"})
+                    self.assertEqual(client.ended(turn), "completed")
+                    for name, (_, _, dispatch) in probes.items():
+                        (_, params), = tool_calls(self.root, [name])[before[name]:]
+                        thread = tool_threads.thread_id_from_call(params)
+                        self.assertEqual(thread, chat)
+                        tool_args = dict(params["arguments"])
+                        if name == "home_assistant_data":
+                            payload = {"operation": params["name"], "thread_id": thread, **tool_args}
+                        else:
+                            operation = tool_args.pop("operation") if name == "codex_github" else params["name"]
+                            payload = {"operation": operation, "thread_id": thread, "arguments": tool_args}
+                        try:
+                            result = dispatch(payload)
+                        except ValueError:
+                            self.assertFalse(accepted, name)
+                        else:
+                            if name == "home_assistant_data":
+                                self.assertTrue(accepted, name)
+                                self.assertEqual(result["backup_folder"], "fixture-folder")
+                            else:
+                                self.assertEqual(result["ok"], accepted, name)
+                    print(f"{case}: worker accepted MCP calls: {accepted}; servers: {list(probes)}.")
 
     # Helpers for the rows ------------------------------------------------------------------------------------
     def ask(self, client: SocketClient, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send one request to the host; fail the row when the host does not know the method."""
         answer = client.call(method, params)
-        missing = missing_capability(answer, method)
+        missing = missing_capability(answer)
         self.assertIsNone(missing, f"the host has no {method}: {answer.get('error')}")
         return answer
 
@@ -529,24 +505,33 @@ class TwoClientsOneHost(unittest.TestCase):
         """Card 2 joins a thread the host already loaded: what does the join tell the joiner about the running turn and the tools?"""
         release = threading.Event()
         self.addCleanup(release.set)
-        self.model.scripts["join"] = [{"hold": release}, {"final": "joined"}]
         turn = self.start(self.a, "join", {"hold": release}, {"final": "joined"})
         self.until(lambda: self.model.requests_for("join"), "A's turn did not reach the model")
-        mark = self.b.mark()
-        joined = self.ask(self.b, "thread/resume", {**opened, "threadId": self.chat})
-        thread = (joined.get("result") or {}).get("thread") or {}
-        turns = thread.get("turns")
-        print(f"thread/resume of the loaded thread answers with the keys: {self.fields(thread)}; its turns field: "
-              f"{self.fields(turns[-1]) if isinstance(turns, list) and turns else turns}.")
-        seen = self.collected(self.b, mark)
-        named = [m.get("method") for m in seen if turn in json.dumps(m.get("params") or {})]
-        ready = ready_servers(self.b, mark)
-        print(f"Join notices that name the running turn: {named or 'none'}. Tool readiness the joiner is told: "
-              f"{ready or 'none'}. Every notice the joiner gets: {sorted({m['method'] for m in seen if 'method' in m}) or 'none'}.")
-        # When the join notices name neither, a query is the way; this row records whether the query answers.
-        listed = self.b.call("thread/turns/list", {"threadId": self.chat, "limit": 50})
-        print(f"thread/turns/list from the joiner: "
-              f"{'error: ' + str((listed.get('error') or {}).get('message')) if 'error' in listed else self.fields(listed.get('result') or {})}")
+        joiner = SocketClient(self.socket_path)
+        self.apps.insert(0, joiner)
+        joiner.initialize()
+        mark = joiner.mark()
+        thread = joiner.request("thread/resume", {**opened, "threadId": self.chat})["thread"]
+        print(f"thread/resume: thread fields {self.fields(thread)}; status {thread['status']}.")
+        seen = self.collected(joiner, mark)
+        running_notices = [m["method"] for m in seen if "method" in m and turn in json.dumps(m.get("params", {}))]
+        print(f"Join notices that carry the running turn ID: {running_notices}; "
+              f"tool startup notices: {ready_servers(joiner, mark)}.")
+        params = {"threadId": self.chat, "limit": 50}
+        listed = joiner.request("thread/turns/list", params)
+        current = turn_entry(listed["data"], turn)
+        self.assertIsNotNone(current, listed)
+        self.assertEqual(current["status"], "inProgress")
+        print(f"thread/turns/list {params}: {self.fields(listed)}; running turn: {current['id'], current['status']}.")
+        for name in self.required_names():
+            params = {"threadId": self.chat, "serverName": name}
+            status = joiner.request("mcpServerStatus/list", params)
+            entry, = status["data"]
+            self.assertEqual(entry["name"], name)
+            self.assertTrue(entry["tools"], entry)
+            print(f"mcpServerStatus/list {params}: {self.fields(entry)}; runtime: {entry.get('runtimeStatus')}; "
+                  f"tools: {list(entry['tools'])}.")
+        joiner.close()
         release.set()
         self.assertEqual(self.a.ended(turn), "completed")
 
@@ -561,9 +546,9 @@ class TwoClientsOneHost(unittest.TestCase):
 
         def choose(chat: str, label: str, client: SocketClient | None = None) -> None:
             """Apply the page's Read only choice to one chat; record whether the host took it."""
-            answer = self.ask(client or self.a, "thread/settings/update", {"threadId": chat, **read_only})
-            verdict = f"refused: {answer['error']}" if "error" in answer else "accepted"
-            print(f"thread/settings/update ({label}): {verdict}.")
+            params = {"threadId": chat, **read_only}
+            result = (client or self.a).request("thread/settings/update", params)
+            print(f"thread/settings/update ({label}) {params}: {result}.")
 
         def kept(chat: str, name: str, client: SocketClient, when: str) -> None:
             """Run one turn with no mode on the chat and record whether it kept the Read only choice."""
@@ -572,57 +557,46 @@ class TwoClientsOneHost(unittest.TestCase):
 
         # One chat has one permission mode: the page's idle choice reaches the other side's next turn.
         chat = self.fresh_chat(opened, "mode-idle")
+        self.assertTrue(self.can_write(self.b, chat, "mode-writable-control"))
         choose(chat, "the chat is idle")
         kept(chat, "mode-idle-turn", self.b, "After the page's choice while the chat is idle")
         # A choice made during a running turn reaches the next turn too, after that turn ends normally.
         chat = self.fresh_chat(opened, "mode-during")
         release = threading.Event()
-        self.model.scripts["mode-held"] = [{"hold": release}, {"final": "held done"}]
+        self.addCleanup(release.set)
         held = self.start_on(self.a, chat, "mode-held", {"hold": release}, {"final": "held done"})
         self.until(lambda: self.model.requests_for("mode-held"), "the held turn did not reach the model")
         choose(chat, "a turn of the chat is running")
         release.set()
         self.assertEqual(self.a.ended(held), "completed")
         kept(chat, "mode-during-turn", self.b, "After a choice made during a running turn ended normally")
-        # An errored turn: the stand-in model is down when the turn starts, so Codex cannot answer it.
         chat = self.fresh_chat(opened, "mode-error")
         choose(chat, "before an errored turn")
-        handler = self.model.http.RequestHandlerClass
-        port = self.model.http.server_address[1]
-        self.model.http.shutdown()
-        self.model.http.server_close()
-        done = None
-        try:
-            errored = self.start_on(self.a, chat, "mode-error-turn", {"final": "never answered"})
-            done = self.a.saw(lambda m: m.get("method") == "turn/completed" and m["params"]["turn"]["id"] == errored,
-                              WAIT)
-            if done is None:
-                with contextlib.suppress(Exception):
-                    self.a.request("turn/interrupt", {"threadId": chat, "turnId": errored})
-        finally:
-            # The model is back on the same port for the next turn, whichever way the errored one ended.
-            self.model.http = QuietHTTPServer(("127.0.0.1", port), handler)
-            threading.Thread(target=self.model.http.serve_forever, daemon=True).start()
-        if done is None:
-            print("An errored turn: the turn did not end within the wait; it was interrupted instead.")
-        else:
-            kept(chat, "mode-after-error", self.a, f"An errored turn (status {done['params']['turn'].get('status')})")
+
+        def reject(handler: Any) -> None:
+            handler.send_error(400)
+
+        with patch.object(self.model.http.RequestHandlerClass, "do_POST", reject):
+            errored = self.start_on(self.a, chat, "mode-error-turn", {"final": "unused"})
+            self.assertEqual(self.a.ended(errored), "failed")
+        kept(chat, "mode-after-error", self.b, "After a failed turn")
         # What Codex retains on its own: after an interrupted turn, after an unload, and after a host restart.
         chat = self.fresh_chat(opened, "mode-interrupt")
         choose(chat, "before an interrupted turn")
         release = threading.Event()
-        self.model.scripts["mode-held-i"] = [{"hold": release}, {"final": "interrupted"}]
+        self.addCleanup(release.set)
         held = self.start_on(self.b, chat, "mode-held-i", {"hold": release}, {"final": "interrupted"})
         self.until(lambda: self.model.requests_for("mode-held-i"), "the held turn did not reach the model")
         self.b.request("turn/interrupt", {"threadId": chat, "turnId": held})
         self.assertEqual(self.b.ended(held), "interrupted")
+        release.set()
         kept(chat, "mode-after-interrupt", self.b, "After an interrupted turn")
         chat = self.fresh_chat(opened, "mode-unload")
         choose(chat, "before an unload")
-        mark = self.a.mark()
         self.a.request("thread/unsubscribe", {"threadId": chat})
         self.b.request("thread/unsubscribe", {"threadId": chat})
-        self.a.wait_for(lambda m: m.get("method") == "thread/closed" and m["params"]["threadId"] == chat, mark)
+        self.until(lambda: chat not in self.a.request("thread/loaded/list", {})["data"], "the chat stayed loaded")
+        mark = self.a.mark()
         self.assertEqual(self.a.request("thread/resume", {**opened, "threadId": chat})["thread"]["id"], chat)
         wait_ready(self.a, self.required_names(), mark)
         kept(chat, "mode-after-unload", self.a, "After an unload")
@@ -652,135 +626,134 @@ class TwoClientsOneHost(unittest.TestCase):
         self.b.request("thread/resume", {**opened, "threadId": other})
         release = threading.Event()
         self.addCleanup(release.set)
-        self.model.scripts["listed-held"] = [{"hold": release}, {"final": "listed done"}]
         held = self.start_on(self.b, other, "listed-held", {"hold": release}, {"final": "listed done"})
         self.until(lambda: self.model.requests_for("listed-held"), "the held turn did not reach the model")
         observer = SocketClient(self.socket_path)  # A third client: it never subscribes to either chat.
         self.apps.insert(0, observer)
         observer.initialize()
         # The listing across pages: the card asks for it, and a host that pages the list would show one page only.
-        pages, threads, counts, cursor = [], [], [], None
-        for _page in range(5):
-            params = {} if cursor is None else {"cursor": cursor}
-            listed = self.ask(observer, "thread/list", params)
-            result = listed.get("result") or {}
-            part = listed_items(listed, "threads", "items")
-            pages.append(result)
-            counts.append(len(part))
-            threads += [item for item in part if isinstance(item, dict)]
-            cursor = result.get("nextCursor") or result.get("next_cursor")
-            if not part or cursor is None:
+        ids, cursor = set(), None
+        while True:
+            params = {"limit": 1, "cursor": cursor}
+            loaded = observer.request("thread/loaded/list", params)
+            self.assertFalse(ids.intersection(loaded["data"]), loaded)
+            ids.update(loaded["data"])
+            print(f"thread/loaded/list {params}: {loaded}.")
+            cursor = loaded["nextCursor"]
+            if cursor is None:
                 break
-        print(f"thread/list from the observing client answers with: {self.fields(pages[0])}; the pages hold: {counts}; "
-              f"each thread holds: {[self.fields(item) for item in threads]}.")
-        found = json.dumps(threads)
-        print(f"The listing names the shared chat: {self.chat in found}; the other chat: {other in found}; "
-              f"the running turn of the other chat: {held in found}.")
-        # The active status of a thread the observing client never subscribed to: the running thread against the idle one.
-        running_entry = next((item for item in threads if other in json.dumps(item)), None)
-        idle_entry = next((item for item in threads if self.chat in json.dumps(item)), None)
-        print(f"Active status the host reports: the running thread's entry {json.dumps(running_entry)}; "
-              f"the idle shared chat's entry {json.dumps(idle_entry)}.")
+            self.assertTrue(loaded["data"], loaded)
+        self.assertLessEqual({self.chat, other}, ids)
+        for chat, expected in ((self.chat, "idle"), (other, "active")):
+            params = {"threadId": chat, "includeTurns": False}
+            thread = observer.request("thread/read", params)["thread"]
+            self.assertEqual(thread["status"]["type"], expected)
+            print(f"thread/read {params}: thread.status={thread['status']}.")
         mark = observer.mark()
-        seen = self.collected(observer, mark, 1.0)
-        print(f"Notices the observing client gets while a thread it never joined runs: "
-              f"{sorted({m['method'] for m in seen if 'method' in m}) or 'none'}; the host omits that thread's work from them: "
-              f"{'yes' if not any(json.dumps(m.get('params') or {}).count(self.chat) or json.dumps(m.get('params') or {}).count(other) for m in seen) else 'no'}.")
         release.set()
         self.assertEqual(self.b.ended(held), "completed")
+        seen = self.collected(observer, mark, 1.0)
+        work = sorted({m["method"] for m in seen if "method" in m and other in json.dumps(m.get("params", {}))})
+        print(f"Notifications on an unsubscribed thread as it finishes: {work}; "
+              "compare with thread/read status to see which work a restart watcher must query.")
 
     def paginated_turn_history(self, opened: dict[str, Any]) -> None:
         """Card 7: a reload or reconnect fills missed history by turn ID, from a paginated thread/turns/list."""
         chat = self.chat
+        self.b.request("thread/unsubscribe", {"threadId": chat})
         step_turn = self.start_on(self.a, chat, "hist-step", {"shell": "echo step"},
                                   {"final": "the history keeps its steps"})
         self.assertEqual(self.a.ended(step_turn), "completed")
-        self.assertEqual(self.a.ended(self.start_on(self.a, chat, "hist-last", {"final": "the history ends"})), "completed")
+        last = self.start_on(self.a, chat, "hist-last", {"final": "the history ends"})
+        self.assertEqual(self.a.ended(last), "completed")
+        reader = SocketClient(self.socket_path)
+        self.apps.insert(0, reader)
+        reader.initialize()
 
         def one_page(cursor: Any = None) -> dict[str, Any]:
-            params: dict[str, Any] = {"threadId": chat, "limit": 1}
+            params: dict[str, Any] = {"threadId": chat, "limit": 1, "itemsView": "full"}
             if cursor is not None:
                 params["cursor"] = cursor
-            return self.ask(self.a, "thread/turns/list", params)
+            return reader.request("thread/turns/list", params)
 
         pages, ids, cursor = [], [], None
         for _ in range(12):  # The chat holds far fewer turns than this; the loop ends at the last page.
-            answer = one_page(cursor)
-            result = answer.get("result") or {}
-            turns = listed_items(answer, "turns", "items")
+            result = one_page(cursor)
+            turns = result["data"]
             pages.append(result)
             ids += turn_ids(turns)
-            cursor = result.get("nextCursor") or result.get("next_cursor")
+            cursor = result["nextCursor"]
             if not turns or cursor is None:
                 break
         print(f"Paged reads of the history: {len(pages)} page(s), each holding: {self.fields(pages[0]) if pages else 'none'}; "
               f"the turn ids in order: {ids}.")
-        # This chat holds the two turns just finished, so a read that finds no id means the reader looks in a key the
-        # host does not use; the row must fail here and not print an empty history for the next cards to build on.
-        self.assertGreaterEqual(len(ids), 2, f"a paged read of the history found no turn: {self.fields(result)}")
-        whole = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50})
-        all_turns = listed_items(whole, "turns", "items")
+        self.assertEqual(ids[:2], [last, step_turn])
+        self.assertIsNone(cursor, "history pagination did not reach the end")
+        whole = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
+        all_turns = whole["result"]["data"]
         print(f"One read of every turn holds the ids: {turn_ids(all_turns)}; the same as the pages: "
               f"{turn_ids(all_turns) == ids}; one entry holds: {self.fields(all_turns[-1]) if all_turns else 'none'}.")
-        self.assertGreaterEqual(len(turn_ids(all_turns)), 2,
-                                f"one read of the history found no turn: {self.fields(whole.get('result') or {})}")
         step_entry = turn_entry(all_turns, step_turn)
-        matched = next((key for key in TURN_ID_FIELDS if step_entry and step_entry.get(key) == step_turn), None)
-        print(f"The turn that ran a step and answered, as the history holds it: {json.dumps(step_entry)} (found in the "
-              f"field: {matched or 'none'}).")
-        last = all_turns[-1] if all_turns and isinstance(all_turns[-1], dict) else {}
-        print(f"Time fields of one entry: {[key for key in last if key.lower().endswith('at')] or 'none'} (a later card "
-              f"matches a page turn with a turn of the host, and an old page turn has no id of its own, so the answer "
-              f"shows whether an entry holds a reliable start time to match one with).")
+        self.assertEqual(turn_ids(all_turns), ids)
+        self.assertIsNotNone(step_entry)
+        print(f"Full history entry for the recorded turn id: {json.dumps(step_entry)}. "
+              "startedAt is in whole seconds, so it cannot disambiguate turns in the same second.")
         # The running status of a turn that runs while the list is read.
         release = threading.Event()
         self.addCleanup(release.set)
-        self.model.scripts["hist-held"] = [{"hold": release}, {"final": "held history"}]
         held = self.start_on(self.a, chat, "hist-held", {"hold": release}, {"final": "held history"})
-        during = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50})
-        during_turns = listed_items(during, "turns", "items")
+        during = self.ask(reader, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
+        during_turns = during["result"]["data"]
         running_entry = turn_entry(during_turns, held)
-        shown = ({key: running_entry.get(key) for key in ("id", "clientTurnId", "status")} if running_entry
-                 else "no entry for it")
-        print(f"The running turn in a list read during it: {shown}.")
+        self.assertIsNotNone(running_entry, during)
+        self.assertEqual(running_entry["status"], "inProgress")
+        print(f"Running history entry: {running_entry['id'], running_entry['status']}.")
         release.set()
         self.assertEqual(self.a.ended(held), "completed")
         # After a host restart the ids, the answers and the steps must still be there, by turn ID.
         self.restart_host()
         self.load_chat(self.a, chat, opened)
-        after = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50})
-        after_turns = listed_items(after, "turns", "items")
-        print(f"After a host restart the ids of the turns before it are the same: {turn_ids(after_turns)[:len(ids)] == ids}; "
-              f"the held turn is still there: {turn_entry(after_turns, held) is not None}; the answers are still there: "
-              f"{'the history keeps its steps' in json.dumps(after_turns)}.")
-        self.assertGreaterEqual(len(turn_ids(after_turns)), 3,
-                                f"the history after a host restart held no turn: {self.fields(after.get('result') or {})}")
+        after = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
+        after_turns = after["result"]["data"]
+        self.assertEqual(turn_ids(after_turns), [held, *ids])
+        for entry in (step_entry, turn_entry(after_turns, step_turn)):
+            self.assertIsNotNone(entry)
+            items = {item["type"]: item for item in entry["items"]}
+            self.assertLessEqual({"userMessage", "commandExecution", "agentMessage"}, set(items))
+            self.assertIn("hist-step", json.dumps(items["userMessage"]))
+            self.assertEqual(items["agentMessage"]["text"], "the history keeps its steps")
+        print(f"After restart, full history kept the messages, command step and stable ids: {turn_ids(after_turns)}.")
 
     def a_late_start_meets_a_stop(self, opened: dict[str, Any]) -> None:
         """How a graceful stop meets a thread that starts late; this row ends the host, so it runs last."""
-        answers: list[dict[str, Any] | None] = []
+        chat = self.fresh_chat(opened, "stop")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        held = self.start_on(self.b, chat, "stop-held", {"hold": release}, {"final": "finished before stop"})
+        self.until(lambda: self.model.requests_for("stop-held"), "the active turn did not reach the model")
+        # SIGINT requests the foreground app-server's graceful shutdown.
+        self.host.proc.send_signal(signal.SIGINT)
+        late = {"threadId": self.chat, "input": [{"type": "text", "text": "[script:stop-late]"}]}
+        self.model.scripts["stop-late"] = [{"final": "late turn completed"}]
+        answers: list[dict[str, Any]] = []
 
         def start_late() -> None:
             try:
-                answers.append(self.a.call("thread/start", {**THREAD, **opened}))
-            except queue.Empty:
-                answers.append(None)
+                answers.append(self.a.call("turn/start", late))
+            except (OSError, queue.Empty):
+                return
 
-        threading.Thread(target=start_late, daemon=True).start()
-        time.sleep(0.2)  # The start is on its way to the host when the stop comes.
-        self.host.close()  # The stop the owner's "turn off" gives the host.
-        deadline = time.monotonic() + 5  # A late start that the stop took gets no answer.
-        while not answers and time.monotonic() < deadline:
-            time.sleep(0.05)
-        answer = answers[0] if answers else None
-        if answer is None:
-            outcome = "no answer before the host ended"
-        elif "error" in answer:
-            outcome = f"error: {(answer.get('error') or {}).get('message')}"
-        else:
-            outcome = f"accepted, the result holds: {self.fields(answer.get('result'))}"
-        print(f"A thread/start that arrives as the host stops: {outcome}.")
-        self.until(lambda: self.host.proc.poll() is not None, "the host outlived its stop")
+        mark = self.b.mark()
+        sender = threading.Thread(target=start_late, daemon=True)
+        sender.start()
+        sender.join(timeout=1)
+        release.set()
+        self.assertEqual(self.host.proc.wait(timeout=WAIT), 0)
+        sender.join(timeout=1)
+        completed = [notice["params"]["turn"] for notice in self.b.notices("turn/completed", mark)]
+        print(f"SIGINT followed by turn/start {late}: {answers or 'no RPC response'}; "
+              f"original turn {held}: {[turn['status'] for turn in completed if turn['id'] == held]}; "
+              f"late turn reached the model: {bool(self.model.requests_for('stop-late'))}.")
 
 
 if __name__ == "__main__":
