@@ -188,7 +188,13 @@
     },
     "start_task": {
       "name": "Start task",
-      "description": "Start a new Codex task from a prompt."
+      "description": "Start a new Codex task from a prompt.",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "The prompt to send to Codex."
+        }
+      }
     },
     "get_login_status": {
       "name": "Get sign-in status",
@@ -200,11 +206,23 @@
     },
     "get_task": {
       "name": "Get task",
-      "description": "Return one task by its task ID, including its conversation."
+      "description": "Return one task by its task ID, including its conversation.",
+      "fields": {
+        "task_id": {
+          "name": "Task ID",
+          "description": "The task to return."
+        }
+      }
     },
     "cancel_task": {
       "name": "Cancel task",
-      "description": "Cancel one task by its task ID."
+      "description": "Cancel one task by its task ID.",
+      "fields": {
+        "task_id": {
+          "name": "Task ID",
+          "description": "The task to cancel."
+        }
+      }
     }
   }
 }

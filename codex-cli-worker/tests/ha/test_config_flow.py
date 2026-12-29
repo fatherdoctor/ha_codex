@@ -8,6 +8,7 @@ import logging
 import sys
 import types
 from collections.abc import Generator
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -37,6 +38,94 @@ PAIR_FAILURE_CAUSES = [
     "app_not_installed",
     "worker_no_answer",
 ]
+WORKER_ADDON = SimpleNamespace(
+    slug="codex_cli_worker", name="Codex CLI Worker", hostname="worker-host"
+)
+
+
+def _fake_supervisor(addons: list) -> object:
+    """Stand-in for the Supervisor client discovery reads through."""
+
+    async def list_addons() -> list:
+        return addons
+
+    async def addon_info(slug: str) -> object:
+        for addon in addons:
+            if addon.slug == slug:
+                return addon
+        raise LookupError(slug)
+
+    return SimpleNamespace(
+        addons=SimpleNamespace(list=list_addons, addon_info=addon_info)
+    )
+
+
+def _enter_pair_failure(
+    stack: ExitStack, discovery_mod: types.ModuleType, hass: object, cause: str
+) -> str:
+    """Arrange one failed pair in discovery and return the text expected in the log line."""
+    if cause == "supervisor_no_answer":
+        stack.enter_context(
+            patch.object(
+                discovery_mod,
+                "get_supervisor_client",
+                side_effect=LookupError("no Supervisor"),
+            )
+        )
+        return "Could not query Supervisor for the Codex worker"
+    if cause == "app_not_installed":
+        stack.enter_context(
+            patch.object(
+                discovery_mod,
+                "get_supervisor_client",
+                return_value=_fake_supervisor([]),
+            )
+        )
+        return "Codex for Home Assistant app is not installed"
+    if cause == "token_not_provisioned":
+        stack.enter_context(
+            patch.object(
+                discovery_mod,
+                "get_supervisor_client",
+                return_value=_fake_supervisor([WORKER_ADDON]),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                hass.services,
+                "async_call",
+                AsyncMock(
+                    side_effect=discovery_mod.HomeAssistantError("stdin refused")
+                ),
+            )
+        )
+        return "Could not provision the Codex worker API token"
+    if cause == "worker_no_answer":
+        stack.enter_context(
+            patch.object(
+                discovery_mod,
+                "get_supervisor_client",
+                return_value=_fake_supervisor([WORKER_ADDON]),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                hass.services, "async_call", AsyncMock(return_value=None)
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                discovery_mod.CodexCliApiClient,
+                "status",
+                AsyncMock(
+                    side_effect=discovery_mod.CodexCliApiError(
+                        "synthetic worker failure"
+                    )
+                ),
+            )
+        )
+        return "synthetic worker failure"
+    raise AssertionError(f"unexpected cause: {cause}")
 
 if HA_INSTALLED:
     from homeassistant import config_entries
@@ -295,21 +384,30 @@ if HA_INSTALLED:
 
     @pytest.mark.parametrize("cause", PAIR_FAILURE_CAUSES)
     async def test_each_pair_failure_cause_has_its_own_key_and_sentence(
-        hass: HomeAssistant, discovery: AsyncMock, cause: str
+        hass: HomeAssistant,
+        discovery: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+        cause: str,
     ) -> None:
-        """One table: each of the four causes of a failed pair shows its own key and has its own sentence.
+        """Each of the four causes of a failed pair shows its own key, logs its exception and has its own sentence.
 
         An error that carries no known cause keeps cannot_connect; the tests above hold that.
         """
-        discovery.side_effect = discovery_module.CodexCliDiscoveryError(
-            f"synthetic {cause} failure", cause
-        )
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        discovery.side_effect = discovery_module.async_discover_worker
+        with (
+            ExitStack() as stack,
+            caplog.at_level(logging.ERROR, logger=flow._LOGGER.name),
+        ):
+            expected_log = _enter_pair_failure(stack, discovery_module, hass, cause)
+            result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "user"
         assert result["errors"] == {"base": cause}
+        records = [r for r in caplog.records if r.name == flow._LOGGER.name]
+        assert len(records) == 1
+        assert expected_log in records[0].getMessage()
 
         errors = json.loads((ROOT / "translations" / "en.json").read_text(encoding="utf-8"))[
             "config"
@@ -325,39 +423,23 @@ if HA_INSTALLED:
             (config_entries.SOURCE_REAUTH, "reauth_confirm"),
             (config_entries.SOURCE_RECONFIGURE, "reconfigure"),
         ],
-        ids=["reauth-refused", "reconfigure-refused"],
+        ids=["reload-reauth-refused", "reload-reconfigure-refused"],
     )
     async def test_a_refused_reload_is_not_a_success(
         hass: HomeAssistant, discovery: AsyncMock, source: str, step_id: str
     ) -> None:
-        """A reload that the add-on refused keeps the form open with its own error; only True is a success.
-
-        The stand-in is the refusing reload plus the known-entry lookup, patched onto the real config entries
-        object, so the flow's other calls (async_get_entry, async_update_entry) are the real ones the code
-        makes. The stand-in carries async_get_known_entry, the lookup the real Home Assistant path calls;
-        without it the case fails there with a missing method instead of showing the error.
-        """
+        """A reload that the add-on refused keeps the form open with its own error; only True is a success."""
         entry = MockConfigEntry(
             domain=DOMAIN, data={"base_url": "http://previous-worker"}, unique_id=DOMAIN
         )
         entry.add_to_hass(hass)
-        with (
-            patch.object(
-                hass.config_entries, "async_reload", return_value=False
-            ) as reload_entry,
-            patch.object(
-                hass.config_entries,
-                "async_get_known_entry",
-                create=True,
-                side_effect=lambda entry_id: entry if entry_id == entry.entry_id else None,
-            ),
-        ):
-            # The stand-in answers the lookup with the entry, and with None for an entry it does not know.
-            assert hass.config_entries.async_get_known_entry(entry.entry_id) is entry
-            assert hass.config_entries.async_get_known_entry("missing-entry") is None
+        with patch.object(
+            hass.config_entries, "async_reload", return_value=False
+        ) as reload_entry:
             result = await hass.config_entries.flow.async_init(
                 DOMAIN,
                 context={"source": source, "entry_id": entry.entry_id},
+                data=entry.data if source == config_entries.SOURCE_REAUTH else None,
             )
             assert result["type"] is FlowResultType.FORM
             assert result["step_id"] == step_id
@@ -368,6 +450,17 @@ if HA_INSTALLED:
             assert result["errors"] == {"base": "reload_failed"}
             reload_entry.assert_awaited_once_with(entry.entry_id)
             assert entry.data == WORKER_DATA
+
+            reload_entry.return_value = True
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+            assert result["type"] is FlowResultType.ABORT
+            assert result["reason"] == f"{source}_successful"
+            assert reload_entry.await_count == 2
+
+        errors = json.loads((ROOT / "translations" / "en.json").read_text(encoding="utf-8"))[
+            "config"
+        ]["error"]
+        assert errors["reload_failed"]
 
 
 @pytest.mark.parametrize(
@@ -482,21 +575,63 @@ if not HA_INSTALLED:
         _loaded.update(config_flow=config_flow, discovery=discovery)
         return config_flow, discovery
 
-    def test_the_setup_error_map_keeps_a_key_for_every_cause_and_logs_the_text(caplog) -> None:
-        """Each cause of a failed pair keeps its own key, an error with no known cause keeps the old keys,
-        and every failure logs one line with the text of the exception."""
+    @pytest.mark.parametrize("cause", PAIR_FAILURE_CAUSES)
+    def test_each_pair_failure_cause_without_home_assistant(
+        caplog: pytest.LogCaptureFixture, cause: str
+    ) -> None:
+        """Each cause of a failed pair keeps its own key, logs its exception and has its own sentence."""
         config_flow, discovery = _load_real_flow_and_discovery()
-        caplog.set_level(logging.ERROR)
-        for cause in PAIR_FAILURE_CAUSES:
-            failure = discovery.CodexCliDiscoveryError(f"synthetic {cause} failure", cause)
-            assert config_flow._error_for_exception(failure) == cause
-        assert "synthetic worker_no_answer failure" in caplog.text
+        hass = SimpleNamespace(services=SimpleNamespace(async_call=AsyncMock()))
+        with (
+            ExitStack() as stack,
+            caplog.at_level(logging.ERROR, logger=config_flow._LOGGER.name),
+        ):
+            expected_log = _enter_pair_failure(stack, discovery, hass, cause)
+            with pytest.raises(discovery.CodexCliDiscoveryError) as raised:
+                asyncio.run(discovery.async_discover_worker(hass, None))
+            assert raised.value.cause == cause
+            assert config_flow._error_for_exception(raised.value) == cause
+        records = [r for r in caplog.records if r.name == config_flow._LOGGER.name]
+        assert len(records) == 1
+        assert expected_log in records[0].getMessage()
 
-        plain = discovery.CodexCliApiError("synthetic failure without a cause")
-        assert config_flow._error_for_exception(plain) == "cannot_connect"
+        errors = json.loads((ROOT / "translations" / "en.json").read_text(encoding="utf-8"))[
+            "config"
+        ]["error"]
+        assert errors[cause]
+        assert errors[cause] not in {
+            errors[other] for other in PAIR_FAILURE_CAUSES if other != cause
+        }
+
+    def test_unknown_causes_and_happy_path_without_home_assistant(
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Errors with no known cause keep the old keys and log their text; discovery's happy path still works."""
+        config_flow, discovery = _load_real_flow_and_discovery()
+        with caplog.at_level(logging.ERROR, logger=config_flow._LOGGER.name):
+            plain = discovery.CodexCliApiError("synthetic failure without a cause")
+            assert config_flow._error_for_exception(plain) == "cannot_connect"
+            rejected = discovery.CodexCliAuthError("synthetic rejection")
+            assert config_flow._error_for_exception(rejected) == "invalid_auth"
         assert "synthetic failure without a cause" in caplog.text
-        rejected = discovery.CodexCliAuthError("synthetic rejection")
-        assert config_flow._error_for_exception(rejected) == "invalid_auth"
+        assert "synthetic rejection" in caplog.text
+
+        hass = SimpleNamespace(
+            services=SimpleNamespace(async_call=AsyncMock(return_value=None))
+        )
+        with (
+            patch.object(
+                discovery,
+                "get_supervisor_client",
+                return_value=_fake_supervisor([WORKER_ADDON]),
+            ),
+            patch.object(
+                discovery.CodexCliApiClient, "status", AsyncMock(return_value={})
+            ),
+        ):
+            connection = asyncio.run(discovery.async_discover_worker(hass, None))
+        assert connection.base_url == "http://worker-host:9123"
+        assert connection.api_token
 
     class FakeConfigEntries:
         """Stand-in for the Core config entries object the flow calls."""
@@ -513,6 +648,11 @@ if not HA_INSTALLED:
         def async_get_entry(self, entry_id: str) -> object:
             return self.entry if entry_id == self.entry.entry_id else None
 
+        def async_get_known_entry(self, entry_id: str) -> object:
+            if entry_id != self.entry.entry_id:
+                raise LookupError(entry_id)
+            return self.entry
+
         def async_update_entry(self, entry: object, *, data: dict, options: dict) -> None:
             entry.data = data
             entry.options = options
@@ -521,118 +661,55 @@ if not HA_INSTALLED:
             self.reloaded.append(entry_id)
             return self.reload_result
 
-    def _run_existing_entry_steps(reload_result: bool) -> dict[str, dict]:
-        """Run both existing-entry steps of the real flow with the given reload answer; step id to result."""
-        config_flow, _ = _load_real_flow_and_discovery()
-        outcomes: dict[str, dict] = {}
-        for step_id, method in (
-            ("reauth_confirm", "async_step_reauth_confirm"),
-            ("reconfigure", "async_step_reconfigure"),
-        ):
-            entries = FakeConfigEntries(reload_result)
-            handler = config_flow.CodexCliConfigFlow()
-            handler.hass = SimpleNamespace(config_entries=entries)
-            handler.context = {"source": "reauth", "entry_id": "entry-1"}
-            with patch.object(
-                config_flow,
-                "async_discover_worker",
-                AsyncMock(return_value=SimpleNamespace(base_url="http://worker")),
-            ):
-                outcomes[step_id] = asyncio.run(getattr(handler, method)({}))
-        return outcomes
-
-    def test_a_refused_reload_is_not_a_success_without_home_assistant() -> None:
-        """A reload that the add-on refused keeps the form open with its own error; only True is a success.
-
-        Taking the reload answer out of either step, or turning its condition around, turns this red.
-        """
-        refused = _run_existing_entry_steps(False)
-        assert refused["reauth_confirm"] == {
-            "type": "form",
-            "step_id": "reauth_confirm",
-            "errors": {"base": "reload_failed"},
-        }
-        assert refused["reconfigure"] == {
-            "type": "form",
-            "step_id": "reconfigure",
-            "errors": {"base": "reload_failed"},
-        }
-
-        accepted = _run_existing_entry_steps(True)
-        assert accepted["reauth_confirm"] == {"type": "abort", "reason": "reauth_successful"}
-        assert accepted["reconfigure"] == {"type": "abort", "reason": "reconfigure_successful"}
-
-    def _fake_supervisor(addons: list) -> object:
-        """Stand-in for the Supervisor client discovery reads through."""
-
-        async def list_addons() -> list:
-            return addons
-
-        async def addon_info(slug: str) -> object:
-            for addon in addons:
-                if addon.slug == slug:
-                    return addon
-            raise LookupError(slug)
-
-        return SimpleNamespace(addons=SimpleNamespace(list=list_addons, addon_info=addon_info))
-
-    WORKER_ADDON = SimpleNamespace(
-        slug="codex_cli_worker", name="Codex CLI Worker", hostname="worker-host"
-    )
-
-    def test_a_silent_supervisor_keeps_its_own_cause_without_home_assistant() -> None:
-        """A Supervisor that does not answer raises the cause supervisor_no_answer, not a plain error."""
-        _, discovery = _load_real_flow_and_discovery()
-        with patch.object(discovery, "get_supervisor_client", side_effect=LookupError("no Supervisor")):
-            with pytest.raises(discovery.CodexCliDiscoveryError) as raised:
-                asyncio.run(discovery.async_discover_worker(SimpleNamespace(), None))
-        assert raised.value.cause == "supervisor_no_answer"
-
-    def test_an_app_that_is_not_installed_keeps_its_cause_without_home_assistant() -> None:
-        """No installed app raises the cause app_not_installed."""
-        _, discovery = _load_real_flow_and_discovery()
-        with patch.object(discovery, "get_supervisor_client", return_value=_fake_supervisor([])):
-            with pytest.raises(discovery.CodexCliDiscoveryError) as raised:
-                asyncio.run(discovery.async_discover_worker(SimpleNamespace(), None))
-        assert raised.value.cause == "app_not_installed"
-
-    def test_a_token_that_cannot_be_handed_over_keeps_its_cause_without_home_assistant() -> None:
-        """A pairing the Supervisor refuses keeps the cause token_not_provisioned through the whole loop."""
-        _, discovery = _load_real_flow_and_discovery()
-        hass = SimpleNamespace(
-            services=SimpleNamespace(
-                async_call=AsyncMock(side_effect=discovery.HomeAssistantError("stdin refused"))
-            )
-        )
-        with patch.object(discovery, "get_supervisor_client", return_value=_fake_supervisor([WORKER_ADDON])):
-            with pytest.raises(discovery.CodexCliDiscoveryError) as raised:
-                asyncio.run(discovery.async_discover_worker(hass, None))
-        assert raised.value.cause == "token_not_provisioned"
-
-    def test_a_worker_that_does_not_answer_gets_its_own_cause_without_home_assistant() -> None:
-        """A paired worker that never answers is wrapped with the cause worker_no_answer."""
-        _, discovery = _load_real_flow_and_discovery()
-        hass = SimpleNamespace(services=SimpleNamespace(async_call=AsyncMock(return_value=None)))
-        with (
-            patch.object(discovery, "get_supervisor_client", return_value=_fake_supervisor([WORKER_ADDON])),
-            patch.object(
-                discovery.CodexCliApiClient,
-                "status",
-                AsyncMock(side_effect=discovery.CodexCliApiError("synthetic worker failure")),
+    @pytest.mark.parametrize(
+        ("source", "method", "reload_result", "expected"),
+        [
+            (
+                "reauth",
+                "async_step_reauth_confirm",
+                False,
+                {"type": "form", "step_id": "reauth_confirm", "errors": {"base": "reload_failed"}},
             ),
+            (
+                "reconfigure",
+                "async_step_reconfigure",
+                False,
+                {"type": "form", "step_id": "reconfigure", "errors": {"base": "reload_failed"}},
+            ),
+            (
+                "reauth",
+                "async_step_reauth_confirm",
+                True,
+                {"type": "abort", "reason": "reauth_successful"},
+            ),
+            (
+                "reconfigure",
+                "async_step_reconfigure",
+                True,
+                {"type": "abort", "reason": "reconfigure_successful"},
+            ),
+        ],
+        ids=[
+            "reload-reauth-refused",
+            "reload-reconfigure-refused",
+            "reload-reauth-accepted",
+            "reload-reconfigure-accepted",
+        ],
+    )
+    def test_reload_result_without_home_assistant(
+        source: str, method: str, reload_result: bool, expected: dict
+    ) -> None:
+        """A reload that the add-on refused keeps the form open with its own error; only True is a success."""
+        config_flow, _ = _load_real_flow_and_discovery()
+        entries = FakeConfigEntries(reload_result)
+        handler = config_flow.CodexCliConfigFlow()
+        handler.hass = SimpleNamespace(config_entries=entries)
+        handler.context = {"source": source, "entry_id": "entry-1"}
+        with patch.object(
+            config_flow,
+            "async_discover_worker",
+            AsyncMock(return_value=SimpleNamespace(base_url="http://worker")),
         ):
-            with pytest.raises(discovery.CodexCliDiscoveryError) as raised:
-                asyncio.run(discovery.async_discover_worker(hass, None))
-        assert raised.value.cause == "worker_no_answer"
-
-    def test_discovery_still_returns_the_worker_connection_without_home_assistant() -> None:
-        """The happy path still works: the connection names the app's host, and the integration's token is not empty."""
-        _, discovery = _load_real_flow_and_discovery()
-        hass = SimpleNamespace(services=SimpleNamespace(async_call=AsyncMock(return_value=None)))
-        with (
-            patch.object(discovery, "get_supervisor_client", return_value=_fake_supervisor([WORKER_ADDON])),
-            patch.object(discovery.CodexCliApiClient, "status", AsyncMock(return_value={})),
-        ):
-            connection = asyncio.run(discovery.async_discover_worker(hass, None))
-        assert connection.base_url == "http://worker-host:9123"
-        assert connection.api_token
+            outcome = asyncio.run(getattr(handler, method)({}))
+        assert outcome == expected
+        assert entries.reloaded == ["entry-1"]
