@@ -1,1 +1,0 @@
-**Text and PDF files can be sent again when Home Assistant is opened over http.** Document uploads now fall back when the browser does not provide `crypto.randomUUID` on a plain HTTP address, as photo uploads already do.

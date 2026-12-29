@@ -297,6 +297,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.7.0-beta.7 | A test build of 0.7: Remote Control is part of the full release, text and PDF files can be sent again over http, and three sentences of the documents are corrected. |
 | 0.7.0-beta.6 | A test build of 0.7: a narrower list of folders left out of a backup, the newest Home Assistant log lines, and two clearer texts on the page. |
 | 0.7.0-beta.5 | A test build of 0.7: faster changes of one automation, script or scene, and clearer words for Remote Control. |
 | 0.7.0-beta.4 | A test build of 0.7: no second "Go ahead" question, and "Take back" for a chat that your phone holds. |

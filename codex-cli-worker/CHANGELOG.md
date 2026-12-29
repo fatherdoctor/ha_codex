@@ -1,13 +1,13 @@
 # Changelog
 
-## 0.7.0-beta.6 - 2026-12-28
+## 0.7.0-beta.7 - 2026-12-28
 
-A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.5 are listed here.
+A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.6 are listed here.
 
 ### All changes
 
-- **A backup leaves out only the add-on's own folders.**
-- **A read of the Home Assistant log keeps its newest lines.**
-- **Two texts on the page are clearer: the one that asks for a restart after an update, and the one on the GitHub card.**
+- **Remote Control is part of the full release.**
+- **Text and PDF files can be sent again when Home Assistant is opened over http.**
+- **Three sentences of the add-on documents are corrected.**
 
 [Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)
