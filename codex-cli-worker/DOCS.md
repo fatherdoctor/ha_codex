@@ -261,7 +261,7 @@ network. An uninstall takes the app and its own data and settings away. For this
 
 ## How Codex works with Home Assistant
 
-Codex has the app's own access to Home Assistant, as in the Claude Code add-on. The key to Home Assistant is in the
+Codex has the app's own access to Home Assistant. The key to Home Assistant is in the
 environment of every command Codex runs, in a chat, in a scheduled run, under remote control and in the terminal:
 `SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and the address as `HA_URL` (`http://supervisor/core`). The app
 hides the key's value in logs, steps and permission cards. The options **Home Assistant access token** and
@@ -403,7 +403,7 @@ More: [Terminal](https://github.com/fatherdoctor/ha_codex/blob/main/docs/app-ref
 
 ## Your files
 
-- Inside the app your Home Assistant configuration is at `/homeassistant`, as in the Claude add-on (before 0.6 it was
+- Inside the app your Home Assistant configuration is at `/homeassistant` (before 0.6 it was
   `/config`; Home Assistant itself still calls it `/config`), and `/share` is shared with other apps.
 - Codex starts each chat in its working folder, `/media/.agents/codex`, for its notes and drafts. In Ask for approval
   and Approve for me, it may write in `/homeassistant`, `/share`, `/media` and `/addon_config` (the app's own folder)

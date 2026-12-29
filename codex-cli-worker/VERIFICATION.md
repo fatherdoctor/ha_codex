@@ -2,7 +2,7 @@
 
 **Codex can check its own work in Home Assistant during a task:** find an entity by name, read fresh entity state,
 run the configuration check, read Core logs and read a dashboard's configuration back. From 0.7 these checks run
-with the app's own access to Home Assistant, as in the Claude Code add-on: the key is in the environment of the
+with the app's own access to Home Assistant: the key is in the environment of the
 commands Codex runs, so they need no Home Assistant password and no long-lived token, and the `HA_TOKEN` option has
 no effect (see [Credential and recovery boundaries](#credential-and-recovery-boundaries)).
 
@@ -35,7 +35,7 @@ state again.
 ## Authentication
 
 From 0.7 Codex reads entities, runs the configuration check and reads dashboards with the key in its environment,
-as in the Claude Code add-on, not with a role of its own. The app does have the Supervisor role `manager` from 0.6,
+not with a role of its own. The app does have the Supervisor role `manager` from 0.6,
 and from 0.7 a command of Codex can use it with the key in its environment, for example with `ha` to manage apps
 (add-ons); see "Managing apps (add-ons)" in the app reference. The app creates no Home Assistant user.
 
@@ -53,8 +53,8 @@ their old schedule, seven days after they were taken, and the chat no longer sho
 
 ## Credential and recovery boundaries
 
-From 0.7 the key to Home Assistant **is** in the environment of every command Codex runs, as in the Claude Code
-add-on: `SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and `HA_URL` (`http://supervisor/core`). The app hides
+From 0.7 the key to Home Assistant **is** in the environment of every command Codex runs:
+`SUPERVISOR_TOKEN`, `HA_TOKEN` with the same value, and `HA_URL` (`http://supervisor/core`). The app hides
 the key's value in logs, steps and permission cards; the options `HA_TOKEN` and `ha_url` have no effect, and a
 value an earlier version saved can stay. The sandbox has no network, so in Ask for approval a user is asked before
 a command that uses the key. Secret files, which are every

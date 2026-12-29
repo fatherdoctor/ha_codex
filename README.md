@@ -28,7 +28,7 @@ on a test Home Assistant first.
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
-- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
+- Codex works with Home Assistant using the app's own access: the key to Home Assistant (`SUPERVISOR_TOKEN`,
   `HA_TOKEN`) is in the environment of its commands, it uses the Home Assistant MCP server first, and for the rest
   the shell with `ha`, `curl` and `ha-ws`. In Ask for approval each command that uses the key shows a card
   ([How Codex works with Home Assistant](codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant)).
@@ -193,11 +193,11 @@ a web address or more than one choice from a list.
 
 ## Safety
 
-Codex's own permission modes and the sandbox are the protection, as in the Claude add-on. The app adds no command
+Codex's own permission modes and the sandbox are the protection. The app adds no command
 check of its own.
 
 - **The sandbox.** Commands run with their own user, mount, process and network space. The sandbox hides the app's
-  own private files. It hides nothing in `/homeassistant`, as in the Claude add-on: `secrets.yaml` and `.storage` are left
+  own private files. It hides nothing in `/homeassistant`: `secrets.yaml` and `.storage` are left
   to your `AGENTS.md`.
 - **Complete cards.** A command or file change that is incomplete, too large or redacted can be denied but never
   allowed: its card has no **Allow once** button.
@@ -304,7 +304,7 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 | 0.7.0-beta.5 | A test build of 0.7: faster changes of one automation, script or scene, and clearer words for Remote Control. |
 | 0.7.0-beta.4 | A test build of 0.7: no second "Go ahead" question, and "Take back" for a chat that your phone holds. |
 | 0.7.0-beta.3 | A test build of 0.7: Stop also ends the helpers that Codex started in a chat. |
-| 0.7.0-beta.2 | A test build of 0.7: Codex works with Home Assistant as in the Claude Code add-on, through the Home Assistant MCP server and the shell. |
+| 0.7.0-beta.2 | A test build of 0.7: Codex works with Home Assistant using the app's own access, through the Home Assistant MCP server and the shell. |
 | 0.7.0-beta.1 | A test build of 0.7: what 0.6.1-beta.1 had, a card for questions with choices, a dot on answers not yet seen, a line when the connection is lost, and Remote Control back. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.1-beta.1 | A test build with parts of 0.7: a terminal with the Codex command line, your own skills, slash commands, a choice of working folder, two chats at once, guides for a new automation or device, and picture editing. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on a touch screen; a schedule in three choices, and scheduled runs that never wait for a permission; GitHub in three steps. Turn on the backup in the update window, and restart Home Assistant once after the update. |

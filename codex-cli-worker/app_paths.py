@@ -1,7 +1,7 @@
 """Where Home Assistant's configuration folder is inside the app's container.
 
-config.yaml maps homeassistant_config at /homeassistant, the Supervisor's default and the path the Claude add-on
-uses, so a path copied from one assistant works in the other. Every module reads the folder from CONFIG_ROOT;
+config.yaml maps homeassistant_config at /homeassistant, the Supervisor's default path. Every module reads the
+folder from CONFIG_ROOT;
 tests/test_config_root.py fails on any other spelling of it in the worker's code.
 
 run.sh also runs this file before the server starts: it gives the owner's skills a folder that is in the app's backup,

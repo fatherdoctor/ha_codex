@@ -79,7 +79,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     requests \
     websocket-client
 
-# The `ha` command, the Supervisor's own command line, for the commands Codex runs (as in the Claude add-on). Apache-2.0,
+# The `ha` command, the Supervisor's own command line, for the commands Codex runs. Apache-2.0,
 # https://github.com/home-assistant/cli. The program cannot print its version, so the SHA-256 sums are what pins it.
 ARG HA_CLI_VERSION=5.2.0
 ARG HA_CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987e7479
