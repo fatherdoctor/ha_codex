@@ -21,17 +21,17 @@ OPTIONS = {
     "git_author_name": ("commit author and committer", "server.py", "test_git_author.py"),
     "git_author_email": ("commit author and committer", "server.py", "test_git_author.py"),
     "github_client_id": ("GitHub sign-in", "server.py", "test_github_routes.py"),
-    "task_timeout_seconds": ("run time limit for a task", "server.py", "test_server.py"),
+    "task_timeout_seconds": ("run time limit for a task", "server.py", "test_server_more.py"),
     "task_stall_seconds": ("stop a task that goes silent", "server.py", "test_sign_in_watchdog.py"),
     "simultaneous_chats": ("how many chats can work at the same time", "server.py", "test_parallel_chats.py"),
     "full_snapshot": ("archive of the config folder before a message", "server.py", "test_backups.py"),
     "backup_retention_days": ("how long backups are kept", "server.py", "test_backups.py"),
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),
-    "local_docs": ("local copy of the Home Assistant documentation", "server.py", "test_local_docs.py"),
+    "local_docs": ("local copy of the Home Assistant documentation", "ha_docs.py", "test_local_docs.py"),
     "warm_start": ("keep Codex running between messages", "server.py", "test_live_exchange.py"),
     # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
-    "ha_url": ("none: Codex gets the Supervisor's address", "core_address.py", "test_core_address.py"),
-    "HA_TOKEN": ("only the mask of a value that is still saved", "server.py", "test_ha_data.py"),
+    "ha_url": ("none: Codex gets the Supervisor's address", None, "test_ha_url_review.py"),
+    "HA_TOKEN": ("only the mask of a value that is still saved", "masking.py", "test_ha_data.py"),
     "remote_control_name": ("machine name in the ChatGPT app", "server.py", "test_remote_name_and_first_reply.py"),
     "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
@@ -70,6 +70,12 @@ class ConfigurationOptionsTests(unittest.TestCase):
     def test_each_option_is_read_by_its_feature(self):
         for key, (_feature, source, _test) in OPTIONS.items():
             with self.subTest(option=key):
+                if source is None:
+                    self.assertIn(key, NO_EFFECT)
+                    for module in WORKER.glob("*.py"):
+                        text = module.read_text(encoding="utf-8")
+                        self.assertNotRegex(text, read_form(key, text), f"{module.name} reads {key}")
+                    continue
                 text = (WORKER / source).read_text(encoding="utf-8")
                 self.assertRegex(text, read_form(key, text), f"{source} never reads {key} with .get or [ ]")
 

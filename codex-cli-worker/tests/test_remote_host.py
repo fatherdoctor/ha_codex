@@ -221,6 +221,7 @@ class StopAndBusyTests(unittest.TestCase):
             deadline = time.monotonic() + 10
             while house.host.snapshot()["state"] != "off" and time.monotonic() < deadline:
                 time.sleep(0.005)
+            self.assertEqual(house.host.snapshot()["state"], "off")
             self.assertEqual(house.host.start()["state"], "starting")
         self.assertEqual(house.settled()["state"], "ready")
         stop.join(10)

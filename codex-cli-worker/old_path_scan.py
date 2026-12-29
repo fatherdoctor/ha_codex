@@ -107,7 +107,7 @@ def notification_message(findings: list[Finding]) -> str:
     """The notification text: what moved, where the owner's text still says the old path, and what to change."""
     places = "\n".join(f"- {describe(finding)}" for finding in findings)
     return (
-        f"Inside the Codex app, Home Assistant's configuration folder is now {CONFIG_ROOT}, as in the Claude add-on. "
+        f"Inside the Codex app, Home Assistant's configuration folder is now {CONFIG_ROOT}. "
         f"{OLD_CONFIG_ROOT} no longer exists inside the app. Home Assistant and your files did not move.\n\n"
         f"Your own text still names {OLD_CONFIG_ROOT}/ here:\n{places}\n\n"
         f"Open the Codex app and change these paths to {CONFIG_ROOT}/. Leave {OLD_CONFIG_ROOT}/ in Home Assistant's "

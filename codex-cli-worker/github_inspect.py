@@ -219,7 +219,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
             repositories: dict[str, dict[str, Any]] = {}
             for installation in installations:
                 inst_id = installation.get("id")
-                if not isinstance(inst_id, int):
+                if type(inst_id) is not int:
                     continue
                 inst_permissions = installation.get("permissions") if isinstance(installation.get("permissions"), dict) else {}
                 live["installations"].append({"id": inst_id, "account": str((installation.get("account") or {}).get("login") or ""),

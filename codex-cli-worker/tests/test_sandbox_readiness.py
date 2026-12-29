@@ -66,9 +66,16 @@ class CodexSandboxReadinessTests(unittest.TestCase):
 
     def test_unsupported_mode_never_executes(self) -> None:
         """An unknown mode or danger-full-access fails the probe without running a command."""
-        with patch.object(server.subprocess, "run") as run:
+        with (
+            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server, "codex_env", return_value={}),
+            patch.object(server.subprocess, "run") as run,
+        ):
             for mode in ("unexpected", "danger-full-access"):
-                self.assertFalse(server._codex_sandbox_probe(mode)["ok"])
+                with self.subTest(mode=mode):
+                    result = server._codex_sandbox_probe(mode)
+                    self.assertFalse(result["ok"])
+                    self.assertIn("Unsupported sandbox mode", result["error"])
         run.assert_not_called()
 
     def test_timeout_and_launch_failure_are_reported(self) -> None:

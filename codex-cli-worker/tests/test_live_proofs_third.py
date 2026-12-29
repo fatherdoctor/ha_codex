@@ -1,4 +1,4 @@
-"""P13 of the long-lived Codex design, and the two checks that start no tool program.
+"""P13 of the long-lived Codex design, and the checks that start no tool program.
 
 test_live_proofs.py says what each proof checks and how to run them, and holds the helpers and the stand-ins used
 here: ScriptedModel, AppServer, the relay, the process helpers and THREAD. The names imported from it are the same
@@ -9,13 +9,14 @@ objects the proofs there use, so what is proved here is proved of the pinned pro
   refused, and the worker's own session steers the same live turn, bound to one session, one thread and the
   expected turn.
 - SandboxGitIdentity: git resolves the worker's own identity, and a repository's own, inside the sandbox.
+- SandboxWorkbook and SandboxPicture: the Python that Codex commands run can read and write spreadsheets and pictures.
 - CloseWaitsForChildren: AppServer.close ends what the app-server started, so the test's folder can go.
 
 No account and no network. P13 puts a local HTTP server in the model's place and starts no tool program; it skips
 when the pinned CLI is not present, and fails instead when HA_TEST_REQUIRE_CODEX=1 (the Verification checks
-container job sets it). The git identity check runs only under HA_TEST_REQUIRE_CODEX=1. The close check needs no
+container job sets it). The git identity, spreadsheet and picture checks run only under HA_TEST_REQUIRE_CODEX=1. The close check needs no
 Codex: it puts a stand-in binary in its place. HA_TEST_CODEX=<path to the codex binary of the pinned package>
-(SANDBOX_TESTING.md) names the binary for the two checks that run it.
+(SANDBOX_TESTING.md) names the binary for the checks that run it.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -75,6 +77,81 @@ sys.stdin.read()
 
 
 @unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
+class SandboxWorkbook(unittest.TestCase):
+    """The image ships spreadsheet support for the Python that Codex commands run."""
+
+    def test_openpyxl_round_trip(self) -> None:
+        create = textwrap.dedent("""
+            from openpyxl import Workbook
+
+            book = Workbook()
+            book.active["A1"] = "=SUM(1,2)"
+            book.save("example.xlsx")
+        """)
+        read = textwrap.dedent("""
+            from openpyxl import load_workbook
+
+            book = load_workbook("example.xlsx", read_only=True)
+            print(book.active["A1"].value)
+            book.close()
+        """)
+        with tempfile.TemporaryDirectory() as work:
+            # Saving a workbook needs temporary files. Reading an existing workbook does not.
+            for mode, script, expected in (("workspace-write", create, ""), ("read-only", read, "=SUM(1,2)")):
+                result = subprocess.run(
+                    [CODEX, "sandbox", "--config", f'sandbox_mode="{mode}"',
+                     "--config", "check_for_update_on_startup=false", "--", "python3", "-I", "-c", script],
+                    cwd=work, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, f"{mode}: {result.stderr}")
+                self.assertEqual(result.stdout.strip(), expected, mode)
+
+
+@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
+class SandboxPicture(unittest.TestCase):
+    """The image ships picture support for the Python that Codex commands run."""
+
+    def test_pictures_are_cropped_resized_and_converted(self) -> None:
+        # The left half is red and the right half is blue; the crop keeps the right half.
+        make = textwrap.dedent("""
+            import sys
+            from PIL import Image
+
+            picture = Image.new("RGB", (128, 64), "red")
+            picture.paste("blue", (64, 0, 128, 64))
+            picture.save("photo", format=sys.argv[1])
+        """)
+        shrink = textwrap.dedent("""
+            import sys
+            from PIL import Image
+
+            with Image.open("photo") as picture:
+                assert picture.format == sys.argv[1], picture.format
+                picture.crop((64, 0, 128, 64)).resize((32, 32)).save("small", format=sys.argv[2])
+        """)
+        read = textwrap.dedent("""
+            from PIL import Image
+
+            with Image.open("small") as picture:
+                red, _green, blue = picture.convert("RGB").getpixel((16, 16))
+                print(picture.format, *picture.size, "blue" if blue > 200 and red < 50 else (red, blue))
+        """)
+        # Each format is made once, made smaller once and read back once.
+        for source, target in (("PNG", "JPEG"), ("JPEG", "WEBP"), ("WEBP", "PNG")):
+            with self.subTest(source=source, target=target), tempfile.TemporaryDirectory() as work:
+                for mode, script, expected in (("workspace-write", make, ""), ("workspace-write", shrink, ""),
+                                               ("read-only", read, f"{target} 32 32 blue")):
+                    result = subprocess.run(
+                        [CODEX, "sandbox", "--config", f'sandbox_mode="{mode}"',
+                         "--config", "check_for_update_on_startup=false", "--", "python3", "-I", "-c", script,
+                         source, target],
+                        cwd=work, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, f"{mode}: {result.stderr}")
+                    self.assertEqual(result.stdout.strip(), expected, mode)
+
+
+@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
 class SandboxGitIdentity(unittest.TestCase):
     def test_git_resolves_worker_and_repository_identities_in_the_sandbox(self) -> None:
         import server
@@ -114,6 +191,7 @@ class CloseWaitsForChildren(unittest.TestCase):
 
     def test_close_ends_the_children_before_the_folder_goes(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="ha-live-proofs-close-")
+        self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / "workspace").mkdir()
         program = root / "codex"
@@ -133,6 +211,7 @@ class CloseWaitsForChildren(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         app = AppServer(root, model)
+        self.addCleanup(app.close)
         pids = root / "codex-home" / "pids"
         deadline = time.monotonic() + WAIT
         while not pids.exists() and time.monotonic() < deadline:

@@ -18,14 +18,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
-from chat_stores import fresh_data, fresh_verification
+from chat_stores import fresh_data
 import approvals
 import github_access
-import ha_call_mcp
 import ha_data_mcp
 import tool_threads
-import verification_mcp
-from ha_call import HomeAssistantCall
 from ha_data import DataError
 
 CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
@@ -121,9 +118,9 @@ class ToolThreadsCorpus(unittest.TestCase):
 
 
 class BridgesSendTheThreadId(unittest.TestCase):
-    """Each tool program sends the id from _meta, never one from the arguments and never a key."""
+    """The data bridge sends the id from _meta, never one from the arguments and never a key."""
 
-    def call(self, module, function, name):
+    def call(self, module, function, name, arguments=None):
         sent = {}
 
         def capture(*args):
@@ -131,41 +128,21 @@ class BridgesSendTheThreadId(unittest.TestCase):
             return {"status": "observed"}
 
         request = {"method": "tools/call", "id": 1,
-                   "params": {"name": name, "arguments": {}, "_meta": {"threadId": CHAT}}}
+                   "params": {"name": name, "arguments": {} if arguments is None else arguments,
+                              "_meta": {"threadId": CHAT}}}
         with patch.object(module, function, capture):
             module.respond(request)
         return sent["args"]
 
-    def test_verification_and_data_and_call_bridges(self):
-        self.assertEqual(self.call(verification_mcp, "verify", "verify")[-1], CHAT)
-        self.assertEqual(self.call(ha_data_mcp, "fetch", "history")[-1], CHAT)
-        self.assertEqual(self.call(ha_call_mcp, "call", "call")[-1], CHAT)
+    def test_the_data_bridge(self):
+        self.assertEqual(self.call(ha_data_mcp, "fetch", "exchange_info")[-1], CHAT)
 
-    def test_the_call_bridge_sends_no_key_and_uses_the_socket_it_is_given(self):
-        sent = []
-
-        class Socket:
-            def __init__(self, *args): pass
-            def __enter__(self): return self
-            def __exit__(self, *args): return False
-            def settimeout(self, value): pass
-            def connect(self, path): sent.append(path)
-            def sendall(self, data): sent.append(data)
-            def makefile(self, mode):
-                import io
-                return io.BytesIO(b'{"status": "refused"}\n')
-
-        with patch.object(ha_call_mcp.socket, "socket", Socket):
-            with patch.dict("os.environ", {"HA_CALL_SOCKET": "/synthetic/app.sock", "HA_CALL_CAPABILITY": "old-key"}):
-                ha_call_mcp.call({}, CHAT)
-            with patch.dict("os.environ", {}) as environment:
-                environment.pop("HA_CALL_SOCKET", None)
-                ha_call_mcp.call({}, CHAT)
-        self.assertEqual(sent[0], "/synthetic/app.sock")
-        self.assertEqual(sent[2], "/data/ha-call.sock")
-        for request in (sent[1], sent[3]):
-            self.assertIn(('"thread_id": "%s"' % CHAT).encode(), request)
-            self.assertNotIn(b"capability", request)
+    def test_the_socket_not_a_key_says_who_asks(self):
+        """The bridge answers for the chat its socket carries; an id or a key in the arguments names no other chat."""
+        for arguments in ({}, {"thread_id": OTHER, "capability": "not-a-chat"}):
+            with self.subTest(arguments=arguments):
+                name, given, thread_id = self.call(ha_data_mcp, "fetch", "exchange_info", arguments)
+                self.assertEqual((name, given, thread_id), ("exchange_info", arguments, CHAT))
 
 
 class TwoChats(unittest.TestCase):
@@ -187,23 +164,19 @@ class TwoChats(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.data = fresh_data(server, self.root / "ha-data")
-        self.checks = fresh_verification(server)
-        self.calls = HomeAssistantCall(server.store, server.ha_token)
         for task_id, thread_id in (("a", CHAT), ("b", OTHER)):
             server.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
             tool_threads.CHATS.bind(task_id, thread_id)
             self.addCleanup(tool_threads.CHATS.release, task_id)
             self.data.begin(task_id)
             self.data.set_exchange_info(task_id, {"backup_folder": "folder-" + task_id})
-            self.checks.begin(task_id)
-        self.calls.begin("a")  # a person attends chat a; chat b is a scheduled run
 
     def info(self, thread_id):
         return self.data.dispatch({"operation": "exchange_info", "thread_id": thread_id})
 
 
 class ModulesFindTheChat(TwoChats):
-    """The three checks of the design, section 6, in each module that answers a tool request."""
+    """The checks of the design, section 6, in each module that answers a tool request."""
 
     def info(self, thread_id):
         return self.data.dispatch({"operation": "exchange_info", "thread_id": thread_id})
@@ -216,13 +189,6 @@ class ModulesFindTheChat(TwoChats):
             accepted.append("ha_data")
         except DataError:
             pass
-        try:
-            self.checks.dispatch({"operation": "unsupported", "thread_id": thread_id})
-            accepted.append("verification")
-        except ValueError:
-            pass
-        if self.calls.task_for({"thread_id": thread_id, "arguments": {}}) is not None:
-            accepted.append("ha_call")
         if github_access.find_task_by_thread(self.data, thread_id) is not None:
             accepted.append("github")
         return accepted
@@ -241,11 +207,10 @@ class ModulesFindTheChat(TwoChats):
     def test_no_running_exchange_is_refused(self):
         for outcome in ("ended", "canceled", "completed", "released"):
             with self.subTest(outcome=outcome):
+                self.doCleanups()
                 self.setUp()
                 if outcome == "ended":
                     self.data.end("a")
-                    self.checks.end("a")
-                    self.calls.end("a")
                 elif outcome == "canceled":
                     server.tasks["a"]["cancellation_requested"] = True
                 elif outcome == "completed":
@@ -255,25 +220,6 @@ class ModulesFindTheChat(TwoChats):
                 self.assertEqual(self.refused_everywhere(CHAT), [])
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")
 
-    def test_a_query_of_one_chat_does_not_count_for_the_other(self):
-        self.data.queries["a"] = 5
-        self.assertEqual(self.data.queries["b"], 0)
-        self.assertEqual(self.data.exchange_for(OTHER)[0], "b")
-
-    def test_the_call_tool_needs_a_running_exchange_of_that_chat(self):
-        self.assertEqual(self.calls.task_for({"thread_id": CHAT, "arguments": {}}), "a")
-        self.assertIsNone(self.calls.task_for({"thread_id": OTHER, "arguments": {}}))
-        answer = self.calls.dispatch({"thread_id": OTHER, "arguments": {"service": "light.turn_off"}})
-        self.assertEqual(answer["status"], "unavailable")
-
-    def test_the_socket_not_a_key_says_who_asks(self):
-        # The chat socket answers only a running chat's thread; nothing on it is ever the relay's.
-        for payload in ({"arguments": {}}, {"capability": "invented-key", "arguments": {}},
-                        {"thread_id": "remote-control", "arguments": {}}):
-            with self.subTest(payload=payload):
-                self.assertIsNone(self.calls.task_for(payload))
-        self.assertEqual(self.calls.task_for({"capability": "invented-key", "thread_id": CHAT, "arguments": {}}), "a")
-
     def test_a_scheduling_request_needs_the_thread_id(self):
         with patch.object(server.schedule_service.worker, "ha_data", self.data):
             with self.assertRaises(ValueError):
@@ -282,6 +228,22 @@ class ModulesFindTheChat(TwoChats):
             with self.assertRaisesRegex(ValueError, "ended"):
                 server.schedule_service.dispatch({"operation": "list_schedules", "arguments": {},
                                                   "thread_id": "00000000-0000-0000-0000-000000000000"})
+
+    def test_a_key_field_neither_opens_nor_closes_a_chat(self):
+        """A capability key of the old bridges names no chat: it opens none on its own, and a refused one closes none."""
+        with self.assertRaisesRegex(DataError, "No running exchange"):
+            self.data.dispatch({"operation": "exchange_info", "capability": self.data.capabilities["a"]})
+        before = self.data.capabilities["a"]
+        with self.assertRaisesRegex(DataError, "exchange_info takes no arguments"):
+            self.data.dispatch({"operation": "exchange_info", "thread_id": CHAT, "capability": "not-a-chat"})
+        self.assertEqual(self.data.capabilities["a"], before)
+        self.assertEqual(self.info(CHAT)["backup_folder"], "folder-a")  # The chat that asked is still open.
+
+    def test_a_stray_key_field_never_names_a_chat(self):
+        """A field of another chat's id is a stray argument, not the chat that asks; the other chat is untouched."""
+        with self.assertRaisesRegex(DataError, "exchange_info takes no arguments"):
+            self.data.dispatch({"operation": "exchange_info", "thread_id": CHAT, "asked_by": OTHER})
+        self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")
 
 
 class TheChatHoldsNoKey(unittest.TestCase):
@@ -407,6 +369,7 @@ class TheWorkerBindsAndReleases(TwoChats):
     def test_a_model_written_target_cannot_take_another_chat(self):
         for tool in ("sendInput", "wait"):
             with self.subTest(tool=tool):
+                self.doCleanups()
                 self.setUp()
                 session, _holder = self.exchange("a", CHAT)
                 session._item("item/started", collab_item(tool, [OTHER]))
@@ -414,22 +377,9 @@ class TheWorkerBindsAndReleases(TwoChats):
                 # Even an agent.threads event of this chat that names b's thread leaves it with b.
                 session.on_event({"type": "agent.threads", "parent": CHAT, "threads": [OTHER]})
                 self.assertEqual(tool_threads.CHATS.task_for(OTHER), "b")                                # R3
-                self.assertIsNone(self.calls.task_for({"thread_id": OTHER, "arguments": {}}))             # R4
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")                           # R6
                 tool_threads.CHATS.release("a")
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")                           # R5
-
-    def test_a_stray_key_field_never_names_a_chat(self):
-        with self.assertRaises(ValueError):
-            self.checks.dispatch({"operation": "unsupported", "capability": self.checks.capabilities["a"]})
-        self.checks.dispatch({"operation": "unsupported", "thread_id": CHAT,
-                              "capability": self.checks.capabilities["b"]})
-        self.assertFalse(server.tasks["b"].get("verification"))
-
-    def test_a_key_field_neither_opens_nor_closes_a_chat(self):
-        # The chat socket reads no key; the thread id alone names the chat.
-        self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
-        self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))
 
     def test_a_follow_up_leaves_its_thread_unbound_during_preparation(self):
         follow_up = "cccccccc-dddd-4eee-8fff-000000000000"
@@ -441,7 +391,7 @@ class TheWorkerBindsAndReleases(TwoChats):
             raise StopRun
 
         with patch.object(server, "start_activity", side_effect=stop_here), \
-             patch.object(server, "verification", self.checks), patch.object(server, "ha_data", self.data):
+             patch.object(server, "ha_data", self.data):
             with self.assertRaises(StopRun):
                 server.run_task("c", "And the back door?", follow_up, "And the back door?")
         tool_threads.CHATS.release("c")
@@ -457,7 +407,7 @@ class TheWorkerBindsAndReleases(TwoChats):
                  for name in ("record_diagnostic", "finish_activity", "remove_run_artifacts", "start_next_queued",
                               "cleanup_backups")}
         with patch.object(server, "run_task", side_effect=run), \
-             patch.object(server, "verification", self.checks), patch.object(server, "ha_data", self.data):
+             patch.object(server, "ha_data", self.data):
             for patcher in quiet.values():
                 patcher.start()
             try:
@@ -488,7 +438,7 @@ class TheEndAndTheLog(TwoChats):
                               "cleanup_backups")]
         with patch.object(server, "run_task", lambda *_args: None), \
              patch.dict(server.approval_sessions, {"a": LateSession()}), \
-             patch.object(server, "verification", self.checks), patch.object(server, "ha_data", self.data):
+             patch.object(server, "ha_data", self.data):
             for patcher in quiet:
                 patcher.start()
             try:

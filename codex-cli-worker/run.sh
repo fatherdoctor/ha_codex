@@ -6,23 +6,46 @@ export CODEX_HOME=/data/codex-home
 export HOME=/data
 export PYTHONDONTWRITEBYTECODE=1
 
+read_option() {
+    python3 - "$1" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path("/data/options.json")
+try:
+    data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+except (OSError, UnicodeDecodeError, ValueError):
+    data = {}
+value = data.get(sys.argv[1]) if isinstance(data, dict) else None
+print(value or "" if isinstance(value, (str, int, float)) and not isinstance(value, bool) else "")
+PY
+}
+
 token_file=/data/worker_api_token
-legacy_token="$(python3 -c 'import json, pathlib; p=pathlib.Path("/data/options.json"); data=json.loads(p.read_text()) if p.exists() else {}; print(data.get("api_token") or "")')"
+legacy_token="$(read_option api_token)"
 
 if [ ! -s "${token_file}" ]; then
+    (
+        umask 077
+        rm -f "${token_file}"
+        if [ -n "${legacy_token}" ]; then
+            printf '%s' "${legacy_token}" > "${token_file}"
+        else
+            python3 -c 'import pathlib, secrets; pathlib.Path("/data/worker_api_token").write_text(secrets.token_urlsafe(32), encoding="utf-8")'
+        fi
+    )
     if [ -n "${legacy_token}" ]; then
-        printf '%s' "${legacy_token}" > "${token_file}"
         bashio::log.info "Migrated worker API token from app options into private app storage."
     else
-        python3 -c 'import pathlib, secrets; pathlib.Path("/data/worker_api_token").write_text(secrets.token_urlsafe(32), encoding="utf-8")'
         bashio::log.info "Generated a random worker API token in private app storage."
     fi
     chmod 600 "${token_file}"
 fi
 
 if [ -n "${legacy_token}" ]; then
-    bashio::addon.option 'api_token'
-    bashio::log.info "Removed legacy worker API token from app options."
+    if bashio::addon.option 'api_token'; then
+        bashio::log.info "Removed legacy worker API token from app options."
+    else
+        bashio::log.warning "Could not remove legacy worker API token from app options."
+    fi
 fi
 
 # Versions before 0.4 shipped model_pin as gpt-6.1-sol. Clear exactly that value once, on the first start
@@ -31,7 +54,7 @@ fi
 pin_marker=/data/model_pin_default_cleared
 if [ ! -e "${pin_marker}" ]; then
     : > "${pin_marker}"
-    old_pin="$(python3 -c 'import json, pathlib; p=pathlib.Path("/data/options.json"); data=json.loads(p.read_text()) if p.exists() else {}; print(data.get("model_pin") or "")')"
+    old_pin="$(read_option model_pin)"
     if [ "${old_pin}" = "gpt-6.1-sol" ]; then
         if bashio::addon.option 'model_pin'; then
             export MODEL_PIN_CLEARED=1

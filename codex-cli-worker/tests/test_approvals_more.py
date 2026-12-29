@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from test_approvals import Transport  # first: it sets the import path, and brings the transport of both files
+import approvals
 from approvals import AppServerSession, COMMAND_APPROVAL
 
 
@@ -244,6 +245,15 @@ class SharedConnectionTests(unittest.TestCase):
         self.assertTrue(session.turn_running)
         self.assertEqual([item.get("method") for item in writer.messages()],
                          ["initialize", "initialized", "thread/start", "turn/start"])
+
+    def test_question_fields_rejects_falsy_non_list_required(self):
+        for bad_required in (False, 0, ""):
+            with self.subTest(required=bad_required), self.assertRaises(ValueError):
+                approvals._question_fields({
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": bad_required,
+                })
 
 
 class SteerTests(unittest.TestCase):

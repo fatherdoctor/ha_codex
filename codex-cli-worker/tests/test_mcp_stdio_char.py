@@ -9,8 +9,7 @@ import pytest
 
 
 BRIDGES = (
-    "github_mcp", "ha_call_mcp", "ha_data_mcp",
-    "scheduling_mcp", "verification_mcp",
+    "github_mcp", "ha_data_mcp", "scheduling_mcp",
 )
 WORKER = Path(__file__).resolve().parents[1]
 if str(WORKER) not in sys.path:
@@ -84,8 +83,7 @@ def test_tool_call_returns_a_framed_error_for_unknown_tool(name):
 def test_tool_call_forwards_arguments_and_reports_transport_failure(name, monkeypatch):
     module = importlib.import_module(name)
     adapter = {
-        "github_mcp": "fetch", "ha_call_mcp": "call", "ha_data_mcp": "fetch",
-        "scheduling_mcp": "fetch", "verification_mcp": "verify",
+        "github_mcp": "fetch", "ha_data_mcp": "fetch", "scheduling_mcp": "fetch",
     }[name]
     available = module.respond({"method": "tools/list"})["tools"]
     tool_name = available[0]["name"]

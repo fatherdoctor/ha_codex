@@ -1,9 +1,9 @@
 """The worker's client for Home Assistant: REST, WebSocket and persistent notifications.
 
-server.py, ha_data.py and verification.py make all their Home Assistant calls here, REST and WebSocket, through the
-Supervisor proxy with the Supervisor token. Three files still talk to Home Assistant on their own: update_status.py (its own WebSocket
-login), relay_reads.py and ha_call.py (their own proxy address); a later step moves them here. The app's `ha_url`
-option is only the address Codex gets for its own calls (core_address.py); the worker never uses it.
+Worker REST and WebSocket calls to Home Assistant go through the Supervisor proxy with the Supervisor
+credential. Update status uses its own WebSocket connection and reads Supervisor app metadata through
+core_address.get_json. Codex also gets the Supervisor route for its own calls. The app's ha_url option
+has no effect.
 """
 from __future__ import annotations
 

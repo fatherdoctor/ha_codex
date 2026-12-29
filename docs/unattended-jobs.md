@@ -1,17 +1,14 @@
 # A job that runs with nobody there
 
-In a [scheduled run](app-reference.md#scheduled-runs), a step that needs your permission, such as a Home Assistant
-action, is refused at once. The run finishes what it can and ends as **stopped early**.
+In a [scheduled run](app-reference.md#scheduled-runs), any step that needs your permission, such as a Home Assistant action, is refused right away. Codex finishes what it can and the run ends as **stopped early**.
 
 ## The way
 
-The scheduled run only writes a file, and a Home Assistant automation sees the file and does the action. You write
-that action once, in the automation; Codex cannot choose another one through the file.
+Instead of running a Home Assistant action itself, the scheduled job writes a file, and a Home Assistant automation watches for that file and runs the action. Because you write the action once in your automation, Codex can't pick a different action through the file.
 
 ## Example: a new picture every hour
 
-**1. Folder.** Create `/media/pictures/incoming`, and put any PNG picture in it for step 3. Let Home Assistant use the
-folder, in `configuration.yaml`, then restart Home Assistant:
+1. **Folder.** Create `/media/pictures/incoming` and put any PNG picture in it for step 3. Let Home Assistant read that folder in `configuration.yaml`, then restart Home Assistant:
 
 ```yaml
 homeassistant:
@@ -19,21 +16,15 @@ homeassistant:
     - /media/pictures/incoming
 ```
 
-**2. Folder watcher.** Under **Settings** > **Devices & services**, choose **Add Integration**, search for
-**Folder watcher** and follow the prompts for that folder. It creates event entities. An event has the attribute
-`event_type` (`created`, `modified`, `deleted`, `moved` or `closed`), and a `moved` event, which includes a rename, also
-has `dest_file` and `dest_folder`. See Home Assistant's
-[Folder watcher page](https://www.home-assistant.io/integrations/folder_watcher/).
+2. **Folder watcher.** Under **Settings** > **Devices & services**, choose **Add integration**, search for **Folder watcher**, and set it up for `/media/pictures/incoming`. It creates an `event` entity. Each event has `event_type` (`created`, `modified`, `deleted`, `moved`, or `closed`), and a `moved` event (which covers renames) also includes `dest_file` and `dest_folder`. See Home Assistant's [Folder watcher page](https://www.home-assistant.io/integrations/folder_watcher/).
 
-**3. Camera.** Add the [Local file](https://www.home-assistant.io/integrations/local_file/) integration with your first
-picture. The example calls its camera `camera.hourly_picture`.
+3. **Camera.** Add the [Local file](https://www.home-assistant.io/integrations/local_file/) integration using the starter picture from step 1. This example names its camera `camera.hourly_picture`.
 
-**4. Schedule.** Schedule a chat hourly, with **Ask for approval**, and this prompt:
+4. **Schedule.** Schedule an hourly chat with **Ask for approval** and this prompt (writing to a temporary name first and renaming makes sure the file is complete before Home Assistant loads it):
 
-> Make the picture. Write it to `/media/pictures/incoming` under a temporary name, then rename it in that folder to the
-> date and hour, as in `2026-01-31-h14.png`. Call no Home Assistant action.
+> Make the picture. Write it to `/media/pictures/incoming` under a temporary name, then rename it in that folder to the date and hour, as in `2026-01-31-h14.png`. Call no Home Assistant action.
 
-**5. Automation.** Replace `event.incoming_pictures` with the entity that Folder watcher created, and the camera with yours.
+5. **Automation.** Replace `event.incoming_pictures` with the entity Folder watcher created, and `camera.hourly_picture` with your camera:
 
 ```yaml
 alias: Show the hourly picture
@@ -57,14 +48,13 @@ actions:
 
 ## Limits
 
-- The automation must trust neither the file's name nor its content. Keep the check of the whole name.
-- Never let it run a command, a script name or a template that comes from the file.
-- A schedule on **Read only** cannot write the file. **Ask for approval** follows the app's `codex_sandbox` option:
-  with `workspace-write`, Codex can edit "the `/media` folder"; with `read-only`, it cannot.
+- Don't let the automation trust the file's name or contents. Keep the check on the full filename.
+- Never let the automation run a command, script name, or template taken from the file.
+- A schedule set to **Read only** can't write the file. **Ask for approval** follows the app's **Sandbox mode** (`codex_sandbox`) option: with `workspace-write`, Codex can write in `/media`; with `read-only`, it can't.
 - To stop the job, pause the schedule or turn off the automation.
 
 ## When it does not work
 
-1. **The run**, in its chat: did it finish, and was a step refused?
-2. **The file**, in `/media/pictures/incoming`: is it there, under the expected name?
-3. **The automation's trace**: did it trigger, and did the condition pass?
+1. **Check the run in its chat:** Did it finish, and was a step refused?
+2. **Check the file in `/media/pictures/incoming`:** Is it there under the expected filename?
+3. **Check the automation's trace:** Did it trigger, and did the condition pass?

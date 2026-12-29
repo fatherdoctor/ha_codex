@@ -432,7 +432,7 @@ class DecisionToolBindingTests(shared.SharedHostBase):
         tasks = {task_id: {"task_id": task_id, "status": "running", "cancellation_requested": False}}
         self.enterContext(patch.object(server, "tasks", tasks))
         self.enterContext(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
-        self.enterContext(patch.dict(server.verification.capabilities, {task_id: object()}))
+        self.enterContext(patch.dict(server.ha_data.capabilities, {task_id: object()}))
 
         peer = self.connect()
         self.attach(shared.RecordingSession(), chat_id=task_id)
@@ -453,4 +453,4 @@ class DecisionToolBindingTests(shared.SharedHostBase):
                 self.assertEqual(tool_threads.CHATS.task_for(THREAD), expected)
                 if expected is None:
                     with self.assertRaises(ValueError):
-                        server.verification.dispatch({"thread_id": THREAD})
+                        server.ha_data.dispatch({"operation": "exchange_info", "thread_id": THREAD})

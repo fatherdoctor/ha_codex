@@ -23,11 +23,13 @@ import policy
 import test_approvals as approval_tests
 import test_attachments as attachments
 import test_cx_pair_f as admin
-import test_ha_call as ha_calls
 from app_folders import isolated_app_folders
 from test_server import server
 
 SHIPPED = ROOT / "gate" / "requirements.toml"
+
+# The thread of a chat that these tests start, invented; each file that needs one has its own.
+THREAD = "22222222-3333-4444-8555-666666666666"
 
 # The table of plan section 3, written out again here so that a change to policy.MODES fails a test.
 EXPECTED_MODES = {
@@ -203,8 +205,8 @@ class LaunchTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server.live_codex, "process", proc))
         session = server.create_approval_session(self.task_id, None, "Explain", self.root / "final", None, {},
                                                  server.task_options(self.task_id),
-                                                 open_thread=lambda params: (ha_calls.THREAD, proc))
-        session.thread_id, session.turn_id = ha_calls.THREAD, "turn"
+                                                 open_thread=lambda params: (THREAD, proc))
+        session.thread_id, session.turn_id = THREAD, "turn"
         return session
 
     def test_a_declined_app_tool_names_the_setting_that_declined_it(self):
@@ -216,7 +218,7 @@ class LaunchTests(unittest.TestCase):
                 session, events = self.live_session(), []
                 session.on_event = events.append
                 session.receive({"id": 7, "method": "mcpServer/elicitation/request", "params": {
-                    "threadId": ha_calls.THREAD, "turnId": "turn", "serverName": "codex_apps", "mode": "form",
+                    "threadId": THREAD, "turnId": "turn", "serverName": "codex_apps", "mode": "form",
                     "message": 'Allow GitHub to run tool "create_issue"?',
                     "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}}}})
                 self.assertEqual(session.writer.messages()[-1], {"id": 7, "result": {"action": "decline"}})
@@ -229,7 +231,7 @@ class LaunchTests(unittest.TestCase):
         session, saved = self.live_session(), []
         session.on_approvals = saved.append
         session.receive({"id": 8, "method": approvals.COMMAND_APPROVAL, "params": {
-            "threadId": ha_calls.THREAD, "turnId": "turn", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
+            "threadId": THREAD, "turnId": "turn", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
         self.assertEqual(saved[-1][-1]["chat_span"], "this chat")
         self.assertIn("change of mode", saved[-1][-1]["chat_scope"])
 

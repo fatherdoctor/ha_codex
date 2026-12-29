@@ -1,82 +1,82 @@
 configuration:
   model_choice:
     name: Model
-    description: Account default lets Codex choose for new chats. Select a model here, or choose custom to enter another name below.
+    description: Let your account choose for new chats, pick a model here, or choose custom to type another name below.
   codex_model:
     name: Custom model (when Model is Custom)
-    description: Enter a model name as free text. See the chat page's model list for names. Clear a previous value to use the account default.
+    description: Type a model name as free text (see the chat's model list). Clear it to use the account default.
   model_pin:
     name: Model pin
-    description: Set a model to use it for every chat. Clear the field to turn the pin off.
+    description: Use this model for every chat. Clear the field to turn the pin off.
   reasoning_effort_choice:
     name: Reasoning effort
-    description: Account default lets Codex choose for your account. Select a level, or custom to type one below. A level a model lacks uses medium.
+    description: Let your account choose how long Codex thinks, pick a level, or choose custom to type one below. Unsupported levels use medium.
   model_reasoning_effort:
     name: Custom reasoning effort (when Reasoning effort is Custom)
-    description: A level name in lowercase, for a level a new model adds. At Account default, a value other than medium still applies.
+    description: A lowercase level name for a new model. Also applies at Account default if set to something other than medium.
   reasoning_summary:
     name: Show reasoning summaries
-    description: How much of its thinking Codex shows in the chat while it works. Choose concise, detailed or none.
+    description: "How much of its thinking Codex shows while it works: concise, detailed, or none."
   codex_sandbox:
     name: Sandbox mode
-    description: What Codex may do without asking. Workspace-write lets it edit files in /homeassistant. Read-only lets it look but not change.
+    description: What Codex can do without asking. Workspace-write lets it edit files in /homeassistant; Read-only lets it look without changing anything.
   working_folder:
     name: Working folder
-    description: The folder Codex starts in. Leave it empty for /media/.agents/codex, which Home Assistant's backup leaves out. A folder in /share or /homeassistant is in the backup, so large scratch files make it bigger.
+    description: Where Codex starts. Leave blank for /media/.agents/codex, which backups skip. Folders in /share or /homeassistant are backed up, so big scratch files add size.
   notify_service:
     name: Notification service
-    description: A notify service for questions and failures. Leave it empty to use Home Assistant persistent notifications.
+    description: Notify service for questions and failures. Leave blank to use Home Assistant persistent notifications.
   github_client_id:
     name: GitHub sign-in app ID
-    description: The public ID of the GitHub app used to sign in. Change it only if you use your own GitHub app.
+    description: Public ID of the GitHub app for sign-in. Only change this if you use your own GitHub app.
   git_author_name:
     name: Git commit name
-    description: Name to record on new commits made by Codex. Leave blank to use ChatGPT Codex.
+    description: Author name for commits Codex makes. Leave blank for ChatGPT Codex.
   git_author_email:
     name: Git commit email
-    description: Email to record on new commits made by Codex. Leave blank to use noreply@openai.com.
+    description: Author email for commits Codex makes. Leave blank for noreply@openai.com.
   task_timeout_seconds:
     name: Time limit for a task
-    description: How many seconds one task may run before the app stops it.
+    description: Seconds a task can run before the app stops it.
   task_stall_seconds:
     name: Stop a silent task after
-    description: Stop a task that sends nothing for this many seconds. Use 0 to turn the check off.
+    description: Stop a silent task after this many seconds. Set to 0 to turn off.
   simultaneous_chats:
     name: Chats at the same time
     description: How many chats can work at the same time. More chats use your plan faster and need more memory.
   full_snapshot:
     name: Full backup before every message
-    description: Archive the whole configuration folder before each message. This is off by default because it is slow and uses disk space.
+    description: Back up your whole configuration folder before each message. Off by default because it's slow and uses disk space.
   backup_retention_days:
     name: Keep backups for days
-    description: How many days the app keeps backups after a chat, from 1 to 365. The default is 7.
+    description: Days to keep file backups after a chat (1 to 365, default 7).
   chat_retention_days:
     name: Delete chats after (days without a message)
-    description: Delete a chat and its files after this many idle days, 1 to 365, default 14. Pinned chats and chats with approved, enabled schedules stay.
+    description: Delete idle chats after this many days (1 to 365, default 14). Pinned chats and approved, active schedules stay.
   ha_url:
     name: Home Assistant API URL
-    description: This option has no effect. The app sets HA_URL for Codex by itself. You can leave this empty.
+    description: This option has no effect. The app sets HA_URL on its own, so leave this blank.
   local_docs:
     name: Local Home Assistant documentation
-    description: Download the official documentation, about 25 MB, so Codex can search it without the web. Turn it off to stop the download.
+    description: Download the official docs (about 25 MB) so Codex can search them offline. Turn off to skip.
   warm_start:
     name: Keep Codex running
-    description: Keep Codex running between messages, with up to 3 recent chats loaded, so replies start faster. It uses memory while it waits.
+    description: Keep Codex running between messages with up to 3 recent chats loaded for faster replies. Uses memory while waiting.
   HA_TOKEN:
     name: Home Assistant access token
-    description: This option has no effect. Codex uses the app's own access to Home Assistant. You can clear a saved token.
+    description: This option has no effect. Codex uses the app's own Home Assistant access, so you can clear any saved token.
   remote_control_name:
     name: Remote control machine name
-    description: The name this Home Assistant shows in the ChatGPT app. You can also change it on the chat page while Remote Control is off.
+    description: Name shown for this Home Assistant in the ChatGPT app. You can also change it in Settings while Remote Control is off.
   interactions_to_keep:
     name: Interactions to keep
-    description: How many recent interactions the app keeps for downloaded diagnostics, from 10 to 100. Leave it empty to keep your current number.
+    description: Recent interactions saved for diagnostics (10 to 100). Leave blank to keep your current number.
   install_integration:
     name: Install the integration
-    description: On each start, install or update the Codex integration from the copy in this app. An integration you installed another way is never changed.
+    description: Install or update the bundled Codex integration on startup. Leaves an integration you installed another way alone.
   home_assistant_mcp:
     name: Enable Home Assistant MCP
-    description: Reads need no approval. For writes, Ask for approval and Read only ask you, Approve for me lets Codex's reviewer decide, Full access never asks.
+    description: Reads run freely. For writes, Ask for approval and Read only ask you, Approve for me uses Codex's reviewer, and Full access never asks.
   terminal:
     name: Terminal (advanced)
-    description: "Adds a Terminal row for administrators: a shell with the Codex command line. Commands typed there can read and change every file the app reaches."
+    description: Adds an admin-only Terminal row with the Codex shell. Commands there can read and change every file the app reaches.

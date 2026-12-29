@@ -22,7 +22,8 @@ function readAnswers() {
   if (!answersStored) return;
   try {
     const saved = JSON.parse(localStorage.getItem(ANSWERS_STORE));
-    if (Number.isFinite(saved?.since)) answers = { since: saved.since, chats: new Map(saved.chats) };
+    if (saved && (saved.since === null || Number.isFinite(saved.since)) && Array.isArray(saved.chats))
+      answers = { since: saved.since, chats: new Map(saved.chats) };
   } catch (_) {
     /* Storage may be disabled, or hold something else: keep what is in memory. */
   }
@@ -36,7 +37,7 @@ function saveAnswers() {
   const dropped = kept.splice(ANSWERS_MAX);
   for (const [id, { at }] of dropped) {
     answers.chats.delete(id);
-    answers.since = Math.max(answers.since, at);
+    answers.since = Math.max(answers.since ?? 0, at);
   }
   try {
     localStorage.setItem(ANSWERS_STORE, JSON.stringify({ since: answers.since, chats: kept }));

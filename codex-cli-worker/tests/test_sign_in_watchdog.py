@@ -275,15 +275,18 @@ class SessionActivityTests(unittest.TestCase):
 
         case = ApprovalTests("test_initialize_then_thread_then_turn")
         case.setUp()
-        session = case.session
-        session.last_activity = 0.0
-        approval_id = case.request()
-        self.assertGreater(session.last_activity, 0.0)
-        self.assertTrue(session.waiting_for_user())
-        session.last_activity = 0.0
-        session.decide(approval_id, "deny")
-        self.assertGreater(session.last_activity, 0.0)
-        self.assertFalse(session.waiting_for_user())
+        try:
+            session = case.session
+            session.last_activity = 0.0
+            approval_id = case.request()
+            self.assertGreater(session.last_activity, 0.0)
+            self.assertTrue(session.waiting_for_user())
+            session.last_activity = 0.0
+            session.decide(approval_id, "deny")
+            self.assertGreater(session.last_activity, 0.0)
+            self.assertFalse(session.waiting_for_user())
+        finally:
+            case.doCleanups()
 
 
 class AddonConfigTests(unittest.TestCase):
