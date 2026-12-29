@@ -23,9 +23,12 @@ class StageTests(unittest.TestCase):
     """The stages exist, stay short, and stop the exchange through one exception each."""
 
     def test_each_stage_is_at_most_80_lines(self):
-        tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
-        lengths = {node.name: node.end_lineno - node.lineno + 1 for node in tree.body
-                   if isinstance(node, ast.FunctionDef) and node.name in STAGES}
+        lengths: dict[str, int] = {}
+        for filename in ("message_run.py", "message_session.py"):
+            tree = ast.parse(Path(server.__file__).with_name(filename).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in STAGES:
+                    lengths[node.name] = node.end_lineno - node.lineno + 1
         self.assertEqual(set(lengths), set(STAGES))
         for name, length in lengths.items():
             with self.subTest(stage=name):
