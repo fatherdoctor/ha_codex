@@ -148,11 +148,10 @@ class MessageSessionParts:
         if self._handoff_state() or not isinstance(host, remote_host.SharedHost):
             return
         changed = []
-        inputs = self._host_inputs()
-        if inputs:
+        if self._host_inputs():
             rows = self._host_input_rows()
             if rows["identity"] is not None:
-                changed = codex_host.changed_rows(inputs, codex_host.fingerprint(rows))
+                changed = codex_host.changed_rows(self._host_inputs(), codex_host.fingerprint(rows))
         if not changed and not host.restart_due:
             return
         with self._lock():
