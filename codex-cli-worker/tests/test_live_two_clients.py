@@ -665,7 +665,6 @@ class TwoClientsOneHost(unittest.TestCase):
 
         workspace = self.root / "workspace"
         started, finish = workspace / "command-started", workspace / "command-finish"
-        self.addCleanup(finish.touch)
         mark = observer.mark()
         turn = self.start_on(
             self.b, chat, "unsubscribed-command",
