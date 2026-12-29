@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Codex",
-        "description": "Codex automatically detects the installed Codex for Home Assistant app and its generated worker API token."
+        "description": "Codex automatically detects the installed Codex for Home Assistant app and gives it a new worker API token."
       },
       "hassio_confirm": {
         "title": "Codex",
@@ -19,8 +19,13 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not discover or connect to the Codex for Home Assistant app. Make sure it is installed, started, and has generated its worker API token.",
-      "invalid_auth": "The worker rejected its generated API token. Restart the Codex for Home Assistant app and try again."
+      "cannot_connect": "Could not discover or connect to the Codex for Home Assistant app. Make sure it is installed and started, then try again.",
+      "invalid_auth": "The worker rejected the API token the integration handed it. Restart the Codex for Home Assistant app and try again.",
+      "supervisor_no_answer": "Home Assistant got no answer from the Supervisor. Check that the Supervisor is running, then try again.",
+      "token_not_provisioned": "The new worker API token could not be handed to the Codex for Home Assistant app. Restart the app, then try again.",
+      "app_not_installed": "The Codex for Home Assistant app is not installed. Install it from the Supervisor, then try again.",
+      "worker_no_answer": "The Codex for Home Assistant app did not answer. Check that it is started, then try again.",
+      "reload_failed": "Codex saved the new connection, but Home Assistant could not reload the integration. Try again; if it keeps failing, restart Home Assistant."
     },
     "abort": {
       "already_configured": "Codex is already configured.",
@@ -85,7 +90,7 @@
   "issues": {
     "codex_not_signed_in": {
       "title": "Codex is not signed in",
-      "description": "The Codex worker is reachable, but it is not signed in to ChatGPT, or its sign-in has expired or been revoked. Open the Codex panel in the sidebar and press Sign in: the page shows a code and a QR code for the ChatGPT sign-in page. You can also start the sign-in with the `codex_cli.start_login` action. This repair clears itself once the sign-in works."
+      "description": "Codex is not signed in to ChatGPT, or its sign-in has expired or been revoked. Open the Codex panel in the sidebar and press Sign in: the page shows a code and a QR code for the ChatGPT sign-in page. You can also start the sign-in with the `codex_cli.start_login` action. This repair clears itself once the sign-in works."
     },
     "github_access_lost": {
       "title": "The Codex add-on's GitHub sign-in needs attention",
@@ -180,6 +185,26 @@
           "description": "Defaults to false: if already signed in, return the existing sign-in state without starting a new flow. Set true to start a new flow even when already signed in. An already running sign-in flow is reused in either case; this does not restart or cancel it."
         }
       }
+    },
+    "start_task": {
+      "name": "Start task",
+      "description": "Start a new Codex task from a prompt."
+    },
+    "get_login_status": {
+      "name": "Get sign-in status",
+      "description": "Return the current sign-in status of the worker."
+    },
+    "logout": {
+      "name": "Log out",
+      "description": "Remove the saved Codex CLI credentials from the worker."
+    },
+    "get_task": {
+      "name": "Get task",
+      "description": "Return one task by its task ID, including its conversation."
+    },
+    "cancel_task": {
+      "name": "Cancel task",
+      "description": "Cancel one task by its task ID."
     }
   }
 }

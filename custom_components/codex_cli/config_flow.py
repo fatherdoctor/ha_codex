@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant import config_entries
@@ -11,7 +12,9 @@ import voluptuous as vol
 
 from .api import CodexCliApiError, CodexCliAuthError
 from .const import CONF_BASE_URL, DOMAIN
-from .discovery import async_discover_worker
+from .discovery import PAIR_FAILURE_CAUSES, async_discover_worker
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _schema() -> vol.Schema:
@@ -26,7 +29,15 @@ async def _discover_input(hass: HomeAssistant) -> dict[str, Any]:
 
 
 def _error_for_exception(exc: CodexCliApiError) -> str:
-    """Map API exceptions to config-flow error keys."""
+    """Map a discovery failure to one setup-screen error key, after one log line with the exception text.
+
+    Each cause of a failed pair keeps its own key. An error that carries no known cause keeps the old key:
+    a rejected worker is "invalid_auth", everything else is "cannot_connect".
+    """
+    _LOGGER.error("Codex setup could not complete: %s", exc)
+    cause = getattr(exc, "cause", None)
+    if cause in PAIR_FAILURE_CAUSES:
+        return cause
     if isinstance(exc, CodexCliAuthError):
         return "invalid_auth"
     return "cannot_connect"
@@ -101,8 +112,10 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = _error_for_exception(exc)
             else:
                 self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
+                if await self.hass.config_entries.async_reload(entry.entry_id):
+                    return self.async_abort(reason="reauth_successful")
+                # A reload the add-on refused is not a success: the form stays open with its own error.
+                errors["base"] = "reload_failed"
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -125,8 +138,10 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = _error_for_exception(exc)
             else:
                 self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reconfigure_successful")
+                if await self.hass.config_entries.async_reload(entry.entry_id):
+                    return self.async_abort(reason="reconfigure_successful")
+                # A reload the add-on refused is not a success: the form stays open with its own error.
+                errors["base"] = "reload_failed"
 
         return self.async_show_form(
             step_id="reconfigure",
