@@ -1,11 +1,13 @@
 """More of the page on the Remote Control host's connection: a chat that another client loaded, a chat that nobody has
-loaded, no process beside the host, a review's mode, and what makes a restart of the host due. No Codex runs.
+loaded, a due restart, another client's turn, changed rules, Turn on, no process beside the host, and a review's mode.
+No Codex runs.
 """
 from __future__ import annotations
 
 import json
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -77,6 +79,186 @@ class OtherClientsThreadTests(shared.SharedHostBase):
         self.assertTrue(self.host.apply_settings(THREAD, shared.READ_ONLY, LOAD))
         self.assertEqual(len(self.peers), 2, "the update went over a new line")
         self.assertIn("thread/settings/update", [message.get("method") for message in self.peers[-1].served])
+
+
+class DueRestartOutlivesTheLineTests(shared.SharedHostBase):
+    """Only a restart of the host settles what is due: a new line to the same host does not."""
+
+    def test_a_due_restart_outlives_the_line(self) -> None:
+        cases = (  # label, how the line ends, the page joins again by itself
+            ("the line broke", lambda: self.peers[-1].end(), True),
+            ("the page's side was taken", lambda: self.host.stop("fixture"), False),
+        )
+        for label, end, joins in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                self.connect()
+                self.host.request_restart("fixture")
+                end()
+                deadline = time.monotonic() + 5
+                while joins and len(self.peers) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(len(self.peers), 2 if joins else 1)
+                self.assertFalse(self.host.ready_for_message(), "no message starts, with a line or without one")
+                self.assertTrue(self.host.join(), "the line itself comes back")
+                self.assertEqual((self.host.restart_due, self.host.ready_for_message()), (True, False))
+
+    def test_a_join_is_not_tried_again_after_a_wanted_leave(self) -> None:
+        attempts = []
+
+        def connector(_path: Path) -> remote_host.HostLine:
+            attempts.append(1)
+            self.host.close_line()
+            raise OSError("no socket")
+
+        self.hosts.append(shared.build_host(connector))
+        self.assertFalse(self.host.join())
+        self.assertEqual(len(attempts), 1)
+
+
+class StartingSession(shared.RecordingSession):
+    """A session whose turn has no name until the reply to its start arrives."""
+
+    def __init__(self) -> None:
+        super().__init__(turn_id="")
+
+    def owns_request(self, request_id) -> bool:
+        return request_id == "start"
+
+    def receive(self, message: dict) -> None:
+        super().receive(message)
+        if message.get("id") == "start":
+            self.turn_id = shared.PAGE_TURN
+
+
+class TurnNoticeTests(shared.SharedHostBase):
+    """What the page knows of its own turn changes only with the notices of that turn."""
+
+    def turn_notice(self, method: str, turn_id: str) -> None:
+        """Send a turn notice of the chat's thread and wait until the page has read it."""
+        self.peers[-1].notice(method, {"threadId": THREAD, "turn": {"id": turn_id, "status": "completed"}})
+        self.host.host_reports_work()  # Its replies follow the notice on the same socket.
+
+    def test_another_clients_turn_does_not_change_the_pages_own(self) -> None:
+        cases = (  # label, the page's session, whose turn, the page follows the turn
+            ("the page's own turn", shared.RecordingSession(), shared.PAGE_TURN, True),
+            ("another turn while the page's session is attached", shared.RecordingSession(), shared.OTHER_TURN, False),
+            ("another turn while no page session is attached", None, shared.OTHER_TURN, True),
+        )
+        for label, session, turn_id, follows in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                self.connect()
+                self.host.wake("task", dict(LOAD), [])
+                chat = self.host.chat("task")
+                if session is not None:
+                    self.host.attach("task", session)
+                self.turn_notice("turn/started", turn_id)
+                self.assertEqual(chat.turn_running, follows)
+                chat.turn_running = True
+                self.turn_notice("turn/completed", turn_id)
+                self.assertEqual((chat.turn_running, chat.turn_done.is_set()), (not follows, follows))
+
+    def test_a_notice_before_the_start_reply_counts_once_the_turn_has_its_name(self) -> None:
+        peer = self.connect()
+        self.host.wake("task", dict(LOAD), [])
+        self.host.attach("task", StartingSession())
+        self.turn_notice("turn/started", shared.PAGE_TURN)
+        self.assertFalse(self.host.chat("task").turn_running, "nobody knows yet whose turn this is")
+        peer.reply("start", {"turn": {"id": shared.PAGE_TURN}})
+        self.host.host_reports_work()
+        self.assertTrue(self.host.chat("task").turn_running)
+
+
+class NewRulesTests(shared.SharedHostBase):
+    """A live chat loads a changed working folder or changed page instructions at its next message."""
+
+    def message(self, changed: dict) -> list[str]:
+        """Prepare the chat's thread for a message as the worker does; return the load steps the host saw."""
+        served = self.peers[-1].served
+        before = len(served)
+        server.live_thread("task", {**LOAD, **changed, "threadId": THREAD}, host=self.host)
+        return [message["method"] for message in served[before:]
+                if message.get("method") in ("thread/unsubscribe", "thread/resume")]
+
+    def test_the_next_message_loads_the_new_rules(self) -> None:
+        reload = ["thread/unsubscribe", "thread/resume"]
+        self.enterContext(patch.object(server, "live_tool_programs", return_value=[]))
+        self.enterContext(patch.object(server, "turn_command", return_value=None))
+        self.enterContext(patch.object(remote_host, "UNLOAD_SECONDS", 0))
+        cases = (  # label, what changed, another client holds the thread, the steps of three messages, log lines
+            ("nothing changed", {}, False, [[], [], []], 0),
+            ("only the mode changed", {"sandbox": "workspace-write"}, False, [[], [], []], 0),
+            ("the working folder", {"cwd": "/media"}, False, [reload, [], []], 0),
+            ("the page instructions", {"developerInstructions": "Other words."}, False, [reload, [], []], 0),
+            # The other client lets go after the second message: the third one loads the new rules.
+            ("another client holds the thread", {"cwd": "/media"}, True, [reload, reload, reload], 1),
+        )
+        for label, changed, held, steps, lines in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                logged: list[str] = []
+                peer = self.connect(log=logged.append)
+                self.host.wake("task", dict(LOAD), [])
+                peer.loaded = [THREAD] if held else []
+                seen = [self.message(changed), self.message(changed)]
+                peer.loaded = []
+                seen.append(self.message(changed))
+                self.assertEqual(seen, steps)
+                self.assertEqual(self.message(changed), [], "the chat runs on the new rules now")
+                self.assertEqual(len([line for line in logged if "another client" in line]), lines)
+
+    def test_a_load_waits_for_a_thread_that_is_just_unloading(self) -> None:
+        peer = self.connect()
+        self.host.wake("task", dict(LOAD), [])
+        self.host.pause("task")
+        answer, refusals = peer._answer, [1, 2]
+
+        def closing(message: dict) -> None:
+            if message.get("method") == "thread/resume" and refusals:
+                refusals.pop()
+                peer.reply(message["id"], error={"code": -32600, "message": (
+                    f"thread {THREAD} is closing; retry thread/resume after the thread is closed")})
+            else:
+                answer(message)
+
+        peer._answer = closing
+        self.assertEqual(self.host.wake("task", dict(LOAD), []), THREAD)
+        self.assertEqual(refusals, [])
+
+    def test_the_host_unloads_a_chat_as_soon_as_every_client_let_go(self) -> None:
+        self.assertEqual(tomllib.loads(server.runtime_config_text())["thread_unload_delay_secs"], 0)
+
+
+class TurnOnTests(unittest.TestCase):
+    """Turn on brings the page to the shared host, also when Remote Control was saved as on already."""
+
+    def test_turn_on_hands_the_page_over_unless_it_is_on_the_shared_host(self) -> None:
+        cases = (  # label, on before, the page's host, the live chats are released, the handoff starts
+            ("off before", False, codex_host.CodexHost, True, True),
+            ("on before, the page on its own process", True, codex_host.CodexHost, False, True),
+            ("on before, the page on the shared host", True, remote_host.SharedHost, False, False),
+        )
+        for label, before, kind, releases, starts in cases:
+            host = Mock(spec=kind)
+            host.live_chats.return_value = ["task"]
+            with self.subTest(label=label), \
+                    patch.multiple(server, live_codex=host, shared_handoff="", shared_handoff_error=""), \
+                    patch.object(server, "ingress_admin", return_value=({"user_id": "rivet-id"}, "")), \
+                    patch.object(server, "remote_control_refusal", return_value=""), \
+                    patch.object(server, "write_host_inputs"), \
+                    patch.object(server, "_shared_handoff"), \
+                    patch.object(server, "release_live_chat") as release, \
+                    patch.object(server, "remote_control_supervisor") as supervisor:
+                on = [before]
+                supervisor.enabled.side_effect = lambda on=on: on[0]
+                supervisor.snapshot.return_value = {"state": "ready"}
+                supervisor.start.side_effect = lambda on=on: on.__setitem__(0, True) or {"state": "ready"}
+                reply = server.app.test_client().post(
+                    "/remote-control/start", json={}, headers={"X-Ingress-Path": "/api/hassio_ingress/test"},
+                    environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
+                self.assertEqual(reply.status_code, 200)
+                self.assertEqual((release.called, server.shared_handoff == "holding"), (releases, starts))
 
 
 class NoSecondProcessTests(unittest.TestCase):

@@ -1652,6 +1652,9 @@ def runtime_config_text() -> str:
             # the transient local control socket. Pin it to durable data.
             f'sqlite_home = {json.dumps(str(CODEX_HOME))}',
             f"developer_instructions = {json.dumps(builtin_instructions(), ensure_ascii=False)}",
+            # The Remote Control host unloads a chat once every client let go of it, as the page's own process does
+            # (codex_host.UNLOAD_ARGS). Codex waits 60 seconds otherwise, and a chat would keep its old folder.
+            "thread_unload_delay_secs = 0",
             *remote_host_config_lines(),
             "",
         ]
@@ -6752,6 +6755,37 @@ def release_live_chat(task_id: str) -> None:
         live_codex.request_restart("a chat could not unload for Remote Control")
 
 
+# The fields of thread_load_params that Codex reads only when it loads a thread; each turn carries the others itself.
+LOADED_ONCE = ("cwd", "developerInstructions")
+
+
+def let_go_of_old_rules(host: remote_host.SharedHost, task_id: str, thread_params: dict[str, Any]) -> None:
+    """Let go of a chat whose working folder or page instructions changed, so that the wake after this loads them.
+
+    A thread that another client still holds stays loaded and keeps the old ones. One log line says so, and each next
+    message tries again until every client has let go.
+    """
+    with lock:
+        chat = host.chat(task_id)
+        if chat.working or not chat.thread_id:
+            return
+        thread_id = chat.thread_id
+        if thread_id not in host.old_rules and all(
+                chat.thread_params.get(name) == thread_params.get(name) for name in LOADED_ONCE):
+            return
+    host.pause(task_id)
+    deadline = time.monotonic() + remote_host.UNLOAD_SECONDS
+    while thread_id in host.loaded_threads():
+        if time.monotonic() >= deadline:
+            if thread_id not in host.old_rules:
+                host.log("Codex host: another client still holds a chat whose working folder or instructions changed; "
+                         "it keeps the old ones until every client lets go.")
+            host.old_rules.add(thread_id)
+            return
+        time.sleep(0.1)
+    host.old_rules.discard(thread_id)
+
+
 def live_thread(
     task_id: str, thread_params: dict[str, Any], *, host: codex_host.CodexHost | None = None,
 ) -> tuple[str, subprocess.Popen[str]]:
@@ -6765,6 +6799,8 @@ def live_thread(
     """
     host = live_codex if host is None else host
     review = turn_command(task_id) == "review"
+    if isinstance(host, remote_host.SharedHost):
+        let_go_of_old_rules(host, task_id, thread_params)
     if review:
         host.pause(task_id)
         if host.restart_due:
@@ -9361,11 +9397,13 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
         if not was_enabled or host_state() != "ready":  # A host that runs keeps what it started with.
             write_host_inputs()
         state = remote_control_supervisor.start()
-        if not was_enabled and remote_control_supervisor.enabled():
-            for task_id in live_codex.live_chats():
-                release_live_chat(task_id)
+        if remote_control_supervisor.enabled():
+            if not was_enabled:
+                for task_id in live_codex.live_chats():
+                    release_live_chat(task_id)
             # Once Turn on is accepted, the page's sends wait while the local turns drain and the local process
-            # stops; the socket joins and initializes before the sends resume.
+            # stops; the socket joins and initializes before the sends resume. Also when the choice was saved as on
+            # already: the page can still be on its own process then, and one that has joined stays as it is.
             begin_shared_handoff()
     elif action == "stop":
         # The page's attached line closes before the existing stop path; the local process becomes eligible only

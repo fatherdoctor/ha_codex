@@ -68,6 +68,9 @@ QUIET_STATUS = ("idle", "notLoaded", "systemError")
 TOOL_STATUS = {"connected": "ready", "failed": "failed", "cancelled": "cancelled", "disabled": "failed",
                "authenticationRequired": "failed"}
 TOOL_POLL_SECONDS = 0.25
+# Codex's refusal while a thread unloads, and how long that may take: the first card measured 3 s until its tools ended.
+CLOSING = "is closing; retry"
+UNLOAD_SECONDS = 10.0
 
 DEFAULT_NAME = "Home Assistant"
 MAX_NAME_BYTES = 63
@@ -157,10 +160,8 @@ def command_runner(codex_binary: str, env_factory: Callable[[], dict[str, str]])
 def _end(proc: subprocess.Popen[bytes]) -> None:
     """End a command and what it started in its own session; a host that already runs has a session of its own."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
+        with suppress(OSError):
             os.killpg(proc.pid, sig)
-        except OSError:
-            pass
         try:
             proc.wait(timeout=3)
             return
@@ -508,10 +509,8 @@ class RemoteHost:
             return None
         url = ""
         if isinstance(opaque, str) and 0 < len(opaque) <= 2048:
-            try:
+            with suppress(UnicodeError):
                 url = "https://chatgpt.com/codex/pair?pairing_code=" + urllib.parse.quote(opaque, safe="")
-            except UnicodeError:
-                pass
         return typed, url if len(url.encode("utf-8")) <= 2048 else "", end
 
     def _write_settings(self) -> None:
@@ -645,18 +644,12 @@ class HostLine:
         raw.settimeout(timeout)
         try:
             raw.connect(str(path))
-        except BaseException:
-            raw.close()
-            raise
-        try:
             connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=timeout)
         except BaseException:
             raw.close()
             raise
         raw.settimeout(None)  # The reader waits for messages until the connection closes, as the proof did.
         return cls(connection)
-
-    # The writer side --------------------------------------------------------------------------------
 
     def write(self, text: str) -> None:
         """Buffer one written line; flush sends it as one frame. A closed line refuses every write."""
@@ -677,8 +670,6 @@ class HostLine:
         except Exception as exc:
             self.close()
             raise OSError("the shared line broke") from exc
-
-    # The reader side --------------------------------------------------------------------------------
 
     def _read_frames(self) -> None:
         """Keep the lines of every message until the connection ends; readline hands them out."""
@@ -723,33 +714,41 @@ class SharedHost(codex_host.CodexHost):
         self._join_lock = threading.Lock()
         self._leave = False  # The page left on purpose: the line stays closed and nothing joins again.
         self._early: list[tuple[Any, dict[str, Any]]] = []  # (session, notice) kept until the turn is identified.
+        self._restart_due = False
+        self.old_rules: set[str] = set()  # Threads that still run on an earlier folder or instructions (server.py).
         options["session_file"] = lambda _thread_id: None
 
         def open_line(_args: list, _env: dict) -> types.SimpleNamespace:
             """The socket join as a start: any failure of it is an OSError the start path retries once."""
+            if self._leave:  # Read under the lock, so a leave that came first always wins.
+                raise OSError("the page left the shared chat")
             try:
                 line = self.connector(self.socket_path)
             except Exception as exc:  # noqa: BLE001 - a handshake failure is a start failure, like a dead socket.
                 raise OSError(f"the host's socket did not take the connection: {exc}") from exc
             return types.SimpleNamespace(line=line, stdin=line, stdout=line, stderr=io.StringIO(), poll=lambda: None)
 
-        super().__init__(
-            spawn=open_line,
-            reap=lambda process: process.line.close(),
-            **options)
+        super().__init__(spawn=open_line, reap=lambda process: process.line.close(), **options)
+
+    @property
+    def restart_due(self) -> bool:
+        """Whether the host itself has to restart. A new line to the same host changes nothing in it, so this stays
+        True until the host has restarted: the page then joins it with a new SharedHost."""
+        return self._restart_due
+
+    @restart_due.setter
+    def restart_due(self, due: bool) -> None:
+        self._restart_due = self._restart_due or due
 
     def _start(self, new_fingerprint: dict[str, str]) -> bool:
-        """Start the line; the socket is joined once, and retried once before a turn takes another path."""
+        """Start the line; a join that failed is tried once more, unless the page left on purpose meanwhile."""
         result = super()._start(new_fingerprint)
-        if not result and self.process is None and not self._closed:
+        if not result and self.process is None and not self._closed and not self._leave:
             result = super()._start(new_fingerprint)
         return result
 
     def close_line(self) -> None:
-        """Close the page's connection without waiting for anything; the host serves the other client on its own.
-
-        A stop or a disconnect afterwards does not join the connection again.
-        """
+        """Close the page's connection without waiting, for good; the host serves the other client on its own."""
         with self.lock:
             self._leave = True
             process = self.process
@@ -760,9 +759,7 @@ class SharedHost(codex_host.CodexHost):
         """Close the line, end the page's running exchanges, and disable reconnect."""
         self.close_line()
         with self.lock:
-            if self._closed:
-                return
-            taken = self._take_process() if self.process is not None else None
+            taken = self._take_process() if self.process is not None and not self._closed else None
         if taken is not None:
             self._finish_stop(taken, "the page left the shared chat", "The page left the shared chat.")
 
@@ -774,11 +771,22 @@ class SharedHost(codex_host.CodexHost):
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send a request of the host; after the load of a chat, also ask for the state of its tool programs."""
         generation = self._generation
-        result = super()._call(method, params)
+        result = self._ask_open(method, params)
         if method in ("thread/start", "thread/resume"):
             threading.Thread(target=self._watch_tools, args=((result.get("thread") or {}).get("id"), generation),
                              daemon=True, name="shared-host-tools").start()
         return result
+
+    def _ask_open(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Send a request; one that meets a thread which is just unloading is sent again until the thread has closed."""
+        deadline = self.clock() + UNLOAD_SECONDS
+        while True:
+            try:
+                return super()._call(method, params)
+            except codex_host.HostError as exc:
+                if CLOSING not in str(exc) or self.clock() >= deadline:
+                    raise
+            time.sleep(TOOL_POLL_SECONDS)
 
     def _watch_tools(self, thread_id: Any, generation: int) -> None:
         """Ask for the tool programs that a waking chat waits for: a client that joins a thread which another
@@ -803,18 +811,16 @@ class SharedHost(codex_host.CodexHost):
             time.sleep(TOOL_POLL_SECONDS)
 
     def apply_settings(self, thread_id: str, settings: dict[str, Any], load: dict[str, Any]) -> bool:
-        """Give the host a chat's policy fields for its next turn; True only when the host acknowledged them.
-
-        A thread that nobody has loaded is loaded with `load` for the update and let go again. An answer that got
-        lost is settled by a second update on a new line: the same update twice is the same setting.
-        """
+        """Give the host a chat's policy fields for its next turn; True only when the host acknowledged them. A thread
+        that nobody has loaded is loaded with `load` for the update and let go again. A lost answer is settled by a
+        second update on a new line: the same update twice is the same setting."""
         for _ in range(2):
             if not self.join():
                 continue
             with suppress(codex_host.HostError, OSError, ValueError), self._wake_lock:
-                loaded = thread_id in self._loaded_threads()
+                loaded = thread_id in self.loaded_threads()
                 if not loaded:
-                    super()._call("thread/resume", {**load, "threadId": thread_id})
+                    self._ask_open("thread/resume", {**load, "threadId": thread_id})
                 try:
                     self._call("thread/settings/update", {"threadId": thread_id, **settings})
                 finally:
@@ -824,27 +830,25 @@ class SharedHost(codex_host.CodexHost):
                 return True
         return False
 
-    def _loaded_threads(self) -> list[str]:
-        """Every thread the host has loaded, for any client; ValueError for an answer that cannot be read."""
+    def loaded_threads(self) -> list[str]:
+        """Every thread the host has loaded, for any client; HostError also for an answer that cannot be read."""
         threads: list[str] = []
         cursor: Any = None
         while True:
             page = self._call("thread/loaded/list", {"limit": 50, "cursor": cursor})
             data = page.get("data") if isinstance(page, dict) else None
             if not isinstance(data, list) or not all(isinstance(item, str) and item for item in data):
-                raise ValueError("the list of loaded threads cannot be read")
+                raise codex_host.HostError("the list of loaded threads cannot be read")
             threads.extend(data)
             cursor = page.get("nextCursor")
             if not cursor:
                 return threads
 
     def host_reports_work(self) -> bool:
-        """Whether the host reports work on any loaded thread, also on one this page never subscribed to.
-
-        A query that fails and a status that is not known count as work: only a quiet host lets a restart through.
-        """
+        """Whether the host reports work on any loaded thread, also on one this page never subscribed to. A query
+        that fails and an unknown status count as work: only a quiet host lets a restart through."""
         try:
-            for thread_id in self._loaded_threads():
+            for thread_id in self.loaded_threads():
                 read = self._call("thread/read", {"threadId": thread_id, "includeTurns": False})
                 thread = read.get("thread")
                 status = thread.get("status") if isinstance(thread, dict) else None
@@ -866,12 +870,9 @@ class SharedHost(codex_host.CodexHost):
             return self._start({})
 
     def ready_for_message(self) -> bool:
-        """Whether a new message may start here. A due restart is one of the host itself: the worker does it once
-        nothing works (server.restart_remote_control), so until then the answer is False and the line stays."""
-        with self.lock:
-            if self.process is not None and self.restart_due:
-                return False
-        return self.join()
+        """Whether a new message may start here: never while a restart of the host is due, with or without a line.
+        The worker does that restart once nothing works (server.restart_host_when_idle)."""
+        return not self.restart_due and self.join() and not self.restart_due
 
     def _crash(self, generation: int, reason: str) -> None:
         """A broken shared line fails the page's running exchanges and joins again, without charging the crash
@@ -887,8 +888,8 @@ class SharedHost(codex_host.CodexHost):
             if self._closed or self._leave or not self.enabled():
                 return
             self.log("The shared connection ended; joining the host's socket again.")
-            self._restart_thread = threading.Thread(target=self.ready_for_message, daemon=True,
-                                                    name="shared-host-restart")
+            # join, not ready_for_message: the line comes back also while a restart of the host is due.
+            self._restart_thread = threading.Thread(target=self.join, daemon=True, name="shared-host-restart")
             self._restart_thread.start()
 
     def _route(self, message: dict[str, Any], generation: int) -> None:
@@ -907,23 +908,18 @@ class SharedHost(codex_host.CodexHost):
                 if not self._owned_turn(params):
                     return
                 session = self._session_for(params)
-                if session is None:
-                    return
             else:
-                if method not in ("item/started", "item/completed"):
+                if not self._noted_later(method, params):
                     self._note(method, params)
                 session = self._session_for(params)
-                if session is None and method in ("item/started", "item/completed"):
-                    thread_id = codex_host._thread_of(params)
-                    if not self.chat_for_thread(thread_id):
-                        self._note(method, params)
                 if session is None:
+                    if method in ("item/started", "item/completed") and not self.chat_for_thread(codex_host._thread_of(params)):
+                        self._note(method, params)
                     return
                 if self._early_needed(session, params):
                     self._early.append((session, message))
                     return
-            target = session
-        self._deliver(target, message)
+        self._deliver(session, message)
 
     def _deliver(self, session: Any, message: dict[str, Any]) -> None:
         """Deliver the message and drain buffered notices after the start reply identifies the turn."""
@@ -931,20 +927,19 @@ class SharedHost(codex_host.CodexHost):
         turn_id = self._notice_turn_id(params)
         session_turn = getattr(session, "turn_id", "")
         thread_id = codex_host._thread_of(params)
-        if turn_id and session_turn and turn_id != session_turn:
+        method = message.get("method")
+        # A turn that ends before the page's turn has a name (a compaction still waits for it) is another client's.
+        if turn_id and turn_id != session_turn and (session_turn or method == "turn/completed"):
             if thread_id not in getattr(session, "child_threads", ()):
                 return
-        method = message.get("method")
-        if method in ("item/started", "item/completed"):
-            with self.lock:
-                if self._session_for(params) is session:
-                    self._note(method, params)
+        with self.lock:
+            if self._session_for(params) is session and self._noted_later(method, params):
+                self._note(method, params)
         if method == "turn/completed" and turn_id and turn_id == session_turn:
-            if thread_id == getattr(session, "thread_id", None):
-                with self.lock:
-                    task_id = self.chat_for_thread(thread_id)
-                    if self._session_for(params) is session and task_id:
-                        tool_threads.CHATS.release(task_id)
+            with self.lock:
+                task_id = self.chat_for_thread(thread_id)
+                if thread_id == getattr(session, "thread_id", None) and self._session_for(params) is session and task_id:
+                    tool_threads.CHATS.release(task_id)
         try:
             session.receive(message)
         except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
@@ -964,20 +959,20 @@ class SharedHost(codex_host.CodexHost):
         thread_id = codex_host._thread_of(params)
         chat = self.chats.get(self.chat_for_thread(thread_id))
         if chat is None and isinstance(thread_id, str):
-            chat = next((item for item in self.chats.values() if self._lists_thread(item, thread_id)), None)
+            chat = next((item for item in self.chats.values() if thread_id in item.child_threads
+                         or thread_id in getattr(item.session, "child_threads", ())), None)
         return chat.session if chat is not None else None
 
-    @staticmethod
-    def _lists_thread(chat: Any, thread_id: str) -> bool:
-        """Whether the chat lists the thread as its own or a helper's thread. Lock held."""
-        return (thread_id in chat.child_threads
-                or (chat.session is not None and thread_id in getattr(chat.session, "child_threads", ())))
+    def _noted_later(self, method: Any, params: dict[str, Any]) -> bool:
+        """Whether _deliver notes this notice, once it is known to belong to the page's turn: an item, and a turn on
+        the chat's own thread while a page session is attached. Another client's turn is then never noted. Lock held."""
+        thread_id = codex_host._thread_of(params)
+        chat = self.chats.get(self.chat_for_thread(thread_id))
+        attached = chat is not None and chat.session is not None and chat.thread_id == thread_id
+        return method in ("item/started", "item/completed") or (attached and method in ("turn/started", "turn/completed"))
 
     def _owned_turn(self, params: dict[str, Any]) -> bool:
-        """Whether a request of Codex belongs to this page's exchange or its helpers, by RPC and turn ID. Lock held.
-
-        The parent request must identify the page's own turn.
-        """
+        """Whether a request of Codex belongs to this page's own turn or its helpers, by RPC and turn ID. Lock held."""
         session = self._session_for(params)
         if session is None:
             return False
