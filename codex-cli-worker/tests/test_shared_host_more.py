@@ -37,6 +37,23 @@ class OtherClientsThreadTests(shared.SharedHostBase):
                         self.host.wake("task", dict(LOAD), ["codex_scheduling"])
                 self.assertEqual(self.host.chat("task").live, live)
 
+    def test_helper_approval_follows_ownership_of_the_spawning_turn(self) -> None:
+        for turn_id in (shared.PAGE_TURN, shared.OTHER_TURN):
+            with self.subTest(turn_id=turn_id):
+                self.setUp()
+                peer = self.connect()
+                self.host.wake("task", dict(LOAD), [])
+                session = shared.RecordingSession()
+                self.host.attach("task", session)
+                peer.notice("item/completed", {"threadId": THREAD, "turnId": turn_id, "item": {
+                    "type": "collabAgentToolCall", "tool": "spawnAgent", "senderThreadId": THREAD,
+                    "receiverThreadIds": [shared.CHILD],
+                }})
+                peer.request("item/commandExecution/requestApproval", {"threadId": shared.CHILD}, request_id=7)
+                self.host.host_reports_work()  # The reply follows both messages on the same socket.
+                approvals = [message for message in session.received if message.get("id") == 7]
+                self.assertEqual(bool(approvals), turn_id == shared.PAGE_TURN)
+
     def test_the_settings_reach_a_thread_in_every_state(self) -> None:
         update = "thread/settings/update"
         cases = (  # label, the loaded threads, the steps on the thread

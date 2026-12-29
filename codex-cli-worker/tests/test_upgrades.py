@@ -71,6 +71,7 @@ class UpdateFrom060(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(isolated_app_folders(server, root))
+        self.enterContext(patch.object(server.remote_host, "socket_folder", return_value=root / "remote-socket"))
         # isolated_app_folders() leaves /media alone, and the start makes Codex's working folder there.
         media = root / "media"
         media.mkdir()

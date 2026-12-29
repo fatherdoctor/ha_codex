@@ -6476,7 +6476,7 @@ def check_host_restart() -> None:
 
 
 def begin_shared_handoff(*, restart: bool = False) -> None:
-    """Hold new page sends, drain the local turns, join the socket, stop the local process, and resume the queue.
+    """Hold new page sends, drain the local turns, stop the local process, join the socket, and resume the queue.
 
     A handoff starts only when the page may run on the shared host. Without `restart` it does not start while the
     page is already on the shared host. After a failed drain, join, handshake or initialization the messages stay in
@@ -6511,11 +6511,7 @@ def _joined_host() -> remote_host.SharedHost | None:
 
 
 def _shared_handoff() -> None:
-    """Run the handoff in its own thread: drain, join the socket, stop the old host and resume the queue.
-
-    The socket joins and initializes before the local process stops, so a join that fails leaves the page's own
-    process alone and the waiting messages available to retry.
-    """
+    """Drain and stop the local process, then join the socket before resuming the queue."""
     global live_codex, shared_handoff, shared_handoff_error
     try:
         deadline = time.monotonic() + SHARED_HANDOFF_SECONDS
@@ -6541,15 +6537,15 @@ def _shared_handoff() -> None:
         if not remote_control_allowed():
             fail_shared_handoff("Remote Control is no longer on; the message stays and can be sent again.")
             return
+        old = live_codex
+        if isinstance(old, remote_host.SharedHost):
+            old.leave()  # A restart: the old line is closed already.
+        else:
+            old.stop("Remote Control takes the page")
         host = _joined_host()
         if host is None or not isinstance(host, remote_host.SharedHost):
             fail_shared_handoff("The shared connection did not start; the message stays and can be sent again.")
             return
-        old = live_codex
-        if isinstance(old, remote_host.SharedHost):
-            old.leave()  # A restart: the old line is closed already; end its exchanges and join nothing again.
-        else:
-            old.stop("Remote Control takes the page")
         with lock:
             if shared_handoff == "connecting" and remote_control_allowed():
                 live_codex = host
@@ -6698,7 +6694,7 @@ def run_live_exchange(
         host.follow(task_id, session_id)
         session = create_approval_session(
             task_id, None, prompt, final_file, session_id, session_holder, options, status_calls,
-            open_thread=lambda params: live_thread(task_id, params))
+            open_thread=lambda params: live_thread(task_id, params, host=host))
         host.attach(task_id, session)
     except codex_host.HostError as exc:
         if PHONE_THREAD_HELD in str(exc):
@@ -6727,7 +6723,7 @@ def run_live_exchange(
                                               "starting Codex for it.")
             return None
         outcome = wait_for_exchange(session, timeout, stall_seconds)
-        end_live_turn(task_id, session, outcome, stall_seconds)
+        end_live_turn(host, task_id, session, outcome, stall_seconds)
         error = RuntimeError(session.error) if session.error else None
         if outcome != "finished" or error is not None or session.returncode:
             for line in host.stderr_since(errors_mark):
@@ -6756,7 +6752,9 @@ def release_live_chat(task_id: str) -> None:
         live_codex.request_restart("a chat could not unload for Remote Control")
 
 
-def live_thread(task_id: str, thread_params: dict[str, Any]) -> tuple[str, subprocess.Popen[str]]:
+def live_thread(
+    task_id: str, thread_params: dict[str, Any], *, host: codex_host.CodexHost | None = None,
+) -> tuple[str, subprocess.Popen[str]]:
     """Wake the chat in the live process; return its thread and the process it lives in, read after the wake.
 
     A crash and a restart during the wake give a new process: the session must write to that one.
@@ -6765,29 +6763,32 @@ def live_thread(task_id: str, thread_params: dict[str, Any]) -> tuple[str, subpr
     of thread/resume for a thread that is loaded. So before a review the chat is paused, and the wake loads it again
     with the settings of now. When that cannot be shown to have happened, the review takes a process of its own.
     """
+    host = live_codex if host is None else host
     review = turn_command(task_id) == "review"
     if review:
-        live_codex.pause(task_id)
-        if live_codex.restart_due:
+        host.pause(task_id)
+        if host.restart_due:
             raise codex_host.HostError("the chat did not unload before the review")
-    thread_id = live_codex.wake(task_id, thread_params, live_tool_programs())
-    if review and live_codex.chat(task_id).thread_params != {
+    thread_id = host.wake(task_id, thread_params, live_tool_programs())
+    if review and host.chat(task_id).thread_params != {
             key: value for key, value in thread_params.items() if key != "threadId"}:
         raise codex_host.HostError("the chat was loaded with other settings before the review")
-    if review and isinstance(live_codex, remote_host.SharedHost):
+    if review and isinstance(host, remote_host.SharedHost):
         # review/start carries no policy fields: the chat's choice goes through the settings update first, and a
         # review that cannot be applied is not started.
         policy = turn_policy(task_id, task_mode_settings(task_id, read_options()))
-        if not live_codex.apply_settings(thread_id, policy, thread_params):
+        if not host.apply_settings(thread_id, policy, thread_params):
             raise codex_host.HostError("the review's mode could not be applied on the shared host")
     with lock:
-        process = live_codex.process
+        process = host.process
     if process is None:
         raise codex_host.HostError("no Codex process")
     return thread_id, process
 
 
-def end_live_turn(task_id: str, session: AppServerSession, outcome: str, stall_seconds: float) -> None:
+def end_live_turn(
+    host: codex_host.CodexHost, task_id: str, session: AppServerSession, outcome: str, stall_seconds: float,
+) -> None:
     """End this chat's turn on the live process, then tidy what a cancelled turn leaves.
 
     A timeout, a stall or a cancel interrupts the turn and waits for its end (codex_host.cancel); the process and
@@ -6801,8 +6802,8 @@ def end_live_turn(task_id: str, session: AppServerSession, outcome: str, stall_s
             write_task_log(task_id, "worker", f"No activity from Codex for {stall_seconds} seconds; stopping the task.")
     finally:
         # Also when the log cannot be written: the turn must not outlive the exchange.
-        if (outcome != "finished" or session.turn_running) and not live_codex.cancel(task_id):
-            live_codex.wait_ended(task_id)
+        if (outcome != "finished" or session.turn_running) and not host.cancel(task_id):
+            host.wait_ended(task_id)
     session.close()
     # The page's tools belong to the thread only while the page's own turn runs: release at the turn's end, not
     # only when the exchange is cleaned up, so a phone turn that starts after the page's turn gets "No running

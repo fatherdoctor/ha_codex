@@ -1,5 +1,5 @@
 """The page shares the Remote Control host's connection: one process for the page and the phone. The page joins the
-host's Unix socket, the handoff joins before the local process stops, a broken line fails only the page's exchanges,
+host's Unix socket, the handoff stops the local process before joining, a broken line fails only the page's exchanges,
 the host answers only the page's own requests, and a due restart waits for the host's reported work. No Codex runs.
 """
 from __future__ import annotations
@@ -759,16 +759,21 @@ class HandoffTests(unittest.TestCase):
     def test_turn_on_joins_the_socket_then_resumes_the_queue(self) -> None:
         shared = Mock(spec=remote_host.SharedHost)
         old = Mock()
+
+        def join_host():
+            old.stop.assert_called_once()
+            server.start_next_queued.assert_not_called()
+            return shared
+
         with patch.object(server, "remote_control_allowed", return_value=True), \
                 patch.object(server, "host_state", return_value="ready"), \
-                patch.object(server, "_joined_host", return_value=shared), \
+                patch.object(server, "_joined_host", side_effect=join_host), \
                 patch.object(server, "live_codex", old):
             server.shared_handoff = "holding"
             server._shared_handoff()
             self.assertEqual(server.shared_handoff, "")
             self.assertEqual(server.shared_handoff_error, "")
             self.assertIs(server.live_codex, shared)
-        old.stop.assert_called_once()
         server.start_next_queued.assert_called_once_with()
 
     def test_a_failed_join_leaves_the_message_to_retry(self) -> None:
@@ -781,7 +786,7 @@ class HandoffTests(unittest.TestCase):
             server._shared_handoff()
             self.assert_held_for_a_retry()
             self.assertEqual(server.shared_handoff_error, NOT_STARTED)
-        old.stop.assert_not_called()
+        old.stop.assert_called_once()
 
     def test_a_host_that_is_not_ready_keeps_the_handoff_pending_then_fails_clearly(self) -> None:
         with patch.object(server, "remote_control_allowed", return_value=True), \

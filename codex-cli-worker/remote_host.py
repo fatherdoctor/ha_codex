@@ -723,7 +723,6 @@ class SharedHost(codex_host.CodexHost):
         self._join_lock = threading.Lock()
         self._leave = False  # The page left on purpose: the line stays closed and nothing joins again.
         self._early: list[tuple[Any, dict[str, Any]]] = []  # (session, notice) kept until the turn is identified.
-        # The host owns the live thread and its session file.
         options["session_file"] = lambda _thread_id: None
 
         def open_line(_args: list, _env: dict) -> types.SimpleNamespace:
@@ -732,7 +731,6 @@ class SharedHost(codex_host.CodexHost):
                 line = self.connector(self.socket_path)
             except Exception as exc:  # noqa: BLE001 - a handshake failure is a start failure, like a dead socket.
                 raise OSError(f"the host's socket did not take the connection: {exc}") from exc
-            # The shape of a process. It never exits: a broken line is what ends an exchange (_crash).
             return types.SimpleNamespace(line=line, stdin=line, stdout=line, stderr=io.StringIO(), poll=lambda: None)
 
         super().__init__(
@@ -848,7 +846,10 @@ class SharedHost(codex_host.CodexHost):
         try:
             for thread_id in self._loaded_threads():
                 read = self._call("thread/read", {"threadId": thread_id, "includeTurns": False})
-                if ((read.get("thread") or {}).get("status") or {}).get("type") not in QUIET_STATUS:
+                thread = read.get("thread")
+                status = thread.get("status") if isinstance(thread, dict) else None
+                kind = status.get("type") if isinstance(status, dict) else None
+                if not isinstance(kind, str) or kind not in QUIET_STATUS:
                     return True
             return False
         except (codex_host.HostError, OSError, ValueError):
@@ -903,16 +904,19 @@ class SharedHost(codex_host.CodexHost):
                 if session is None:
                     return
             elif request_id is not None:
-                # A request of Codex, whose id is a number or a text: answer only what this page's exchange or its
-                # helpers own, matched by RPC and turn ID; the other side's requests are left alone.
                 if not self._owned_turn(params):
                     return
                 session = self._session_for(params)
                 if session is None:
                     return
             else:
-                self._note(method, params)
+                if method not in ("item/started", "item/completed"):
+                    self._note(method, params)
                 session = self._session_for(params)
+                if session is None and method in ("item/started", "item/completed"):
+                    thread_id = codex_host._thread_of(params)
+                    if not self.chat_for_thread(thread_id):
+                        self._note(method, params)
                 if session is None:
                     return
                 if self._early_needed(session, params):
@@ -930,7 +934,12 @@ class SharedHost(codex_host.CodexHost):
         if turn_id and session_turn and turn_id != session_turn:
             if thread_id not in getattr(session, "child_threads", ()):
                 return
-        if message.get("method") == "turn/completed" and turn_id and turn_id == session_turn:
+        method = message.get("method")
+        if method in ("item/started", "item/completed"):
+            with self.lock:
+                if self._session_for(params) is session:
+                    self._note(method, params)
+        if method == "turn/completed" and turn_id and turn_id == session_turn:
             if thread_id == getattr(session, "thread_id", None):
                 with self.lock:
                     task_id = self.chat_for_thread(thread_id)
@@ -955,8 +964,6 @@ class SharedHost(codex_host.CodexHost):
         thread_id = codex_host._thread_of(params)
         chat = self.chats.get(self.chat_for_thread(thread_id))
         if chat is None and isinstance(thread_id, str):
-            # A helper's thread a spawn notice has not mapped yet: the chat that lists it as its own or a
-            # helper's thread owns it, so its requests are answered like the page's exchange answers them.
             chat = next((item for item in self.chats.values() if self._lists_thread(item, thread_id)), None)
         return chat.session if chat is not None else None
 
@@ -969,8 +976,7 @@ class SharedHost(codex_host.CodexHost):
     def _owned_turn(self, params: dict[str, Any]) -> bool:
         """Whether a request of Codex belongs to this page's exchange or its helpers, by RPC and turn ID. Lock held.
 
-        A request that names another turn, even on the page's own thread, belongs to the other side and is left
-        alone; a request without a turn ID is not the page's either.
+        The parent request must identify the page's own turn.
         """
         session = self._session_for(params)
         if session is None:
