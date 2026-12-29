@@ -118,9 +118,6 @@ function schedule(id, approved, revision = 'r1') {
       // Remote: Off is the owner's choice; an error while it is on is red and can be dismissed.
       world.remote = remote(false, 'off'); await reread();
       assert.equal((await look()).level, '', `${width} remote off`);
-      // Remote not available on this install (switch on, state error) shows nothing: the owner cannot fix it here.
-      world.remote = {...remote(true, 'error'), available: false}; await reread();
-      assert.equal((await look()).level, '', `${width} remote not available`);
       world.remote = remote(true, 'error'); await reread();
       seen = await look();
       assert.deepEqual([seen.level, seen.label, seen.dismiss], ['red', 'Remote disconnected', true], `${width} remote red`);

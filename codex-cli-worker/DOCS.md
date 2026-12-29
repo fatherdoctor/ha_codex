@@ -393,8 +393,9 @@ row then shows above **Settings**.
   the app can reach: your Home Assistant configuration, `/share`, `/media`, and the app's own files with the ChatGPT and
   GitHub sign-ins. Codex itself starts there in Ask for approval and asks its questions in the terminal.
 - **When you leave:** a closed page leaves the session alive, and you find it again on your next visit. A restart or an
-  update of the app ends it. To open the conversation again, leave Codex and type `codex resume` in the shell. Codex
-  started this way has no Home Assistant tools.
+  update of the app ends it. To open the conversation again, leave Codex and type `codex resume` in the shell. While
+  the Home Assistant MCP option is on, Codex started this way has the same Home Assistant tools as the terminal's
+  Codex has.
 - **Two windows** share one screen, and both type into the same session.
 
 Turn the option off when you do not use the terminal, and restart the app.
