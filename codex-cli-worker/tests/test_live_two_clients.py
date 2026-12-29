@@ -745,12 +745,19 @@ class TwoClientsOneHost(unittest.TestCase):
         release = threading.Event()
         self.addCleanup(release.set)
         held = self.start_on(self.a, chat, "hist-held", {"hold": release}, {"final": "held history"})
-        during = self.ask(reader, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
-        during_turns = during["result"]["data"]
-        running_entry = turn_entry(during_turns, held)
-        self.assertIsNotNone(running_entry, during)
+        reads: list[dict[str, Any] | None] = []
+
+        def listed_as_running() -> bool:
+            """Read the list once more; the host answers turn/start before the list holds the new turn."""
+            during = self.ask(reader, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
+            reads.append(turn_entry(during["result"]["data"], held))
+            return reads[-1] is not None
+
+        self.until(listed_as_running, "the running turn never came into the history list")
+        running_entry = reads[-1]
         self.assertEqual(running_entry["status"], "inProgress")
-        print(f"Running history entry: {running_entry['id'], running_entry['status']}.")
+        print(f"Running history entry: {running_entry['id'], running_entry['status']}; in the first read after the "
+              f"turn/start answer: {'yes' if len(reads) == 1 else f'no, it came with read {len(reads)}'}.")
         release.set()
         self.assertEqual(self.a.ended(held), "completed")
         # After a host restart the ids, the answers and the steps must still be there, by turn ID.
