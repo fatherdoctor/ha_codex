@@ -35,8 +35,7 @@ def response(data):
 
 
 class ReviewTests(unittest.TestCase):
-    # This one keeps its number on purpose: AUDITING.md cites this test by name, and that file is not part of this change.
-    def test_f1_manifest_grants_the_manager_supervisor_role_and_no_wider_access(self):
+    def test_manifest_grants_the_manager_supervisor_role_and_no_wider_access(self):
         # From 0.6 the app tools install, update and restart apps, which needs the role manager (never admin).
         config=yaml.safe_load((ROOT/'config.yaml').read_text())
         self.assertIs(config.get('hassio_api'),True);self.assertEqual(config.get('hassio_role'),'manager')

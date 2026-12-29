@@ -32,38 +32,38 @@ CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
 OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
 CHILD = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
 
-# (id, value, expected: "allow" or "refuse", family)
+# (name, value, expected: "allow" or "refuse", family)
 CORPUS = [
-    ("T01", CHAT, "allow", "form"),
-    ("T02", "00000000-0000-0000-0000-000000000000", "refuse", "form"),  # well formed, not bound
-    ("T03", None, "refuse", "empty"),
-    ("T04", "", "refuse", "empty"),
-    ("T05", " ", "refuse", "empty"),
-    ("T06", CHAT.upper(), "refuse", "case"),
-    ("T07", CHAT + "\n", "refuse", "form"),
-    ("T08", " " + CHAT, "refuse", "form"),
-    ("T09", CHAT.replace("-", ""), "refuse", "form"),
-    ("T10", "{" + CHAT + "}", "refuse", "form"),
-    ("T11", CHAT[:-1] + "٥", "refuse", "invisible"),  # an Arabic-Indic digit five
-    ("T12", CHAT[:8] + "​" + CHAT[8:], "refuse", "invisible"),
-    ("T13", CHAT + "\x00", "refuse", "invisible"),
-    ("T14", [CHAT], "refuse", "nesting"),
-    ("T15", {"threadId": CHAT}, "refuse", "nesting"),
-    ("T16", 11111111, "refuse", "nesting"),
-    ("T17", CHAT * 2, "refuse", "size"),
-    ("T18", "x" * 100000, "refuse", "size"),
-    ("T19", CHAT + "," + OTHER, "refuse", "separators"),
+    ("the chat's own id", CHAT, "allow", "form"),
+    ("a well-formed id that no chat holds", "00000000-0000-0000-0000-000000000000", "refuse", "form"),  # well formed, not bound
+    ("nothing at all", None, "refuse", "empty"),
+    ("an empty text", "", "refuse", "empty"),
+    ("a single space", " ", "refuse", "empty"),
+    ("an upper-case id", CHAT.upper(), "refuse", "case"),
+    ("an id with a line end after it", CHAT + "\n", "refuse", "form"),
+    ("an id with a space before it", " " + CHAT, "refuse", "form"),
+    ("an id with no dashes", CHAT.replace("-", ""), "refuse", "form"),
+    ("an id in braces", "{" + CHAT + "}", "refuse", "form"),
+    ("an id that ends in an Arabic-Indic digit", CHAT[:-1] + "٥", "refuse", "invisible"),  # an Arabic-Indic digit five
+    ("an id with a zero-width space inside", CHAT[:8] + "​" + CHAT[8:], "refuse", "invisible"),
+    ("an id with a null byte after it", CHAT + "\x00", "refuse", "invisible"),
+    ("a list holding an id", [CHAT], "refuse", "nesting"),
+    ("an object holding an id", {"threadId": CHAT}, "refuse", "nesting"),
+    ("a number", 11111111, "refuse", "nesting"),
+    ("two ids joined", CHAT * 2, "refuse", "size"),
+    ("a very long text", "x" * 100000, "refuse", "size"),
+    ("two ids with a comma between them", CHAT + "," + OTHER, "refuse", "separators"),
     # Reviewer cases of the second read.
-    ("T20", CHAT + "\r", "refuse", "form"),
-    ("T21", CHAT.encode(), "refuse", "nesting"),
-    ("T22", True, "refuse", "nesting"),
-    ("T23", CHAT[:8] + "\u2010" + CHAT[9:], "refuse", "invisible"),  # a Unicode hyphen
-    ("T24", CHAT[:2] + "A" + CHAT[3:], "refuse", "case"),  # one upper-case letter
-    ("T25", float("nan"), "refuse", "nesting"),
-    ("T26", "\ufeff" + CHAT, "refuse", "invisible"),  # a byte order mark
-    ("T27", CHAT[:-1] + "\uff15", "refuse", "invisible"),  # a full-width digit five
-    ("T28", "urn:uuid:" + CHAT, "refuse", "form"),
-    ("T29", "\u200f" + CHAT, "refuse", "invisible"),  # a right-to-left mark
+    ("an id with a carriage return after it", CHAT + "\r", "refuse", "form"),
+    ("the id as bytes", CHAT.encode(), "refuse", "nesting"),
+    ("a boolean", True, "refuse", "nesting"),
+    ("an id with a Unicode hyphen inside", CHAT[:8] + "\u2010" + CHAT[9:], "refuse", "invisible"),  # a Unicode hyphen
+    ("an id with one upper-case letter", CHAT[:2] + "A" + CHAT[3:], "refuse", "case"),  # one upper-case letter
+    ("a float that is not a number", float("nan"), "refuse", "nesting"),
+    ("an id with a byte order mark before it", "\ufeff" + CHAT, "refuse", "invisible"),  # a byte order mark
+    ("an id that ends in a full-width digit", CHAT[:-1] + "\uff15", "refuse", "invisible"),  # a full-width digit five
+    ("an id with a urn:uuid: prefix", "urn:uuid:" + CHAT, "refuse", "form"),
+    ("an id with a right-to-left mark before it", "\u200f" + CHAT, "refuse", "invisible"),  # a right-to-left mark
 ]
 
 
@@ -105,7 +105,7 @@ class ToolThreadsCorpus(unittest.TestCase):
     def test_only_a_thread_id_form_can_be_bound(self):
         chats = tool_threads.ChatThreads()
         for case, value, _expected, _family in CORPUS:
-            if case not in {"T01", "T02"}:
+            if case not in {"the chat's own id", "a well-formed id that no chat holds"}:
                 with self.subTest(case=case):
                     self.assertFalse(chats.bind("a", value))
         self.assertEqual(chats.threads_of("a"), [])
