@@ -15,6 +15,7 @@ from homeassistant.data_entry_flow import AbortFlow, FlowResultType
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     MockModule,
+    async_mock_service,
     mock_integration,
     mock_platform,
 )
@@ -27,7 +28,9 @@ integration = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = integration
 spec.loader.exec_module(integration)
 flow = importlib.import_module(f"{spec.name}.config_flow")
+worker_discovery = importlib.import_module(f"{spec.name}.discovery")
 MANIFEST = json.loads((ROOT / "manifest.json").read_text())
+ENGLISH = json.loads((ROOT / "translations" / "en.json").read_text(encoding="utf-8"))
 DOMAIN = MANIFEST["domain"]
 WORKER_DATA = {"base_url": "http://worker"}
 
@@ -124,6 +127,47 @@ async def test_user_error_then_retry(
     assert result["result"].unique_id == DOMAIN
     assert result["title"] == "Codex"
     assert discovery.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("failure", "error_key"),
+    [
+        ("supervisor", "supervisor_unavailable"),
+        ("pairing", "worker_pairing_failed"),
+        ("installation", "app_not_installed"),
+        ("worker", "worker_unavailable"),
+    ],
+)
+async def test_discovery_failures_have_distinct_form_messages(
+    hass: HomeAssistant, discovery: AsyncMock, caplog: pytest.LogCaptureFixture,
+    failure: str, error_key: str,
+) -> None:
+    """Show a specific translated error for each failure at the pairing boundaries."""
+    addon = SimpleNamespace(slug="codex_cli_worker", name="Codex", hostname="worker")
+    addons = SimpleNamespace(
+        list=AsyncMock(
+            return_value=[] if failure == "installation" else [addon],
+            side_effect=LookupError("Supervisor unavailable") if failure == "supervisor" else None,
+        ),
+        addon_info=AsyncMock(return_value=addon),
+    )
+    if failure != "pairing":
+        async_mock_service(hass, "hassio", "app_stdin")
+    client = SimpleNamespace(status=AsyncMock(side_effect=flow.CodexCliApiError("No status")))
+    discovery.side_effect = worker_discovery.async_discover_worker
+    with (
+        patch.object(worker_discovery, "get_supervisor_client", return_value=SimpleNamespace(addons=addons)),
+        patch.object(worker_discovery, "CodexCliApiClient", return_value=client),
+    ):
+        result = await _start_flow(hass, config_entries.SOURCE_USER)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error_key}
+    messages = ENGLISH["config"]["error"]
+    message = messages[error_key].strip()
+    assert message
+    assert sum(text.strip() == message for text in messages.values()) == 1
+    assert sum(record.name == flow.__name__ for record in caplog.records) == 1
 
 
 @pytest.mark.parametrize(
@@ -256,6 +300,43 @@ async def test_existing_entry_form_error_and_success(
         assert entry.options == {}
         reload_entry.assert_awaited_once_with(entry.entry_id)
         assert discovery.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "step"),
+    [
+        pytest.param(config_entries.SOURCE_REAUTH, "reauth_confirm", id="reload-reauth-refused"),
+        pytest.param(config_entries.SOURCE_RECONFIGURE, "reconfigure", id="reload-reconfigure-refused"),
+    ],
+)
+async def test_refused_reload_keeps_form_open(
+    hass: HomeAssistant, discovery: AsyncMock, source: str, step: str
+) -> None:
+    """Keep the flow open so the owner can retry when Home Assistant refuses a reload."""
+    entry = MockConfigEntry(domain=DOMAIN, data=WORKER_DATA, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_reload", return_value=False) as reload_entry:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": source, "entry_id": entry.entry_id},
+            data=entry.data if source == config_entries.SOURCE_REAUTH else None,
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+    reload_entry.assert_awaited_once_with(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == step
+    assert result["errors"] == {"base": "reload_failed"}
+    assert ENGLISH["config"]["error"]["reload_failed"].strip()
+
+
+@pytest.mark.parametrize(
+    "action", ["start_task", "get_login_status", "logout", "get_task", "cancel_task"]
+)
+def test_action_picker_text(action: str) -> None:
+    """Each action has a visible name and description."""
+    metadata = ENGLISH["services"][action]
+    assert metadata["name"].strip()
+    assert metadata["description"].strip()
 
 
 @pytest.mark.parametrize(

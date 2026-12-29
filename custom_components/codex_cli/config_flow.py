@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant import config_entries
@@ -11,7 +12,9 @@ import voluptuous as vol
 
 from .api import CodexCliApiError, CodexCliAuthError
 from .const import CONF_BASE_URL, DOMAIN
-from .discovery import async_discover_worker
+from .discovery import WorkerDiscoveryError, async_discover_worker
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _schema() -> vol.Schema:
@@ -26,7 +29,10 @@ async def _discover_input(hass: HomeAssistant) -> dict[str, Any]:
 
 
 def _error_for_exception(exc: CodexCliApiError) -> str:
-    """Map API exceptions to config-flow error keys."""
+    """Log the pairing failure and return its config flow error key."""
+    _LOGGER.warning("Codex worker discovery failed: %s", exc)
+    if isinstance(exc, WorkerDiscoveryError):
+        return exc.error_key
     if isinstance(exc, CodexCliAuthError):
         return "invalid_auth"
     return "cannot_connect"
@@ -86,6 +92,18 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle reauthentication requests."""
         return await self.async_step_reauth_confirm()
 
+    async def _async_reconnect(self, entry: config_entries.ConfigEntry) -> str | None:
+        """Update the entry and report an error if discovery or reload fails."""
+        try:
+            data = await _discover_input(self.hass)
+        except CodexCliApiError as exc:
+            return _error_for_exception(exc)
+
+        self.hass.config_entries.async_update_entry(entry, data=data, options={})
+        if not await self.hass.config_entries.async_reload(entry.entry_id):
+            return "reload_failed"
+        return None
+
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None):
         """Confirm new worker credentials."""
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
@@ -95,14 +113,10 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            try:
-                data = await _discover_input(self.hass)
-            except CodexCliApiError as exc:
-                errors["base"] = _error_for_exception(exc)
-            else:
-                self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
+            error = await self._async_reconnect(entry)
+            if error is None:
                 return self.async_abort(reason="reauth_successful")
+            errors["base"] = error
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -119,14 +133,10 @@ class CodexCliConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            try:
-                data = await _discover_input(self.hass)
-            except CodexCliApiError as exc:
-                errors["base"] = _error_for_exception(exc)
-            else:
-                self.hass.config_entries.async_update_entry(entry, data=data, options={})
-                await self.hass.config_entries.async_reload(entry.entry_id)
+            error = await self._async_reconnect(entry)
+            if error is None:
                 return self.async_abort(reason="reconfigure_successful")
+            errors["base"] = error
 
         return self.async_show_form(
             step_id="reconfigure",

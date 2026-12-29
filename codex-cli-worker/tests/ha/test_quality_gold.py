@@ -1,6 +1,7 @@
 """The Gold checklist claims `devices` and `repair-issues` in quality_scale.yaml, held by the code."""
 import importlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,13 @@ coordinator_module = sys.modules["gold_ha_test.coordinator"]
 core_logs = sys.modules["gold_ha_test.core_logs"]
 
 ISSUES = ("codex_not_signed_in", "github_access_lost")
+
+
+def test_sign_in_repair_does_not_claim_worker_reachability():
+    """The sign-in repair can stay visible while a worker poll fails."""
+    english = json.loads((ROOT / "translations" / "en.json").read_text(encoding="utf-8"))
+    description = english["issues"]["codex_not_signed_in"]["description"]
+    assert "reachable" not in description.casefold()
 
 
 def add_entry(hass, state=ConfigEntryState.LOADED):
