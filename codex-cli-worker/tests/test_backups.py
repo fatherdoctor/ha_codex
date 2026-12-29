@@ -59,32 +59,60 @@ def left_out(path, patterns):
     return any(folder.match(pattern) for folder in folders for pattern in patterns)
 
 
-# One row for every pattern that names the data folder: the pattern in config.yaml, a folder below the data folder
-# that stays out of the backup, the same name below the app's own folder, and one of the owner's skill folders.
+# The other way the Supervisor may match: the path inside the archive, not the path on the host. There the app's data
+# folder and its own folder are the folders "data" and "config", and the path is relative, with nothing in front of
+# them. The same rule holds there: the pattern matches from the right, and a folder it leaves out is not entered.
+ARCHIVE_FOLDERS = ((DATA_FOLDER, PurePosixPath("data")), (OWN_FOLDER, PurePosixPath("config")))
+
+
+def left_out_in_the_archive(path, patterns):
+    """True when the Supervisor leaves this path out while it matches the path inside the archive."""
+    inside = next((archived / path.relative_to(root) for root, archived in ARCHIVE_FOLDERS
+                   if path.is_relative_to(root)), None)
+    if inside is None:
+        return False
+    folders = (inside, *inside.parents)
+    return any(folder.match(pattern) for folder in folders for pattern in patterns)
+
+
+# One row for every folder below the data folder that the list names twice, once for each way of matching: the pattern
+# for the whole path on the host, the pattern for the path inside the archive, that folder, the same name below the
+# app's own folder, and one of the owner's skill folders.
 BACKUP_EXCLUDE_ROWS = (
-    ("data/*/ha-docs*", DATA_FOLDER / "ha-docs", OWN_FOLDER / "ha-docs", SKILLS_FOLDER / "ha-docs-reader"),
-    ("data/*/ha-data*", DATA_FOLDER / "ha-data", OWN_FOLDER / "ha-data", SKILLS_FOLDER / "ha-data-audit"),
-    ("data/*/.ssh", DATA_FOLDER / ".ssh", OWN_FOLDER / ".ssh", SKILLS_FOLDER / ".ssh"),
-    ("data/*/github", DATA_FOLDER / "github", OWN_FOLDER / "github", SKILLS_FOLDER / "github"),
+    ("data/*/ha-docs*", "data/ha-docs*",
+     DATA_FOLDER / "ha-docs", OWN_FOLDER / "ha-docs", SKILLS_FOLDER / "ha-docs-reader"),
+    ("data/*/ha-data*", "data/ha-data*",
+     DATA_FOLDER / "ha-data", OWN_FOLDER / "ha-data", SKILLS_FOLDER / "ha-data-audit"),
+    ("data/*/.ssh", "data/.ssh",
+     DATA_FOLDER / ".ssh", OWN_FOLDER / ".ssh", SKILLS_FOLDER / ".ssh"),
+    ("data/*/github", "data/github",
+     DATA_FOLDER / "github", OWN_FOLDER / "github", SKILLS_FOLDER / "github"),
 )
 
 
 class BackupExcludeTests(unittest.TestCase):
-    """The list the Supervisor reads: the folders it names below the app's data folder go, and the app's own folder
-    with the owner's skills stays."""
+    """The list the Supervisor reads: the folders it names below the app's data folder go, whether it matches the
+    whole path on the host or the path inside the archive, and the app's own folder with the owner's skills stays."""
 
     def test_each_pattern_names_the_data_folder_and_nothing_of_the_apps_own_folder(self):
-        """Every row of the table above, read against the list in config.yaml."""
+        """Every row of the table above, read against the list in config.yaml, in both ways of matching."""
         patterns = backup_patterns()
-        # A short form reaches from the right, so it took a folder of the same name below the app's own folder too.
+        # A short form that reaches from the right of the whole path took a folder of the same name below the app's
+        # own folder too.
         for short in ("*/ha-docs*", "*/ha-data*", "*/.ssh", "*/github"):
             self.assertNotIn(short, patterns, f"config.yaml still takes the app's own folder out: {short}")
-        for pattern, below_data, below_own_folder, skill in BACKUP_EXCLUDE_ROWS:
-            with self.subTest(pattern=pattern):
-                self.assertIn(pattern, patterns, f"config.yaml no longer lists {pattern}")
+        for whole_path, in_the_archive, below_data, below_own_folder, skill in BACKUP_EXCLUDE_ROWS:
+            with self.subTest(whole_path=whole_path, in_the_archive=in_the_archive):
+                self.assertIn(whole_path, patterns, f"config.yaml no longer lists {whole_path}")
+                self.assertIn(in_the_archive, patterns, f"config.yaml no longer lists {in_the_archive}")
                 self.assertTrue(left_out(below_data, patterns), below_data)
+                self.assertTrue(left_out(below_data / "one", patterns), below_data)
                 self.assertFalse(left_out(below_own_folder, patterns), below_own_folder)
                 self.assertFalse(left_out(skill, patterns), skill)
+                self.assertTrue(left_out_in_the_archive(below_data, patterns), below_data)
+                self.assertTrue(left_out_in_the_archive(below_data / "one", patterns), below_data)
+                self.assertFalse(left_out_in_the_archive(below_own_folder, patterns), below_own_folder)
+                self.assertFalse(left_out_in_the_archive(skill, patterns), skill)
 
     def test_the_list_decides_only_inside_the_apps_two_folders(self):
         """A folder above them is not the app's, so no pattern of the list reaches it; the same name inside is.
@@ -95,6 +123,10 @@ class BackupExcludeTests(unittest.TestCase):
         patterns = backup_patterns()
         self.assertFalse(left_out(PurePosixPath("/backup/chat_uploads/turn1/picture.png"), patterns))
         self.assertTrue(left_out(DATA_FOLDER / "chat_uploads" / "turn1" / "picture.png", patterns))
+        # The archive model only knows the app's two folders: a path of another folder stays in the backup too.
+        elsewhere = PurePosixPath("/backup/share/ha-docs")
+        self.assertFalse(left_out(elsewhere, patterns))
+        self.assertFalse(left_out_in_the_archive(elsewhere, patterns))
 
 
 class SSHBackupExclusionTests(unittest.TestCase):
@@ -113,7 +145,8 @@ class SSHBackupExclusionTests(unittest.TestCase):
 
             def exclude(info):
                 """Prune matching directories before visiting any of their contents."""
-                # The Supervisor matches the whole path on the host, not the name inside the archive.
+                # This model matches the whole path on the host; the way inside the archive is checked in
+                # BackupExcludeTests.
                 folder = DATA_FOLDER
                 if info.name != "data":
                     folder = DATA_FOLDER / PurePosixPath(info.name).relative_to("data")

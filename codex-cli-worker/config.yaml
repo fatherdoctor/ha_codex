@@ -29,11 +29,19 @@ map:
 homeassistant_api: true
 hassio_api: true
 hassio_role: manager
+# Each of the four folders below the data folder is listed twice, because the Supervisor may match a pattern against
+# the full path on the host, where the app's data folder is data/<app>, or against the path inside the archive, where
+# it is data. The form with the * in it stands for the app's folder on the host; the short form is the same folder in
+# the archive, and it never reaches a folder of the same name in the app's own folder.
 backup_exclude:
   - "data/*/ha-docs*"
+  - "data/ha-docs*"
   - "data/*/ha-data*"
+  - "data/ha-data*"
   - "data/*/.ssh"
+  - "data/.ssh"
   - "data/*/github"
+  - "data/github"
   - "*/github.sock"
   - "*/chat_uploads"
   - "*/generated_images"
