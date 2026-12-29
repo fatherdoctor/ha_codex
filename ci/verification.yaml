@@ -139,7 +139,7 @@ jobs:
         run: docker run --rm --entrypoint sh verification-test -c '! command -v chromium-browser && ! test -e /opt/verification && ! test -e /browser.cjs'
       - name: Check the image has no /config folder
         # Since 0.6 Home Assistant's configuration is mapped at /homeassistant (CX-HA-PATH). Nothing in the image
-        # may create /config or a link there, so a stale path fails here as it fails in the Claude add-on.
+        # may create /config or a link there, so a stale path fails at build check time.
         run: docker run --rm --entrypoint sh verification-test -c '! test -e /config && ! test -L /config'
       - name: Check the terminal answers on a UNIX socket
         # The terminal has no port. A ttyd built without UNIX socket support stops at start, so no socket comes.
