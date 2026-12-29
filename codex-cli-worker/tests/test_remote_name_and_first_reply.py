@@ -32,6 +32,7 @@ class RenameRoute(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}))
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.options = root / "options.json"
         self.options.write_text(json.dumps({"remote_control_name": "Home Assistant", "HA_TOKEN": "resolved-synthetic",

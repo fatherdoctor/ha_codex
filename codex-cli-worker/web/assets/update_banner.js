@@ -1,10 +1,11 @@
 "use strict";
 /**
  * Two banners above the chat, from the worker's /update-status:
- * - "Version X is installed. Restart Home Assistant to finish." while Home Assistant runs another version of the
- *   integration than the one on disk (or none, after the first install), but only once the sign-in is done:
- *   a first install finishes on the sign-in pages first, and the reply does not tell a first install from an
- *   update, so the page decides from the sign-in page's showing;
+ * - "Version X is installed. The chat works now; restart Home Assistant when it suits you to load the integration."
+ *   while Home Assistant runs another version of the integration than the one on disk (or none, after the first
+ *   install), but only once the sign-in is done: a first install finishes on the sign-in pages first. The reply does
+ *   not tell a first install from an update, so the page decides from the sign-in page's showing, and the sentence
+ *   holds for both;
  * - "Update available: version X" while Supervisor offers a newer app, with a link to the app's Info page.
  * The app never updates or restarts anything itself. Dismiss hides a banner for that version only, in this
  * browser; a newer version shows it again.
@@ -56,8 +57,13 @@ function showUpdateBanner(kind, version, text) {
 /** Redraw the restart banner from the last read, when the sign-in page starts or ends. */
 function refreshRestartBanner() {
   if (updateStatus)
-    showUpdateBanner("restart", updateStatus.restart_version,
-      `Version ${updateStatus.restart_version} is installed. Restart Home Assistant to finish.`);
+    showUpdateBanner("restart", updateStatus.restart_version, restartWords(updateStatus.restart_version));
+}
+
+/** A first install and an update read alike. */
+function restartWords(version) {
+  return `Version ${version} is installed. The chat works now; restart Home Assistant when it suits you to ` +
+    "load the integration.";
 }
 
 /** The restart banner comes and goes with the sign-in page and with the end of the first wait. */
@@ -72,8 +78,7 @@ async function loadUpdateBanners() {
   const data = await api("update-status").catch(() => null);
   if (!data) return;
   updateStatus = data;
-  showUpdateBanner("restart", data.restart_version,
-    `Version ${data.restart_version} is installed. Restart Home Assistant to finish.`);
+  showUpdateBanner("restart", data.restart_version, restartWords(data.restart_version));
   showUpdateBanner("update", data.update_version, `Update available: version ${data.update_version}`);
   const link = $("update-banner-open");
   const linked = typeof data.info_url === "string" && data.info_url.startsWith("/config/app/");

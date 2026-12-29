@@ -115,6 +115,7 @@ addEventListener("beforeunload", event => { event.preventDefault(); event.return
 
 def main():
     """Serve the chat UI with simulated conversations under an Ingress-style prefix."""
+    os.environ.setdefault("ADDON_VERSION", "0.6.0-beta.1")
     spec = importlib.util.spec_from_file_location("web_fixture_server", Path(__file__).resolve().parents[1] / "server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
@@ -204,6 +205,8 @@ def main():
             return {'qr': qr_data_url('https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID')}
 
         release = threading.Event()
+        # What the stand-in host and the chats did since POST fixture/phone-holds, in order.
+        take_back_steps = []
 
         def spreadsheet_answer(task_id):
             """Save an invented workbook and a hidden file in the chat's files folder; answer with links."""
@@ -387,8 +390,10 @@ def main():
                                        details="", question="", completed_at=server.utc_now())
                 server.finish_activity(task_id)
                 server.active_task_runners.discard(task_id)
-                # The real runner starts the next queued message when it ends.
+                take_back_steps.append("answer")
+                # The real runner starts the next queued message when it ends, and the host after a Take back.
                 server.start_next_queued()
+                server.start_host_after_take_back(task_id)
 
             if live or held or permission:
                 threading.Thread(target=run, daemon=True).start()
@@ -523,6 +528,52 @@ def main():
                 return server.jsonify({"ok": False, "error": "an object of options is required"}), 400
             server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
+
+        # A chat whose thread the phone holds, opened one by one by a browser check of Take back.
+        held_chats = iter(range(1, 100))
+
+        @server.app.post("/fixture/phone-holds")
+        @server.require_auth
+        def fixture_phone_holds():
+            """Open a chat whose thread the phone holds, as the worker records it: the sentence in place of the
+            raw active-writer error, and the message kept. A stand-in host runs with the saved choice on; with
+            {"slow_stop": true} its first stop reaches the limit."""
+            slow_stops = [True] if (server.request.get_json(silent=True) or {}).get("slow_stop") else []
+
+            def run_host(arguments, **_options):
+                """Answer the host's commands as Codex does."""
+                step = arguments[-1] if arguments[-1] == "version" else arguments[1]
+                if step == "stop" and slow_stops:
+                    slow_stops.pop()
+                    take_back_steps.append("slow stop")
+                    return 124, ""
+                if step != "version":
+                    take_back_steps.append(step)
+                return 0, json.dumps({"status": {"stop": "stopped", "start": "connected"}.get(step, "running")})
+
+            take_back_steps.clear()
+            host = server.remote_control_supervisor = server.make_remote_host()
+            host.run, host.signed_in, host.workdir_factory = run_host, lambda: True, lambda: str(root)
+            host.state_path.write_text(json.dumps({"enabled": True}), encoding="utf-8")
+            index = next(held_chats)
+            task_id = f"preview-held-{index:02}"
+            task_session = f"{session_id[:-4]}{0x60 + index:04x}"
+            (sessions / f"rollout-preview-{task_session}.jsonl").write_text("{}\n")
+            message = f"Turn on the reading lamp from my phone ({index})."
+            turn = server.new_turn(message)
+            server.update_task(
+                task_id, title=f"Remote Control holds this chat {index}", prompt=message,
+                created_at=server.utc_now(), turns=[turn], current_turn_id=turn["turn_id"],
+                status="failed", session_id=task_session, summary=server.PHONE_HAS_CHAT,
+                question="", details="", error="", completed_at=server.utc_now(), phone_holds_chat=True)
+            return {"ok": True, "task_id": task_id, "message": message}
+
+        @server.app.get("/fixture/phone-holds")
+        @server.require_auth
+        def fixture_take_back_steps():
+            """Return what happened since the chat was opened, and the state of the stand-in host."""
+            host = server.remote_control_supervisor.snapshot()
+            return {"steps": take_back_steps, "state": host["state"], "enabled": host["enabled"]}
 
         # CODEX_FIXTURE_TERMINAL names the first mode of the terminal's stand-in; POST fixture/terminal changes it.
         # Without the variable the app's own routes answer 404, because the option is off, and the page has no row.
