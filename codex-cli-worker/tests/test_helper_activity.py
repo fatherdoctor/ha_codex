@@ -154,6 +154,17 @@ LIFECYCLE = (
          (spawn(PARENT, "child-1", method="item/started"), turn_started("child-1", "child-turn")), ()),
     case("an id another collab tool wrote is not a helper",
          (spawn(PARENT, "child-1", tool="sendInput"),), ()),
+    case("a spawn whose sender does not match its notice thread is refused",
+         ({"method": "item/completed", "params": {"threadId": STRANGER, "turnId": PARENT_TURN, "item": {
+             "id": "item-bad", "type": "collabAgentToolCall", "tool": "spawnAgent",
+             "senderThreadId": PARENT, "receiverThreadIds": ["child-bad"]}}},), ()),
+    case("a duplicate start of a completed child turn does not reopen it",
+         (spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"),
+          turn_completed("child-1", "child-turn"), turn_started("child-1", "child-turn")),
+         (("child-1", DONE, False),)),
+    case("a duplicate spawn of an already-reserved child keeps its live turn handle",
+         (spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"), spawn(PARENT, "child-1")),
+         (("child-1", RUNNING, True),)),
     case("the end of the connection settles the rows that still run",
          (spawn(PARENT, "child-1"), turn_started("child-1", "child-turn")), (("child-1", ENDED, False),), ended),
 )
@@ -274,6 +285,58 @@ class RowTests(unittest.TestCase):
         self.feed.tracker.clear(CHAT)
         self.assertEqual(self.feed.tracker.snapshot(CHAT), {"revision": 0, "turns": {}})
         self.assertEqual(self.feed.rows(OTHER), (("child-2", RUNNING, False),))
+
+    def test_replayed_early_notices_preserve_arrival_timing(self) -> None:
+        """Early start, completion and close keep their arrival timestamps when replayed on spawn."""
+        self.feed.send(turn_started("child-done", "ct-1"))
+        self.feed.clock.move(4.0)
+        self.feed.send(turn_completed("child-done", "ct-1"))
+        self.feed.clock.move(2.0)
+        self.feed.send(spawn(PARENT, "child-done"))
+        self.feed.clock.move(10.0)
+        done_row = self.feed.children()[0]
+        self.assertEqual((done_row["status"], done_row["elapsed_ms"]), (DONE, 4000))
+
+        self.feed.send(turn_started("child-closed", "ct-2"))
+        self.feed.clock.move(3.0)
+        self.feed.send(closed("child-closed"))
+        self.feed.clock.move(5.0)
+        turns = self.feed.send(spawn(PARENT, "child-closed"))
+        closed_row = self.feed.children()[1]
+        self.assertEqual((closed_row["status"], closed_row["addressable"], closed_row["elapsed_ms"]), (ENDED, False, 3000))
+        self.assertEqual(turns[-1], (CHAT, "child-closed", "thread/closed", ""))
+
+    def test_same_app_server_turn_id_does_not_collide_across_chats(self) -> None:
+        """Two chats that receive the same app-server turn id keep their own worker turn bindings."""
+        self.feed.send(turn_started(PARENT, "shared-turn"), turn_started(STRANGER, "shared-turn"))
+        self.feed.tracker.begin(CHAT, "worker-turn-9", PARENT)
+        self.feed.send(spawn(PARENT, "child-a", turn="shared-turn"), spawn(STRANGER, "child-b", turn="shared-turn"))
+        self.assertEqual(sorted(self.feed.tracker.snapshot(CHAT)["turns"]), ["worker-turn-1"])
+        self.assertEqual(sorted(self.feed.tracker.snapshot(OTHER)["turns"]), ["worker-turn-2"])
+
+    def test_connections_do_not_leak_pending_or_teardown_across_same_chat(self) -> None:
+        """Buffered notices and teardown stay scoped to their own connection even on the same chat."""
+        self.feed.send(turn_started("child-1", "ct-other"), connection="conn-b")
+        self.feed.send(spawn(PARENT, "child-1"), connection="conn-a")
+        self.assertEqual(self.feed.rows(), (("child-1", RUNNING, False),))
+        self.assertIn("child-1", self.feed.tracker.pending)
+        self.feed.send(turn_started("child-1", "ct-a"), connection="conn-a")
+        # Tearing down an unrelated connection leaves conn-a's live helper intact.
+        self.feed.tracker.teardown(CHAT, connection="conn-b")
+        self.assertEqual(self.feed.rows(), (("child-1", RUNNING, True),))
+        self.assertNotIn("child-1", self.feed.tracker.pending)
+
+    def test_duplicate_spawn_does_not_clobber_origin_or_live_turn(self) -> None:
+        """Re-naming an already-reserved helper in a later turn keeps its original turn, label and timer."""
+        self.feed.send(spawn(PARENT, "child-1", prompt="First task"), turn_started("child-1", "ct-1"))
+        self.feed.clock.move(2.0)
+        self.feed.tracker.begin(CHAT, "worker-turn-9", PARENT)
+        self.feed.send(spawn(PARENT, "child-1", prompt="Second task"))
+        turns = self.feed.tracker.snapshot(CHAT)["turns"]
+        self.assertEqual(sorted(turns), ["worker-turn-1"])
+        (child,) = turns["worker-turn-1"]
+        self.assertEqual((child["label"], child["status"], child["addressable"], child["elapsed_ms"]),
+                         ("First task", RUNNING, True, 2000))
 
 
 if __name__ == "__main__":

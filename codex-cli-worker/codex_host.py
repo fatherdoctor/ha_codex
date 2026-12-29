@@ -112,9 +112,8 @@ class CodexHost(HostChats, HostReader):
         self._stderr_count = 0  # Lines read from the error output so far, so an exchange copies only its own.
         self._fingerprint: dict[str, str] = {}
         self._threads: dict[str, str] = {}  # thread id -> chat id, for each chat's thread and its sub-agents
-        self.helpers = helpers if helpers is not None else HelperTracker(clock=self.clock, redact=self.redact)
-        # The tracker asks this host who holds a thread already, so a spawn cannot take one of another chat's.
-        self.helpers.owner_of = self.chat_for_thread
+        self.helpers = helpers if helpers is not None else HelperTracker(
+            clock=self.clock, redact=self.redact, lock=self.lock)
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
         self._next_id = 0
@@ -301,11 +300,9 @@ class CodexHost(HostChats, HostReader):
             chat.child_threads.clear()
             chat.child_turns.clear()
             chat.stopping = False
-        # This host's connection is gone, so its own chats' helpers end here and its unmatched notices are dropped.
-        # A chat that runs on a process of its own is another connection: its rows, threads and notices stay.
-        for chat in self.chats.values():
-            self.helpers.teardown(chat.chat_id, connection=self)
-        self.helpers.discard_pending(self)
+        # This host's connection is gone, so its helpers end here and its unmatched notices are dropped.
+        # Any chat that runs on another connection keeps its rows, threads and notices intact.
+        self.helpers.teardown(None, connection=self)
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -403,7 +400,8 @@ class CodexHost(HostChats, HostReader):
             chat.session = session
             session.child_threads = chat.child_threads  # A helper of an earlier message can still ask.
             session.child_turns = chat.child_turns  # The turns of those helpers: a stop ends them too.
-            self.helpers.parent(chat.chat_id, chat.thread_id)  # The tracker reserves this chat's helpers under it.
+            self._apply_helper_notes(self.helpers.parent(
+                chat.chat_id, chat.thread_id, connection=self, owner_of=self.chat_for_thread))
             chat.turn_done = threading.Event()  # A new one: a process that is still stopping sets the old one.
             chat.turn_lost = False
             chat.stopping = False
@@ -540,8 +538,11 @@ class CodexHost(HostChats, HostReader):
         """Track a helper turn in the session's shared map and interrupt it if the chat is stopping. Lock held."""
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
         turn_id = turn.get("id")
-        if method == "turn/completed":
+        if method == "thread/closed":
             chat.child_turns.pop(thread_id, None)
+        elif method == "turn/completed":
+            if not turn_id or chat.child_turns.get(thread_id) == turn_id:
+                chat.child_turns.pop(thread_id, None)
         elif isinstance(turn_id, str) and turn_id:
             chat.child_turns[thread_id] = turn_id
             if chat.stopping or getattr(chat.session, "stopped", False):  # The Stop route closes the session first.

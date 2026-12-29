@@ -240,7 +240,8 @@ class HostChats:
                 if not failed and not waiting:
                     chat.live = True
                     chat.file_signature = file_signature(self.session_file(thread_id))
-                    self.helpers.parent(chat_id, thread_id)
+                    self._apply_helper_notes(self.helpers.parent(
+                        chat_id, thread_id, connection=self, owner_of=self.chat_for_thread))
                     return thread_id
             self._unload_after_failed_wake(chat_id, thread_id)
             if failed:
@@ -372,7 +373,7 @@ class HostChats:
 
     def _forget_sub_agents(self, chat_id: str, thread_id: str) -> None:
         """Drop the sub-agent threads of a chat that is no longer loaded, and settle its helpers. Lock held."""
-        self.helpers.forget(chat_id)
+        self.helpers.forget(chat_id, connection=self)
         for sub, owner in list(self._threads.items()):
             if owner == chat_id and sub != thread_id:
                 del self._threads[sub]
@@ -439,6 +440,21 @@ class HostReader:
         except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
             session.fail(f"Codex permission connection failed: {exc}")
 
+    def _apply_helper_notes(self, notes: Any) -> None:
+        """Apply validated helper registrations and the net turn state per helper to this host. Lock held."""
+        for chat_id, child in notes.registered:
+            chat = self.chats.get(chat_id)
+            if chat is not None:
+                self._threads[child] = chat_id
+                chat.child_threads.add(child)
+        final_turns: dict[tuple[str, str], tuple[str, str]] = {}
+        for chat_id, helper_thread, turn_method, turn_id in notes.turns:
+            final_turns[(chat_id, helper_thread)] = (turn_method, turn_id)
+        for (chat_id, helper_thread), (turn_method, turn_id) in final_turns.items():
+            chat = self.chats.get(chat_id)
+            if chat is not None:
+                self._helper_turn(chat, helper_thread, turn_method, {"turn": {"id": turn_id}})
+
     def _note(self, method: Any, params: dict[str, Any]) -> None:
         """Record what the host itself follows: tool status, closed threads, chat turns and helpers. Lock held.
 
@@ -447,7 +463,7 @@ class HostReader:
         then puts reserved ids into its own routing map and applies its stop policy to each helper turn.
         """
         thread_id = _thread_of(params)
-        notes = self.helpers.note(method, params, connection=self)
+        notes = self.helpers.note(method, params, connection=self, owner_of=self.chat_for_thread)
         if method == "mcpServer/startupStatus/updated":
             name = params.get("name")
             if isinstance(name, str):
@@ -466,13 +482,5 @@ class HostReader:
                 if method == "turn/completed":
                     chat.overdue = chat.overdue and bool(chat.child_turns)  # A helper's turn can still need the restart.
                     chat.turn_done.set()
-        for chat_id, child in notes.registered:
-            chat = self.chats.get(chat_id)
-            if chat is not None:
-                self._threads[child] = chat_id
-                chat.child_threads.add(child)
-        for chat_id, helper_thread, turn_method, turn_id in notes.turns:
-            chat = self.chats.get(chat_id)
-            if chat is not None:
-                self._helper_turn(chat, helper_thread, turn_method, {"turn": {"id": turn_id}})
+        self._apply_helper_notes(notes)
         self._notice.notify_all()

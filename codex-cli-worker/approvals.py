@@ -192,7 +192,8 @@ class AppServerSession(SessionCards):
         A session on the shared connection leaves it to the host, which names the chat's thread on attach.
         """
         if self.helper_chat and self.owns_connection:
-            self.helpers.parent(self.helper_chat, self.thread_id)
+            notes = self.helpers.parent(self.helper_chat, self.thread_id, connection=self)
+            self.child_threads.update(child for chat_id, child in notes.registered if chat_id == self.helper_chat)
 
     def _start_turn(self, params: dict[str, Any]) -> None:
         """Send turn/start, or the command's request in its place, and remember that a turn can now run."""
@@ -426,12 +427,16 @@ class AppServerSession(SessionCards):
                 # This session owns the connection, so it feeds the tracker and registers the helpers itself. On the
                 # shared connection the host does both: it feeds the tracker from its reader and its attach gives
                 # this session the host's set by reference, so an update here could undo the host's ownership check.
-                self.child_threads.update(
-                    spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
                 if self.helper_chat:
                     notes = self.helpers.note(method, params, connection=self)
                     self.child_threads.update(
                         child for chat_id, child in notes.registered if chat_id == self.helper_chat)
+                else:
+                    thread_id = params.get("threadId")
+                    if isinstance(thread_id, str) and thread_id in (self.thread_id, *self.child_threads):
+                        self.child_threads.update(
+                            child for child in spawned_threads(method, params.get("item"), (thread_id,))
+                            if child != self.thread_id)
             if method == "serverRequest/resolved":
                 changed = False
                 if params.get("threadId") == self.thread_id:
@@ -538,7 +543,7 @@ class AppServerSession(SessionCards):
             self._start_turn({**self.turn_params, "threadId": self.thread_id})
         elif method == self._turn_method != COMPACT_REQUEST:  # The id of a compact's turn comes with turn/started.
             self.turn_id = result["turn"]["id"]
-            if self.helper_chat and self.owns_connection:
+            if self.helper_chat:
                 self.helpers.parent_turn(self.helper_chat, self.turn_id)
 
     def _cache_file_changes(self, item_id: str, raw_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:

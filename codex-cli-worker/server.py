@@ -6367,7 +6367,11 @@ def remote_control_allowed() -> bool:
 
 # The one runtime tracker of the helpers the chats started. The host feeds it from its reader, an exchange that runs
 # on a process of its own feeds it from its session, and both GET reads and the activity route project its rows.
-helper_tracker = helper_activity.HelperTracker(redact=lambda text: redact(text))
+helper_tracker = helper_activity.HelperTracker(
+    redact=lambda text: redact(text),
+    owner_of=lambda thread_id: live_codex.chat_for_thread(thread_id) if hasattr(live_codex, "chat_for_thread") else "",
+    lock=lock,
+)
 
 
 def live_host_wiring(**limits: float) -> dict[str, Any]:
@@ -7145,14 +7149,14 @@ def run_process_exchange(task_id: str, proc: subprocess.Popen[str], session: App
             proc.stdin.close()
         except (OSError, ValueError):
             pass
+        stdout_thread.join(timeout=5)
+        stderr_thread.join(timeout=5)
         if process_exit_confirmed:
             with lock:
                 if running_processes.get(task_id) is proc:
                     running_processes.pop(task_id, None)
             # This exchange's process is gone, so a helper of it cannot run any more: settle rows and clear handles.
             helper_tracker.teardown(task_id, connection=session)
-        stdout_thread.join(timeout=5)
-        stderr_thread.join(timeout=5)
     return ExchangeEnd(session, returncode, timed_out, stalled, lifecycle_error)
 
 

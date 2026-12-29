@@ -469,14 +469,25 @@ class ApprovalTests(unittest.TestCase):
         (settled,) = self.session.helpers.snapshot("task")["turns"]["worker-turn-1"]
         self.assertEqual((settled["status"], settled["addressable"]), (DONE, False))
 
+        # A foreign-owned thread in a spawn is rejected on a dedicated connection and never added to child_threads.
+        self.session.helpers.begin("other-chat", "worker-turn-other", "foreign-thread")
+        self.collab("thread", "foreign-thread")
+        self.assertNotIn("foreign-thread", self.session.child_threads)
+        with self.assertRaises(ValueError):
+            self.request(request_id="foreign-ask", threadId="foreign-thread", turnId="turn-f")
+
         # On the shared connection, attach gives the session the host's child_threads set by reference: the session
         # must neither mutate it nor feed the tracker, so it cannot undo the host's ownership checks.
         dedicated = self.session
         shared = self.shared_session()
+        shared.helpers.begin("task", "worker-turn-shared", "thread")
         host_children: set[str] = set()
         shared.child_threads = host_children
+        shared.receive({"id": self.writer.messages()[-1]["id"], "result": {"turn": {"id": "shared-app-turn"}}})
+        shared.helpers.begin("task", "worker-turn-next", "thread")
         self.collab("thread", "child-1")
         self.assertEqual((host_children, shared.helpers.snapshot("task")), (set(), {"revision": 0, "turns": {}}))
+        self.assertEqual(shared.helpers.origin_for_row("task", "shared-app-turn"), "worker-turn-shared")
         self.assertNotEqual(dedicated.helpers.snapshot("task"), shared.helpers.snapshot("task"))
 
     def test_a_request_from_any_other_thread_still_stops(self):

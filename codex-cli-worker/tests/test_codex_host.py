@@ -668,6 +668,34 @@ class HelperLifecycleHostTests(HostTest):
         (row_b,) = next(iter(self.host.helpers.snapshot("chat-b")["turns"].values()))
         self.assertEqual((row_b["status"], row_b["addressable"]), ("Ended", False))
 
+    def test_replayed_early_close_clears_child_turns_and_avoids_spurious_interrupt(self) -> None:
+        self.start()
+        self.begin("chat-a")
+        parent_a = self.host.chat("chat-a").thread_id
+        with self.host.lock:
+            self.host.chat("chat-a").stopping = True
+        self.codex.emit({"method": "turn/started", "params": {"threadId": "early-closed", "turn": {"id": "ct-ec"}}})
+        self.codex.emit({"method": "thread/closed", "params": {"threadId": "early-closed"}})
+        self.codex.emit(spawn_item(parent_a, "early-closed"))
+        self.assertTrue(wait_until(lambda: self.host.chat_for_thread("early-closed") == "chat-a"))
+        self.assertEqual(self.host.chat("chat-a").child_turns, {})
+        self.assertEqual(self.codex.methods("turn/interrupt"), [])
+        (row,) = next(iter(self.host.helpers.snapshot("chat-a")["turns"].values()))
+        self.assertEqual((row["status"], row["addressable"]), ("Ended", False))
+
+    def test_closing_a_second_host_keeps_the_first_hosts_ownership_checks(self) -> None:
+        self.start()
+        parent_a = self.wake("chat-a")
+        parent_b = self.wake("chat-b")
+        self.host.pause("chat-b")  # Only the first host's thread map still holds paused chat-b's thread.
+        other_host = self.make_host(helpers=self.host.helpers)
+        other_host.close()
+        self.codex.emit(spawn_item(parent_a, parent_b))
+        self.codex.emit(spawn_item(parent_a, "valid-child"))
+        self.assertTrue(wait_until(lambda: self.host.chat_for_thread("valid-child") == "chat-a"))
+        self.assertEqual(self.host.chat_for_thread(parent_b), "chat-b")
+        self.assertEqual(self.host.helpers.snapshot("chat-a")["turns"][""][0]["child_id"], "valid-child")
+
 
 def spawn_item(parent: str, child: str) -> dict:
     """The item that reserves one helper: a completed spawnAgent item of the parent thread, as Codex reports it.
