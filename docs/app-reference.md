@@ -438,6 +438,7 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Send a notification | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` | `home_assistant_mcp.call_service_tool` |
 | Ask the owner a question or report the turn's state | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` | not available | `home_assistant_data.ask_owner`, `home_assistant_data.report_failure`, `home_assistant_data.exchange_info` |
 | Work with a GitHub repository | `codex_github.github_git` | not available | `codex_github.github_git` |
+| Push to a GitHub repository | `codex_github.github_push` | not available | `codex_github.github_push` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
 - `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
@@ -602,9 +603,9 @@ The app never starts a sign-in by itself. When it starts and Codex is not signed
 
 After you choose **Sign in**, the app posts a Home Assistant persistent notification containing the sign-in link and the one-time device code. Open the link and type the code from the same notification into that page. The QR code of the sign-in page is on the app's own page only (below): the notification has no image, because an image there would have to be a file under `/homeassistant/www`, which Home Assistant serves to anyone who can reach it, without a sign-in. The app refreshes the notification when the code appears and detects completion automatically. You do not need to run `docker exec`.
 
-While the app is not signed in, a banner above the chat offers **Sign in**. During a sign-in, the banner and **Settings** show the link first, as a button, then the one-time code in large letters, and a QR code of the sign-in page served by the app itself. While a sign-in waits, **Settings** hides its other text and buttons, and shows only this card and **Cancel**. On a phone-sized window the QR code starts folded under **Show QR code**, because a phone cannot scan its own screen; a tall banner scrolls inside itself. The code stays on screen, unchanged, until the sign-in completes or you press **Cancel**; pressing **Sign in** again keeps the running sign-in and its code. Under the code, a countdown shows how long it still works (Codex 0.166.0 gives codes 15 minutes); each status reply from the app sets it again, so it stays right after the phone sleeps. When it runs out, the page says so and offers **Get a new code**. If a sign-in stops without signing in, **Settings** says why when it can, and **Sign in** becomes **Get a new code**. The GitHub code in **Settings > Accounts and connections > GitHub** has the same countdown and button.
+While the app is not signed in, the [sign-in page](#codex-sign-in) takes the place of the chat when it has no saved chat, and **Sign in again** in the line above the message box opens it when it has some. During a sign-in, that page and the card in **Settings** show the one-time code in large letters, the link that opens the ChatGPT sign-in page and a QR code of the sign-in page served by the app itself. While a sign-in waits, **Settings** hides its other text and buttons, and shows only this card and **Cancel**. On a phone-sized window the QR code starts folded, under **Show QR code** in **Settings** and under **Show a QR code** on the sign-in page, because a phone cannot scan its own screen. The code stays on screen, unchanged, until the sign-in completes or you press **Cancel**; pressing **Sign in again** keeps the running sign-in and its code. Under the code, a countdown shows how long it still works (the bundled Codex 0.179.0 gives codes 15 minutes); each status reply from the app sets it again, so it stays right after the phone sleeps. When it runs out, the page says so and offers **Get a new code**. If a sign-in stops without signing in, **Settings** says why when it can, and **Sign in** becomes **Get a new code**. The GitHub code in **Settings > Accounts and connections > GitHub** has the same countdown and button.
 
-Every section of **Settings** starts collapsed, and one top-level section is open at a time: opening one closes the others. The parts inside a section, such as **GitHub**, keep their own state. The window keeps one size; an open section scrolls inside it. Its header shows a one-line status, such as **Signed in**, **Connected as owner, 1 repository** or **Keeps 25**. A section that needs attention shows its status in red: a sign-in that waits or failed, a schedule that waits for your approval, or schedules paused because the Home Assistant time zone is unknown. Tap a header to open the section. When a saved sign-in expires or is revoked, the banner returns and the integration raises a Home Assistant repair; the integration's **Signed in** binary sensor turns off. **Accounts and connections** holds the three sign-ins and pairings: **ChatGPT account**, **GitHub** and **ChatGPT app pairing**, each under its own collapsed header. Its header joins their states, for example "ChatGPT signed in · GitHub connected · app off"; when one of them needs you, the header names only that one. The app pairing part shows the remote connection state, **Get a pairing code** while remote control is on, **Manage remote connection** and **Turn off**. Turn off stops the connection; it does not remove the pairing in the ChatGPT app. A pairing code works for a short time, and the page removes it when it ends.
+Every section of **Settings** starts collapsed, and one top-level section is open at a time: opening one closes the others. The parts inside a section, such as **GitHub**, keep their own state. The window keeps one size; an open section scrolls inside it. Its header shows a one-line status, such as **Signed in**, **Connected as owner, 1 repository** or **Keeps 25**. A section that needs attention shows its status in red: a sign-in that failed or expired, a schedule that waits for your approval, or schedules paused because the Home Assistant time zone is unknown. Tap a header to open the section. When a saved sign-in expires or is revoked, the sign-in page or the **Sign in again** line comes back and the integration raises a Home Assistant repair; the integration's **Signed in** binary sensor turns off. **Accounts and connections** holds the three sign-ins and pairings: **ChatGPT account**, **GitHub** and **ChatGPT app pairing**, each under its own collapsed header. Its header joins their states, for example "ChatGPT signed in · GitHub connected · app off"; when one of them needs you, the header names only that one. The app pairing part shows the remote connection state, **Get a pairing code** while remote control is on, **Manage remote connection** and **Turn off**. Turn off stops the connection; it does not remove the pairing in the ChatGPT app. A pairing code works for a short time, and the page removes it when it ends.
 
 The page reaches the app through a Home Assistant ingress session, which the Home Assistant tab renews. If a request finds that session expired (for example after a phone slept), the page asks Home Assistant for a new session once and sends the request again. If that fails, a banner says the session expired and offers **Reload**; the page never shows the bare HTTP error.
 
@@ -683,7 +684,7 @@ Codex can call `repos`, `fetch`, `pull`, `push`, `clone` and `link`, for connect
 - **Issues** for `issue_list`, `issue_view`, `issue_open` and `issue_comment`.
 - **Actions** for `checks`.
 
-A switch that is off refuses the operation before any request goes to GitHub. The GitHub card has no control for the three switches in this version: only the app's route `POST /github/options`, an administrator through Ingress, turns one, and the refusal's own words point to **Settings** > **GitHub**. With an App sign-in the App must also hold that permission on the repository (Pull requests write, Issues write and Actions read); when it does not, the refusal says to allow it in the App's settings on GitHub, and the next check sees the change. GitHub does not list a token's permissions, so with a token the app checks only the switch beforehand; the token still needs the permission for the operation, or GitHub refuses it. Every writing operation reads what it writes with the push guard first (the title and the text of `pr_open` and `issue_open`, the text of a comment) and refuses it when the guard finds something.
+A switch that is off refuses the operation before any request goes to GitHub. The GitHub card has no control for the three switches in this version: only the app's route `POST /github/options`, an administrator through Ingress, turns one, and the refusal names no setting: it says that the option is off in this app and that its page has no control that turns it on. With an App sign-in the App must also hold that permission on the repository (Pull requests write, Issues write and Actions read); when it does not, the refusal says to allow it in the App's settings on GitHub, and the next check sees the change. GitHub does not list a token's permissions, so with a token the app checks only the switch beforehand; the token still needs the permission for the operation, or GitHub refuses it. Every writing operation reads what it writes with the push guard first (the title and the text of `pr_open` and `issue_open`, the text of a comment) and refuses it when the guard finds something.
 
 A chat whose turn runs in the read-only sandbox can call `repos`, `fetch` and the five reads only. `pull`, `push`, `clone`, `link` and the four writing operations are refused there, and the answer says to switch the chat to Ask for approval. That is the Read only mode, and also Ask for approval or Approve for me while the app's `codex_sandbox` option is `read-only`. In every other turn the mode refuses nothing, and the three switches above still apply.
 
@@ -692,7 +693,7 @@ A pull fetches only; the assistant then fast-forwards the work tree in its own s
 Limits of a push:
 
 - **Workflow files.** GitHub refuses a push that changes `.github/workflows/*` with Contents-only access. Change workflow files on GitHub or from another computer.
-- **Allow marks.** When the push guard refuses a push, a line can be marked `guard: allow <reason>` to pass it. That mark needs the owner. The app refuses a push that adds such a mark, so a task cannot undo a refusal by itself. Add the mark yourself, outside the assistant. A page button for it is planned for 0.3.1.
+- **Allow marks.** When the push guard refuses a push, a line can be marked `guard: allow <reason>` to pass it. That mark needs the owner. The app refuses a push that adds such a mark, so a task cannot undo a refusal by itself. Add the mark yourself, outside the assistant; the page has no button for it.
 - **Names check.** The guard's household names check is off in 0.3.
 
 ### Monitoring
@@ -749,8 +750,8 @@ configuration check after it changes a YAML file and to save a storage dashboard
 delete a chat only with the app's tools or on the chat page, never by changing files under `/data`. The app never
 replaces a file that is already there, a link included. It writes the starter once: when you delete the file, it
 stays deleted while the app keeps its data, and an update of an app that has started before writes nothing. The rules
-are instructions to Codex and not a safeguard; the sandbox, the command check and the approval cards work the same
-with or without them. To get the starter on an older install, copy the text from `starter_agents.md` into the editor.
+are instructions to Codex and not a safeguard; the sandbox and the approval cards work the same
+with or without them. To get the starter on an older install, choose **Load starter** in **Settings** > **Workspace instructions** > **Workspace rules**, which puts the text of `starter_agents.md` into the editor; **Save instructions** writes it to your file.
 
 **The memory folder (0.6).** The app makes `/homeassistant/.codex/memory/` at start, and Codex writes there without a
 question in Ask for approval and Approve for me. Only that folder is open: Codex's settings beside it in `.codex` stay
@@ -951,9 +952,7 @@ The web UI lists recent chats in a resizable sidebar and opens their messages on
 
 To make the text easier to read, open **Settings** > **Text size** and choose **Normal**, **Larger** or **Largest**. The choice applies to the whole page and is saved in that browser only, so a phone and a tablet can each keep their own size.
 
-In 0.5, the message box sends text starting with `/` to Codex as an ordinary message. For example, sending `/new` sends those four characters. Use **New chat** to start a conversation, the model chip to choose a model or reasoning level, and the chat menu for actions on a saved chat.
-
-Below **Home Assistant workspace**, the sidebar shows how much of the account's 5-hour and 7-day quota is left. From **0.1.67**, each has a bar next to the percentage. The filled part is the quota left: green, and red when less than 5% is left. Hover over a bar to see when the quota resets. The worker checks the quota every few minutes, and not while a task is running. Until it has a value, the bar is an empty outline.
+In the foot of the side bar, under the **Codex**, **GitHub** and **Remote** rows, the page shows how much of the account's 5-hour and 7-day quota is left. From **0.1.67**, each has a bar next to the percentage. The filled part is the quota left: green, and red when less than 5% is left. Hover over a bar to see when the quota resets. The worker checks the quota every few minutes, and not while a task is running. Until it has a value, the bar is an empty outline.
 
 From **0.1.54**, the web UI reopens the chat you left open the next time it loads, for example after the Home Assistant app on a phone reloads the panel. Choosing **New chat** is remembered as well. The chat id is kept in the browser's local storage under the Home Assistant origin, so it applies to that browser only. Opening the chat requests it from the worker as usual, but the worker does not record which chat you had open. If the remembered chat was deleted from another tab or device, the UI starts with a new chat instead.
 
@@ -1052,7 +1051,7 @@ The worker keeps the steps of the running exchange in memory and writes them to 
 
 From **0.1.49**, images that Codex generates during a conversation appear in the chat under the response that produced them. Click an image to open it at full size, or use **Download** to save it. Images stay with their exchange across reloads, worker restarts, and continued conversations.
 
-Image generation uses Codex's built-in `image_gen` tool with the signed-in ChatGPT account. It needs no separate OpenAI API key. Tool availability and usage limits depend on the account. The app currently bundles Codex CLI 0.166.0.
+Image generation uses Codex's built-in `image_gen` tool with the signed-in ChatGPT account. It needs no separate OpenAI API key. Tool availability and usage limits depend on the account. The app currently bundles Codex CLI 0.179.0.
 
 After each run, the worker reads the session's rollout file under `/data/codex-home/sessions` and looks for completed `image_gen.generation` items that were not already present before the exchange. This works for app-server turns, including images absent from the live event stream. Codex saves each result under `/data/codex-home/generated_images/<session_id>/`. The worker copies the file into `/data/codex_tasks/<task_id>/turns/<turn_id>/attachments/` and records metadata on that exchange. If the saved file is missing, the worker decodes the inline result from the rollout instead. The original stays where Codex saved it so follow-up edits in the same conversation keep working.
 
@@ -1066,11 +1065,11 @@ If an image does not appear, open the task log and look for `Skipped image gener
 
 ### Attaching images
 
-From **0.1.51**, you can attach images to a message: a screenshot of a dashboard problem, a photo of a device, or a design mockup. Use the paperclip button next to the model pill, paste an image from the clipboard into the message box, or drop image files onto the composer. Pending images appear above the message box with a remove button and go out with the next message, in a new chat or when continuing a saved one. They then appear with your message in the conversation and stay with it across reloads and worker restarts.
+From **0.1.51**, you can attach images to a message: a screenshot of a dashboard problem, a photo of a device, or a design mockup. Use the plus button (**Add to message**) next to the model pill, paste an image from the clipboard into the message box, or drop image files onto the composer. Pending images appear above the message box with a remove button and go out with the next message, in a new chat or when continuing a saved one. They then appear with your message in the conversation and stay with it across reloads and worker restarts.
 
 Codex receives each image with the message as a `localImage` input in sandboxed app-server turns. The `exchange_info` tool also names the attached files. Images become part of the saved session and can contribute to the context of later turns, so the UI resizes images whose longest edge exceeds 2048 pixels before uploading.
 
-In the Home Assistant Android app, the paperclip picks one image at a time; use it again to add more. The app's file chooser returns nothing when a multi-select picker is used, so the web UI asks Android WebViews for a single selection. Paste and drag-and-drop still accept several images at once.
+In the Home Assistant Android app, the plus button picks one file at a time; use it again to add more. The app's file chooser returns nothing when a multi-select picker is used, so the web UI asks Android WebViews for a single selection. Paste and drag-and-drop still accept several images at once.
 
 Limits: PNG, JPEG, GIF, and WebP only, checked by inspecting the bytes rather than the file name; at most 6 images per message and 10 MiB per image after resizing. The worker stores attached images and files under `/data/chat_uploads/<task_id>/<turn_id>/`, which the app's backup leaves out, serves them through its authenticated API, and removes them after 7 days or with the chat, whichever comes first. It does not publish uploads under `/homeassistant/www`.
 
@@ -1100,7 +1099,8 @@ link, and returns HTTP 404 for a path outside the folder, a hidden name, a folde
 
 From **0.1.50**, each chat in the sidebar has an actions menu. On desktop, hover over a chat and choose the **⋯** button, or right-click the row. On phones, the selected chat shows a **⋯** button where its date was, and a long-press on any chat opens the same bottom sheet. With a keyboard, focus a chat and press Shift+F10; arrow keys move between items and Escape closes the menu.
 
-The menu lists, in this order: **Rename**, **Pin chat**, **Share**, **Schedule**, **Archive** and **Delete**. The **⋯**
+The menu lists, in this order: **Rename**, **Pin chat**, **Share**, **Schedule**, **Select chats**, **Archive** and **Delete**;
+the sheet on a phone ends with **Cancel**. The **⋯**
 button in the title row opens the same menu for the open chat.
 
 **Share** downloads the chat as a Markdown file: the whole chat, or only its last lines (a number from 1 to
@@ -1274,8 +1274,8 @@ next status check, within five minutes, and a schedule proposal within a minute.
 
 The integration's state shows only when it needs you, as
 a line at the top of the chat. While a task
-runs, the send button is the stop button, even with a draft or a file in the message box. On a phone, a slim row holds the
-conversations button, the title, New chat and the thread menu; the foot rows are at the bottom of the
+runs, **Stop** stands in the running answer's line and the send button adds a message to the queue, even with a draft or a file in the message box. On a phone, a slim row holds the
+conversations button, the title and the thread menu; the foot rows are at the bottom of the
 conversations drawer. The composer stays at the bottom, with no hint line under it. Its bottom row holds the plus
 menu, the Permissions button, the model and reasoning controls and the send button; the Permissions button's chevron
 and the send button's arrow are icons centered on their buttons. The model and reasoning controls show the saved chat
@@ -1325,10 +1325,9 @@ own to any of them.
   access switch is off, a Full access schedule runs in Ask for approval.
 - A queued message keeps the choice submitted with it. Camera and Plan mode are not offered in this build.
 
-A chat's menu holds Rename, Pin, Share, Archive and Delete ([Managing chats](#managing-chats)). The Status
-window opens from the Home Assistant row at the foot of the chat list. Status shows the workspace,
-selected model and permissions; context and usage/reset remain unavailable in this view until verified
-window data is wired. No quota is inferred from activity.
+A chat's menu holds Rename, Pin chat, Share, Schedule, Select chats, Archive and Delete ([Managing chats](#managing-chats)). The **/status**
+command in the message box puts a Status table below the last message: the model, its thinking time and its Fast
+setting, the permissions, how full this chat is, the plan, the working folder and the instructions file.
 
 Remote connection opens a separate view for Off, Starting, Ready and Error. Pairing uses two
 different protocol fields: the manual code for typing, and the opaque code for the Continue in ChatGPT URL
@@ -1343,10 +1342,6 @@ Settings. Version 0.4.0 removed **Advanced** with its **Browser permissions** pa
 **Add-on configuration** row at the foot of Settings opens the app's Configuration tab in Home Assistant
 (`/config/app/<slug>/config`), where the plain options are set. When Supervisor cannot name the app, the row
 is not a link and says to open the Configuration tab from the Home Assistant settings.
-
-
-The direct **Status** button is available on tablet and desktop. On the phone, open
-Status from the thread menu.
 
 
 ### Checking Codex account access

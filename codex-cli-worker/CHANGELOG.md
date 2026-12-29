@@ -1,13 +1,13 @@
 # Changelog
 
-## 0.7.0-beta.5 - 2026-12-28
+## 0.7.0-beta.6 - 2026-12-28
 
-A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.4 are listed here.
+A test build of 0.7 for the maintainer. The changes since 0.7.0-beta.5 are listed here.
 
 ### All changes
 
-- **Changing one automation, script or scene is faster: it is made, changed or deleted by itself, without the full configuration check.**
-- **The page says "Remote Control has this chat", not "Your phone has this chat".**
-- **The update window shows the notes of this version only.**
+- **A backup leaves out only the add-on's own folders.**
+- **A read of the Home Assistant log keeps its newest lines.**
+- **Two texts on the page are clearer: the one that asks for a restart after an update, and the one on the GitHub card.**
 
 [Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)
