@@ -142,8 +142,7 @@ class SocketPeer:
             thread_id = (message.get("params") or {}).get("threadId")
             self.reply(request_id, {"thread": {"status": {"type": self.thread_statuses.get(thread_id, self.thread_status)}}})
         elif method == "thread/unsubscribe":
-            # The host waits for thread/closed after an unsubscribe; the proof's host sends it.
-            self.notice("thread/closed", {"threadId": message.get("params", {}).get("threadId")})
+            # A second client can keep the thread loaded after the page unsubscribes.
             self.reply(request_id, {"status": "ok"})
         else:
             self.reply(request_id, {"status": "ok"})
@@ -629,51 +628,34 @@ class SharedHostRestartTests(SharedHostBase):
 class RestartHostTests(unittest.TestCase):
     """A due restart waits for the work the host reports; an idle host stops and starts again, queue held."""
 
-    def test_the_restart_stops_only_an_idle_host(self) -> None:
-        cases = (  # label, the work the host reports, the host stops and restarts
-            ("the host reports work", True, False),
-            ("the host is idle", False, True),
+    def test_the_restart_waits_for_work_and_requires_a_confirmed_stop(self) -> None:
+        cases = (
+            ("the host reports work", True, True, "off", False, False),
+            ("the host is idle", True, False, "off", True, True),
+            ("the stop fails", True, False, "error", True, False),
+            ("the page never joined", False, False, "off", True, True),
         )
-        for label, reports_work, restarts in cases:
+        for label, connected, reports_work, stop_state, stops, resumes in cases:
             with self.subTest(label=label):
                 host = Mock(spec=remote_host.SharedHost)
+                host.running.return_value = connected
                 host.host_reports_work.return_value = reports_work
-                with patch.object(server, "live_codex", host), \
+                with patch.multiple(server, live_codex=host, shared_handoff="", shared_handoff_error="",
+                                    active_task_runners=set(), running_processes={}), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
                         patch.object(server, "remote_control_refusal", return_value=""), \
                         patch.object(server, "make_live_codex", return_value=Mock()), \
+                        patch.object(server, "start_next_queued"), \
                         patch.object(server, "begin_shared_handoff") as handoff:
                     supervisor.enabled.return_value = True
+                    supervisor.stop_keeping_choice.return_value = {"state": stop_state}
                     server.restart_remote_control()
-                host.host_reports_work.assert_called_once_with()
-                if restarts:
-                    # The attached line closes before the existing stop path, and the queue stays held until
-                    # the handoff joins the new host.
-                    host.close_line.assert_called_once_with()
-                    supervisor.stop.assert_called_once_with()
-                    supervisor.start.assert_called_once_with()
-                    host.leave.assert_called_once_with()
-                    handoff.assert_called_once_with(restart=True)
-                else:
-                    host.close_line.assert_not_called()
-                    supervisor.stop.assert_not_called()
-                    supervisor.start.assert_not_called()
-                    handoff.assert_not_called()
-
-    def test_a_page_that_never_joined_the_socket_does_not_hold_the_restart(self) -> None:
-        host = Mock(spec=remote_host.SharedHost)
-        host.running.return_value = False  # The line was never joined: no page work, and no query can run.
-        with patch.object(server, "live_codex", host), \
-                patch.object(server, "remote_control_supervisor") as supervisor, \
-                patch.object(server, "remote_control_refusal", return_value=""), \
-                patch.object(server, "make_live_codex", return_value=Mock()), \
-                patch.object(server, "begin_shared_handoff") as handoff:
-            supervisor.enabled.return_value = True
-            server.restart_remote_control()
-        host.host_reports_work.assert_not_called()
-        supervisor.stop.assert_called_once_with()
-        supervisor.start.assert_called_once_with()
-        handoff.assert_called_once_with(restart=True)
+                    if stop_state == "error":
+                        self.assertTrue(server.shared_handoff_error)
+                self.assertEqual(supervisor.stop_keeping_choice.called, stops)
+                self.assertEqual(host.close_line.called, stops)
+                self.assertEqual(supervisor.resume.called, resumes)
+                self.assertEqual(handoff.called, resumes)
 
 
 class TurnOffTests(unittest.TestCase):
@@ -851,27 +833,37 @@ class MakeLiveCodexSelectionTests(unittest.TestCase):
                     host.close()
 
 
-class DecisionToolBindingTests(unittest.TestCase):
+class DecisionToolBindingTests(SharedHostBase):
     """The decision: the page's tools belong to the thread only while the page's own turn runs, at both ends."""
 
     def test_the_thread_is_bound_only_while_the_pages_turn_runs(self) -> None:
         task_id = "page-turn"
-        phone_task = "phone-turn"
         tasks = {task_id: {"task_id": task_id, "status": "running", "cancellation_requested": False}}
         self.enterContext(patch.object(server, "tasks", tasks))
-        self.addCleanup(tool_threads.CHATS.release, task_id)
-        self.addCleanup(tool_threads.CHATS.release, phone_task)
-        # The page asks for its turn: the thread binds at thread.started, and the thread is not free for another.
-        server.bind_chat_thread(task_id, THREAD)
-        self.assertEqual(tool_threads.CHATS.task_for(THREAD), task_id)
-        self.assertFalse(tool_threads.CHATS.bind(phone_task, THREAD), "a phone turn that starts after gets no tools")
-        # At the turn's end the tools go, not only when the exchange is cleaned up.
-        session = Mock()
-        session.turn_running = False  # The turn ended by itself: no cancel is asked for.
-        server.end_live_turn(task_id, session, "finished", 5.0)
-        self.assertIsNone(tool_threads.CHATS.task_for(THREAD), "the turn ended, so the tools are released")
-        # The thread is free again: a phone turn that starts now binds it.
-        self.assertTrue(tool_threads.CHATS.bind(phone_task, THREAD))
+        self.enterContext(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
+        self.enterContext(patch.dict(server.verification.capabilities, {task_id: object()}))
+
+        peer = self.connect()
+        self.attach(RecordingSession(), chat_id=task_id)
+
+        def complete(turn_id: str) -> None:
+            peer.notice("turn/completed", {"threadId": THREAD, "turn": {"id": turn_id, "status": "completed"}})
+            self.host.host_reports_work()  # Its reply follows the completion notice on the socket.
+
+        cases = (
+            ("before the page starts", lambda: None, None),
+            ("during the page turn", lambda: server.bind_chat_thread(task_id, THREAD), task_id),
+            ("after a foreign completion", lambda: complete(OTHER_TURN), task_id),
+            ("after the page turn", lambda: complete(PAGE_TURN), None),
+        )
+        for label, transition, expected in cases:
+            with self.subTest(label=label):
+                transition()
+                self.assertEqual(tool_threads.CHATS.task_for(THREAD), expected)
+                if expected is None:
+                    with self.assertRaises(ValueError):
+                        server.verification.dispatch({"thread_id": THREAD})
+
 
 
 class ChatSettingsTests(unittest.TestCase):

@@ -30,7 +30,9 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
+import approvals
 import codex_host
+import tool_threads
 
 UNAVAILABLE = "Remote Control is not in this version."
 
@@ -758,23 +760,7 @@ class _SharedProcess:
 
 
 class SharedHost(codex_host.CodexHost):
-    """The page's host on the Remote Control host's socket: one client of many on one chat.
-
-    It is a codex_host.CodexHost whose "process" is the page's own connection (HostLine) to the socket the ChatGPT
-    app also uses, so initialization, the session file checks and the tool readiness are the host's own. The rules
-    of the shared chat:
-
-    - A request from Codex is answered only when this page's exchange or its helpers own it, matched by RPC id and
-      turn id; the other side's requests are left alone, as its permission questions are.
-    - A notice that names a turn the session has not identified yet is kept, and given to the session once the
-      reply that identifies the turn has gone to it.
-    - `serverRequest/resolved` for the page's own request reaches the session that waits for it, which closes the
-      page's card and saves the settled record through its own callback.
-    - A line that breaks fails the page's running exchanges and joins again, without charging the worker's own
-      process a crash and without stopping anything of the host.
-    - A due restart waits for the work the host reports on all its loaded threads, including the chats this page
-      never opened.
-    """
+    """A page client on the existing Remote Control process."""
 
     def __init__(self, socket_path: Path, *, connector: Callable[[Path], HostLine] | None = None, **options: Any) -> None:
         self.socket_path = Path(socket_path)
@@ -783,6 +769,8 @@ class SharedHost(codex_host.CodexHost):
         self._early: list[tuple[Any, dict[str, Any]]] = []  # (session, notice) kept until the turn is identified.
         options.pop("spawn", None)
         options.pop("reap", None)
+        # The host owns the live thread and its session file.
+        options["session_file"] = lambda _thread_id: None
 
         def join(_args: list, _env: dict) -> _SharedProcess:
             """The socket join as a start: any failure of it is an OSError the start path retries once."""
@@ -815,8 +803,7 @@ class SharedHost(codex_host.CodexHost):
             process.line.close()
 
     def leave(self) -> None:
-        """Leave the shared chat for good: close the line, end the page's running exchanges, and join nothing
-        again. The thread stays on the host for the other client; the chat's saved settings stay."""
+        """Close the line, end the page's running exchanges, and disable reconnect."""
         self.close_line()
         with self.lock:
             if self._closed:
@@ -824,6 +811,11 @@ class SharedHost(codex_host.CodexHost):
             taken = self._take_process() if self.process is not None else None
         if taken is not None:
             self._finish_stop(taken, "the page left the shared chat", "The page left the shared chat.")
+
+    def _unload(self, thread_id: str) -> bool:
+        """Release this client's subscription even if other clients keep the thread loaded."""
+        self._call("thread/unsubscribe", {"threadId": thread_id})
+        return True
 
     def apply_settings(self, thread_id: str, policy: dict[str, Any]) -> bool:
         """Ask the host to take the chat's new permission mode; True only when it acknowledged.
@@ -904,8 +896,7 @@ class SharedHost(codex_host.CodexHost):
             self._restart_thread.start()
 
     def _route(self, message: dict[str, Any], generation: int) -> None:
-        """Answer only requests owned by this page exchange and its helpers; the other side's requests are left
-        alone. Notices that name a turn the session has not identified yet are kept until the start reply."""
+        """Route replies and owned requests, buffering notices until the start reply."""
         with self.lock:
             if generation != self._generation:
                 return
@@ -913,7 +904,6 @@ class SharedHost(codex_host.CodexHost):
             method = message.get("method")
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             if request_id is not None and not method:
-                # A reply: the host's own call, or the session that sent the request.
                 session = self._reply_owner(request_id)
                 if session is None:
                     return
@@ -926,7 +916,6 @@ class SharedHost(codex_host.CodexHost):
                 if session is None:
                     return
             else:
-                # A notice: the host's own bookkeeping runs for every notice; only this page's chat is answered.
                 self._note(method, params)
                 session = self._session_for(params)
                 if session is None:
@@ -938,11 +927,20 @@ class SharedHost(codex_host.CodexHost):
         self._deliver(target, message)
 
     def _deliver(self, session: Any, message: dict[str, Any]) -> None:
-        """Give one message to the session that owns it, outside the lock, then release the notices kept for it.
-
-        The reply that identifies the turn is the last one kept for: once it has gone to the session, the notices
-        that arrived before it name the turn it now knows.
-        """
+        """Deliver the message and drain buffered notices after the start reply identifies the turn."""
+        params = message.get("params") or {}
+        turn_id = self._notice_turn_id(params)
+        session_turn = getattr(session, "turn_id", "")
+        thread_id = codex_host._thread_of(params)
+        if turn_id and session_turn and turn_id != session_turn:
+            if thread_id not in getattr(session, "child_threads", ()):
+                return
+        if message.get("method") == "turn/completed" and turn_id and turn_id == session_turn:
+            if thread_id == getattr(session, "thread_id", None):
+                with self.lock:
+                    task_id = self.chat_for_thread(thread_id)
+                    if self._session_for(params) is session and task_id:
+                        tool_threads.CHATS.release(task_id)
         try:
             session.receive(message)
         except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
@@ -989,6 +987,13 @@ class SharedHost(codex_host.CodexHost):
         return isinstance(turn_id, str) and bool(turn_id) and turn_id == getattr(session, "turn_id", "")
 
     def _early_needed(self, session: Any, params: dict[str, Any]) -> bool:
-        """Whether a notice names a turn the session has not identified yet. Lock held."""
-        turn_id = params.get("turnId")
-        return bool(isinstance(turn_id, str) and turn_id and not getattr(session, "turn_id", ""))
+        """Buffer early turn notices. Compaction learns its turn ID from a notice."""
+        turn_id = self._notice_turn_id(params)
+        return bool(turn_id and not getattr(session, "turn_id", "")
+                    and getattr(session, "_turn_method", None) != approvals.COMPACT_REQUEST)
+
+    @staticmethod
+    def _notice_turn_id(params: dict[str, Any]) -> str:
+        turn = params.get("turn")
+        value = params.get("turnId") or (turn.get("id") if isinstance(turn, dict) else None)
+        return value if isinstance(value, str) else ""

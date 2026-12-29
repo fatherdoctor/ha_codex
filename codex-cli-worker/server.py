@@ -6540,16 +6540,18 @@ def run_live_exchange(
     a failed start or wake); run_task then starts a process for this exchange, as before. The chat stays live after
     the exchange unless Remote Control is on. A timeout, a stall or a cancel interrupts only this chat's turn.
     """
-    if not live_codex.ready_for_message():
+    host = live_codex
+    shared = isinstance(host, remote_host.SharedHost)
+    if not host.ready_for_message():
         return None
     try:
         # After a failed wake, or a cancel while a new chat loaded, the host may hold a thread that is not this
         # chat's conversation: it lets that thread go, so this message resumes the chat's own.
-        live_codex.follow(task_id, session_id)
+        host.follow(task_id, session_id)
         session = create_approval_session(
             task_id, None, prompt, final_file, session_id, session_holder, options, status_calls,
             open_thread=lambda params: live_thread(task_id, params))
-        live_codex.attach(task_id, session)
+        host.attach(task_id, session)
     except codex_host.HostError as exc:
         if PHONE_THREAD_HELD in str(exc):
             # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
@@ -6561,26 +6563,29 @@ def run_live_exchange(
     with lock:
         approval_sessions[task_id] = session
     write_task_log(task_id, "worker", "Codex runs this message in its live process.")
-    errors_mark = live_codex.stderr_mark()
+    errors_mark = host.stderr_mark()
     try:
         try:
             session.start()
         except (OSError, ValueError) as exc:
-            # turn/start did not reach Codex, so nothing ran: the start path takes the message.
+            session.close()
+            if shared:
+                raise LaunchRefused(
+                    exc, "The shared connection ended while sending. Check the chat history before retrying."
+                ) from exc
             write_task_log(task_id, "worker", f"The live Codex process could not start the turn ({exc}); "
                                               "starting Codex for it.")
-            session.close()
             return None
         outcome = wait_for_exchange(session, timeout, stall_seconds)
         end_live_turn(task_id, session, outcome, stall_seconds)
         error = RuntimeError(session.error) if session.error else None
         if outcome != "finished" or error is not None or session.returncode:
-            for line in live_codex.stderr_since(errors_mark):
+            for line in host.stderr_since(errors_mark):
                 write_task_log(task_id, "stderr", line)
         return ExchangeEnd(session, session.returncode, outcome == "timeout", outcome == "stalled", error)
     finally:
-        live_codex.detach(task_id)
-        if remote_control_supervisor.enabled():
+        host.detach(task_id)
+        if not shared and remote_control_supervisor.enabled():
             release_live_chat(task_id)
         with lock:
             if approval_sessions.get(task_id) is session:
@@ -9408,21 +9413,33 @@ def restart_remote_control() -> None:
     never opened; a query that fails keeps the restart pending. The page keeps its sends queued while the host
     stops and joins again.
     """
-    global live_codex
-    if remote_control_supervisor.enabled() and not remote_control_refusal():
-        host = live_codex
-        # A page whose line was never joined has no work to wait for, and its host query cannot run.
-        if isinstance(host, remote_host.SharedHost) and host.running() and host.host_reports_work():
-            print("Remote Control restart waits for work the host reports on its loaded threads.", flush=True)
+    global live_codex, shared_handoff
+    if not remote_control_supervisor.enabled() or remote_control_refusal():
+        return
+    with lock:
+        if active_task_runners or running_processes:
             return
-        close_shared_line()
-        remote_control_supervisor.stop()
-        remote_control_supervisor.start()
+        host = live_codex
+        shared_handoff = "holding"
+    # A connected page can query work even in chats it has never opened.
+    if isinstance(host, remote_host.SharedHost) and host.running() and host.host_reports_work():
         with lock:
-            if isinstance(live_codex, remote_host.SharedHost):
-                live_codex.leave()
-                live_codex = make_live_codex()
-        begin_shared_handoff(restart=True)
+            shared_handoff = ""
+        print("Remote Control restart waits for work the host reports on its loaded threads.", flush=True)
+        start_next_queued()
+        return
+    close_shared_line()
+    state = remote_control_supervisor.stop_keeping_choice()
+    if state.get("state") != "off":
+        fail_shared_handoff(str(state.get("error") or remote_host.STOP_FAILED))
+        return
+    remote_control_supervisor.resume()
+    with lock:
+        if isinstance(host, remote_host.SharedHost):
+            host.leave()
+            live_codex = make_live_codex()
+        shared_handoff = ""
+    begin_shared_handoff(restart=True)
 
 
 @app.get("/core-access")
