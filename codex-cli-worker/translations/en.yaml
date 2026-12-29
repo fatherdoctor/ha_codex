@@ -20,6 +20,9 @@ configuration:
   codex_sandbox:
     name: Sandbox mode
     description: What Codex may do without asking. Workspace-write lets it edit files in /homeassistant. Read-only lets it look but not change.
+  working_folder:
+    name: Working folder
+    description: The folder Codex starts in. Leave it empty for /media/.agents/codex, which Home Assistant's backup leaves out. A folder in /share or /homeassistant is in the backup, so large scratch files make it bigger.
   notify_service:
     name: Notification service
     description: A notify service for questions and failures. Leave it empty to use Home Assistant persistent notifications.
@@ -38,6 +41,9 @@ configuration:
   task_stall_seconds:
     name: Stop a silent task after
     description: Stop a task that sends nothing for this many seconds. Use 0 to turn the check off.
+  simultaneous_chats:
+    name: Chats at the same time
+    description: How many chats can work at the same time. More chats use your plan faster and need more memory.
   full_snapshot:
     name: Full backup before every message
     description: Archive the whole configuration folder before each message. This is off by default because it is slow and uses disk space.
@@ -49,7 +55,7 @@ configuration:
     description: Delete a chat and its files after this many idle days, 1 to 365, default 14. Pinned chats and chats with approved, enabled schedules stay.
   ha_url:
     name: Home Assistant API URL
-    description: The address Codex gets as HA_URL, together with HA_TOKEN, to call Home Assistant. Set it only if the automatic address does not work.
+    description: This option has no effect. The app sets HA_URL for Codex by itself. You can leave this empty.
   local_docs:
     name: Local Home Assistant documentation
     description: Download the official documentation, about 25 MB, so Codex can search it without the web. Turn it off to stop the download.
@@ -58,10 +64,10 @@ configuration:
     description: Keep Codex running between messages, with up to 3 recent chats loaded, so replies start faster. It uses memory while it waits.
   HA_TOKEN:
     name: Home Assistant access token
-    description: An optional token for Codex to call Home Assistant, with the rights of the token's user. Codex keeps its read and call tools without it.
+    description: This option has no effect. Codex uses the app's own access to Home Assistant. You can clear a saved token.
   remote_control_name:
     name: Remote control machine name
-    description: The name this Home Assistant shows in the ChatGPT app. Remote Control is hidden in this version; the name is kept for when it returns.
+    description: The name this Home Assistant shows in the ChatGPT app. You can also change it on the chat page while Remote Control is off.
   interactions_to_keep:
     name: Interactions to keep
     description: How many recent interactions the app keeps for downloaded diagnostics, from 10 to 100. Leave it empty to keep your current number.
@@ -71,3 +77,6 @@ configuration:
   home_assistant_mcp:
     name: Enable Home Assistant MCP
     description: Reads need no approval. For writes, Ask for approval and Read only ask you, Approve for me lets Codex's reviewer decide, Full access never asks.
+  terminal:
+    name: Terminal (advanced)
+    description: "Adds a Terminal row for administrators: a shell with the Codex command line. Commands typed there can read and change every file the app reaches."

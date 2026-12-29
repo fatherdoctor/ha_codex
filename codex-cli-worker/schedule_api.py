@@ -26,12 +26,6 @@ from task_store import TaskStore
 CHATS_PER_SCHEDULE = 5
 
 
-class PolicyCheck(Protocol):
-    """The part of policy.py that a scheduled run uses."""
-
-    def policy_problem(self, options: dict[str, Any]) -> str: ...
-
-
 class ExchangeLookup(Protocol):
     """The part of ha_data.HomeAssistantData that the scheduling socket uses."""
 
@@ -51,13 +45,16 @@ class ScheduleWorker:
     store: TaskStore
     message_queue: list[dict[str, Any]]
     ha_data: ExchangeLookup
-    protected_policy: PolicyCheck
     CONTINUABLE_STATUSES: frozenset[str]
     DEFAULT_CHAT_SETTINGS: dict[str, Any]
     # The app's data folder, read at each use as the chat store reads its folders.
     data_root: Callable[[], Path]
-    # The chats that are queued or running, or still hold a runner or a process. Call under the store's lock.
-    _active_task_ids_locked: Callable[[], set[str]]
+    # (task_id) -> whether no turn can start in this chat now: it works, or as many chats work as the owner allows.
+    # With an empty task_id only the number counts. Call under the store's lock.
+    full_locked: Callable[[str], bool]
+    # () -> whether a queued message waits only for a free place. A message for a chat that works, or one held by
+    # its chat's question, does not count. Call under the store's lock.
+    message_ready_locked: Callable[[], bool]
     # (task_id, still_due) -> (outcome, message).
     delete_chat: Callable[..., tuple[str, str]]
     # (action) -> (the Home Assistant administrator who asks, or None with the refusal).
@@ -95,10 +92,15 @@ class Worker:
         """Return the worker lock, which the Engine holds while it picks and starts a due run."""
         return self.worker.store.lock
 
-    def busy(self) -> bool:
-        """Say whether a task runs or a message waits."""
+    def busy(self, chat_id: str = '') -> bool:
+        """Say whether a run must wait: every place is taken, a message is ready to start, or the named chat works.
+
+        Without a chat only the first two count. A message that a question holds is not ready, so it does not stop
+        the schedules. The Engine asks for a schedule's own chat before it reserves the run: submit would refuse
+        the run, and each pass would write a deferred run for as long as that chat works.
+        """
         with self.worker.store.lock:
-            return bool(self.worker._active_task_ids_locked()) or bool(self.worker.message_queue)
+            return self.worker.full_locked(chat_id) or self.worker.message_ready_locked()
 
     def snapshot(self, task_id: str) -> dict[str, Any] | None:
         """Return a copy of the task's record, or None when there is no such task."""
@@ -154,11 +156,8 @@ class Worker:
         scheduling.Placed.
         """
         options = self.worker.read_options()
-        problem = self.worker.protected_policy.policy_problem(options)
-        if problem:
-            raise ValueError('The configured sandbox policy refuses this task.')
         with self.worker.store.lock:
-            if self.busy():
+            if self.worker.full_locked(chat_id) or self.worker.message_ready_locked():
                 raise scheduling.Busy('The assistant is busy.')
             settings = dict(self.worker.DEFAULT_CHAT_SETTINGS)
             if model:
@@ -454,7 +453,7 @@ def owner(worker: ScheduleWorker, func: Callable[..., ResponseReturnValue]) -> C
     @worker.require_auth
     @wraps(func)
     def run(*args: Any, **kwargs: Any) -> ResponseReturnValue:
-        admin, refusal = worker.ingress_admin()
+        admin, refusal = worker.ingress_admin('manage schedules')
         if admin is None:
             return jsonify(ok=False, error=refusal), 403
         return func(*args, **kwargs)
@@ -489,15 +488,20 @@ def owner_schedule(worker: ScheduleWorker, service: Service, data: dict[str, Any
 
 
 def state(worker: ScheduleWorker, service: Service) -> ResponseReturnValue:
-    """Return the page's view: the switch, schedules, runs, time zone and limits."""
+    """Return the page's view: the switch, schedules, runs, time zone and limits.
+
+    A schedule's `daily_limit` is true when its next run waits for the home's next day because a daily limit is reached.
+    """
     engine = service.engine()
     # A scheduler tick owns this lock while reserving and saving a task. A page
     # refresh must not mark that tiny in-flight gap interrupted.
     with engine.tick_lock:
         engine.reconcile()
         shown = scheduling.SCHEDULED_RUNS
+        limited = engine.store.waiting_for_next_day(time.time()) if shown else set()
         return jsonify(ok=True, scheduled_runs=shown,
-                       schedules=[schedule_payload(worker, row) for row in engine.store.schedules()] if shown else [],
+                       schedules=[{**schedule_payload(worker, row), 'daily_limit': row['id'] in limited}
+                                  for row in engine.store.schedules()] if shown else [],
                        runs=clean(worker, engine.store.runs()) if shown else [],
                        timezone=engine.store.timezone,
                        timezone_error='' if engine.store.timezone else 'Home Assistant time zone unavailable; schedule entry and dispatch are paused.',
@@ -542,7 +546,7 @@ def schedules_action(worker: ScheduleWorker, service: Service, schedule_id: str,
         if schedule is None:
             raise LookupError()
         if worker.redact(schedule['prompt']) != schedule['prompt']:
-            raise ValueError('This proposal contains redacted text. Edit it to review a complete prompt before approving.')
+            raise ValueError('This proposal contains redacted text. Delete it and make a new one with a complete prompt.')
     store.action(schedule_id, action, time.time(), data.get('revision'))
     return jsonify(ok=True)
 

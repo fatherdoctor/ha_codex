@@ -12,7 +12,7 @@ import pytest_socket
 
 from test_ha_data import START, END, THREAD, data_engine
 import tool_threads
-from ha_data_mcp import fetch
+from ha_data_mcp import fetch, respond
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix data socket")
@@ -39,6 +39,41 @@ def test_mcp_bridge_authenticates_to_owner_only_worker_socket(tmp_path, monkeypa
             assert not export.exists()
             assert fetch("history", args, THREAD)["status"] == "unavailable"
             history.assert_called_once()
+        finally:
+            tool_threads.CHATS.release("chat")
+            service.shutdown()
+            service.server_close()
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix data socket")
+def test_house_reference_crosses_the_socket_for_the_running_chat_only(tmp_path, monkeypatch):
+    """Call the tool as Codex does against a fake house; another thread and an ended exchange read nothing."""
+    pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
+    engine = data_engine(tmp_path / "exports")
+    engine.begin("chat")
+    tool_threads.CHATS.bind("chat", THREAD)
+    path = tmp_path / "data.sock"
+    monkeypatch.setenv("HA_DATA_SOCKET", str(path))
+    house = [{"entity_id": "light.den", "state": "on", "attributes": {"friendly_name": "Den lamp"}}]
+
+    def call(thread_id):
+        """Send tools/call with the thread ID in the place where Codex puts it."""
+        answer = respond({"method": "tools/call", "params": {
+            "name": "house_reference", "arguments": {}, "_meta": {"threadId": thread_id}}})
+        return answer["isError"], json.loads(answer["content"][0]["text"])
+
+    with patch("relay_reads.fetch_states", return_value=house) as states:
+        service = engine.serve(path)
+        try:
+            failed, receipt = call(THREAD)
+            assert not failed and receipt["count"] == 1
+            export = Path(receipt["file"]["path"])
+            assert json.loads(export.read_bytes()) == {"entities": [{"entity_id": "light.den", "name": "Den lamp"}]}
+            assert call("00000000-0000-0000-0000-000000000000")[0]
+            engine.end("chat")
+            assert not export.exists()
+            assert call(THREAD)[0]
+            states.assert_called_once()
         finally:
             tool_threads.CHATS.release("chat")
             service.shutdown()

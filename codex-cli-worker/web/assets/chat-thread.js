@@ -1,56 +1,53 @@
 "use strict";
-// Render one conversation and follow its work, checks, and queue.
+// Render one conversation with its checks, approvals, and queue. chat-activity.js follows its work.
+// The fields of each tool question that waits, by approval_id: a redraw puts them back with what the user typed.
+const questionFields = new Map();
 
+/** Build a button that runs onclick and submits no form. */
+function pushButton(text, className, onclick) {
+  return Object.assign(textNode("button", text, className), {type: "button", onclick});
+}
 /** Keep document ids subject to the same validation as image ids. */
 function messageAttachments(list) {
   return (Array.isArray(list) ? list : []).filter(item =>
     item && ['image', 'file'].includes(item.kind) && /^[0-9a-f]{32}$/.test(item.attachment_id));
 }
 /**
- * The chat's permission mode for the next message. A Full access choice reads as
- * Default once the owner's switch is off (full_access.js sets the flag), so the
- * page shows and sends what the worker will run.
+ * The chat's permission mode for the next message. A Full access choice reads as Default once the owner's switch is off
+ * (full_access.js sets the flag), so the page shows and sends what the worker will run. This holds in a chat that a
+ * schedule opened too; the schedule's own runs keep the schedule's mode. A new chat with no pick of its own starts on
+ * the mode picked last, which the worker keeps.
  */
 function selectedPermissionMode() {
-  const mode = state.permissionModes.get(state.id) || state.task?.permission_mode || 'default';
+  const saved = state.id ? state.task?.permission_mode : state.catalog?.new_chat_permission_mode;
+  const mode = state.permissionModes.get(state.id) || saved || 'default';
   return mode === 'full-access' && document.body.dataset.fullAccess !== 'on' ? 'default' : mode;
 }
 /** Return the image attachments in a list that carry a well-formed id. */
 function imageAttachments(list) {
-  return (Array.isArray(list) ? list : []).filter(
-    (item) =>
-      item &&
-      item.kind === "image" &&
-      typeof item.attachment_id === "string" &&
-      /^[0-9a-f]{32}$/.test(item.attachment_id),
-  );
+  return messageAttachments(list).filter(item => item.kind === "image" && typeof item.attachment_id === "string");
 }
 /** Build a worker-relative attachment URL from ids only, never from server text. */
 function attachmentUrl(taskId, attachment, download = false) {
-  return (
-    `tasks/${encodeURIComponent(taskId)}/attachments/` +
-    encodeURIComponent(attachment.attachment_id) +
-    (download ? "?download=1" : "")
-  );
+  const id = encodeURIComponent(attachment.attachment_id);
+  return `tasks/${encodeURIComponent(taskId)}/attachments/${id}${download ? "?download=1" : ""}`;
 }
 /** Format a byte count as KB or MB for the attachment caption. */
 function sizeLabel(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 /** Build the card that downloads one file: its name, size and a download arrow. */
 function fileCard(name, size, href) {
   const card = textNode("a", `${name} · ${sizeLabel(size)} ↓`, "document-attachment");
   card.href = href;
   card.download = name || "document";
+  offerAppSave(card, card.download);
   return card;
 }
 /**
- * Return what turns a link in an answer into a download of a file Codex saved
- * in this chat's files folder, or null when the chat has none. Only files the
- * worker listed are offered, and the worker checks the path again when asked.
+ * Return what turns a link in an answer into a download of a file Codex saved in this chat's files folder, or null when
+ * the chat has none. Only files the worker listed are offered, and the worker checks the path again when asked.
  */
 function chatFileLinks(task) {
   const listing = task?.chat_files;
@@ -59,12 +56,8 @@ function chatFileLinks(task) {
   const prefix = `${listing.folder.replace(/\/+$/, "")}/`;
   return (href) => {
     let path = String(href || "").replace(/^file:\/\//, "");
-    try {
-      // Per part, so that %23 and %3F in a file name become # and ? (decodeURI keeps them encoded).
-      path = path.split("/").map(decodeURIComponent).join("/");
-    } catch {
-      return null;
-    }
+    // Per part, so that %23 and %3F in a file name become # and ? (decodeURI keeps them encoded).
+    try { path = path.split("/").map(decodeURIComponent).join("/"); } catch { return null; }
     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : "";
     if (!sizes.has(relative)) return null;
     const parts = relative.split("/");
@@ -73,12 +66,7 @@ function chatFileLinks(task) {
   };
 }
 /** Render image attachments with a full-size link and a download button. */
-function renderAttachments(
-  taskId,
-  attachments,
-  alt = "Image generated by Codex",
-  className = "attachments",
-) {
+function renderAttachments(taskId, attachments, alt = "Image generated by Codex", className = "attachments") {
   const list = textNode("div", "", className);
   for (const attachment of attachments) {
     if (attachment.kind === 'file') {
@@ -86,10 +74,7 @@ function renderAttachments(
       continue;
     }
     const figure = textNode("figure", "", "attachment");
-    const link = document.createElement("a");
-    link.href = attachmentUrl(taskId, attachment);
-    link.target = "_blank";
-    link.rel = "noreferrer noopener";
+    const link = outsideLink("", attachmentUrl(taskId, attachment));
     link.title = "Open full size";
     const img = document.createElement("img");
     img.className = "attachment-image";
@@ -98,36 +83,19 @@ function renderAttachments(
     img.loading = "lazy";
     img.decoding = "async";
     img.onerror = async () => {
-      // The worker answers 410 for an upload its daily cleanup has removed.
+      // The worker answers 410 for an upload its daily cleanup has removed; offline or blocked keeps the general line.
       let removed = false;
-      try {
-        removed = (await fetch(link.href)).status === 410;
-      } catch {
-        // Offline or blocked: show the general message.
-      }
-      figure.replaceChildren(
-        textNode(
-          "p",
-          removed
-            ? "Attachment removed after 7 days."
-            : "This image is no longer available.",
-          "attachment-missing",
-        ),
-      );
+      try { removed = (await fetch(link.href)).status === 410; } catch { /* No answer: keep the general line. */ }
+      const reason = removed ? "Attachment removed after 7 days." : "This image is no longer available.";
+      figure.replaceChildren(textNode("p", reason, "attachment-missing"));
     };
     link.append(img);
     const caption = textNode("figcaption", "");
-    caption.append(
-      textNode(
-        "span",
-        [attachment.name, sizeLabel(attachment.size)]
-          .filter(Boolean)
-          .join(" · "),
-      ),
-    );
+    caption.append(textNode("span", [attachment.name, sizeLabel(attachment.size)].filter(Boolean).join(" · ")));
     const download = textNode("a", "Download");
     download.href = attachmentUrl(taskId, attachment, true);
     download.setAttribute("download", attachment.name || "image");
+    offerAppSave(download, attachment.name || "image");
     caption.append(download);
     figure.append(link, caption);
     list.append(figure);
@@ -140,125 +108,39 @@ const checkLabels = {
   invalid: "Home Assistant configuration check failed",
   unavailable: "Home Assistant could not check the configuration",
 };
-/**
- * Build the line that says how Home Assistant's configuration check went, with
- * any errors and warnings. Returns null when there is no known result.
- */
+/** Build the line on how Home Assistant's configuration check went, with its errors and warnings; null when unknown. */
 function renderConfigCheck(check) {
   if (!check || !checkLabels[check.result]) return null;
   const node = textNode("div", "", `check check-${check.result}`);
-  node.append(
-    textNode(
-      "span",
-      { valid: "✓", invalid: "✕", unavailable: "?" }[check.result],
-      "check-mark",
-    ),
-    textNode("span", checkLabels[check.result]),
-  );
-  if (check.result !== "valid" && check.errors)
-    node.append(textNode("pre", check.errors, "check-detail"));
-  if (check.warnings)
-    node.append(textNode("pre", `Warnings: ${check.warnings}`, "check-detail"));
+  node.append(textNode("span", { valid: "✓", invalid: "✕", unavailable: "?" }[check.result], "check-mark"),
+    textNode("span", checkLabels[check.result]));
+  if (check.result !== "valid" && check.errors) node.append(textNode("pre", check.errors, "check-detail"));
+  if (check.warnings) node.append(textNode("pre", `Warnings: ${check.warnings}`, "check-detail"));
   return node;
-}
-/** "12s", "1m 05s", or "1h 02m": how long the running exchange has taken so far. */
-function elapsedLabel(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = String(total % 60);
-  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
-  return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
 }
 /** Show the running time next to the waiting line and the step list heading. */
 function tickElapsed() {
   const activity = state.activity;
-  const running =
-    activity &&
-    activity.id === state.id &&
-    activity.startedAt !== null &&
+  const running = activity && activity.id === state.id && activity.startedAt !== null &&
     (activity.running || taskActive());
-  for (const node of document.querySelectorAll(".elapsed"))
-    node.textContent = running
-      ? ` · ${elapsedLabel(Date.now() - activity.startedAt)}`
-      : "";
-}
-/** A check result that proves something did not work. */
-const FAILED_CHECK_STATUSES = new Set(["failed"]);
-/** Check results that could not confirm anything either way; they are not a failure. */
-const UNCONFIRMED_CHECK_STATUSES = new Set(["issues", "unavailable"]);
-/** The words of a row, the same ones the closed line and the line under the answer count. */
-const CHECK_LABELS = {passed: "Passed", failed: "Failed", observed: "Readback"};
-/** Count an exchange's checks by kind: real failures apart from checks that could not confirm. */
-function checkCounts(checks) {
-  return {
-    failed: checks.filter(check => FAILED_CHECK_STATUSES.has(check.status)).length,
-    unconfirmed: checks.filter(check => UNCONFIRMED_CHECK_STATUSES.has(check.status)).length,
-  };
-}
-/** Say "1 failed", "2 not confirmed" or both, for the closed line; "" when there is neither. */
-function checkCountText({failed, unconfirmed}) {
-  return [failed && `${failed} failed`, unconfirmed && `${unconfirmed} not confirmed`].filter(Boolean).join(", ");
-}
-/**
- * Build the collapsed checks block of an answer: one expandable row per check
- * with its result and details. It stays closed under the answer. The closed
- * line counts the failed and the not confirmed results apart, so a failed check
- * shows without opening the block; only a failure is red. Returns null when the turn has no checks.
- */
-function renderVerification(turn) {
-  const checks = turn.verification || [];
-  if (!checks.length) return null;
-  const section = textNode("details", "", "verification disclosure");
-  const counts = checkCounts(checks);
-  const title = checks.length === 1 ? "Check and readback" : `Checks and readback (${checks.length})`;
-  const counted = checkCountText(counts);
-  const summary = textNode("summary", counted ? `${title} · ${counted}` : title);
-  if (counts.failed) summary.classList.add("has-failed");
-  else if (counts.unconfirmed) summary.classList.add("has-unconfirmed");
-  section.append(summary);
-  for (const check of checks) {
-    const row = textNode("details", "", `verification-result disclosure is-${check.status}`);
-    const label = CHECK_LABELS[check.status] || "Not confirmed";
-    row.append(textNode("summary", `${label} · ${check.entity_id || check.path || check.target || check.operation}`));
-    if (check.message) row.append(textNode("pre", check.message));
-    if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
-    if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
-    if (check.checked_at) row.append(textNode("small", dateLabel(check.checked_at, true)));
-    section.append(row);
+  const label = running ? ` · ${elapsedLabel(Date.now() - activity.startedAt)}` : "";
+  for (const node of document.querySelectorAll(".elapsed")) {
+    if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
-  return section;
-}
-/**
- * Return "Worked for 1m 21s" from the exchange's start and end times, or ""
- * when the record lacks one of them (a chat saved by an older version).
- */
-function workedLabel(turn) {
-  const started = Date.parse(turn?.started_at || "");
-  const completed = Date.parse(turn?.completed_at || "");
-  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
-  return `Worked for ${elapsedLabel(completed - started)}`;
-}
-/** Count the checks of an exchange by kind (see checkCounts). */
-function turnCheckCounts(turn) {
-  return checkCounts(turn.verification || []);
 }
 // Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
 const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
 /** Return the cache entry for an earlier answer's saved steps, made empty the first time. */
 function earlierSteps(taskId, turnId) {
   const key = `${taskId}/${turnId}`;
-  let entry = state.earlierSteps.get(key);
-  if (!entry) {
-    entry = {steps: null, loading: false, failed: false, open: new Set(), redraws: new Set()};
-    state.earlierSteps.set(key, entry);
-  }
+  const entry = state.earlierSteps.get(key) ||
+    {steps: null, loading: false, failed: false, open: new Set(), redraws: new Set()};
+  state.earlierSteps.set(key, entry);
   return entry;
 }
 /**
- * Fetch an earlier answer's saved steps once, then redraw its list. A chat
- * redrawn while the fetch runs adds its own list to the ones redrawn after it.
- * A failed fetch leaves the steps unknown, so the next opening tries again.
+ * Fetch an earlier answer's saved steps once, then redraw its list. A chat redrawn while the fetch runs adds its own list
+ * to the ones redrawn after it. A failed fetch leaves the steps unknown, so the next opening tries again.
  */
 async function loadEarlierSteps(taskId, turn, entry, redraw) {
   if (entry.steps) return;
@@ -266,9 +148,7 @@ async function loadEarlierSteps(taskId, turn, entry, redraw) {
   if (entry.loading) return;
   entry.loading = true;
   try {
-    const data = await api(
-      `tasks/${encodeURIComponent(taskId)}/activity?turn=${encodeURIComponent(turn.turn_id)}`,
-    );
+    const data = await api(`tasks/${encodeURIComponent(taskId)}/activity?turn=${encodeURIComponent(turn.turn_id)}`);
     entry.steps = workLogEntries(data.steps, turn);
     entry.failed = false;
   } catch (error) {
@@ -289,11 +169,9 @@ function earlierStepRows(entry, hasChecks, redraw) {
   return entry.steps.map(step => workLogNode(step, entry.open, redraw));
 }
 /**
- * Build the "Worked for" line of an earlier answer: closed, like the latest
- * answer's line, and opening the same list of steps and then the checks. The
- * steps load from the worker the first time the line opens. An answer with no
- * saved steps possible (an old chat) and no checks keeps the plain line, and
- * with no times either it is left out.
+ * Build the "Worked for" line of an earlier answer: closed, like the latest answer's line, and opening the same list of
+ * steps and then the checks. The steps load from the worker the first time the line opens. An answer with no saved steps
+ * possible (an old chat) and no checks keeps the plain line, and with no times either it is left out.
  */
 function renderWorked(turn, checks, taskId) {
   const label = workedLabel(turn);
@@ -310,8 +188,7 @@ function renderWorked(turn, checks, taskId) {
     list.replaceChildren(...groupWorkLog([...rows, ...(checks ? [checks] : [])], entry?.open ?? new Set(), fill));
   };
   const show = open => {
-    if (open) state.workedOpen.add(turn.turn_id);
-    else state.workedOpen.delete(turn.turn_id);
+    state.workedOpen[open ? "add" : "delete"](turn.turn_id);
     toggle.setAttribute("aria-expanded", String(open));
     list.hidden = !open;
     if (open && entry) loadEarlierSteps(taskId, turn, entry, fill);
@@ -330,28 +207,17 @@ function renderWorked(turn, checks, taskId) {
 }
 /** Say "1 check failed", "2 not confirmed" or both; "check" appears once, on the first count. */
 function checkLineText({failed, unconfirmed}) {
-  const first = failed || unconfirmed;
-  const noun = first === 1 ? "check" : "checks";
-  const parts = [];
-  if (failed) parts.push(`${failed} ${noun} failed`);
-  if (unconfirmed) parts.push(failed ? `${unconfirmed} not confirmed` : `${unconfirmed} ${noun} not confirmed`);
-  return parts.join(", ");
+  const noun = (failed || unconfirmed) === 1 ? "check" : "checks";
+  const rest = unconfirmed && `${unconfirmed} ${failed ? "" : `${noun} `}not confirmed`;
+  return [failed && `${failed} ${noun} failed`, rest].filter(Boolean).join(", ");
 }
-/**
- * Build the line that stays under an answer when a check failed or went unconfirmed, so the owner
- * sees an accident without a tap. A click opens the checks.
- */
+/** Build the line under an answer with a failed or unconfirmed check, seen without a tap; a click opens the checks. */
 function failedChecksLine(counts, openChecks) {
-  const line = textNode("button", "", counts.failed ? "check-failed-line" : "check-failed-line is-unconfirmed");
-  line.type = "button";
+  const line = pushButton("", counts.failed ? "check-failed-line" : "check-failed-line is-unconfirmed", openChecks);
   line.append(textNode("span", checkLineText(counts)), textNode("span", "", "activity-chevron"));
-  line.onclick = openChecks;
   return line;
 }
-/**
- * Whether the question needs its own line: from 0.3.3 the answer text already holds it (ask_owner),
- * while an older answer kept the question apart from its summary.
- */
+/** Whether the question needs its own line: from 0.3.3 the answer text holds it (ask_owner), an older one does not. */
 function showsQuestionApart(turn) {
   return Boolean(turn.question) && !(turn.summary || "").includes(turn.question);
 }
@@ -361,9 +227,51 @@ function showRetentionWarning(warning) {
   if (!line) return;
   const when = warning ? dateLabel(warning.deletes_at, true) : "";
   line.hidden = !when;
-  line.textContent = when
-    ? `This chat will be deleted on ${when} unless you send a message. Pin it to keep it.`
-    : "";
+  line.textContent = when ? `This chat will be deleted on ${when} unless you send a message. Pin it to keep it.` : "";
+}
+// The phone holds the chat: the ChatGPT app works in this chat's thread, so the worker records this sentence in
+// place of the raw "active writer" error, and the note below offers one button that takes the chat back.
+const PHONE_HAS_CHAT = "Remote Control has this chat.";
+const PHONE_TAKE_BACK_PRICE = "Remote Control is cut off until the host is back, after the answer here.";
+/** Whether the worker says the phone holds this chat's thread; the note with the button takes its place. */
+function phoneHolds(task) {
+  return Boolean(task?.phone_holds_chat) && task.status === "failed";
+}
+/** Build the note that stands in place of the raw active-writer error: the sentence, the button and the price. */
+function renderPhoneHolds(task) {
+  const card = textNode("div", "", "phone-holds");
+  card.setAttribute("role", "status");
+  card.append(textNode("p", task.summary || PHONE_HAS_CHAT, "phone-holds-sentence"));
+  const row = textNode("div", "", "phone-holds-actions");
+  row.append(pushButton("Take back", "choice", () => takeBackChat(task.task_id)),
+    textNode("span", PHONE_TAKE_BACK_PRICE, "phone-holds-price"));
+  card.append(row);
+  return card;
+}
+/**
+ * Take this chat back from the phone. The worker stops the host, sends the kept message and starts the host again
+ * after the answer (take_back_chat in server.py), so closing the page does not leave the phone cut off. When the
+ * host does not stop in time, the worker's sentence shows and the message stays. The worker refuses anyone but an
+ * administrator on the page, as it does for Turn off.
+ */
+async function takeBackChat(id) {
+  if (state.busy) return;
+  let failure = null;
+  state.busy = true; // Keeps the button and the message box locked, and this chat open.
+  controls();
+  showError(null);
+  try {
+    // The worker waits for the host's stop longer than the default request limit.
+    await api(`tasks/${encodeURIComponent(id)}/take-back`, {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
+    noteStarted(id);
+  } catch (error) {
+    failure = error;
+  } finally {
+    state.busy = false;
+  }
+  await selectChat(id);
+  await Promise.allSettled([loadList()]);
+  if (failure && state.id === id) showError(failure);
 }
 /** Draw the open chat: every exchange with its answer, checks, saved copies, and steps. */
 function renderTask(force = false) {
@@ -373,73 +281,70 @@ function renderTask(force = false) {
   if (state.edit && state.edit.id !== queued?.queue_id) state.edit = null;
   $("chat-title").textContent = task.title || "Untitled chat";
   showRetentionWarning(task.deletion_warning);
-  $("chat-status").textContent =
-    task.status === "in_queue"
-      ? "In queue · not sent yet"
-      : `${task.permission_required ? "Permission needed" : labels[task.status] || task.status} · ${dateLabel(task.updated_at, true)}${queued ? " · next message in queue" : ""}`;
+  $("chat-status").textContent = task.status === "in_queue"
+    ? "In queue · not sent yet"
+    : `${task.permission_required ? "Permission needed" : labels[task.status] || task.status} · ${dateLabel(task.updated_at, true)}${queued ? " · next message in queue" : ""}`;
   const signature = JSON.stringify([
-    task.turns,
-    task.task_source,
-    task.history_incomplete,
-    task.status,
+    task.turns, task.task_source, task.history_incomplete, task.status, task.phone_holds_chat,
     queued && [queued.queue_id, queued.message, queued.prompt_attachments],
-    state.edit?.id,
-    state.catalog?.backup_retention_days,
-    // Approval panels depend on whether any chat is working.
-    state.active,
+    state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
-  if (!force && signature === state.signature) {
-    // Its place in line can change without the conversation being redrawn.
-    if (queued && $("queued-note"))
-      $("queued-note").textContent = queueNote(queued);
+  // Keep the old signature while a selection holds the draw, but refresh controls and polling.
+  if (!force && (signature === state.signature || holdDrawing())) {
+    const note = queued && $("queued-note");
+    if (note && note.textContent !== queueNote() && !holdDrawing()) note.textContent = queueNote();
     controls();
     ensureActivity();
     return;
   }
   state.signature = signature;
+  // This draws all that waited, so the end of the selection does not draw it a second time.
+  textHold.waiting = false;
   const area = $("messages");
-  const nearBottom =
-    area.scrollHeight - area.scrollTop - area.clientHeight < 100;
+  const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 100;
   const oldScroll = area.scrollTop;
+  const focused = document.activeElement;
+  const [stopFocused, typing] = [focused === stopButton, focused?.closest(".question-fields") && focused];
   area.replaceChildren();
   if (task.history_incomplete)
-    area.append(
-      textNode(
-        "p",
-        "This chat predates conversation history. Available messages and the latest saved response are shown; some earlier responses may be missing.",
-        "history-note",
-      ),
-    );
+    area.append(textNode("p", "This chat predates conversation history. Available messages and the latest saved " +
+      "response are shown; some earlier responses may be missing.", "history-note"));
   const turns = task.turns || [];
-  let newApproval = false;
+  let newCard = null;
+  let waitsAboveAnswer = false;
+  let hintWaits = false;
   state.latestChecks = null;
-  for (const turn of turns) {
-    const latest = turn === turns[turns.length - 1];
+  for (const [index, turn] of turns.entries()) {
+    const latest = index === turns.length - 1;
     const exchange = textNode("section", "", "exchange");
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
     if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
     const sent = messageAttachments(turn.prompt_attachments);
-    if (sent.length)
-      exchange.append(
-        renderAttachments(
-          task.task_id,
-          sent,
-          "Image attached to your message",
-          "attachments user-attachments",
-        ),
-      );
-    if (turn.message)
-      exchange.append(renderMarkdown(turn.message, "message user"));
-    // A request still waiting for the owner goes last, below the working lines, so it is not missed.
+    if (sent.length) exchange.append(
+      renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
+    // The closed line of the question above already says which choice was taken.
+    if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
-    const waiting = (turn.approvals || []).filter(approval => active && approval.status === "pending");
-    for (const approval of turn.approvals || [])
-      if (!waiting.includes(approval))
-        exchange.append(renderApproval(approval, task.task_id, turn.turn_id, active));
     const attachments = imageAttachments(turn.attachments);
-    const hasAnswer =
-      turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length;
+    // The phone holds the chat: for the failed turn the note below stands in place of its answer.
+    const heldTurn = phoneHolds(task) && latest;
+    const hasAnswer = !heldTurn
+      && (turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length);
+    // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
+    const cards = (turn.approvals || []).map(approval => {
+      const card = renderApproval(approval, task.task_id, turn.turn_id, active);
+      if (active && approval.status === "pending") {
+        hintWaits = true; // The note above the message box stays away while this card waits (studio.js).
+        if (hasAnswer) waitsAboveAnswer = true;
+        // Bring each new request into view once, even if the owner scrolled up.
+        if (!state.approvalsShown.has(approval.approval_id)) {
+          state.approvalsShown.add(approval.approval_id);
+          newCard = card;
+        }
+      }
+      return card;
+    });
     if (hasAnswer) {
       // The steps and checks sit closed behind one "Worked for" line above the answer, as in the desktop app.
       const evidence = renderVerification(turn);
@@ -459,53 +364,39 @@ function renderTask(force = false) {
         if (worked) exchange.append(worked);
         openChecks = () => worked?.openChecks?.();
       }
+      exchange.append(...cards);
       const answer = textNode("div", "", "answer");
       // No visible "Codex" label above the reply; a screen reader still hears whose reply it is.
       answer.setAttribute("role", "group");
       answer.setAttribute("aria-label", "Codex reply");
+      // A picture that Codex made before it wrote stands above the text; any other one stays below it.
+      const first = attachments.filter(item => item.place === "before_answer");
+      const later = attachments.filter(item => item.place !== "before_answer");
+      if (first.length) answer.append(renderAttachments(task.task_id, first, undefined, "attachments attachments-first"));
       const fileLinks = chatFileLinks(task);
-      if (turn.summary) answer.append(renderMarkdown(turn.summary, "message", fileLinks));
+      const offered = offersChoices(turn);
+      const text = offered ? textWithoutQuestion(turn) : turn.summary;
+      if (text) answer.append(renderMarkdown(text, "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
-      if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
-      // Only the question still waiting can be answered with a choice.
-      if (
-        latest &&
-        !queued &&
-        task.status === "waiting_for_input" &&
-        turn.choices?.length
-      )
-        answer.append(renderChoices(turn));
+      if (offered) {
+        const waits = latest && task.status === "waiting_for_input";
+        // A question of Codex waits for its answer too, so the note above the message box stays away while it waits.
+        if (waits) hintWaits = true;
+        // While an answer waits in the queue, the question is still open but takes no second answer.
+        answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
+      } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
       const check = renderConfigCheck(turn.config_check);
       if (check) answer.append(check);
-      const counts = turnCheckCounts(turn);
+      const counts = checkCounts(turn.verification || []);
       if (counts.failed || counts.unconfirmed) answer.append(failedChecksLine(counts, openChecks));
-      if (attachments.length)
-        answer.append(renderAttachments(task.task_id, attachments));
-      answer.append(
-        textNode(
-          "div",
-          [
-            labels[turn.status],
-            dateLabel(
-              turn.completed_at || turn.updated_at || turn.created_at,
-              true,
-            ),
-          ]
-            .filter(Boolean)
-            .join(" · "),
-          "turn-meta",
-        ),
-      );
+      if (later.length) answer.append(renderAttachments(task.task_id, later));
+      const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
+      answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
       exchange.append(answer);
     } else if (["queued", "running"].includes(turn.status)) {
-      const pending = textNode(
-        "p",
-        turn.status === "queued"
-          ? "Getting started…"
-          : task.permission_required ? "Waiting for your permission…" : "Working on your request…",
-        "pending",
-      );
+      const working = task.permission_required ? "Waiting for your permission…" : "Working on your request…";
+      const pending = textNode("p", turn.status === "queued" ? "Getting started…" : working, "pending");
       if (latest) {
         pending.id = "pending";
         pending.append(textNode("span", "", "elapsed"));
@@ -513,145 +404,375 @@ function renderTask(force = false) {
       exchange.append(pending);
       if (latest) exchange.append(activityBlock(), activityText());
     }
-    for (const approval of waiting) {
-      exchange.append(renderApproval(approval, task.task_id, turn.turn_id, active));
-      // Bring each new request into view once, even if the owner scrolled up.
-      if (!state.approvalsShown.has(approval.approval_id)) {
-        state.approvalsShown.add(approval.approval_id);
-        newApproval = true;
-      }
-    }
+    if (!hasAnswer) exchange.append(...cards);
     const stopped = renderStoppedEarly(turn);
     if (stopped) exchange.append(stopped);
     area.append(exchange);
   }
+  // The phone holds the chat: the note with the button stands in place of the raw active-writer error.
+  if (phoneHolds(task)) area.append(renderPhoneHolds(task));
   if (queued) renderQueued(area, task.task_id, queued);
+  // The note above the message box takes its turn: it shows once nothing in this chat waits for an answer.
+  setAgentsHintWaiting(hintWaits);
+  placeStatus();
   renderActivity();
-  area.scrollTop = force || nearBottom || newApproval ? area.scrollHeight : oldScroll;
+  // Before the scroll: Stop can make its line higher.
+  placeStop();
+  if (stopFocused && !stopButton.hidden) stopButton.focus({preventScroll: true});
+  if (typing?.isConnected) typing.focus({preventScroll: true});
+  // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
+  const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
+  area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
+  if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   controls();
   ensureActivity();
+}
+// The table of /status under the open chat, or null. It is no message: only this page holds it. `known` has the ids of
+// the messages above it, so that the next message removes it.
+let statusCard = null;
+let statusEpoch = 0;
+/** Remove the table of /status. */
+function closeStatus() {
+  statusEpoch++;
+  statusCard?.node.remove();
+  statusCard = null;
+}
+/** Return the ids of a chat's messages, the waiting one included, so that a later message is known as new. */
+function messageIds(task) {
+  return [...(task?.turns || []).map(turn => turn.turn_id), task?.queued_message?.queue_id].filter(Boolean);
+}
+/** Put the table of /status below the last message, or remove it when a message came after it. */
+function placeStatus() {
+  if (!statusCard) return;
+  const ids = messageIds(state.task);
+  statusCard.known ??= new Set(ids);
+  if (ids.every(id => statusCard.known.has(id))) $("messages").append(statusCard.node);
+  else closeStatus();
+}
+/** Say what is left of the plan, in the words of the worker's status card; without figures, the reason. */
+function planText(usage) {
+  const parts = [["five_hour", "5h"], ["weekly", "7d"]].filter(([key]) => usage?.[`${key}_percent`]).map(([key, name]) => {
+    const reset = usage[`${key}_reset`];
+    return `${name} ${usage[`${key}_percent`]}% left${reset ? `, resets ${reset}` : ""}`;
+  });
+  return parts.join(" · ") || usage?.error || "Quota is currently unavailable.";
+}
+/** Escape a value for a Markdown table cell. Open brackets stay: a backslash before one starts a formula (markdown.js). */
+function tableCell(value) {
+  return String(value).replace(/\s+/g, " ").replace(/[\\`*_\]<&~|$]/g, "\\$&");
+}
+/** Build the table of /status with its title and its Close button. */
+function statusNode(rows) {
+  const card = textNode("section", "", "status-card");
+  card.setAttribute("aria-label", "Status");
+  const close = pushButton("Close", "subtle", () => {
+    closeStatus();
+    $("messages").focus({preventScroll: true});
+  });
+  const head = textNode("div", "", "status-head");
+  head.append(textNode("h3", "Status"), close);
+  const lines = rows.map(({label, value}) => `| ${tableCell(label)} | ${tableCell(value)} |`);
+  card.append(head, renderMarkdown(["| Item | Value |", "|---|---|", ...lines].join("\n"), "message"));
+  return card;
+}
+/** Show what the open chat runs on and how full it is, below its last message; a new chat has only the plan. */
+async function showStatus() {
+  const {id, generation} = state;
+  const epoch = statusEpoch;
+  showError(null);
+  try {
+    // A chat whose first message still waits in the queue is new to the worker too.
+    const rows = id && state.task?.status !== "in_queue"
+      ? (await api(`tasks/${encodeURIComponent(id)}/status-card`)).rows
+      : [{label: "Your plan", value: planText((await api("status")).codex_usage)}];
+    if (generation !== state.generation || epoch !== statusEpoch) return;
+    closeStatus();
+    statusCard = {node: statusNode(rows), known: null};
+    // A chat that still loads gets the table when it is drawn (renderTask).
+    if (state.loading) return;
+    placeStatus();
+    $("messages").scrollTop = $("messages").scrollHeight;
+  } catch (error) {
+    if (generation === state.generation) showError(error);
+  }
+}
+// The requests drawn as a save card, by tool and operation: the fields each one needs, then those it can have.
+const SAVE_REQUESTS = {
+  "home_assistant_setup.automation save": [["title", "sentence", "request", "config"], ["id"]],
+  "home_assistant_setup.automation restore": [["title", "id"], []],
+  "home_assistant_setup.device name_room": [["device_id"], ["name", "area"]],
+};
+// Kept only while this page is open: the requests answered with Change, the waiting ones with open details, and the
+// answered cards the owner opened.
+const changedRequests = new Set();
+const openDetails = new Set();
+const openedCards = new Set();
+/** Return the title, the plain lines and the headline of a save card, or null for a request with today's card. */
+function saveRequest(approval) {
+  // An allowed request without a result comes from a version that did not keep it, so nothing is claimed about it.
+  if (!approval.can_allow || (approval.status === "allowed" && !approval.tool_result)) return null;
+  let args = null;
+  try { args = JSON.parse(approval.arguments); } catch { return null; }
+  const [needed, optional] = SAVE_REQUESTS[`${approval.tool} ${args?.operation}`] || [];
+  if (!needed || needed.some(name => !(name in args))) return null;
+  const { operation, ...fields } = args;
+  const fits = ([name, value]) => [...needed, ...optional].includes(name) &&
+    (name === "config" ? value?.constructor === Object : typeof value === "string" && value.trim());
+  if (!Object.entries(fields).every(fits)) return null;
+  const { title, sentence, id, name, area } = fields;
+  const now = approval.present_name && `Now: ${approval.present_name}`;
+  if (title) {
+    const lines = operation === "restore" ? ["Puts back the earlier version."] : [`Codex says: ${sentence}`, id && "Changes an automation you have."];
+    return { title, lines: [now, ...lines].filter(Boolean), headline: title };
+  }
+  if (!name && !area) return null;
+  return { lines: [now, name && `Name: ${name}`, area && `Room: ${area}`].filter(Boolean), headline: name || area };
+}
+/** Say how an answered save request ended; "" when nobody was there to answer it. */
+function saveStatus(approval, active) {
+  if (approval.status === "needs_yes") return "";
+  if (approval.status === "allowed" && approval.tool_result === "done") return "Saved";
+  if (approval.status === "allowed" && approval.tool_result === "running" && active) return "Saving";
+  // Home Assistant may have the change: the tool could not confirm it, or the message ended before the call did.
+  if (approval.status === "allowed" && ["unconfirmed", "running"].includes(approval.tool_result)) return "Not confirmed";
+  return changedRequests.has(approval.approval_id) ? "Changing" : "Not saved";
+}
+/** Build the small button that shows or hides the details of a waiting save card. */
+function detailsToggle(details, id) {
+  const toggle = textNode("button", "", "subtle save-toggle");
+  toggle.type = "button";
+  const show = open => {
+    openDetails[open ? "add" : "delete"](id);
+    details.hidden = !open;
+    toggle.textContent = open ? "Hide details" : "Show details";
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.onclick = () => show(details.hidden);
+  show(openDetails.has(id));
+  return toggle;
 }
 /** Return the first line of what a permission request asked for, for its closed line. */
 function approvalHeadline(approval) {
   const plain = approval.confirmation || {};
   const first = [
-    approval.command, approval.action, plain.what, approval.tool, approval.network,
+    saveRequest(approval)?.headline, approval.command, approval.action, plain.what, approval.tool, approval.network,
     approval.changes?.[0]?.path, approval.scope,
   ].find(value => typeof value === "string" && value.trim());
   return first ? first.trim().split("\n")[0] : "";
 }
+/** A card's command, arguments or diff; a phone shows no scroll bar, so a box that scrolls has a line that says so. */
+function cardBox(text, className) {
+  const box = textNode("pre", text, className), lines = text.split("\n").length;
+  const note = textNode("p", lines > 1 ? `${lines} lines, scroll to read all` : "Scroll to read all", "permission-scroll");
+  note.hidden = true; // Measured, so that wrapped lines, the text size and a card that is opened later all count.
+  new ResizeObserver(() => { note.hidden = box.scrollHeight <= box.clientHeight; }).observe(box);
+  return [box, note];
+}
+/** Build the frame of a request's card: open while it waits, else one closed line with its status and headline. */
+function approvalCard(approval, pending, status, headline) {
+  if (pending) return textNode("section", "", "permission-card");
+  const card = textNode("details", "", "permission-card disclosure is-answered");
+  // An answered card keeps the place it was opened to across a redraw, as the waiting card's details do.
+  card.open = openedCards.has(approval.approval_id);
+  card.addEventListener("toggle", () => openedCards[card.open ? "add" : "delete"](approval.approval_id));
+  const summary = textNode("summary", "");
+  summary.append(textNode("strong", status));
+  if (headline) summary.append(textNode("span", `: ${headline}`, "permission-headline"));
+  card.append(summary);
+  return card;
+}
+/** Build one field of a tool's question: its label, its description and a control by its type, with its default. */
+function questionField({type, label, description, required, options, default: start}) {
+  const [tick, choice] = [type === "boolean", type === "choice"];
+  const row = textNode("label", "", tick ? "question-field question-tick" : "question-field");
+  const input = textNode(choice ? "select" : "input", "", "question-input");
+  if (choice) {
+    // By place, not by value: an empty text can be one of the choices, and the first line is no answer.
+    const lines = options.map((option, index) => new Option(option.label, index, false, option.value === start));
+    input.append(new Option("Choose…", ""), ...lines);
+  } else {
+    input.type = tick ? "checkbox" : type === "text" ? "text" : "number";
+    input.autocomplete = "off";
+    if (type === "number") input.step = "any";
+    if (tick) input.checked = start === true;
+    else input.value = start ?? "";
+  }
+  const words = textNode("span", required ? `${label} (required)` : label, "question-label");
+  row.append(...(tick ? [input, words] : [words, input]));
+  if (description) words.after(textNode("span", description, "question-description"));
+  return row;
+}
+/** Read the values of a question's form. The worker judges them; JSON leaves out an empty field, which is undefined. */
+function questionContent(fields, box) {
+  const inputs = box.querySelectorAll(".question-input");
+  return Object.fromEntries(fields.map(({name, type, options}, index) => {
+    const input = inputs[index];
+    if (type === "boolean") return [name, input.checked];
+    if (type === "choice") return [name, options[input.value]?.value];
+    // A number box hides a text that is no number: null makes the worker refuse it, where "" would leave it out.
+    if (input.validity.badInput) return [name, null];
+    return [name, input.value === "" ? undefined : type === "text" ? input.value : Number(input.value)];
+  }));
+}
+/** Show a tool's own question as text: with its form or its link while it waits, else as a closed line with the answer. */
+function renderQuestion(approval, taskId, turnId, active) {
+  const {approval_id: id, question, server, link, fields = [], answer = {}} = approval;
+  const pending = active && approval.status === "pending";
+  const status = {allowed: "Answered", denied: "Declined"}[approval.status] || "Expired";
+  const card = approvalCard(approval, pending, status, question.trim().split("\n")[0]);
+  card.classList.add("question-card");
+  card.setAttribute("aria-label", "Question from a tool");
+  if (pending) card.append(textNode("strong", "A tool asks you a question"));
+  if (server) card.append(textNode("p", `Tool: ${server}`, "permission-folder"));
+  card.append(textNode("p", question, "question-text"));
+  if (link) card.append(textNode("p", `Host: ${link.host}`), ...cardBox(link.address, "permission-command"));
+  if (!pending) {
+    questionFields.delete(id);
+    for (const {name, label, options} of fields.filter(field => Object.hasOwn(answer, field.name))) {
+      const value = typeof answer[name] === "boolean" ? (answer[name] ? "Yes" : "No") : answer[name];
+      const chosen = options.find(option => option.value === value);
+      card.append(textNode("p", `${label}: ${chosen ? chosen.label : value}`, "question-text"));
+    }
+    return card;
+  }
+  const box = questionFields.get(id) || textNode("div", "", "question-fields");
+  if (!questionFields.has(id)) box.append(...fields.map(questionField));
+  questionFields.set(id, box);
+  const send = (decision, content) => sendApproval(taskId, turnId, id, decision, content);
+  const decline = pushButton("Decline", "subtle permission-action", () => send("deny"));
+  const yes = link ? outsideLink("Open link", link.address, "subtle permission-action question-link")
+    : textNode("button", "Send answer", "permission-action");
+  yes.disabled = decline.disabled = state.busy;
+  // The same press opens the tab, so the link stays a link; a middle press opens one too and sends no click.
+  if (link) yes.onclick = yes.onauxclick = event => {
+    if (event.button > 1) return;
+    if (yes.disabled || state.busy || state.id !== taskId) event.preventDefault();
+    else send("answer");
+  };
+  const form = document.createElement("form");
+  form.noValidate = true;
+  form.onsubmit = event => { event.preventDefault(); send("answer", questionContent(fields, box)); };
+  const actions = textNode("div", "", "choices");
+  actions.append(yes, decline);
+  form.append(box, textNode("p", approval.scope, "permission-scope"), textNode("p", approval.note, "permission-note"), actions);
+  card.append(form);
+  return card;
+}
+// controls() turns the actions of a card off; a link has no such state of its own, so it is told here.
+document.addEventListener("chat-view", () => {
+  for (const link of document.querySelectorAll(".question-link")) link.setAttribute("aria-disabled", String(link.disabled));
+});
 /**
- * Show a native permission request as text, with its precise action and
- * scope. While it waits for the owner it is a full card with its answers: Allow
- * once and Deny, and the worker's chat-wide answer when it offers one (its label
- * and meaning come from the worker). Once answered (or expired) it shrinks to
- * one closed line, such as "Allowed once: ls /homeassistant", that opens to the
- * same details.
+ * Show a native permission request as text, with its precise action and scope. While it waits for the owner it is a full
+ * card with its answers: Allow once and Deny, and the worker's chat-wide answer when it offers one (its label and meaning
+ * come from the worker). Once answered (or expired) it shrinks to one closed line, such as "Allowed once: ls
+ * /homeassistant", that opens to the same details. A save request (saveRequest) waits as a plain card with Save, Change
+ * and Cancel, and all of the above is folded below them. A tool's own question has a card of its own (renderQuestion).
  */
 function renderApproval(approval, taskId, turnId, active) {
+  if (approval.kind === "question") return renderQuestion(approval, taskId, turnId, active);
   const pending = active && approval.status === "pending";
+  const save = saveRequest(approval);
   const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired", needs_yes: "Needs your yes" };
   // The worker names a chat-wide answer, such as "Allowed for this chat".
   const answered = (approval.status === "allowed" && approval.allowed_for) || statuses[approval.status];
-  const status = pending ? "Permission needed" : answered || "Expired";
-  const card = textNode(pending ? "section" : "details", "", pending ? "permission-card" : "permission-card disclosure is-answered");
+  const status = pending ? "Permission needed" : (save && saveStatus(approval, active)) || answered || "Expired";
+  const card = approvalCard(approval, pending, status, approvalHeadline(approval));
+  card.classList.toggle("save-card", Boolean(save));
   card.setAttribute("aria-label", "Permission request");
-  if (pending) card.append(textNode("strong", status));
-  else {
-    const summary = textNode("summary", "");
-    const headline = approvalHeadline(approval);
-    summary.append(textNode("strong", status));
-    if (headline) summary.append(textNode("span", `: ${headline}`, "permission-headline"));
-    card.append(summary);
-  }
+  const body = pending && save ? textNode("div", "", "save-details") : card;
+  if (pending) body.append(textNode("strong", status));
   const plain = approval.confirmation || {};
   for (const [key, label] of [["what", "What changes"], ["where", "Where"], ["effect", "The effect"]]) {
-    if (plain[key]) card.append(textNode("p", `${label}: ${plain[key]}`, "permission-plain"));
+    if (plain[key]) body.append(textNode("p", `${label}: ${plain[key]}`, "permission-plain"));
   }
-  if (approval.reason) card.append(textNode("p", approval.reason));
-  card.append(textNode("p", approval.scope || "", "permission-scope"));
-  if (approval.cwd) card.append(textNode("p", `Working folder: ${approval.cwd}`, "permission-folder"));
-  if (approval.network) card.append(textNode("p", `Network host: ${approval.network}`));
-  if (approval.command) card.append(textNode("pre", approval.command, "permission-command"));
+  if (approval.reason) body.append(textNode("p", `Codex says: ${approval.reason}`));
+  body.append(textNode("p", approval.scope || "", "permission-scope"));
+  if (approval.cwd) body.append(textNode("p", `Working folder: ${approval.cwd}`, "permission-folder"));
+  if (approval.network) body.append(textNode("p", `Network host: ${approval.network}`));
+  if (approval.command) body.append(...cardBox(approval.command, "permission-command"));
   // A tool request: the tool's name and every argument it will send, as the worker recorded them.
-  if (approval.tool) card.append(textNode("p", `Tool: ${approval.tool}`, "permission-folder"));
-  if (approval.arguments) card.append(textNode("pre", approval.arguments, "permission-command"));
+  if (approval.tool) body.append(textNode("p", `Tool: ${approval.tool}`, "permission-folder"));
+  if (approval.arguments) body.append(...cardBox(approval.arguments, "permission-command"));
   for (const change of approval.changes || []) {
-    card.append(textNode("p", `${change.kind}: ${change.path}`, "permission-folder"));
-    if (change.move_path) card.append(textNode("p", `Move to: ${change.move_path}`, "permission-folder"));
-    card.append(textNode("pre", change.diff || "No diff available", "permission-diff"));
+    body.append(textNode("p", `${change.kind}: ${change.path}`, "permission-folder"));
+    if (change.move_path) body.append(textNode("p", `Move to: ${change.move_path}`, "permission-folder"));
+    body.append(...cardBox(change.diff || "No diff available", "permission-diff"));
   }
-  if (approval.note) card.append(textNode("p", approval.note, "permission-note"));
-  if (pending && approval.can_allow_chat && approval.chat_scope) card.append(textNode("p", approval.chat_scope, "permission-note"));
+  if (approval.note) body.append(textNode("p", approval.note, "permission-note"));
+  if (pending && approval.can_allow_chat && approval.chat_scope) body.append(textNode("p", approval.chat_scope, "permission-note"));
   if (pending) {
     const actions = textNode("div", "", "choices");
     actions.setAttribute("role", "group");
     actions.setAttribute("aria-label", "Permission decision");
-    const answers = [["allow", "Allow once"], ["deny", "Deny"]];
+    const answers = save
+      ? [["allow", "Save"], ["deny", "Change", changeRequest], ["deny", "Cancel"]]
+      : [["allow", "Allow once"], ["deny", "Deny"]];
     if (approval.can_allow_chat && approval.chat_label) answers.push(["allow_chat", approval.chat_label]);
-    for (const [decision, label] of answers) {
-      const button = textNode("button", label, "subtle permission-action");
-      button.type = "button";
+    for (const [decision, label, send = sendApproval] of answers) {
+      const button = pushButton(label, `${save && decision === "allow" ? "" : "subtle "}permission-action`,
+        () => send(taskId, turnId, approval.approval_id, decision));
       button.dataset.canAllow = String(decision === "deny" || approval.can_allow);
       button.disabled = state.busy || button.dataset.canAllow === "false";
-      button.onclick = () => sendApproval(taskId, turnId, approval.approval_id, decision);
       actions.append(button);
     }
-    card.append(actions);
+    if (save) {
+      if (save.title) card.append(textNode("strong", save.title));
+      card.append(...save.lines.map(line => textNode("p", line)), actions, detailsToggle(body, approval.approval_id), body);
+    } else card.append(actions);
   }
   return card;
 }
-/** Reply to the live request, preserving the draft and refreshing stale decisions. */
-async function sendApproval(taskId, turnId, approvalId, decision) {
-  if (state.busy || state.id !== taskId) return;
+// After Change: the chat whose message box asks what should be different, and the messages it had then.
+let changeHint = null;
+/** Ask in the message box what should be different, until that chat has its next message. */
+function placeChangeHint() {
+  const box = $("message");
+  box.dataset.hint ||= box.placeholder;
+  const here = changeHint?.id === state.id;
+  if (here && messageIds(state.task).some(id => !changeHint.known.includes(id))) changeHint = null;
+  box.placeholder = here && changeHint ? "What should be different?" : box.dataset.hint;
+}
+document.addEventListener("chat-view", placeChangeHint);
+/** Refuse a save request as Cancel does, then let the owner write what should be different. */
+async function changeRequest(taskId, turnId, approvalId, decision) {
+  changedRequests.add(approvalId);
+  if (await sendApproval(taskId, turnId, approvalId, decision)) {
+    changeHint = { id: taskId, known: messageIds(state.task) };
+    placeChangeHint();
+    $("message").focus();
+  } else {
+    changedRequests.delete(approvalId);
+    renderTask(true);
+  }
+}
+/** Reply to the live request, with the values of an answer to a tool's form; true once the worker took it. */
+async function sendApproval(taskId, turnId, approvalId, decision, content) {
+  if (state.busy || state.id !== taskId) return false;
+  let sent = false;
   state.busy = true;
   controls();
   showError(null);
   try {
     await api(`tasks/${encodeURIComponent(taskId)}/approvals/${encodeURIComponent(approvalId)}`, {
-      turn_id: turnId, decision,
+      turn_id: turnId, decision, content, // JSON leaves out a content that is undefined.
     });
+    sent = true;
   } catch (error) {
-    showError(error);
+    showError(answerError(error));
   } finally {
-    await Promise.allSettled([loadList(), fetchSelected(true)]);
+    // Not forced: a forced redraw scrolls to the end of the chat, away from a card with a partial answer below it.
+    await Promise.allSettled([loadList(), fetchSelected()]);
     state.busy = false;
     controls();
   }
+  return sent;
 }
-/**
- * Build a button for each answer Codex offered with its question. A click
- * sends that answer as the next message; the message box stays free for a
- * different one.
- */
-function renderChoices(turn) {
-  const group = textNode("div", "", "choices");
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", "Answers Codex offers");
-  turn.choices.forEach((choice, index) => {
-    const button = textNode(
-      "button",
-      markdownPlain(choice) || choice,
-      "subtle choice",
-    );
-    button.type = "button";
-    button.onclick = () => sendChoice(turn.turn_id, index);
-    group.append(button);
-  });
-  return group;
-}
-/**
- * Answer the waiting question with one of the choices Codex offered. The turn
- * id lets the worker refuse the answer when the question was already answered
- * somewhere else. A draft in the message box stays as it is.
- */
+/** Answer Codex's question with a choice; the turn id lets the worker refuse it when it was answered somewhere else. */
 function sendChoice(turnId, index) {
   return sendFromButton({choice: index, turn_id: turnId});
 }
-/**
- * Send the chat's next message from a button in the conversation; sent() runs once the worker has it.
- * A draft in the message box stays as it is.
- */
+/** Send the chat's next message from a button; sent() runs once the worker has it. A draft in the message box stays. */
 async function sendFromButton(fields, sent = () => {}) {
   const id = state.id;
   if (!id || state.busy) return;
@@ -660,20 +781,22 @@ async function sendFromButton(fields, sent = () => {}) {
   showError(null);
   try {
     const result = await api(`tasks/${encodeURIComponent(id)}/continue`, {
+      // A mode chosen while the chat worked is held on the page only, so the worker does not know it yet.
+      permission_mode: selectedPermissionMode(),
       ...fields,
       chat_settings: selectedSettings(),
-      // If another chat is working, the worker holds this message in its queue.
+      // If no chat can start now, the worker holds this message in its queue.
       queue: true,
     });
     sent();
     state.chatSettings.delete(id);
-    if (result.status !== "in_queue") state.active = result.task_id;
+    if (result.status !== "in_queue") noteStarted(result.task_id);
     state.busy = false;
     await selectChat(result.task_id);
     await loadList();
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    showError(error);
+    showError(answerError(error));
     // The question may have been answered elsewhere; show where the chat stands.
     await Promise.allSettled([loadList(), fetchSelected(true)]);
   } finally {
@@ -701,10 +824,18 @@ function leaveSteps(steps) {
   state.signature = "";
   renderTask();
 }
+// The worker cuts a long command, argument or path after 300 characters (STEP_LIMIT in approval_words.py).
+const CUT_TEXT = /.{300}…/su;
+/** Write the message that asks for a refused step, and say so when the step's words are cut. */
+function stepMessage(step) {
+  const cut = [step.what, step.where].some(text => CUT_TEXT.test(text || ""));
+  return `Do this step now: ${step.what} ${step.where}`
+    + (cut ? "\n\nThe text of this step is cut here. The full step is in this chat, in the request that needed a yes." : "");
+}
 /**
  * Build the card under a scheduled run that ended with steps refused because nobody was there to say yes, or
- * return null. "Do it now" allows nothing: it sends the owner's next message, and that message asks for
- * permission like any other. "Leave it" hides the card on this device.
+ * return null. "Do it now" allows nothing: it sends the owner's next message, and that message runs in
+ * the mode the chat shows, like any other. "Leave it" hides the card on this device.
  */
 function renderStoppedEarly(turn) {
   if (!turn.needs_yes?.length || ["queued", "running"].includes(turn.status)) return null;
@@ -720,29 +851,19 @@ function renderStoppedEarly(turn) {
     if (step.effect) card.append(textNode("p", `The effect: ${step.effect}`, "permission-plain"));
     card.append(textNode("p", "This step was not done."));
     const actions = textNode("div", "", "settings-actions");
-    const button = textNode("button", "Do it now", "choice");
-    button.type = "button";
+    const button = pushButton("Do it now", "choice", () => sendFromButton(
+      {message: stepMessage(step), permission_mode: selectedPermissionMode()}, () => leaveSteps([step])));
     button.append(document.createElement("br"), textNode("small", step.what));
-    button.onclick = () => sendFromButton(
-      {message: `Do this step now: ${step.what} ${step.where}`, permission_mode: selectedPermissionMode()},
-      () => leaveSteps([step]),
-    );
     actions.append(button);
     card.append(actions);
   }
   card.append(textNode("p", "The next run still starts on time.", "permission-note"));
   const leave = textNode("div", "", "settings-actions");
-  const button = textNode("button", "Leave it", "subtle");
-  button.type = "button";
-  button.onclick = () => leaveSteps(steps);
-  leave.append(button);
+  leave.append(pushButton("Leave it", "subtle", () => leaveSteps(steps)));
   card.append(leave);
   return card;
 }
-/**
- * Show a message that waits in the queue: outlined rather than filled, so it
- * reads as not sent yet, with controls to edit or remove it.
- */
+/** Show a message that waits in the queue: outlined, so it reads as not sent yet, with controls to edit or remove it. */
 function renderQueued(area, taskId, entry) {
   const exchange = textNode("section", "", "exchange queued");
   const label = textNode("p", "", "queued-label");
@@ -750,20 +871,11 @@ function renderQueued(area, taskId, entry) {
   exchange.append(label);
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
-    const images = renderAttachments(
-      taskId,
-      sent,
-      "Image attached to your queued message",
-      "attachments user-attachments",
-    );
+    const images = renderAttachments(taskId, sent, "Image attached to your queued message", "attachments user-attachments");
     // A loading image pushes the edit and remove buttons down; keep them in view.
     for (const img of images.querySelectorAll("img"))
       img.addEventListener("load", () => {
-        if (
-          area.scrollHeight - area.scrollTop - area.clientHeight <
-          img.height + 100
-        )
-          area.scrollTop = area.scrollHeight;
+        if (area.scrollHeight - area.scrollTop - area.clientHeight < img.height + 100) area.scrollTop = area.scrollHeight;
       });
     exchange.append(images);
   }
@@ -772,20 +884,14 @@ function renderQueued(area, taskId, entry) {
   exchange.append(actions);
   area.append(exchange);
   const button = (text, className, onclick) => {
-    const node = textNode("button", text, className);
-    node.type = "button";
+    const node = pushButton(text, className, onclick);
     node.disabled = Boolean(edit?.saving);
-    node.onclick = onclick;
     actions.append(node);
     return node;
   };
   if (edit) {
-    const input = document.createElement("textarea");
-    input.id = "queued-edit";
-    input.className = "queued-edit";
-    input.rows = 2;
-    input.value = edit.text;
-    input.readOnly = Boolean(edit.saving);
+    const input = textNode("textarea", "", "queued-edit");
+    Object.assign(input, {id: "queued-edit", rows: 2, value: edit.text, readOnly: Boolean(edit.saving)});
     input.setAttribute("aria-label", "Edit queued message");
     const resize = () => {
       input.style.height = "auto";
@@ -801,12 +907,7 @@ function renderQueued(area, taskId, entry) {
         event.preventDefault();
         event.stopPropagation();
         cancelEdit();
-      } else if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        !matchMedia("(max-width:700px)").matches
-      ) {
+      } else if (enterSends(event)) {
         event.preventDefault();
         saveEdit();
       }
@@ -822,12 +923,11 @@ function renderQueued(area, taskId, entry) {
     input.setSelectionRange(input.value.length, input.value.length);
   } else {
     exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
-    const note = textNode("span", queueNote(entry), "queued-note");
+    const note = textNode("span", queueNote(), "queued-note");
     note.id = "queued-note";
     actions.append(note);
     button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
-    button("Remove", "subtle danger", () => removeQueued(entry)).id =
-      "queued-remove";
+    button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
   }
 }
 /** Open the editor for a waiting message, starting from its current text. */
@@ -843,7 +943,9 @@ function cancelEdit() {
 }
 /** Refresh the open chat and the list after the queue changed. */
 async function reloadQueue() {
-  await Promise.allSettled([fetchSelected(true), loadList()]);
+  // The list first: fetchSelected reads state.queue to choose the waiting message it shows.
+  await Promise.allSettled([loadList()]);
+  await Promise.allSettled([fetchSelected(true)]);
 }
 /** Save the edited text of a waiting message. */
 async function saveEdit() {
@@ -874,443 +976,11 @@ async function removeQueued(entry) {
   const id = state.id;
   showError(null);
   try {
-    await api(
-      `queue/${encodeURIComponent(entry.queue_id)}`,
-      undefined,
-      "DELETE",
-    );
-    if (state.id === id && state.task?.status === "in_queue")
-      await selectChat(null);
+    await api(`queue/${encodeURIComponent(entry.queue_id)}`, undefined, "DELETE");
+    if (state.id === id && state.task?.status === "in_queue") await selectChat(null);
   } catch (error) {
     showError(error);
   }
   await reloadQueue();
   removing = false;
-}
-// Steps Codex reports while it works on the latest message: reasoning
-// headlines, progress notes, commands, file edits, searches, and tool calls.
-const stepIcons = {
-  reasoning: "✦",
-  message: "❝",
-  command: "›",
-  file_change: "✎",
-  web_search: "⌕",
-  tool_call: "⚙",
-  plan: "☰",
-  error: "!",
-  outcome: "■",
-  notice: "…",
-  // What the worker itself is doing, before and after Codex runs.
-  phase: "◦",
-  other: "•",
-};
-/** Return whether the open chat's task is queued or running. */
-function taskActive() {
-  return Boolean(
-    state.task && ["queued", "running"].includes(state.task.status),
-  );
-}
-/** Forget the steps of the previous chat and stop polling for them. */
-function resetActivity(id) {
-  polls.activity.stop();
-  state.activity = id
-    ? {
-        id,
-        turnId: null,
-        seq: 0,
-        steps: new Map(),
-        running: false,
-        startedAt: null,
-        loaded: false,
-        loading: false,
-        expanded: null,
-        open: new Set(),
-      }
-    : null;
-}
-/** Build the empty, hidden container that renderActivity fills with steps. */
-function activityBlock() {
-  const block = textNode("div", "", "activity");
-  block.id = "activity";
-  block.hidden = true;
-  return block;
-}
-/** Build the container for the text messages of the running exchange, shown outside the closed step list. */
-function activityText() {
-  const box = textNode("div", "", "activity-text");
-  box.id = "activity-text";
-  return box;
-}
-/** Load steps once for an idle chat, and keep loading them while Codex works. */
-function ensureActivity() {
-  const activity = state.activity;
-  if (!activity || activity.id !== state.id || polls.activity.waiting || activity.loading)
-    return;
-  // A chat that is still waiting in the queue has no steps to load yet.
-  if (state.task?.status === "in_queue") return;
-  if (!activity.loaded || activity.running || taskActive()) polls.activity.run();
-}
-/** Whether the open chat has a step list that no request is loading now. */
-function activityIdle() {
-  const activity = state.activity;
-  return Boolean(activity && state.id && activity.id === state.id && !activity.loading);
-}
-/**
- * Fetch the steps added since the last poll. Returns the step list it read
- * and whether to read again from the start; null when there was nothing to
- * read.
- */
-async function pollActivity() {
-  if (!activityIdle()) return null;
-  const activity = state.activity;
-  const generation = state.generation;
-  let restart = false;
-  activity.loading = true;
-  try {
-    const data = await api(
-      `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`,
-    );
-    if (generation === state.generation && state.activity === activity)
-      restart = mergeActivity(activity, data);
-  } catch (error) {
-    // The regular refresh reports worker problems; the steps just pause.
-  } finally {
-    activity.loading = false;
-  }
-  return { activity, restart };
-}
-/**
- * Merge one reply into the step list by position and draw it. Returns true
- * when the reply belongs to a new exchange: the list is then emptied and
- * must be read again from the start.
- */
-function mergeActivity(activity, data) {
-  if (activity.turnId !== null && data.turn_id !== activity.turnId) {
-    // A new exchange started, so its steps count from the beginning again.
-    activity.steps.clear();
-    activity.open.clear();
-    activity.expanded = null;
-    activity.seq = 0;
-    activity.turnId = data.turn_id;
-    activity.startedAt = null;
-    return true;
-  }
-  const wasRunning = activity.running;
-  activity.turnId = data.turn_id;
-  for (const step of data.steps) activity.steps.set(step.index, step);
-  activity.seq = data.seq;
-  activity.running = data.running;
-  activity.loaded = true;
-  if (data.running && typeof data.elapsed_ms === "number") {
-    const startedAt = Date.now() - data.elapsed_ms;
-    // Keep the first reading unless it is clearly off, so the seconds tick evenly.
-    if (
-      activity.startedAt === null ||
-      Math.abs(startedAt - activity.startedAt) > 1500
-    )
-      activity.startedAt = startedAt;
-  } else activity.startedAt = null;
-  if (data.steps.length || wasRunning !== data.running) renderActivity();
-  tickElapsed();
-  if (!data.running && taskActive()) fetchSelected().catch(showError);
-  return false;
-}
-/**
- * When to read the steps next: a second after a read while Codex works, at
- * once after a new exchange started, and a second later while the page is
- * hidden (polled is then undefined). null when the chat changed or is idle.
- */
-function activityDelay(polled) {
-  if (polled === undefined) return activityIdle() ? 1000 : null;
-  if (!polled || state.activity !== polled.activity) return null;
-  if (polled.restart) return 0;
-  return polled.activity.running || taskActive() ? 1000 : null;
-}
-poll("activity", pollActivity, activityDelay);
-/**
- * Draw the latest exchange's step list. While Codex works, the heading counts
- * the steps and shows the running time, and the list starts closed. A tap on
- * the heading opens it and holds until the turn ends. When the exchange is
- * over, the heading becomes the closed "Worked for" line above the answer, and
- * the list holds the steps with Codex's text messages between them, and then
- * the answer's checks.
- */
-function renderActivity() {
-  const block = $("activity");
-  const activity = state.activity;
-  if (!block || !activity || activity.id !== state.id) return;
-  const all = [...activity.steps.values()].sort((a, b) => a.index - b.index);
-  const running = activity.running || taskActive();
-  const turn = state.task?.turns?.at(-1);
-  // While Codex works, its text messages show outside the closed list, so the owner can follow along. Once the
-  // exchange is over they move into the list, and the answer starts right under the "Worked for" line.
-  const entries = running
-    ? all.filter(step => step.kind !== "message")
-    : workLogEntries(all, activity.turnId === turn?.turn_id ? turn : null);
-  const texts = running ? all.filter(step => step.kind === "message" && step.text) : [];
-  const steps = entries.filter(step => step.kind !== "message");
-  const textBox = $("activity-text");
-  if (textBox)
-    textBox.replaceChildren(...texts.map(step => renderMarkdown(step.text, "message interim")));
-  const checks = state.latestChecks;
-  const worked = running ? "" : workedLabel(turn);
-  block.hidden = !entries.length && !checks && !worked;
-  block.classList.toggle("running", running);
-  block.classList.toggle("worked", !running);
-  // The step list takes the place of the waiting line once Codex reports steps.
-  const pending = $("pending");
-  if (pending) pending.hidden = !block.hidden;
-  if (block.hidden) {
-    block.replaceChildren();
-    return;
-  }
-  if (!entries.length && !checks) {
-    // Nothing to open: the total time alone.
-    block.replaceChildren(textNode("p", worked, "worked-line"));
-    return;
-  }
-  // While Codex works the steps start closed under the waiting line; a tap holds only until the turn ends.
-  if (!running && activity.tappedWhileRunning) {
-    activity.expanded = null;
-    activity.tappedWhileRunning = false;
-  }
-  const expanded = activity.expanded ?? Boolean(checks?.open);
-  const area = $("messages");
-  const nearBottom =
-    area.scrollHeight - area.scrollTop - area.clientHeight < 100;
-  const count = steps.length === 1 ? "1 step" : `${steps.length} steps`;
-  const toggle = textNode("button", "", "activity-toggle");
-  toggle.type = "button";
-  toggle.setAttribute("aria-expanded", String(expanded));
-  toggle.setAttribute("aria-controls", "activity-steps");
-  const label = textNode(
-    "span",
-    running
-      ? `${state.task?.permission_required ? "Waiting for your permission…" : "Working on your request…"} · ${count}`
-      : worked || idleLabel(steps.length, entries.length, count),
-  );
-  if (running) label.append(textNode("span", "", "elapsed"));
-  toggle.append(textNode("span", "", "activity-chevron"), label);
-  toggle.onclick = () => {
-    activity.expanded = !expanded;
-    activity.tappedWhileRunning = running;
-    renderActivity();
-  };
-  const list = textNode("div", "", "activity-steps");
-  list.id = "activity-steps";
-  list.hidden = !expanded;
-  const nodes = entries.map(entry => workLogNode(entry, activity.open, renderActivity));
-  list.append(...groupWorkLog(checks ? [...nodes, checks] : nodes, activity.open, renderActivity, running));
-  const latestReasoning = running
-    ? [...steps].reverse().find(step => step.kind === "reasoning" &&
-        typeof step.text === "string" && step.text.trim())
-    : null;
-  const thinking = latestReasoning
-    ? textNode("div", `Thinking: ${latestReasoning.text.replace(/\s+/g, " ").trim()}`, "activity-thinking")
-    : null;
-  // Under the list, so with the list open the newest thought is next to the newest step.
-  block.replaceChildren(...[toggle, list, thinking].filter(Boolean));
-  tickElapsed();
-  if (nearBottom) area.scrollTop = area.scrollHeight;
-}
-/** Name a finished list that has no "Worked for" time (a chat saved by an older version). */
-function idleLabel(stepCount, entryCount, count) {
-  if (stepCount) return `Activity (${count})`;
-  return entryCount ? "Activity" : "Checks and readback";
-}
-/**
- * Return the work log of a finished exchange in order: its steps and the text
- * messages Codex wrote along the way. Saved steps can still hold a copy of the
- * final answer (`turn.summary`); it is left out, since the answer shows below
- * the log. Pass no turn when the steps belong to another exchange.
- */
-function workLogEntries(steps, turn) {
-  const entries = [...steps]
-    .filter(step => step.kind !== "message" || step.text)
-    .sort((a, b) => a.index - b.index);
-  const lastText = entries.findLast(step => step.kind === "message");
-  // Explicit commentary (a message with a phase) is never the answer, even when the words match.
-  if (turn && lastText && !lastText.phase && lastText.text.trim() === turn.summary?.trim())
-    entries.splice(entries.indexOf(lastText), 1);
-  return entries;
-}
-/** Build one entry of a work log: a text message as a paragraph block, anything else as a step row. */
-function workLogNode(entry, open, redraw) {
-  if (entry.kind === "message") return renderMarkdown(entry.text, "message interim");
-  return renderStep(entry, open, redraw);
-}
-/**
- * Put each run of step rows in an indented group, and leave the text messages
- * between the groups, so a message starts where the answer starts, as in the
- * desktop app. A group of two or more rows gets a heading that sums it up
- * ("Ran 3 commands, edited a file"); see stepGroup. Anything that is neither a
- * message nor a step row (the checks block) stands outside the groups, so a
- * check that asks for the owner is never folded away.
- */
-function groupWorkLog(nodes, open, redraw, running = false) {
-  const out = [];
-  let rows = [];
-  const flush = () => {
-    if (rows.length) out.push(stepGroup(rows, open, redraw, running));
-    rows = [];
-  };
-  for (const node of nodes) {
-    if (node.classList.contains("step")) {
-      rows.push(node);
-      continue;
-    }
-    flush();
-    out.push(node);
-  }
-  flush();
-  return out;
-}
-// What a group heading says for each kind of step, for one and for several (CX-WORKLOG-GROUPS).
-const STEP_GROUP_WORDS = {
-  command: ["ran a command", n => `ran ${n} commands`],
-  file_change: ["edited a file", n => `made ${n} file edits`],
-  web_search: ["searched the web", n => `searched the web ${n} times`],
-  tool_call: ["used a tool", n => `used ${n} tools`],
-  reasoning: ["thought", () => "thought"],
-  plan: ["updated the plan", () => "updated the plan"],
-  error: ["hit an error", n => `hit ${n} errors`],
-  phase: ["got ready", () => "got ready"],
-};
-/** Sum up a group's rows in one line, kinds in the order they first ran, and say how many failed. */
-function stepGroupLabel(rows) {
-  const counts = new Map();
-  for (const row of rows) {
-    const kind = STEP_GROUP_WORDS[row.dataset.kind] ? row.dataset.kind : "other";
-    counts.set(kind, (counts.get(kind) || 0) + 1);
-  }
-  const parts = [...counts].map(([kind, n]) => {
-    if (kind === "other") return n === 1 ? "1 other step" : `${n} other steps`;
-    const [one, many] = STEP_GROUP_WORDS[kind];
-    return n === 1 ? one : many(n);
-  });
-  const text = parts.join(", ");
-  const failed = rows.filter(row => row.classList.contains("is-failed")).length;
-  return text[0].toUpperCase() + text.slice(1) + (failed ? ` · ${failed} failed` : "");
-}
-/**
- * Build one group of step rows. One row needs no heading. Several rows get a
- * heading button: the group starts closed once the exchange is over and open
- * while Codex works, so the owner can follow along; a tap is remembered in
- * `open` under the group's first step index ("g+3" open, "g-3" closed), which
- * keeps it through the redraws while Codex works.
- */
-function stepGroup(rows, open, redraw, running) {
-  const group = textNode("div", "", "step-group");
-  if (rows.length < 2) {
-    group.append(...rows);
-    return group;
-  }
-  const key = rows[0].dataset.index;
-  const shown = open.has(`g+${key}`) || (running && !open.has(`g-${key}`));
-  const head = textNode("button", "", "step-group-head");
-  head.type = "button";
-  head.setAttribute("aria-expanded", String(shown));
-  head.append(textNode("span", "", "step-group-chevron"), textNode("span", stepGroupLabel(rows)));
-  head.onclick = () => {
-    open.delete(`g+${key}`);
-    open.delete(`g-${key}`);
-    open.add(`g${shown ? "-" : "+"}${key}`);
-    redraw();
-  };
-  for (const row of rows) row.hidden = !shown;
-  group.classList.add("has-head");
-  group.append(head, ...rows);
-  return group;
-}
-/**
- * Build one row of the step list: icon, text, and a line with a failed
- * command's exit code, the duration, and the running state. A step with
- * output gets a button that shows or hides it; `open` holds the indexes of
- * the steps whose output shows, and `redraw` draws the list again after a tap.
- */
-function renderStep(step, open, redraw) {
-  const row = textNode("div", "", `step step-${step.kind} is-${step.status}`);
-  row.dataset.kind = step.kind;
-  row.dataset.index = String(step.index);
-  row.append(textNode("span", stepIcons[step.kind] || "•", "step-icon"));
-  const body = textNode("div", "", "step-body");
-  const text = textNode("div", step.text, "step-text");
-  // A command shows on one line (CSS); the whole of it shows on hover and once its output is open.
-  if (step.kind === "command") text.title = step.text;
-  body.append(text);
-  const meta = [];
-  if (step.kind === "command" && step.exit_code)
-    meta.push(`exit ${step.exit_code}`);
-  if (step.duration_ms >= 1000)
-    meta.push(
-      `${(step.duration_ms / 1000).toFixed(step.duration_ms >= 10000 ? 0 : 1)} s`,
-    );
-  if (step.status === "running") meta.push("running");
-  const footer = textNode("div", "", "step-meta");
-  if (meta.length) footer.append(textNode("span", meta.join(" · ")));
-  if (step.output) {
-    const shown = open.has(step.index);
-    const button = textNode(
-      "button",
-      shown
-        ? "Hide output"
-        : step.output_truncated
-          ? "Show output (first part)"
-          : "Show output",
-      "step-output-toggle",
-    );
-    button.type = "button";
-    button.onclick = () => {
-      if (shown) open.delete(step.index);
-      else open.add(step.index);
-      redraw();
-    };
-    footer.append(button);
-    if (shown) {
-      row.classList.add("output-open");
-      body.append(textNode("pre", step.output, "step-output"));
-    }
-  }
-  if (footer.childElementCount) body.insertBefore(footer, body.children[1] || null);
-  row.append(body);
-  return row;
-}
-/**
- * Fetch the open chat from the worker into state.task and draw it; force
- * redraws it even when nothing changed. A response that arrives after another
- * chat was opened is dropped.
- */
-async function fetchSelected(force = false) {
-  const id = state.id;
-  const generation = state.generation;
-  if (!id) return;
-  let data;
-  try {
-    data = await api(`tasks/${encodeURIComponent(id)}`);
-  } catch (error) {
-    // A chat that only existed as a queued message is gone once that message
-    // is removed, here or in another tab.
-    if (
-      error.status === 404 &&
-      state.task?.status === "in_queue" &&
-      generation === state.generation &&
-      id === state.id
-    )
-      return selectChat(null);
-    throw error;
-  }
-  if (generation !== state.generation || id !== state.id) return;
-  const before = state.task?.status;
-  state.task = data.task;
-  // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
-  // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
-  if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)
-    document.dispatchEvent(new Event("chat-exchange-end"));
-  if (!state.chatSettings.has(id))
-    state.chatSettings.set(
-      id,
-      data.task.chat_settings || NO_SELECTION,
-    );
-  state.loading = false;
-  renderTask(force);
 }

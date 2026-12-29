@@ -58,6 +58,11 @@ class ForkPinTests(unittest.TestCase):
         source = (WORKER / "tests" / "test_live_proofs.py").read_text(encoding="utf-8")
         self.assertIn(f'PINNED_VERSION = "{CODEX_VERSION}"', source)
 
+    def test_verification_workflow_installs_the_pinned_cli(self) -> None:
+        # The staged file: the maintainer copies it into .github/workflows/. An install without a version fails too.
+        workflow = (ROOT / "ci" / "verification.yaml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"@openai/codex(\S*)", workflow), [f"@{arg('CODEX_VERSION')}"])
+
     def test_cli_cannot_replace_itself(self) -> None:
         self.assertIn('chmod -R a-w "/opt/codex/${CODEX_VERSION}"', DOCKERFILE)
         self.assertIn('ln -s "${CODEX_VERSION}" /opt/codex/current', DOCKERFILE, "current must be a relative link")
@@ -65,7 +70,25 @@ class ForkPinTests(unittest.TestCase):
         self.assertIn('"check_for_update_on_startup = false",', server)
 
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
-        self.assertIn('ln -sf /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"', DOCKERFILE)
+        # A copy, not a link: Codex refuses to start its Remote Control host from a package with a link that leaves it.
+        self.assertIn('cp --remove-destination /opt/codex-sandbox/bwrap "/opt/codex/${CODEX_VERSION}/codex-resources/bwrap"',
+                      DOCKERFILE)
+
+    def test_terminal_programs_come_from_alpine_only(self) -> None:
+        # Named without a version: Alpine deletes an old package when a new one comes, so a fixed version would
+        # break the build one day.
+        code = re.sub(r"^\s*#.*\n", "", DOCKERFILE, flags=re.MULTILINE)
+        instructions = code.replace("\\\n", " ").splitlines()
+        lists = [line for line in instructions if line.startswith("RUN apk add --no-cache ")]
+        self.assertEqual(len(lists), 1, "the image has one list of Alpine packages")
+        packages = lists[0].split()[4:]
+        fetch = re.compile(r"^(ADD|FROM)\b|--from=|://|\b(apk|curl|git|npm|pip3?|wget)\b")
+        for name in ("tmux", "ttyd", "py3-pillow"):
+            with self.subTest(name):
+                self.assertIn(name, packages)
+                elsewhere = [line for line in instructions
+                             if line != lists[0] and name in line.lower() and fetch.search(line)]
+                self.assertEqual(elsewhere, [], f"{name} is fetched from another place")
 
     def test_vendored_math_files_are_the_pinned_ones(self) -> None:
         for name, digest in VENDORED_SHA256.items():

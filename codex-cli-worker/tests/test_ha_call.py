@@ -216,20 +216,28 @@ class FailedCallTests(CallTestCase):
 class NoAnswerTests(CallTestCase):
 
     def test_no_answer_is_reported_and_not_sent_again(self):
-        attempts = []
-
-        def unreachable(url, **options):
-            attempts.append(url)
-            raise ha_call.requests.ConnectionError("invented")
-
-        with patch.object(ha_call.requests, "post", unreachable):
-            result = self.call({"service": "light.turn_off"})
-        self.assertEqual(len(attempts), 1)
-        self.assertEqual(result, {"status": "failed", "message": "No answer from Home Assistant (ConnectionError)"})
+        """Without an answer the action may still run; only a body that was never sent is a failure."""
+        errors = ha_call.requests.exceptions
+        for error, status, may_run in (
+            (errors.ReadTimeout, "timeout", True),
+            (errors.ConnectionError, "unknown", True),
+            (errors.ChunkedEncodingError, "unknown", True),
+            (errors.InvalidJSONError, "failed", False),
+        ):
+            with self.subTest(error=error.__name__), \
+                    patch.object(ha_call.requests, "post", side_effect=error("invented")) as post:
+                result = self.call({"service": "light.turn_off", "target": {"entity_id": "light.kitchen_ceiling"}})
+                self.assertEqual(post.call_count, 1)
+                self.assertEqual(result["status"], status)
+                self.assertEqual("may still run" in result["message"], may_run)
+                self.assertEqual("read the state" in result["message"], may_run)
 
 
 class ScriptedHomeAssistant(FakeHomeAssistant):
-    """A fake Home Assistant that gives each request the next of a list of (status, answer) pairs."""
+    """A fake Home Assistant that gives each request the next of a list of (status, answer) pairs.
+
+    An answer that is an exception is raised, as requests does when no answer comes.
+    """
 
     def __init__(self, answers):
         super().__init__()
@@ -238,6 +246,8 @@ class ScriptedHomeAssistant(FakeHomeAssistant):
     def post(self, url, **options):
         self.requests.append({"method": "POST", "url": url, **options})
         status, answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
         text = answer if isinstance(answer, str) else json.dumps(answer)
         return SimpleNamespace(status_code=status, json=lambda: json.loads(text), text=text)
 
@@ -245,6 +255,8 @@ class ScriptedHomeAssistant(FakeHomeAssistant):
 # Home Assistant's answer to a call of an action that only answers with data, sent without ?return_response.
 NEEDS_RESPONSE = ("Service call requires responses but caller did not ask for responses. "
                   "Add ?return_response to query parameters.")
+# Its answer to a call with ?return_response of an action that gives no data.
+NO_RESPONSE = "Service does not support responses. Remove return_response from request."
 
 
 class ResponseTests(CallTestCase):
@@ -318,6 +330,31 @@ class ResponseTests(CallTestCase):
         self.assertEqual(len(fake.requests), 2)
         self.assertEqual((result["status"], result["http_status"]), ("failed", 400))
 
+    def test_an_action_that_may_give_data_is_asked_for_it_and_never_runs_twice(self):
+        query = "?return_response"
+        data = {"value": 21}
+        given = (200, {"changed_states": [], "service_response": data})
+        states = [{"entity_id": "script.bedtime", "state": "on"}]
+        for service, answers, queries, expected in (
+            ("script.bedtime", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("shell_command.sample", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("python_script.sample", [given], [query], {"status": "ok", "changed": [], "response": data}),
+            ("script.turn_on", [(400, {"message": NO_RESPONSE}), (200, states)], [query, ""],
+             {"status": "ok", "changed": ["script.bedtime"]}),
+            ("script.bedtime", [(400, {"message": f"Invented error in a step: {NO_RESPONSE}"})], [query],
+             {"status": "failed", "http_status": 400}),
+            ("script.bedtime", [(None, ha_call.requests.Timeout("invented"))], [query], {"status": "timeout"}),
+            ("light.turn_on", [(200, [])], [""], {"status": "ok", "changed": []}),
+        ):
+            with self.subTest(service=service, answers=answers):
+                fake = self.scripted(*answers)
+                result = self.call({"service": service, "data": {"level": 1}})
+                url = ha_call.CORE_SERVICES_URL + service.replace(".", "/")
+                self.assertEqual([(item["url"], item["json"]) for item in fake.requests],
+                                 [(url + end, {"level": 1}) for end in queries])
+                self.assertEqual({key: value for key, value in result.items() if key not in {"service", "message"}},
+                                 expected)
+
 
 class BridgeTests(CallTestCase):
     """The bridge forwards to the worker's socket; the socket, not the bridge, decides."""
@@ -372,7 +409,8 @@ class BridgeTests(CallTestCase):
 
     def test_the_tool_is_marked_as_one_that_changes_things(self):
         tools = ha_call_mcp.respond({"method": "tools/list"})["tools"]
-        self.assertEqual([tool["name"] for tool in tools], ["call"])
+        # The two app tools follow it (tests/test_app_manage.py); call stays the first.
+        self.assertEqual([tool["name"] for tool in tools], ["call", "app", "app_read"])
         self.assertFalse(tools[0]["annotations"]["readOnlyHint"])
         self.assertTrue(tools[0]["annotations"]["destructiveHint"])
 
@@ -515,46 +553,16 @@ class LaunchTests(unittest.TestCase):
         with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
             return {"page": server.build_app_server_args()}
 
-    def test_the_chat_launch_gets_the_tool_without_a_key(self):
-        call_values = [value for value in configured(self.launches()["page"])
-                       if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertTrue(call_values)
-        self.assertFalse([value for value in call_values if ".env_vars=" in value])
-
-    def test_only_the_relay_launch_hands_the_bridge_the_apps_socket(self):
-        relay = [value for value in configured(server.relay_tool_args())
-                 if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertIn('mcp_servers.home_assistant_call.env_vars=["HA_CALL_SOCKET"]', relay)
-        for name, args in self.launches().items():
-            with self.subTest(launch=name):
-                self.assertFalse([value for value in configured(args) if "env_vars" in value
-                                  and value.startswith("mcp_servers.home_assistant_call.")])
-
-    def test_the_page_launch_asks_for_each_call(self):
-        call_values = [value for value in configured(self.launches()["page"])
-                       if value.startswith("mcp_servers.home_assistant_call.")]
-        self.assertIn('mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"', call_values)
-
-    def test_no_launch_approves_the_tool_ahead(self):
-        for name, args in self.launches().items():
-            with self.subTest(launch=name):
-                for value in configured(args):
-                    if value.startswith("mcp_servers.home_assistant_call."):
-                        self.assertNotIn("default_tools_approval_mode", value)
-                        if "approval_mode" in value:
-                            self.assertEqual(value, 'mcp_servers.home_assistant_call.tools.call.approval_mode="prompt"')
-
     def test_no_read_tool_holds_the_call_key(self):
         for value in configured(self.launches()["page"]):
             if ".env_vars=" in value and not value.startswith("mcp_servers.home_assistant_call."):
                 self.assertNotIn("HA_CALL_CAPABILITY", value)
 
-    def test_a_chat_launch_holds_no_key_and_only_the_relay_excludes_keys_from_shell_commands(self):
+    def test_a_chat_launch_holds_no_key(self):
         for name, args in self.launches().items():
             with self.subTest(launch=name):
                 self.assertFalse([value for value in configured(args) if value.startswith("shell_environment_policy.")])
                 self.assertFalse([value for value in configured(args) if "HA_CALL_CAPABILITY" in value])
-        self.assertIn('shell_environment_policy.exclude=["HA_*_CAPABILITY"]', configured(server.relay_tool_args()))
 
     def test_codex_never_inherits_a_call_key_from_the_worker(self):
         with patch.dict("os.environ", {"HA_CALL_CAPABILITY": "x", "HA_CALL_SOCKET": "/tmp/x"}), \
@@ -581,7 +589,6 @@ class RunTaskLaunchTests(unittest.TestCase):
             raise Launched
 
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (temp / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         replaced = {
             "tasks": {"t": task}, "ha_call": chat_calls(), "get_run_dir": temp,
             "read_options": {}, "task_options": {}, "codex_backup_dir": None, "model_pin_error": "",
@@ -601,7 +608,6 @@ class RunTaskLaunchTests(unittest.TestCase):
                     stack.enter_context(patch.object(server, name, return_value=value))
             for name in quiet:
                 stack.enter_context(patch.object(server, name))
-            stack.enter_context(patch.object(server.protected_policy, "policy_problem", return_value=""))
             stack.enter_context(patch.object(server.ha_data, "set_exchange_info"))
             stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=popen))
             with self.assertRaises(Launched):
@@ -609,12 +615,12 @@ class RunTaskLaunchTests(unittest.TestCase):
             started["begun"] = "t" in server.ha_call.begun
         return started
 
-    def test_every_exchange_gets_the_tool_and_is_begun(self):
+    def test_every_exchange_launches_without_the_call_tool(self):
         """A scheduled run starts like a chat on the page; so does a chat that the removed lead channel started."""
         for source in ("page", None, "schedule", "lead"):
             with self.subTest(task_source=source):
                 started = self.launch(source)
-                self.assertTrue([value for value in configured(started["args"])
+                self.assertFalse([value for value in configured(started["args"])
                                  if value.startswith("mcp_servers.home_assistant_call.")])
                 self.assertFalse([value for value in configured(started["args"]) if "HA_CALL_CAPABILITY" in value])
                 self.assertNotIn("HA_CALL_CAPABILITY", started["env"])
@@ -631,41 +637,6 @@ class RunTaskLaunchTests(unittest.TestCase):
                 patch.object(server, "running_processes", {}):
             server._run_background_task("t", "Turn off the kitchen ceiling.", None, None)
         self.assertNotIn("t", calls.begun)
-
-
-    def test_every_exchange_is_told_to_use_the_tool(self):
-        for source, has_tool in (("page", True), ("schedule", True), ("lead", True)):
-            task = {"task_id": "t", "turns": [], "task_source": source}
-            with self.subTest(task_source=source), patch.dict(server.tasks, {"t": task}, clear=True), \
-                    patch.object(server, "read_options", return_value={"HA_TOKEN": "invented-token"}):
-                text = server.exchange_info("t", None)["home_assistant_api"]
-            self.assertEqual("home_assistant_call" in text, has_tool)
-
-
-class InstructionTests(unittest.TestCase):
-
-    def test_the_page_rules_send_a_change_through_the_tool(self):
-        self.assertIn("home_assistant_call call tool", server.PAGE_INSTRUCTIONS)
-
-    def test_the_token_text_points_changes_to_the_tool(self):
-        text = server.home_assistant_api_instructions({"HA_TOKEN": "invented-token"})
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
-        self.assertEqual(server.home_assistant_api_instructions({}), "")
-
-    def test_the_rules_forbid_calling_home_assistant_directly(self):
-        """A call without a token counts as a failed login, and Home Assistant bans the app after a few."""
-        rule = "Never call HA_URL or the Home Assistant REST or WebSocket API yourself, with or without a token."
-        for text in (server.build_page_instructions(), server.remote_control_instructions({}),
-                     server.remote_control_instructions({"HA_TOKEN": "invented-token"})):
-            self.assertIn(rule, text)
-            self.assertIn("If they cannot do it, say so and stop.", text)
-            self.assertIn("An unauthenticated call counts as a failed login and gets the app banned.", text)
-
-    def test_the_app_token_text_points_changes_to_the_tool_too(self):
-        text = server.remote_control_instructions({"HA_TOKEN": "invented-token"})
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", text)
-        self.assertNotIn("automation/reload", text)
 
 
 if __name__ == "__main__":

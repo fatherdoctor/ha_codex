@@ -16,9 +16,10 @@ addresses); never commit `memory/`. Before you say you don't know something abou
 
 ## Checks after a change
 
-After you change a YAML file under `/homeassistant`, run the `home_assistant` verify `config_check` operation and give
-its result in your answer. After you edit a storage dashboard, save it with `dashboard_readback` and
-`"save_pending":true`, and report what the readback shows. The app checks and saves nothing on its own.
+After you change a YAML file under `/homeassistant`, run `ha core check` and give
+its result in your answer, except where the built-in text says another way for that file. Use
+`home_assistant_mcp` to edit a storage dashboard and read it back after the change.
+The app checks and saves nothing on its own.
 
 ## Chats
 

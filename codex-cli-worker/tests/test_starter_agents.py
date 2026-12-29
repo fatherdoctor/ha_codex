@@ -132,7 +132,6 @@ class StarterAgentsAtStartup(unittest.TestCase):
 
         with (
             patch.object(server, "read_options", return_value={}),
-            patch.object(server.protected_policy, "policy_problem", return_value=""),
             patch.object(server, "make_worker_undumpable", return_value=True),
             patch.object(server, "migrate_agents_file"),
             patch.object(server, "write_starter_agents_file", side_effect=lambda: calls.append("starter")),
@@ -141,17 +140,6 @@ class StarterAgentsAtStartup(unittest.TestCase):
         ):
             server.main()
         self.assertEqual(calls, ["starter", "ensure_runtime_files"])
-
-    def test_a_start_the_policy_refuses_writes_no_starter(self):
-        with (
-            patch.object(server, "read_options", return_value={}),
-            patch.object(server.protected_policy, "policy_problem", return_value="synthetic problem"),
-            patch.object(server, "write_starter_agents_file") as write,
-            contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaises(SystemExit),
-        ):
-            server.main()
-        write.assert_not_called()
 
     def test_the_image_ships_the_starter_beside_the_worker(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
@@ -205,8 +193,7 @@ class StarterAgentsText(unittest.TestCase):
         # They ship with the app now (test_builtin_instructions.py checks their words), so an update reaches them.
         self.assertNotIn("## Secrets", self.text)
         self.assertNotIn("## Git and GitHub", self.text)
-        self.assertIn("## Secrets", server.BUILTIN_INSTRUCTIONS)
-        self.assertIn("## Git and GitHub", server.BUILTIN_INSTRUCTIONS)
+        self.assertIn("## Secrets and Git", server.BUILTIN_INSTRUCTIONS)
 
     def test_it_does_not_ask_for_backup_copies_inside_the_config_folder(self):
         # The worker gives each message its own backup folder and tells Codex to leave no other copies in /config.

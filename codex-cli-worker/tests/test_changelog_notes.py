@@ -16,15 +16,15 @@ notes = importlib.util.module_from_spec(SPEC)
 sys.modules["changelog_notes"] = notes
 SPEC.loader.exec_module(notes)
 
-NEW_ENTRY = "# Changelog\n\n## 0.6.0 (unreleased)\n\n- **Present.** An item that is\n  there already.\n"
+NEW_ENTRY = "# Changelog\n\n## 0.6.0 (unreleased)\n\n- **Present.**\n  An item that is there already.\n"
 OLD_ENTRY = "\n## 0.5.1 - 2026-01-02\n\n- **Older.** Odd  spacing \n\n\n- Last."
-NOTE_9 = "**Nine.** The first line\nand the second.\n"
-NOTE_101 = "**One hundred and one.** Caf\u00e9.\n"
+NOTE_9 = "**Nine has `a.b` in a\nwrapped sentence.** The **plain** text.\n\nA second paragraph.\n"
+NOTE_101 = "**One hundred and one: caf\u00e9.** More.\n"
 JOINED = (
     NEW_ENTRY
-    + "\n- **Nine.** The first line\n  and the second.\n"
-    + "\n- **One hundred and one.** Caf\u00e9.\n"
-    + OLD_ENTRY
+    + "\n- **Nine has `a.b` in a wrapped sentence.**\n"
+    + "\n- **One hundred and one: caf\u00e9.**\n"
+    + f"\n{notes.EARLIER_LINE}\n"
 )
 
 
@@ -59,7 +59,7 @@ class ChangelogNotesTests(unittest.TestCase):
     def files(self) -> dict[str, bytes]:
         return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 
-    def test_join_moves_the_notes_and_can_be_repeated(self) -> None:
+    def test_join_writes_the_bold_sentences_and_can_be_repeated(self) -> None:
         # The second round is a run after a stop: the changelog was written and no note was deleted.
         for state in ("first run", "run again after a stop"):
             with self.subTest(state):
@@ -68,19 +68,37 @@ class ChangelogNotesTests(unittest.TestCase):
                 self.assertEqual(self.changelog.read_bytes().decode(), JOINED)
                 self.assertEqual(set(self.files()), {"changelog.d/README.md", "codex-cli-worker/CHANGELOG.md"})
 
-    def test_a_note_that_begins_a_longer_item_is_still_written(self) -> None:
-        self.write("9.md", "**Present.** An item that is\n")
+    def test_a_sentence_that_begins_a_longer_item_is_still_written(self) -> None:
+        self.write("9.md", "**Present.** Another text.\n")
         self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
         self.assertEqual(self.changelog.read_bytes().decode(),
-                         NEW_ENTRY + "\n- **Present.** An item that is\n" + OLD_ENTRY)
+                         NEW_ENTRY + f"\n- **Present.**\n\n{notes.EARLIER_LINE}\n")
+
+    def test_the_next_version_replaces_the_old_one(self) -> None:
+        link = f"\n{notes.EARLIER_LINE}\n"
+        for what, old in (
+            ("the version before", "\n## 0.5.1 - 2026-01-02\n\n- Older.\n" + link),
+            ("its betas", "\n## 0.6.0-beta.2\n\n- Beta two.\n\n## 0.6.0-beta.1\n\n- Beta one.\n" + link),
+            ("nothing, the file is right already", link),
+        ):
+            for note in (None, NOTE_101):
+                with self.subTest(what, note=note):
+                    self.changelog.write_bytes((NEW_ENTRY + old).encode())
+                    if note:
+                        self.write("101.md", note)
+                    self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
+                    added = "\n- **One hundred and one: caf\u00e9.**\n" if note else ""
+                    self.assertEqual(self.changelog.read_bytes().decode(), NEW_ENTRY + added + link)
 
     def test_join_that_changes_nothing(self) -> None:
+        newer_above = ("# Changelog\n\n## 0.7.0\n\n- Newer.\n" + NEW_ENTRY.removeprefix("# Changelog\n")).encode()
         cases = (
             # what, version, notes present, one bad note, changelog, exit code
             ("no such version", "0.7.0", True, False, None, 1),
             ("a released version", "0.5.1", True, False, None, 1),
             ("one bad note", "0.6.0", True, True, None, 1),
-            ("no notes", "0.6.0", False, False, None, 0),
+            ("no notes", "0.6.0", False, False, JOINED.encode(), 0),
+            ("another entry stands above", "0.6.0", True, False, newer_above, 1),
             ("a changelog that is not UTF-8", "0.6.0", True, False, b"\xff", 2),
         )
         for what, version, present, bad, changelog, expected in cases:
@@ -102,7 +120,8 @@ class ChangelogNotesTests(unittest.TestCase):
 
     def test_check_names_each_bad_note(self) -> None:
         self.write_two_notes()
-        self.write("9-more.md", "x" * 1200 + "\n")
+        bold = "**Bold.** "
+        self.write("9-more.md", bold + "x" * (1200 - len(bold)) + "\n")
         self.assertEqual(self.run_script("check")[0], 0)
 
         target = self.root / "outside.md"
@@ -113,22 +132,64 @@ class ChangelogNotesTests(unittest.TestCase):
             "3.md": " \n",
             "4.md": "**Bold.**\n# Heading\n",
             "5.md": b"\xff\xfe",
-            "6.md": "x" * 1201,
+            "6.md": bold + "x" * (1201 - len(bold)),
+            "10.md": "Plain text.\n",
+            "11.md": "Plain text. **Then bold.**\n",
+            "12.md": "**A name** starts a plain sentence. **Then bold.**\n",
+            "13.md": "**Never closed.\n",
+            "14.md": "**Closed in\n\nanother paragraph.**\n",
         }
         for name, text in bad.items():
             self.write(name, text)
         code, output = self.run_script("check")
         self.assertEqual(code, 1)
         lines = output.splitlines()
-        self.assertEqual(len(lines), 6, output)
+        self.assertEqual(len(lines), len(bad) + 1, output)
         for name in ("1.md", *bad):
             with self.subTest(name):
                 self.assertEqual(sum(f"'{name}'" in line for line in lines), 1, output)
+
+    def test_released_and_the_list_mark(self) -> None:
+        done, open_ = "## 0.6.0 - 2026-01-03", "## 0.6.0 (unreleased)"
+        cases = (
+            # command, heading, note (None: no note left), exit code
+            (("released", "0.6.0"), done, NOTE_9, 1),
+            (("released", "0.6.0"), "## 0.6.0", NOTE_9, 1),
+            (("released", "0.6.0"), open_, NOTE_9, 0),
+            (("released", "0.6.0"), done, None, 0),
+            (("check",), open_, "- text\n", 1),
+            (("check",), open_, "* text\n", 1),
+            (("check",), open_, "+ text\n", 1),
+            (("check",), open_, "1. text\n", 1),
+            (("check",), open_, "**Bold.** text\n- text\n", 0),
+        )
+        for command, heading, note, expected in cases:
+            with self.subTest(command=command, heading=heading, note=note):
+                self.changelog.write_bytes(f"# Changelog\n\n{heading}\n\n- Item.\n".encode())
+                (self.folder / "9.md").unlink(missing_ok=True)
+                if note is not None:
+                    self.write("9.md", note)
+                before = self.files()
+                code, output = self.run_script(*command)
+                self.assertEqual(code, expected, output)
+                self.assertEqual(self.files(), before)
+                if expected:
+                    self.assertEqual(len(output.splitlines()), 1, output)
+                    self.assertIn("'9.md'", output)
 
     def test_usage_error(self) -> None:
         for args in ((), ("join",), ("other",)):
             with self.subTest(args):
                 self.assertEqual(self.run_script(*args)[0], 2)
+
+
+class RepositoryChangelogTests(unittest.TestCase):
+    def test_the_changelog_is_one_short_version_and_the_link(self) -> None:
+        """Home Assistant shows this file whole in its update window."""
+        lines = (ROOT / notes.CHANGELOG).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sum(line.startswith("## ") for line in lines), 1, "only the version that is being released")
+        self.assertLessEqual(len(lines), 60)
+        self.assertEqual(lines[-1], notes.EARLIER_LINE)
 
 
 if __name__ == "__main__":

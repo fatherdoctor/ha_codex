@@ -2,11 +2,9 @@
 
 Codex asks the person before each call (the tool is not approved ahead), then its bridge,
 ha_call_mcp.py, passes the request here over a private socket with the thread id that Codex put in
-the call. A chat and the ChatGPT app's remote control each have their own socket, so the socket
-tells the worker which of the two asks. This module, not the bridge, holds the checks:
+the call. This module, not the bridge, holds the checks:
 
 - on the chat socket, a request that does not name the thread of a running chat sends nothing;
-- on the app's socket (RelayCall), a request while remote control does not run sends nothing;
 - a malformed request (a service that is not domain.service, an unknown field) sends nothing;
 - a request that names the entity ("name") is sent only when the name fits exactly one entity
   of the service's domain (name_match.py); otherwise it sends nothing and lists the candidates.
@@ -16,15 +14,36 @@ so Codex needs no second tool call. When the service has one known outcome (ligh
 reads again until that state shows, up to READBACK_TIMEOUT_SECONDS; a state that is still moving ("opening",
 "arming") ends the wait at once. Every read gets only the time left, so slow reads end the wait on time too. The
 last readback of each entity in a chat exchange is kept, and final_answer() gives the exchange's answer: Codex's
-words with the readback line after them when the readback confirms them, or the readback line alone when a state
-was not confirmed or Codex's words name another state, so the answer never states two different ones.
+words with the readback line after them when the readback confirms them, or with the readback line before them when
+a state was not confirmed or Codex's words may name another state. Codex's words are always kept.
+
+When no answer comes within CALL_TIMEOUT_SECONDS, or the connection is lost, Home Assistant may still go on with the
+action. The answer then says so, and that the state must be read first; the call is not sent again.
 
 An action that only answers with data (calendar.get_events, weather.get_forecasts) is refused by Home Assistant
 with HTTP 400 unless the request asks for the answer. Home Assistant refuses it before the action runs, so the
 worker then sends the same call once more with ?return_response and gives Codex the data, cut at
 MAX_RESPONSE_BYTES.
 
+A script, a shell command or a Python script (RESPONSE_DOMAINS) can answer with data and also run without giving it,
+so the worker asks for the data at once. Home Assistant refuses that with HTTP 400, also before the action runs, when
+the action gives no data (script.turn_on, script.reload); only then is the same call sent once more without the query.
+
 It refuses no service by name: the person's answer to Codex's request is the gate.
+
+The same server has two tools for the apps (add-ons) of this Home Assistant, on the same socket and behind the same
+check of who asks. The bridge names the tool in its request; a request with no tool name is "call".
+
+- "app" changes one app: install, update, start, stop, restart or uninstall. Codex asks before each call, as for
+  "call".
+- "app_read" reads: the store's list, one app's info, one app's logs. It is approved ahead, like the other reads.
+
+The worker sends each of these to the Supervisor once, with its own access (the manifest's role "manager"), with no
+redirect and no second try. The slug becomes part of the path, so it must be lower-case letters, digits, "_" and
+"-". After a change the worker reads the app's info back, so the answer shows the version and the state. An
+uninstall reads the store back instead, and its answer says ok only when that entry says the app is not installed;
+this app itself is never uninstalled this way, and the worker refuses it before it sends anything. An install or an
+update can take minutes: when no answer comes in time, the answer says that the work may still go on.
 """
 from __future__ import annotations
 
@@ -40,6 +59,8 @@ import requests
 
 import name_match
 import tool_threads
+import ha_setup
+from ha_setup_mcp import PROMPT_TOOLS, READ_TOOLS
 from relay_reads import ATTRIBUTES, PRIVATE, fetch_states, password_state
 
 SERVICE_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -62,9 +83,53 @@ MAX_RESPONSE_BYTES = 20000
 # Home Assistant's text when a call needs ?return_response (homeassistant/components/api/__init__.py). It answers
 # this before the action runs, so the call may be sent again with the query.
 RESPONSE_REQUIRED = "requires responses but caller did not ask for responses"
-# The task name of the ChatGPT app's remote control. A page chat's id never has this form (it starts with a
-# date). The app's calls hold while the relay process runs, not for one turn.
-RELAY_TASK = "remote-control"
+# Domains whose actions may give data without requiring that the caller asks: their calls ask for it first.
+RESPONSE_DOMAINS = frozenset({"script", "shell_command", "python_script"})
+# Home Assistant's whole message, from the same file, when ?return_response is sent to an action that gives no data.
+# It answers this before the action runs too, so the call may be sent again without the query.
+RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
+
+# The apps (add-ons) of this Home Assistant: the Supervisor's own API, which the role "manager" opens.
+SUPERVISOR_URL = "http://supervisor"
+# A slug becomes part of a path, so it holds only these characters.
+SLUG_RE = re.compile(r"[a-z0-9_-]+")
+# The path of each change, all sent with POST.
+APP_CHANGE_PATHS = {
+    "install": "/store/addons/{slug}/install",
+    "update": "/store/addons/{slug}/update",
+    "start": "/addons/{slug}/start",
+    "stop": "/addons/{slug}/stop",
+    "restart": "/addons/{slug}/restart",
+    "uninstall": "/addons/{slug}/uninstall",
+}
+APP_READS = frozenset({"list", "info", "logs"})
+# This app's own slug, as its manifest gives it (config.yaml). The Supervisor names an app with the repository's
+# prefix in front of that slug (server.py, ADDON_SLUG_RE), so a request for this app carries the prefix too.
+SELF_APP_SLUG = "codex_cli_worker"
+# The one plain sentence the worker answers with for an uninstall of this app itself; nothing is sent to the Supervisor.
+SELF_APP_REFUSAL = ("This app cannot remove itself this way: use this app's own page in Home Assistant (Settings, "
+                    "then Apps).")
+# An install or an update pulls an image and can take many minutes. The wait stays below the default of the option
+# task_stall_seconds (600), which ends a turn that says nothing; the bridge waits a little longer than the worker
+# (ha_call_mcp.WAIT_SECONDS), and the server's tool_timeout_sec is longer than the bridge (server.call_mcp_args).
+APP_LONG_TIMEOUT_SECONDS = 540
+APP_SHORT_TIMEOUT_SECONDS = 120
+APP_READ_TIMEOUT_SECONDS = 60
+# The read back after a change that worked: the app's info, or the store's list after a removal.
+APP_READBACK_TIMEOUT_SECONDS = 15
+# The longest time one request on the socket can take in the worker.
+LONGEST_WAIT_SECONDS = max(CALL_TIMEOUT_SECONDS, APP_LONG_TIMEOUT_SECONDS + APP_READBACK_TIMEOUT_SECONDS)
+# What the answer of a change shows of the info read back, and what the answer of "info" shows.
+APP_READBACK_FIELDS = ("name", "slug", "version", "version_latest", "state")
+APP_INFO_FIELDS = ("name", "slug", "description", "repository", "version", "version_latest", "update_available",
+                   "state", "boot", "auto_update")
+APP_LIST_FIELDS = ("slug", "name", "repository", "version", "version_latest")
+# The longest text of one field of an app in an answer.
+MAX_APP_FIELD_CHARS = 500
+# The logs give their last bytes, up to this many.
+MAX_LOG_BYTES = 20000
+# The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
+MAX_APP_ANSWER_BYTES = 48000
 
 # Domains whose turn_on and turn_off end in "on" and "off". A scene, script or climate turn_on, and a media
 # player's turn_off (it may settle in "standby" or "idle"), have no one outcome, so their readback is read once.
@@ -85,7 +150,7 @@ SERVICE_OUTCOMES = {
 # cannot see the end, so the readback reports the state as still changing instead of as a mismatch.
 MOVING_STATES = frozenset({"opening", "closing", "locking", "unlocking", "arming", "disarming", "pending"})
 # The states each domain can show. An answer that names one of them other than the state read back may say
-# something else than Home Assistant reports, so the readback replaces it. A domain not listed is not checked.
+# something else than Home Assistant reports, so the readback comes first. A domain not listed is not checked.
 DOMAIN_STATES = {
     **{domain: frozenset({"on", "off"}) for domain in ON_OFF_DOMAINS},
     "lock": frozenset({"locked", "unlocked", "locking", "unlocking", "jammed", "open", "opening"}),
@@ -198,7 +263,7 @@ def contradicts_readback(summary, row):
     """Whether the answer names a state of the entity's domain other than the one read back, or denies that one.
 
     The check errs toward a match: "on" as a word in any sentence counts, and so does "not" up to two words before
-    the read-back state. A match only costs Codex's words, never the truth of the answer.
+    the read-back state. A match only puts the readback line before Codex's words; it removes none of them.
     """
     states = DOMAIN_STATES.get(row["entity_id"].partition(".")[0], frozenset()) - {row["state"]}
     if any(re.search(state_words(state), summary, re.IGNORECASE) for state in states):
@@ -209,18 +274,20 @@ def contradicts_readback(summary, row):
 def answer_with_readback(summary, entries):
     """Return the exchange's answer for its readbacks, given as (row, expected state) pairs.
 
-    When every readback confirms the request (or had none to confirm) and the answer neither names another state of
-    the entity nor denies the one read back, the answer is kept and the readback line follows it. Otherwise the
-    readback line replaces the answer, so the answer never states one state and the readback another.
+    Codex's words are always kept. When every readback confirms the request (or had none to confirm) and the words
+    neither name another state of the entity nor deny the one read back, the readback line follows them. Otherwise
+    the two may disagree, and the readback line comes first.
     """
     line = readback_line(entries)
     if not line:
         return summary
     text = (summary or "").strip()
+    if not text:
+        return line
     for row, expected in entries:
         if readback_outcome(row, expected) not in {"confirmed", "read"} or contradicts_readback(text, row):
-            return line
-    return f"{text}\n\n{line}" if text else line
+            return f"{line}\n\n{text}"
+    return f"{text}\n\n{line}"
 
 
 class CallRefused(ValueError):
@@ -286,6 +353,17 @@ def needs_response(response):
     return response.status_code == 400 and RESPONSE_REQUIRED in (response.text or "")
 
 
+def refuses_response(response):
+    """Whether Home Assistant refused the call only because the request asked for data and the action gives none.
+
+    The message must be the whole answer: an error from inside a script that ran is also a 400 with a message.
+    """
+    try:
+        return response.status_code == 400 and response.json() == {"message": RESPONSE_UNSUPPORTED}
+    except ValueError:
+        return False
+
+
 def response_data(data):
     """Return the fields that give Codex an action's data: whole when small, else a cut text and a note."""
     serialized = json.dumps(data)
@@ -308,13 +386,90 @@ def changed_entities(answer):
     return [entity for entity in ids if isinstance(entity, str)][:MAX_CHANGED_REPORTED]
 
 
+class AppAnswered(Exception):
+    """A request to the Supervisor that gave no usable answer; it holds the answer for Codex."""
+
+    def __init__(self, answer):
+        """Keep the answer for Codex; its message is the exception's text."""
+        super().__init__(answer["message"])
+        self.answer = answer
+
+
+def this_app(slug):
+    """Whether a slug names this app itself: its own slug, the Supervisor's slug with a repository prefix, or "self",
+    which the Supervisor reads as the app that sends the request."""
+    return slug in ("self", SELF_APP_SLUG) or slug.endswith("_" + SELF_APP_SLUG)
+
+
+def parse_app_request(tool, arguments):
+    """Check the arguments of the tool "app" or "app_read"; return (action, slug, options) or raise CallRefused.
+
+    The slug is None for "list". The options are the body of an update ("backup") or the word of a list ("search").
+    """
+    if not isinstance(arguments, dict):
+        raise CallRefused("expected an object with action and slug")
+    actions = APP_CHANGE_PATHS if tool == "app" else APP_READS
+    action = arguments.get("action")
+    if not isinstance(action, str) or action not in actions:
+        raise CallRefused("action must be one of " + ", ".join(sorted(actions)))
+    allowed = {"action", "search"} if action == "list" else {"action", "slug"}
+    if action == "update":
+        allowed.add("backup")
+    unknown = set(arguments) - allowed
+    if unknown:
+        raise CallRefused(f"unsupported field for {action}: " + ", ".join(sorted(unknown)))
+    if action == "list":
+        search = arguments.get("search")
+        if search is not None and not isinstance(search, str):
+            raise CallRefused("search must be a word of the name or the slug")
+        return action, None, {"search": search or ""}
+    slug = arguments.get("slug")
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise CallRefused("slug must hold only lower-case letters, digits, _ and -, for example example_app")
+    options = {}
+    if "backup" in arguments:
+        if not isinstance(arguments["backup"], bool):
+            raise CallRefused("backup must be true or false")
+        options["backup"] = arguments["backup"]
+    return action, slug, options
+
+
+def supervisor_data(response):
+    """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, dict):
+        raise AppAnswered({"status": "failed", "message": "The Supervisor returned an invalid answer"})
+    return data
+
+
+def app_fields(app, names):
+    """Return the named fields of one app: a text cut at MAX_APP_FIELD_CHARS, a number, true, false or null."""
+    return {name: value if value is None or isinstance(value, (bool, int, float))
+            else str(value)[:MAX_APP_FIELD_CHARS] for name in names for value in (app.get(name),)}
+
+
+def log_tail(raw):
+    """Return (text, cut): the last MAX_LOG_BYTES of the log, shortened from its start until its JSON form fits."""
+    cut = len(raw) > MAX_LOG_BYTES
+    text = raw[-MAX_LOG_BYTES:].decode("utf-8", "replace")
+    # Quotes, line ends and color codes grow in a JSON string; the answer must still fit the bridge's line.
+    while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
+        text, cut = text[len(text) // 8 + 1:], True
+    return text, cut
+
+
 class HomeAssistantCall:
     """Answer the chat socket: send a call of a chat's running exchange to Home Assistant."""
 
-    def __init__(self, store, ha_token):
+    def __init__(self, store, ha_token, redact=lambda text: text):
         """Keep the chat store, and ha_token, which returns the worker's Home Assistant token or an empty string."""
         self.store = store
         self.ha_token = ha_token
+        self.redact = redact
         self.begun = set()
         # task id -> {entity id: (last readback row, expected state)} for the running exchange.
         self.noted = {}
@@ -337,7 +492,7 @@ class HomeAssistantCall:
         with self.lock:
             noted = self.noted.get(task_id)
             if noted is None:
-                return  # Not a chat exchange (the app's relay), or it has ended.
+                return  # Not a chat exchange, or it has ended.
             for row in rows:
                 noted.pop(row["entity_id"], None)
                 noted[row["entity_id"]] = (row, expected.get(row["entity_id"]))
@@ -385,6 +540,14 @@ class HomeAssistantCall:
         if task_id is None:
             return {"status": "unavailable", "message": "No running exchange: nothing was sent"}
         arguments = payload.get("arguments")
+        tool = payload.get("tool", "call")  # A request with no tool name is "call".
+        if tool in (*PROMPT_TOOLS, *READ_TOOLS):
+            return ha_setup.answer(tool, arguments, self.store, task_id, self.ha_token, self.redact,
+                                   is_active=lambda: self.task_for(payload) == task_id)
+        if tool in ("app", "app_read"):
+            return self.app_request(tool, arguments)
+        if tool != "call":
+            return {"status": "refused", "message": "Unknown tool: nothing was sent"}
         try:
             if isinstance(arguments, dict) and "name" in arguments:
                 arguments = self.target_by_name(arguments)
@@ -477,7 +640,7 @@ class HomeAssistantCall:
 
     def canceled(self, task_id):
         """Whether the exchange that made the call was canceled, which ends the readback's wait."""
-        return task_id is not None and task_id != RELAY_TASK and self.store.cancellation_requested(task_id)
+        return task_id is not None and self.store.cancellation_requested(task_id)
 
     @staticmethod
     def read_entity(entity_id, token, seconds):
@@ -498,27 +661,37 @@ class HomeAssistantCall:
     def send(self, service, body):
         """Send one service call to Home Assistant and return the result for Codex.
 
-        The call is sent once. Only when Home Assistant refuses it because the action answers with data and the
-        request did not ask for it (it refuses before the action runs) is the same call sent once more, with
-        ?return_response.
+        The call is sent once, with ?return_response for a domain in RESPONSE_DOMAINS and without it for any other.
+        Only when Home Assistant refuses it because the action needs that query, or does not support it (it refuses
+        before the action runs), is the same call sent once more, the other way. When no answer comes, the status is
+        "timeout" or, for a lost connection, "unknown": the action may still run, so it is not called failed.
         """
         token = self.ha_token()
         if not token:
             return {"status": "failed", "message": "Home Assistant authentication is unavailable"}
         domain, name = service.split(".", 1)
         url = CORE_SERVICES_URL + f"{domain}/{name}"
-        with_response = False
+        with_response = domain in RESPONSE_DOMAINS
+
+        def post():
+            """Send the call, with the query when with_response is set."""
+            return requests.post(url + ("?return_response" if with_response else ""), json=body,
+                                 headers={"Authorization": f"Bearer {token}"},
+                                 timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
+
         try:
-            response = requests.post(url, json=body, headers={"Authorization": f"Bearer {token}"},
-                                     timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
-            if needs_response(response):
-                with_response = True
-                response = requests.post(url + "?return_response", json=body,
-                                         headers={"Authorization": f"Bearer {token}"},
-                                         timeout=CALL_TIMEOUT_SECONDS, allow_redirects=False)
+            response = post()
+            if refuses_response(response) if with_response else needs_response(response):
+                with_response = not with_response
+                response = post()
+        except requests.exceptions.InvalidJSONError:
+            # requests refuses such a body, for example one that holds NaN, before it sends anything.
+            return {"status": "failed", "message": "The data is not valid JSON. Nothing was sent."}
         except requests.RequestException as exc:
-            # The request may have reached Home Assistant; it is not sent again.
-            return {"status": "failed", "message": f"No answer from Home Assistant ({type(exc).__name__})"}
+            # The request may have reached Home Assistant, which then goes on with it; it is not sent again.
+            return {"status": "timeout" if isinstance(exc, requests.Timeout) else "unknown", "message": (
+                f"No answer from Home Assistant ({type(exc).__name__}). The action may still run: read the state "
+                "before you report a result or try again.")}
         if response.status_code != 200:
             return {"status": "failed", "http_status": response.status_code,
                     "message": response.text[:500] or f"Home Assistant returned HTTP {response.status_code}"}
@@ -535,6 +708,154 @@ class HomeAssistantCall:
             changed, data = changed_entities(answer), answer
         return {"status": "ok", "service": service, "changed": changed, **response_data(data)}
 
+    def app_request(self, tool, arguments):
+        """Answer one "app" or "app_read" request: refuse it, or send it to the Supervisor and report the answer."""
+        try:
+            action, slug, options = parse_app_request(tool, arguments)
+        except CallRefused as refusal:
+            return {"status": "refused", "message": str(refusal)}
+        try:
+            if action == "uninstall":
+                # This app itself is refused here, before any request goes out.
+                if this_app(slug):
+                    return {"status": "refused", "message": SELF_APP_REFUSAL}
+                return self.uninstall_app(slug)
+            if tool == "app":
+                return self.change_app(action, slug, options)
+            if action == "list":
+                return self.list_apps(options["search"])
+            if action == "logs":
+                return self.app_logs(slug)
+            return {"status": "ok", "action": "info",
+                    "info": self.app_info(slug, APP_READ_TIMEOUT_SECONDS, APP_INFO_FIELDS)}
+        except AppAnswered as ended:
+            return ended.answer
+
+    def ask_supervisor(self, method, path, seconds, body=None, change="", read="the app's info"):
+        """Send one request to the Supervisor with the worker's own access and return its HTTP 200 response.
+
+        It is sent once, with no redirect. Any other outcome raises AppAnswered with the answer for Codex: the
+        Supervisor's own text for a refusal, in the form of a failed call. change names the action of a change; its
+        timeout says that the work may still go on and names what to read with app_read before trying again.
+        """
+        token = self.ha_token()
+        if not token:
+            raise AppAnswered({"status": "failed", "message": "Home Assistant authentication is unavailable"})
+        options = {"headers": {"Authorization": f"Bearer {token}"}, "timeout": seconds, "allow_redirects": False}
+        try:
+            if method == "POST":
+                response = requests.post(SUPERVISOR_URL + path, json=body, **options)
+            else:
+                response = requests.get(SUPERVISOR_URL + path, **options)
+        except requests.Timeout:
+            # The request may have reached the Supervisor; it is not sent again.
+            if change:
+                raise AppAnswered({"status": "timeout", "message": (
+                    f"No answer from the Supervisor within {seconds} s. The {change} may still go on: read "
+                    f"{read} with app_read before you try again.")}) from None
+            raise AppAnswered({"status": "failed",
+                               "message": f"No answer from the Supervisor within {seconds} s"}) from None
+        except requests.RequestException as exc:
+            raise AppAnswered({"status": "failed",
+                               "message": f"No answer from the Supervisor ({type(exc).__name__})"}) from None
+        if response.status_code != 200:
+            raise AppAnswered({"status": "failed", "http_status": response.status_code,
+                               "message": response.text[:500]
+                               or f"The Supervisor returned HTTP {response.status_code}"})
+        return response
+
+    def app_info(self, slug, seconds, names):
+        """Read one app's info from the Supervisor and return the named fields of it."""
+        return app_fields(supervisor_data(self.ask_supervisor("GET", f"/addons/{slug}/info", seconds)), names)
+
+    def change_app(self, action, slug, options):
+        """Send one change of one app, then read the app's info back into the answer."""
+        seconds = APP_LONG_TIMEOUT_SECONDS if action in ("install", "update") else APP_SHORT_TIMEOUT_SECONDS
+        self.ask_supervisor("POST", APP_CHANGE_PATHS[action].format(slug=slug), seconds, options or None, action)
+        result = {"status": "ok", "action": action, "slug": slug}
+        try:
+            result["info"] = self.app_info(slug, APP_READBACK_TIMEOUT_SECONDS, APP_READBACK_FIELDS)
+        except AppAnswered as ended:
+            result["message"] = (f"The Supervisor accepted the {action}, but the app's info could not be read back "
+                                 f"({ended.answer['message']}). Read info with app_read before you report the result.")
+            return result
+        # The Supervisor gives the state "error" to each app that ends with an exit code other than 0, also after a
+        # wanted stop (supervisor/docker/monitor.py).
+        if action == "stop" and result["info"].get("state") == "error":
+            result["message"] = ("The stop worked: the app is not running any more. It ended with an error code, "
+                                 "which some apps do on each stop.")
+        return result
+
+    def store_entry(self, slug, seconds):
+        """Return whether the store's own entry of one app says it is installed, False when it says it is not, or None.
+
+        The store keeps every app of its repositories, installed or not, so an entry is there after an uninstall.
+        None means the answer says nothing about this app: no entry of it, or an entry without the field.
+        """
+        listed = supervisor_data(self.ask_supervisor("GET", "/store/addons", seconds)).get("addons")
+        for app in listed if isinstance(listed, list) else ():
+            if isinstance(app, dict) and app.get("slug") == slug:
+                installed = app.get("installed")
+                return None if installed is None else installed is True
+        return None
+
+    def uninstall_app(self, slug):
+        """Remove one app, then read the store back: the answer says ok only when the app is no longer installed.
+
+        The Supervisor keeps the app's entry in the store, so that entry saying "not installed" is the good outcome
+        and not an error. Every other outcome says so and asks for a read with app_read before a result is reported.
+        """
+        self.ask_supervisor("POST", APP_CHANGE_PATHS["uninstall"].format(slug=slug), APP_SHORT_TIMEOUT_SECONDS,
+                            None, "uninstall", "the store")
+        try:
+            installed = self.store_entry(slug, APP_READBACK_TIMEOUT_SECONDS)
+        except AppAnswered as ended:
+            return {"status": "unknown", "action": "uninstall", "slug": slug, "installed": None, "message": (
+                f"The Supervisor accepted the uninstall, but the store could not be read back "
+                f"({ended.answer['message']}). Read list with app_read before you report the result.")}
+        if installed is None:
+            return {"status": "unknown", "action": "uninstall", "slug": slug, "installed": None, "message": (
+                f"The Supervisor accepted the uninstall, but the store's answer says nothing about the app {slug}. "
+                "Read list with app_read before you report the result.")}
+        if installed:
+            return {"status": "failed", "action": "uninstall", "slug": slug, "installed": True, "message": (
+                f"The store still shows the app {slug} as installed. Read list with app_read before you report the "
+                "result.")}
+        return {"status": "ok", "action": "uninstall", "slug": slug, "installed": False}
+
+    def list_apps(self, search):
+        """Return the apps of the store, installed or not, cut at MAX_APP_ANSWER_BYTES; search keeps the apps
+        with that word in the name or the slug."""
+        data = supervisor_data(self.ask_supervisor("GET", "/store/addons", APP_READ_TIMEOUT_SECONDS))
+        listed = data.get("addons")
+        apps = [app for app in listed if isinstance(app, dict)] if isinstance(listed, list) else []
+        word = search.strip().lower()
+        if word:
+            apps = [app for app in apps
+                    if any(word in str(app.get(key) or "").lower() for key in ("slug", "name"))]
+        rows, size = [], 0
+        for app in apps:
+            row = app_fields(app, APP_LIST_FIELDS)
+            size += len(json.dumps(row)) + 2
+            if size > MAX_APP_ANSWER_BYTES:
+                break
+            rows.append(row)
+        result = {"status": "ok", "action": "list", "total": len(apps), "apps": rows}
+        if len(rows) < len(apps):
+            result.update(list_cut=True, message=(
+                f"The list has {len(apps)} apps and shows the first {len(rows)}. Give search, a word of the name "
+                "or the slug, to see fewer."))
+        return result
+
+    def app_logs(self, slug):
+        """Return the end of one app's logs, which the Supervisor gives as plain text."""
+        response = self.ask_supervisor("GET", f"/addons/{slug}/logs", APP_READ_TIMEOUT_SECONDS)
+        text, cut = log_tail(response.content or b"")
+        result = {"status": "ok", "action": "logs", "slug": slug, "logs": text}
+        if cut:
+            result.update(logs_cut=True, message=f"Only the end of the log is shown, at most {MAX_LOG_BYTES} bytes.")
+        return result
+
     def serve(self, path):
         """Start a Unix socket server at path, readable by the worker's user only, that answers call requests.
 
@@ -548,7 +869,7 @@ class HomeAssistantCall:
 
             def handle(self):
                 """Read one bounded request, dispatch it and write the result as one JSON line."""
-                self.request.settimeout(CALL_TIMEOUT_SECONDS + 10)
+                self.request.settimeout(LONGEST_WAIT_SECONDS + 10)
                 try:
                     raw = self.rfile.readline(MAX_REQUEST_BYTES + 1)
                     if len(raw) > MAX_REQUEST_BYTES:
@@ -567,22 +888,3 @@ class HomeAssistantCall:
         os.chmod(path, 0o600)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
-
-
-class RelayCall(HomeAssistantCall):
-    """Answer the ChatGPT app's own socket: a request on it is remote control's, and holds while the relay runs.
-
-    The socket, not a key, says that the request is the app's: only the relay's bridge gets this
-    socket's path (server.relay_env), and a page chat's bridge uses the chat socket. The app has no chat on the
-    page; Codex in the relay asks the person in the app before each call.
-    """
-
-    def __init__(self, store, ha_token, relay_running):
-        """Keep the store and the token as the chat tool does, and relay_running, which says whether the
-        remote-control process runs now."""
-        super().__init__(store, ha_token)
-        self.relay_running = relay_running
-
-    def task_for(self, payload):
-        """Return RELAY_TASK while the relay runs and is not stopping, else None; the request's thread id is not read."""
-        return RELAY_TASK if self.relay_running() else None

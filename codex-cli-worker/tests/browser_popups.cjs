@@ -154,6 +154,63 @@ const saved = page => page.waitForFunction(() => !document.getElementById('picke
       assert.deepEqual(errors, [], `${label}: no page errors`);
       await page.close();
     }
+
+    // 5. The thinking time slider is 44 px high, with a finger and with a mouse, and overlaps nothing.
+    for (const {device, width, height, touch, mobile, chat} of [
+      {device: 'phone', width: 360, height: 780, touch: true, mobile: true, chat: 'preview-05'},
+      {device: 'small phone', width: 320, height: 568, touch: true, mobile: true, chat: 'preview-05'},
+      {device: 'tablet', width: 820, height: 1180, touch: true, mobile: false, chat: 'preview-07'},
+      {device: 'desktop', width: 1280, height: 900, touch: false, mobile: false, chat: 'preview-07'},
+    ]) {
+      const context = await browser.newContext({viewport: {width, height}, hasTouch: touch, isMobile: mobile});
+      const page = await context.newPage();
+      await page.goto(base);
+      await page.locator('.chat-row').first().waitFor();
+      await saved(page);
+      await page.evaluate(id => document.querySelector(`.row-main[data-task-id="${id}"]`).click(), chat);
+      await page.waitForFunction(id => state.id === id && !state.loading, chat);
+      await saved(page);
+      await page.locator('#picker-button').click();
+      const slider = page.locator('#effort-slider');
+      await slider.scrollIntoViewIfNeeded();
+      const box = await slider.boundingBox();
+      assert.ok(box.height >= 44, `${device}: the slider is ${box.height} px high`);
+      const above = await page.locator('label[for="effort-slider"]').boundingBox();
+      const below = await page.locator('.effort-scale').boundingBox();
+      assert.ok(above.y + above.height <= box.y + 0.5 && box.y + box.height <= below.y + 0.5, `${device}: no overlap`);
+      await slider.press('Home');
+      await saved(page);
+      const pointer = touch ? page.touchscreen : page.mouse;
+      await pointer[touch ? 'tap' : 'click'](box.x + box.width - 2, box.y + box.height / 2 - 20);
+      assert.equal(await slider.inputValue(), await slider.getAttribute('max'), `${device}: a press above the bar`);
+      await saved(page);
+
+      // The last row comes into view, inside the panel and the screen.
+      await page.locator('#effort-reset').scrollIntoViewIfNeeded();
+      const panel = await page.locator('#model-popover').boundingBox();
+      const last = await page.locator('#effort-reset').boundingBox();
+      assert.ok(panel.y >= 0 && panel.y + panel.height <= height + 1, `${device}: the panel fits`);
+      assert.ok(last.y >= panel.y && last.y + last.height <= panel.y + panel.height + 1, `${device}: the last row`);
+
+      if (mobile) {
+        // A low page, as with an open keyboard, so that the panel has to scroll.
+        await page.evaluate(() => {
+          document.documentElement.style.setProperty('--visible-height', '320px');
+          document.documentElement.dataset.keyboard = 'open';
+          document.getElementById('effort-slider').scrollIntoView({block: 'center'});
+        });
+        const scrolled = () => page.evaluate(() => document.getElementById('model-popover').scrollTop);
+        const before = await scrolled();
+        const start = await slider.boundingBox();
+        const input = await context.newCDPSession(page);
+        await input.send('Input.synthesizeScrollGesture', {
+          x: Math.round(start.x + start.width / 2), y: Math.round(start.y + start.height / 2),
+          yDistance: -80, gestureSourceType: 'touch',
+        });
+        await page.waitForFunction(top => document.getElementById('model-popover').scrollTop > top, before);
+      }
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

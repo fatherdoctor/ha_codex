@@ -9,13 +9,20 @@ Commands:
       Print one line for each problem in the notes. Changes nothing.
 
   changelog_notes.py join <version>
-      Put each note as a list item at the end of the entry "## <version> (unreleased)", in the order of the issue
-      numbers, then delete the note files. The changelog is replaced in one step before any note is deleted, and a
-      note that is in the entry already is not written again, so a run that was stopped can simply be repeated.
+      Put the bold first sentence of each note as one list line at the end of the entry "## <version> (unreleased)",
+      in the order of the issue numbers, then delete the note files; their full text stays in the Git history. Every
+      older entry leaves the changelog, also when there is no note: Home Assistant shows the file whole, so it holds
+      one version and a link to the earlier ones. The entry must be the first one in the file. The
+      changelog is replaced in one step before any note is deleted, and a sentence that is in the entry already is not
+      written again, so a run that was stopped can simply be repeated.
 
-Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem or the changelog has no
-such heading (nothing is changed), 2 for a usage error or a file that cannot be read or written. Only the standard
-library is used.
+  changelog_notes.py released <version>
+      The last check of a release: print one line when a note file is still there and the changelog has the heading
+      "## <version>" without "(unreleased)". Changes nothing.
+
+Exit 0 when all is well (also when there is nothing to join), 1 when a note has a problem, "join" does not find that
+heading first in the changelog or "released" finds a note left behind (nothing is changed), 2 for a usage error or a file that cannot be
+read or written. Only the standard library is used.
 """
 
 from __future__ import annotations
@@ -26,14 +33,20 @@ import re
 import shutil
 import stat
 import sys
+from itertools import takewhile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = "codex-cli-worker/CHANGELOG.md"
+# The last line of the changelog. fork_release.py and build_hacs_release.py hold the same line.
+EARLIER_LINE = "[Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)"
 NOTES_DIR = "changelog.d"
 RULE_FILE = "README.md"
 NOTE_NAME = re.compile(r"(?P<issue>[1-9][0-9]*)(?:-(?P<word>[A-Za-z0-9]+))?\.md")
 MAX_CHARACTERS = 1200
+LIST_MARK = re.compile(r"(?:[-*+]|[0-9]+\.)(?:\s|$)")
+# The end mark stands inside the bold text, so a bold name at the start of a plain sentence does not count.
+BOLD_SENTENCE = re.compile(r"\*\*(?!\s)(?:(?!\*\*).)+[.!?]\*\*(?!\S)")
 
 
 class NotesError(Exception):
@@ -55,6 +68,13 @@ def note_lines(data: bytes) -> list[str]:
     return [line.rstrip() for line in data.decode("utf-8-sig").strip().splitlines()]
 
 
+def bold_sentence(lines: list[str]) -> str | None:
+    """The bold sentence that the note starts with, on one line, or None; it may be wrapped in the note."""
+    paragraph = " ".join(line.strip() for line in takewhile(bool, lines))
+    match = BOLD_SENTENCE.match(paragraph)
+    return match[0] if match else None
+
+
 def note_problems(path: Path) -> list[str]:
     """What is wrong with one note, one text for each problem."""
     problems = []
@@ -68,6 +88,10 @@ def note_problems(path: Path) -> list[str]:
         return [*problems, "not UTF-8 text"]
     if not lines:
         problems.append("empty")
+    elif LIST_MARK.match(lines[0]):
+        problems.append("the first line starts with a list mark; join adds its own")
+    elif bold_sentence(lines) is None:
+        problems.append("the note must start with a bold sentence, such as **The page shows the date.**")
     if any(line.startswith("#") for line in lines):
         problems.append("a line starts with #; a note has no heading")
     length = len("\n".join(lines))
@@ -81,48 +105,44 @@ def check(paths: list[Path]) -> list[str]:
     return [f"{NOTES_DIR}: {path.name!a}: {problem}" for path in paths for problem in note_problems(path)]
 
 
-def list_item(lines: list[str]) -> list[str]:
-    """The note as a Markdown list item: "- ", then the next lines two spaces in."""
-    return [f"- {lines[0]}", *(f"  {line}" if line else "" for line in lines[1:])]
-
-
-def has_item(entry: list[str], item: list[str]) -> bool:
-    """True when the entry holds exactly this item, not only a longer item that begins with the same lines."""
-    for start in range(len(entry) - len(item) + 1):
-        if entry[start : start + len(item)] == item:
-            following = next((line for line in entry[start + len(item) :] if line), "")
+def has_item(entry: list[str], item: str) -> bool:
+    """True when the entry holds exactly this item, not only a longer item that begins with the same line."""
+    for index, line in enumerate(entry):
+        if line == item:
+            following = next((later for later in entry[index + 1 :] if later), "")
             if not following.startswith(" "):
                 return True
     return False
 
 
-def add_items(changelog: str, version: str, items: list[list[str]]) -> str:
-    """The changelog with the missing items at the end of the unreleased entry; every other line is untouched."""
+def only_entry(changelog: str, version: str, items: list[str]) -> str:
+    """The changelog with the unreleased entry alone, the missing items at its end, and the link to earlier versions."""
     lines = changelog.splitlines(keepends=True)
     heading = f"## {version} (unreleased)"
-    start = next((index for index, line in enumerate(lines) if line.rstrip() == heading), None)
+    headings = [index for index, line in enumerate(lines) if line.startswith("## ")]
+    start = next((index for index in headings if lines[index].rstrip() == heading), None)
     if start is None:
         raise NotesError(f'{CHANGELOG} has no heading "{heading}"')
-    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
-    entry = [line.rstrip() for line in lines[start + 1 : end]]
+    if start != headings[0]:
+        # The entries above would be lost, and they can be newer.
+        raise NotesError(f'{CHANGELOG}: "{heading}" must be the first entry; the others leave the file')
+    end = next((index for index in headings if index > start), len(lines))
+    kept = [line for line in lines[:end] if line.strip() != EARLIER_LINE]
+    while not kept[-1].strip():
+        kept.pop()
 
+    entry = [line.rstrip() for line in kept[start + 1 :]]
     added: list[str] = []
     for item in items:
         if not has_item(entry, item):
-            entry += ["", *item]
-            added += ["", *item]
-    if not added:
-        return changelog
+            entry += ["", item]
+            added += ["", item]
 
-    # The items go after the last line with text, so the blank lines before the next heading stay where they are.
-    last = next(index for index in range(end - 1, start - 1, -1) if lines[index].strip())
-    if last + 1 == end < len(lines):
-        added.append("")
     newline = "\r\n" if lines[start].endswith("\r\n") else "\n"
-    before = "".join(lines[: last + 1])
+    before = "".join(kept)
     if not before.endswith("\n"):
         before += newline
-    return before + "".join(line + newline for line in added) + "".join(lines[last + 1 :])
+    return before + "".join(line + newline for line in [*added, "", EARLIER_LINE])
 
 
 def replace_file(path: Path, data: bytes) -> None:
@@ -141,22 +161,36 @@ def replace_file(path: Path, data: bytes) -> None:
 
 
 def join(root: Path, version: str) -> int:
-    """Move the notes into the entry of version; return how many there were."""
+    """Put the bold sentence of each note into the entry of version, drop the older entries, delete the notes.
+
+    Returns how many notes there were.
+    """
     paths = note_paths(root)
     problems = check(paths)
     if problems:
         raise NotesError(*problems)
-    if not paths:
-        return 0
     changelog = root / CHANGELOG
     old = changelog.read_bytes()
-    items = [list_item(note_lines(path.read_bytes())) for path in paths]
-    new = add_items(old.decode("utf-8"), version, items).encode("utf-8")
+    items = [f"- {bold_sentence(note_lines(path.read_bytes()))}" for path in paths]
+    new = only_entry(old.decode("utf-8"), version, items).encode("utf-8")
     if new != old:
         replace_file(changelog, new)
     for path in paths:
         path.unlink()
     return len(paths)
+
+
+def released(root: Path, version: str) -> None:
+    """Raise when the entry of version is released and a note file is still there."""
+    paths = note_paths(root)
+    if not paths:
+        return
+    # The same released heading as build_hacs_release.py takes: the version alone, or with " - <date>".
+    heading = re.compile(rf"## {re.escape(version)}(?:\s+-\s+.*)?")
+    lines = (root / CHANGELOG).read_text(encoding="utf-8").splitlines()
+    if any(heading.fullmatch(line.rstrip()) and "(unreleased)" not in line for line in lines):
+        names = ", ".join(f"{path.name!a}" for path in paths)
+        raise NotesError(f"{NOTES_DIR}: {version} is released, but these notes are still there: {names}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -165,11 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="check the notes, change nothing")
     commands.add_parser("join", help="move the notes into the changelog").add_argument("version")
+    commands.add_parser("released", help="fail when a released entry left notes behind").add_argument("version")
     args = parser.parse_args(argv)
     try:
         if args.command == "join":
             count = join(args.root, args.version)
             print(f"joined {count} note(s) into {args.version}" if count else "nothing to join")
+            return 0
+        if args.command == "released":
+            released(args.root, args.version)
             return 0
         paths = note_paths(args.root)
         problems = check(paths)

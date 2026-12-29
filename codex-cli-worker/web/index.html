@@ -11,21 +11,48 @@
     <link rel="icon" type="image/svg+xml" href="assets/brand/icon.svg" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/svg+xml" href="assets/brand/dark_icon.svg" media="(prefers-color-scheme: dark)" />
     <link rel="stylesheet" href="assets/chat.css" />
+    <link rel="stylesheet" href="assets/chat-messages.css" />
+    <link rel="stylesheet" href="assets/chat-dialogs.css" />
+    <link rel="stylesheet" href="assets/chat-accounts.css" />
     <link rel="stylesheet" href="assets/studio.css" />
+    <link rel="stylesheet" href="assets/terminal.css" />
     <script src="assets/text-size.js"></script>
+    <!-- The chat keeps its place but does not show until the first answer of the sign-in status, for 3 seconds at most,
+         so that the sign-in page never takes the place of a greeting. A device that was signed in last time does not
+         wait. showChatColumn in chat-settings.js ends the wait and keeps the mark. -->
+    <style>[data-signin-wait] :is(#messages, .compose-area) { visibility: hidden; }</style>
+    <script>
+      (() => {
+        const root = document.documentElement;
+        try {
+          if (localStorage.getItem("codex-signed-in") === "1") return;
+        } catch (_) {
+          /* Storage may be disabled: the last state is not known. */
+        }
+        root.dataset.signinWait = "";
+        setTimeout(() => delete root.dataset.signinWait, 3000);
+      })();
+    </script>
     <script src="assets/vendor/marked.umd.js" defer></script>
     <script src="assets/vendor/katex.min.js" defer></script>
     <script src="assets/markdown.js" defer></script>
     <script src="assets/chat-core.js" defer></script>
+    <script src="assets/chat-connection.js" defer></script>
     <script src="assets/chat-thread.js" defer></script>
+    <script src="assets/chat-activity.js" defer></script>
     <script src="assets/chat-settings.js" defer></script>
+    <script src="assets/chat-connections.js" defer></script>
     <script src="assets/chat-compose.js" defer></script>
+    <script src="assets/chat-commands.js" defer></script>
+    <script src="assets/chat-select.js" defer></script>
+    <script src="assets/chat-unread.js" defer></script>
     <script src="assets/chat-shell.js" defer></script>
     <script src="assets/studio.js" defer></script>
     <script src="assets/schedules.js" defer></script>
     <script src="assets/full_access.js" defer></script>
     <script src="assets/update_banner.js" defer></script>
     <script src="assets/keyboard.js" defer></script>
+    <script src="assets/terminal.js" defer></script>
   </head>
   <body>
     <div class="app">
@@ -52,12 +79,23 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" /></svg> New chat
         </button>
         <section class="chats-card" aria-label="Your chats">
-        <div class="list-heading">
+        <div id="list-heading" class="list-heading">
           <span>Your chats</span
           ><button id="refresh" class="icon" aria-label="Refresh conversations">
             ↻
           </button>
         </div>
+        <!-- In place of the heading while several chats are selected (chat-select.js). -->
+        <div id="select-bar" class="select-bar" role="group" aria-label="Selected chats" hidden>
+          <button id="select-close" type="button" class="icon icon-close" aria-label="Stop selecting" title="Stop selecting"></button>
+          <span id="select-count" class="select-count" role="status"></span>
+          <span class="select-actions"
+            ><button id="select-all" type="button" class="icon select-icon" aria-label="Select all" title="Select all" aria-pressed="false"></button
+            ><button id="select-archive" type="button" class="icon select-icon" aria-label="Archive" title="Archive"></button
+            ><button id="select-delete" type="button" class="icon select-icon" aria-label="Delete" title="Delete"></button
+          ></span>
+        </div>
+        <p id="list-connection" class="sidebar-error" hidden>Connection lost. Reconnecting…</p>
         <p id="sidebar-error" class="sidebar-error" role="alert" hidden></p>
         <nav id="chat-list" aria-label="Saved chats"></nav>
         <p id="list-empty" class="muted">
@@ -93,6 +131,10 @@
           </div>
           <p id="usage-plan" class="usage-plan">Plan unknown</p>
           <p id="usage-note" class="usage-note" role="status">Loading quota…</p>
+          <button id="terminal-row" class="foot-row" type="button" hidden>
+            <span class="mdi-icon terminal-icon" aria-hidden="true"></span
+            ><span class="foot-label">Terminal</span>
+          </button>
           <button id="settings-button" class="foot-row" type="button" aria-label="Open settings" aria-describedby="attention-label">
             <span class="mdi-icon mdi-cog" aria-hidden="true"></span
             ><span class="foot-label">Settings</span>
@@ -143,13 +185,16 @@
           <div class="settings-actions"><button id="github-banner-open">Open GitHub settings</button></div>
         </section>
         <section id="restart-banner" class="page-banner" role="status" hidden>
-          <p><strong id="restart-banner-text">Restart Home Assistant to finish.</strong></p>
+          <p><strong id="restart-banner-text">The chat works now; restart Home Assistant when it suits you to load the integration.</strong></p>
           <div class="settings-actions"><button id="restart-banner-dismiss" class="subtle">Dismiss</button></div>
         </section>
         <section id="update-banner" class="page-banner" role="status" hidden>
           <p><strong id="update-banner-text">An app update is available.</strong></p>
           <div class="settings-actions"><a id="update-banner-open" class="banner-link" target="_top" hidden>Open the app's Info page</a
             ><button id="update-banner-dismiss" class="subtle">Dismiss</button></div>
+        </section>
+        <section id="core-access-banner" class="page-banner" role="alert" hidden>
+          <p><strong id="core-access-message"></strong> <span id="core-access-steps"></span></p>
         </section>
         <!-- The ChatGPT sign-in, in place of the messages and the message box (renderSigninPage in chat-settings.js). -->
         <section id="signin-page" class="signin-page" aria-labelledby="signin-title" data-step="1" hidden>
@@ -169,6 +214,9 @@
           <div class="welcome"><h2 id="greeting">Good evening</h2></div>
         </div>
         <div class="compose-area">
+          <!-- Stop waits here while nothing runs; placeStop in chat-activity.js moves it into the running answer's line. -->
+          <div id="stop-home"><button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden
+            ><span class="mdi-icon mdi-stop" aria-hidden="true"></span>Stop</button></div>
           <!-- The hint sits above the composer, not above the chat: the integration notice stays next to the list. -->
           <section id="agents-hint" class="page-banner" role="status" hidden>
             <p><strong>No workspace instructions yet.</strong> Codex works without an AGENTS.md file. Write one to tell it the rules of your home.</p>
@@ -180,6 +228,7 @@
             <div class="settings-actions"><button id="agents-notice-open">Open instructions</button
               ><button id="agents-notice-dismiss" class="subtle">Dismiss</button></div>
           </section>
+          <p id="chat-connection" role="status" hidden>Connection lost. Reconnecting…</p>
           <p id="notice" role="status" hidden></p>
           <p id="error" role="alert" hidden></p>
           <section id="signin-line" class="signin-line" role="status" hidden>
@@ -206,6 +255,10 @@
               required
             ></textarea>
             <div class="compose-bottom">
+              <!-- setTallBox in chat-compose.js changes its name with the size of the box. -->
+              <button id="message-size" type="button" class="icon" aria-controls="message"
+                aria-label="Make the message box taller" title="Make the message box taller"
+                ><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z" /></svg></button>
               <div class="compose-tools">
                 <button
                   id="attach"
@@ -311,13 +364,29 @@
               <button id="send" type="submit" aria-label="Send message">
                 <span class="mdi-icon mdi-arrow-up" aria-hidden="true"></span>
               </button>
-              <button id="cancel" type="button" class="stop-button" aria-label="Stop task" title="Stop task" hidden>
-                <span class="mdi-icon mdi-stop" aria-hidden="true"></span>
-              </button>
             </div>
           </form>
 
         </div>
+        <!-- The terminal, over the chat (terminal.js). Its frame is made only after "Open the terminal". -->
+        <section id="terminal-section" class="terminal-section" aria-labelledby="terminal-title" hidden>
+          <div class="terminal-bar">
+            <button id="terminal-back" type="button" class="icon icon-back" aria-label="Back to the chat"></button>
+            <h2 id="terminal-title" tabindex="-1">Terminal</h2>
+            <button id="terminal-help" type="button" class="subtle" aria-expanded="false" aria-controls="terminal-about" hidden>What can the terminal do?</button>
+          </div>
+          <div id="terminal-about" class="terminal-text">
+            <p>The terminal is a shell in the app's container. Codex in the terminal follows the permission mode that you choose there. A command that you type yourself, or that you let Codex run outside its sandbox, runs as the app. It can read and change every file the app can reach: your Home Assistant configuration, shared files, media, and the app's own folder with the ChatGPT and GitHub sign-ins. Answers on the chat page do not cover the terminal. Turn the option off when you do not use it.</p>
+            <button id="terminal-open" type="button">Open the terminal</button>
+          </div>
+          <p id="terminal-windows" class="terminal-note" role="status" hidden>Another window shows this terminal. Both type into the same session.</p>
+          <p id="terminal-opening" class="terminal-text muted" role="status" hidden>Opening the terminal…</p>
+          <div id="terminal-problem" class="terminal-text" role="alert" hidden>
+            <p><strong>The terminal is not available.</strong> <span id="terminal-reason"></span></p>
+            <button id="terminal-retry" type="button">Try again</button>
+          </div>
+          <div id="terminal-frame" class="terminal-frame"></div>
+        </section>
       </main>
     </div>
     <button
@@ -342,6 +411,7 @@
       <!-- scheduling:begin -->
       <button type="button" role="menuitem" data-action="schedule">Schedule</button>
       <!-- scheduling:end -->
+      <button type="button" role="menuitem" data-action="select">Select chats</button>
       <button type="button" role="menuitem" data-action="archive">Archive</button>
       <button type="button" role="menuitem" data-action="delete" class="danger">Delete</button>
       <button type="button" role="menuitem" data-action="close">Cancel</button>
@@ -384,9 +454,10 @@
         </div>
       </form>
     </dialog>
-    <dialog id="delete-dialog" class="small-dialog" aria-labelledby="delete-title">
+    <dialog id="delete-dialog" class="small-dialog question-dialog"aria-labelledby="delete-title">
       <h2 id="delete-title">Delete chat?</h2>
       <p id="delete-text"></p>
+      <p id="delete-progress" role="status" hidden></p>
       <p id="delete-error" class="dialog-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" id="delete-cancel" class="subtle">Cancel</button>
@@ -431,13 +502,14 @@
           <p class="muted">Each run uses this model at the app's reasoning level. The chat keeps its own model and reasoning level for your next message.</p>
           <label for="schedule-chat">Runs in</label><select id="schedule-chat"></select>
           <p id="schedule-chat-note" class="muted"></p>
-          <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="read-only">Read only</option></select>
+          <label for="schedule-mode">Permissions</label><select id="schedule-mode"><option value="default">Ask for approval</option><option value="auto-review">Approve for me</option><option value="read-only">Read only</option><option value="full-access">Full access</option></select>
+          <p class="muted">While Full access is off in Settings, a run set to it uses Ask for approval.</p>
           <label for="schedule-kind">Other timing</label><select id="schedule-kind"><option value="">None: use the choice under "When?"</option><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron line (Home Assistant time)</option></select>
           <div id="schedule-custom" hidden>
             <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
             <p id="schedule-format-note" class="muted"></p>
           </div>
-          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs per UTC day. The assistant runs one task at a time.</p>
+          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs in all per day, in Home Assistant's time zone. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
             <div class="settings-actions"><button id="schedule-toggle" type="button" class="subtle">Pause</button><button id="schedule-delete" type="button" class="subtle">Delete schedule</button></div>
@@ -449,14 +521,14 @@
     <!-- scheduling:end -->
     <dialog id="permissions-dialog" class="studio-sheet" aria-labelledby="permissions-title">
       <h2 id="permissions-title" class="panel-title">What may it do in this chat?</h2>
-      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Edits Home Assistant's files. Asks before anything else.</span></button>
+      <button class="permission-option" data-mode="default"><strong>Ask for approval</strong><span>Edits Home Assistant's files, /share, /media and /addon_config, the app's own folder. Asks before anything else.</span></button>
       <button class="permission-option" data-mode="auto-review"><strong>Approve for me</strong><span>Codex's own reviewer decides. It does not ask you.</span></button>
       <button class="permission-option" data-mode="read-only"><strong>Read only</strong><span>Looks at everything. Asks before every change.</span></button>
       <button class="permission-option" data-mode="full-access" disabled><strong>Full access</strong><span id="full-access-option-text">Off. An administrator can turn it on in Settings.</span></button>
       <p id="permission-result" role="status"></p>
     </dialog>
-    <dialog id="full-access-dialog" aria-labelledby="full-access-title">
-      <div class="dialog-header"><h2 id="full-access-title">Turn on Full access?</h2></div>
+    <dialog id="full-access-dialog" class="small-dialog question-dialog" aria-labelledby="full-access-title">
+      <h2 id="full-access-title">Turn on Full access?</h2>
       <p id="full-access-warning"></p>
       <div class="dialog-actions">
         <button type="button" id="full-access-cancel" class="subtle">Cancel</button>
@@ -466,7 +538,7 @@
     <dialog id="connection-dialog" data-remote class="studio-sheet" aria-labelledby="connection-title"><div class="dialog-header"><button id="connection-back" class="icon icon-back" type="button" aria-label="Back to Settings"></button><h2 id="connection-title">Remote connection</h2><button class="icon icon-close" data-close="connection-dialog" aria-label="Close remote connection"></button></div><div id="connection-content"></div><p id="connection-result" role="alert"></p></dialog>
     <dialog id="workspace-dialog" class="studio-sheet" aria-labelledby="workspace-title"><div class="dialog-header"><h2 id="workspace-title">Workspace rules (Codex AGENTS.md)</h2><button class="icon icon-close" data-close="workspace-dialog" aria-label="Close workspace rules"></button></div><div id="workspace-content"><section id="builtin-instructions" aria-labelledby="builtin-label"><p id="builtin-label">Built in, updated with the app. Your AGENTS.md below takes priority.</p><pre id="builtin-text" tabindex="0"></pre></section><label for="agents">AGENTS.md</label
       ><textarea id="agents" rows="12" spellcheck="false"></textarea
-      ><div class="dialog-actions"><button type="button" class="subtle" data-close="workspace-dialog">Cancel</button><button id="save-agents">Save instructions</button></div></div><p id="workspace-result" role="status"></p></dialog>
+      ><div class="dialog-actions"><button type="button" class="subtle" data-close="workspace-dialog">Cancel</button><button type="button" id="load-starter" class="subtle">Load starter</button><button id="save-agents">Save instructions</button></div></div><p id="workspace-result" role="status"></p></dialog>
     <dialog id="settings">
       <div class="dialog-header">
         <h2>Settings</h2>
@@ -492,7 +564,7 @@
           <p id="github-headline" class="github-headline" hidden></p>
           <p id="github-status" class="muted signin-hide">Loading GitHub status…</p>
           <ol id="github-steps" class="github-steps" aria-label="Connect GitHub" hidden></ol>
-          <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it, and every push goes through the push guard first.</p>
+          <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it and every push goes through the push guard first, except in Full access, where a command runs with no sandbox.</p>
           <dl id="github-details" class="github-details signin-hide" hidden></dl>
           <ul id="github-repositories" class="github-repositories signin-hide" hidden></ul>
           <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. After you add one on GitHub, press Accept this access when it appears.</p>
@@ -517,7 +589,7 @@
           </details>
           <details id="github-local" class="disclosure signin-hide" hidden>
             <summary>Repositories on this box</summary>
-            <p class="muted">Git on this box uses the add-on's sign-in only through the add-on. No credential is written into a repository.</p>
+            <p class="muted">Git on this box uses the add-on's sign-in only through the add-on, except in Full access. No credential is written into a repository.</p>
             <form id="github-clone-form" class="github-form" autocomplete="off">
               <label>Repository<select id="github-clone-repository" name="repository" required></select></label>
               <label>New folder under /share<input id="github-clone-folder" name="folder" autocomplete="off" spellcheck="false" placeholder="repository name" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,99}" required></label>
@@ -535,7 +607,7 @@
         <section id="app-pairing-section" data-remote aria-labelledby="app-pairing-title">
           <h4 id="app-pairing-title">ChatGPT app pairing</h4>
           <p id="app-pairing-status" class="muted" role="status">Loading…</p>
-          <p class="muted">The pairing code and its QR code open in their own window. The worker does not know how long a pairing code lasts, so no countdown shows. If the app refuses a code, get a new one. Turn off stops the ChatGPT app from reaching this Home Assistant until you turn it on again.</p>
+          <p class="muted">The pairing code and its QR code open in their own window. A code works for a short time, and this page removes it when it ends. If the app refuses a code, get a new one. Turn off stops the ChatGPT app from reaching this Home Assistant until you turn it on again.</p>
           <div class="settings-actions">
             <button id="app-pairing-new" hidden>Get a pairing code</button
             ><button id="remote-connection-open" class="subtle">Manage remote connection</button
@@ -545,7 +617,7 @@
       </section>
       <section id="full-access-section">
         <h3>Full access</h3>
-        <p class="muted">Lets a chat set to Full access run Codex without its sandbox and without questions. Off by default.</p>
+        <p class="muted">Lets a chat or a schedule set to Full access run Codex without its sandbox and without questions. A chat in the ChatGPT app can ask for it too. Off by default.</p>
         <p id="full-access-state" role="status">Checking…</p>
         <button id="full-access-toggle" class="subtle" disabled>Turn on Full access</button>
         <p id="full-access-result" role="status" class="muted">Available to administrators.</p>
@@ -603,7 +675,12 @@
           where and the effect before allowing a request: an allowed command
           runs outside the sandbox. This app adds no check of its own. Codex's
           managed requirements refuse a full-access request while Full access
-          is off in Settings, and the sandbox hides credential files. Put limits
+          is off in Settings. The sandbox hides the app's settings, its API
+          token, the GitHub sign-in, the schedule database, the container's
+          saved environment and the folders of the remote control and terminal
+          sockets. The rest of the app's private storage is not hidden: Codex
+          can read it, also the credential file of the ChatGPT sign-in and the
+          saved state of remote control. Put limits
           specific to your installation in the app's AGENTS.md (Settings > Workspace instructions). Codex may downgrade
           a disallowed full-access relay request to read-only. Not every relay
           thread warning reaches this page; a missing warning does not prove

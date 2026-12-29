@@ -1,4 +1,0 @@
-{
-  "allowed_sandbox_modes": ["workspace-write", "read-only"],
-  "approvals_require_admin": true
-}

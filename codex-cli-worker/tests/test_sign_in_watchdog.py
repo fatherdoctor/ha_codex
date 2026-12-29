@@ -126,11 +126,14 @@ class SignInStateTests(unittest.TestCase):
         tasks = tempfile.TemporaryDirectory()
         self.addCleanup(tasks.cleanup)
         with patch.object(server.store, "task_dir", return_value=Path(tasks.name)):
+            server.note_task_sign_in("t1")
             self.assertFalse(server.task_failed_on_sign_in("t1", "Codex finished without a final answer."))
             self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
             (Path(tasks.name) / "codex.log").write_text(
                 "[t] stderr: ERROR workspace routing discovery unauthorized (401)\n", encoding="utf-8")
             self.assertTrue(server.task_failed_on_sign_in("t1", "Codex finished without a final answer."))
+            # That exchange is over: a failure before the next one begins says nothing about the sign-in.
+            self.assertFalse(server.task_failed_on_sign_in("t1", "Could not start."))
         self.assertEqual(server.sign_in_server_state()["result"], "rejected")
 
     def test_command_output_in_the_task_log_is_not_a_sign_in_failure(self) -> None:
@@ -139,20 +142,22 @@ class SignInStateTests(unittest.TestCase):
         self.addCleanup(tasks.cleanup)
         event = {"type": "item.completed", "item": {"type": "commandExecution",
                                                      "aggregated_output": "401: Unauthorized"}}
-        (Path(tasks.name) / "codex.log").write_text(
-            f"[t] stdout: {json.dumps(event)}\n"
-            "[t] worker: No activity from Codex for 600 seconds; stopping the task.\n", encoding="utf-8")
         with patch.object(server.store, "task_dir", return_value=Path(tasks.name)):
+            server.note_task_sign_in("t1")
+            (Path(tasks.name) / "codex.log").write_text(
+                f"[t] stdout: {json.dumps(event)}\n"
+                "[t] worker: No activity from Codex for 600 seconds; stopping the task.\n", encoding="utf-8")
             self.assertFalse(server.task_failed_on_sign_in("t1", "Codex stopped: no activity."))
         self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
 
     def test_task_log_keeps_continuation_lines_of_stderr(self) -> None:
         tasks = tempfile.TemporaryDirectory()
         self.addCleanup(tasks.cleanup)
-        (Path(tasks.name) / "codex.log").write_text(
-            "[t] stdout: {}\n[t] stderr: request failed\n  workspace routing discovery unauthorized (401)\n",
-            encoding="utf-8")
         with patch.object(server.store, "task_dir", return_value=Path(tasks.name)):
+            server.note_task_sign_in("t1")
+            (Path(tasks.name) / "codex.log").write_text(
+                "[t] stdout: {}\n[t] stderr: request failed\n  workspace routing discovery unauthorized (401)\n",
+                encoding="utf-8")
             self.assertTrue(server.task_failed_on_sign_in("t1"))
         self.assertEqual(server.sign_in_server_state()["result"], "rejected")
 
@@ -160,10 +165,10 @@ class SignInStateTests(unittest.TestCase):
         """A task started with the old sign-in fails after the user signed in again: the new one stands."""
         tasks = tempfile.TemporaryDirectory()
         self.addCleanup(tasks.cleanup)
-        (Path(tasks.name) / "codex.log").write_text(
-            "[t] stderr: ERROR workspace routing discovery unauthorized (401)\n", encoding="utf-8")
         with patch.object(server.store, "task_dir", return_value=Path(tasks.name)):
             server.note_task_sign_in("t1")
+            (Path(tasks.name) / "codex.log").write_text(
+                "[t] stderr: ERROR workspace routing discovery unauthorized (401)\n", encoding="utf-8")
             (self.home / "auth.json").write_text('{"tokens": "a newer placeholder"}', encoding="utf-8")
             self.assertTrue(server.task_failed_on_sign_in("t1"))
         self.assertEqual(server.sign_in_server_state()["result"], "unchecked")
@@ -172,10 +177,10 @@ class SignInStateTests(unittest.TestCase):
     def test_task_refusal_for_the_same_sign_in_is_kept(self) -> None:
         tasks = tempfile.TemporaryDirectory()
         self.addCleanup(tasks.cleanup)
-        (Path(tasks.name) / "codex.log").write_text(
-            "[t] stderr: ERROR workspace routing discovery unauthorized (401)\n", encoding="utf-8")
         with patch.object(server.store, "task_dir", return_value=Path(tasks.name)):
             server.note_task_sign_in("t1")
+            (Path(tasks.name) / "codex.log").write_text(
+                "[t] stderr: ERROR workspace routing discovery unauthorized (401)\n", encoding="utf-8")
             self.assertTrue(server.task_failed_on_sign_in("t1"))
         self.assertEqual(server.sign_in_server_state()["result"], "rejected")
 
@@ -301,15 +306,16 @@ class TaskSignInRepairTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, 'get_task_dir', return_value=Path(folder)):
             for text in ('401 Unauthorized', 'MCP tool: HTTP 401 Unauthorized', 'curl failed: 401 unauthorized'):
                 with self.subTest(text=text):
-                    (Path(folder) / 'codex.log').write_text('[t] stderr: ' + text + '\n')
                     server.note_task_sign_in('task-http')
+                    with (Path(folder) / 'codex.log').open('a') as log:
+                        log.write('[t] stderr: ' + text + '\n')
                     self.assertFalse(server.task_failed_on_sign_in('task-http', text))
                     self.assertFalse(server.account_access.snapshot(server.codex_login_status())['needs_sign_in'])
 
     def test_explicit_revocation_in_task_stderr_raises_the_signin_repair(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, 'get_task_dir', return_value=Path(folder)):
-            (Path(folder) / 'codex.log').write_text('[t] stderr: token_revoked\n')
             server.note_task_sign_in('task-revoked')
+            (Path(folder) / 'codex.log').write_text('[t] stderr: token_revoked\n')
             self.assertTrue(server.task_failed_on_sign_in('task-revoked', 'Task failed'))
             self.assertTrue(server.account_access.snapshot(server.codex_login_status())['needs_sign_in'])
 

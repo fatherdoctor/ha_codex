@@ -25,7 +25,7 @@ import ha_call_mcp
 import ha_data_mcp
 import tool_threads
 import verification_mcp
-from ha_call import RELAY_TASK, HomeAssistantCall, RelayCall
+from ha_call import HomeAssistantCall
 from ha_data import DataError
 
 CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
@@ -269,16 +269,10 @@ class ModulesFindTheChat(TwoChats):
     def test_the_socket_not_a_key_says_who_asks(self):
         # The chat socket answers only a running chat's thread; nothing on it is ever the relay's.
         for payload in ({"arguments": {}}, {"capability": "invented-key", "arguments": {}},
-                        {"thread_id": RELAY_TASK, "arguments": {}}):
+                        {"thread_id": "remote-control", "arguments": {}}):
             with self.subTest(payload=payload):
                 self.assertIsNone(self.calls.task_for(payload))
         self.assertEqual(self.calls.task_for({"capability": "invented-key", "thread_id": CHAT, "arguments": {}}), "a")
-        # The app's socket answers while the relay runs, and never names a chat, even with a chat's thread id.
-        running = [True]
-        relay = RelayCall(server.store, server.ha_token, relay_running=lambda: running[0])
-        self.assertEqual(relay.task_for({"thread_id": CHAT, "arguments": {}}), RELAY_TASK)
-        running[0] = False
-        self.assertIsNone(relay.task_for({"thread_id": CHAT, "arguments": {}}))
 
     def test_a_scheduling_request_needs_the_thread_id(self):
         with patch.object(server.schedule_service.worker, "ha_data", self.data):
@@ -291,28 +285,19 @@ class ModulesFindTheChat(TwoChats):
 
 
 class TheChatHoldsNoKey(unittest.TestCase):
-    """No tool key in the chat's Codex command line or in remote control's."""
+    """No tool key in the chat's Codex command line."""
 
     def test_the_chat_command_line(self):
         text = " ".join(server.build_app_server_args())
         self.assertNotIn("CAPABILITY", text)
         self.assertNotIn("shell_environment_policy", text)
 
-    def test_remote_control_holds_no_tool_key(self):
-        with patch.object(server, "read_options", return_value={}):
-            text = " ".join(server.relay_tool_args())
-        # The exclude stays for the hass-mcp token (HA_MCP_CAPABILITY), which only that server gets.
-        self.assertIn("shell_environment_policy.exclude", text)
-        self.assertIn('mcp_servers.home_assistant_call.env_vars=["HA_CALL_SOCKET"]', text)
-        self.assertNotIn("HA_CALL_CAPABILITY", text)
-        self.assertNotIn("HA_RELAY_CAPABILITY", text)
-
     def test_run_task_puts_no_key_in_the_environment(self):
         source = Path(server.__file__).read_text(encoding="utf-8")
         # The exchange's stages (preflight, launch, run_task) sit between these two lines of server.py.
         body = source[source.index("class Cancelled("):source.index("def _run_background_task(")]
         self.assertNotIn("_CAPABILITY", body)
-        self.assertIn("env=codex_env(),", body)
+        self.assertIn("env=without_remote_control(codex_env()),", body)
 
 
 # The collab tools in which the model writes the receiver (CollabAgentTool, app-server-protocol at rust-v0.166.0).
@@ -340,12 +325,12 @@ class SubAgentThreads(unittest.TestCase):
         self.session(events)._item("item/completed", collab_item("spawnAgent", [CHILD, 5]))
         self.assertEqual(events, [{"type": "agent.threads", "parent": CHAT, "threads": [CHILD]}])
 
-    def test_r10_another_thread_spawn_is_not_reported(self):
+    def test_another_thread_spawn_is_not_reported(self):
         events = []
         self.session(events)._item("item/completed", collab_item("spawnAgent", [CHILD], sender=OTHER))
         self.assertEqual(events, [])
 
-    def test_r1_r2_a_model_written_receiver_is_not_reported(self):
+    def test_a_model_written_receiver_is_not_reported(self):
         for tool in MODEL_TARGETED_TOOLS:
             for method in ("item/started", "item/completed"):
                 with self.subTest(tool=tool, method=method):
@@ -408,7 +393,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         self.assertEqual(holder["session_id"], CHAT)
         self.assertEqual(tool_threads.CHATS.task_for(CHAT), "a")
 
-    def test_r9_the_chat_binds_its_spawned_sub_agent(self):
+    def test_the_chat_binds_its_spawned_sub_agent(self):
         session, _holder = self.exchange("a", CHAT)
         session._item("item/completed", collab_item("spawnAgent", [CHILD]))
         self.assertEqual(tool_threads.CHATS.task_for(CHILD), "a")
@@ -419,7 +404,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         session.on_event({"type": "agent.threads", "parent": OTHER, "threads": [CHILD]})
         self.assertIsNone(tool_threads.CHATS.task_for(CHILD))
 
-    def test_r3_to_r6_a_model_written_target_cannot_take_another_chat(self):
+    def test_a_model_written_target_cannot_take_another_chat(self):
         for tool in ("sendInput", "wait"):
             with self.subTest(tool=tool):
                 self.setUp()
@@ -434,14 +419,14 @@ class TheWorkerBindsAndReleases(TwoChats):
                 tool_threads.CHATS.release("a")
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")                           # R5
 
-    def test_r7_a_stray_key_field_never_names_a_chat(self):
+    def test_a_stray_key_field_never_names_a_chat(self):
         with self.assertRaises(ValueError):
             self.checks.dispatch({"operation": "unsupported", "capability": self.checks.capabilities["a"]})
         self.checks.dispatch({"operation": "unsupported", "thread_id": CHAT,
                               "capability": self.checks.capabilities["b"]})
         self.assertFalse(server.tasks["b"].get("verification"))
 
-    def test_r8_a_key_field_neither_opens_nor_closes_a_chat(self):
+    def test_a_key_field_neither_opens_nor_closes_a_chat(self):
         # The chat socket reads no key; the thread id alone names the chat.
         self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
         self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))

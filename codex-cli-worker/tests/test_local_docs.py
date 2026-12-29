@@ -168,20 +168,21 @@ class DownloadTests(LocalDocsTestCase):
 
     def test_git_runs_without_home_assistant_credentials_or_prompts(self) -> None:
         """Git gets no Home Assistant token or address and no saved Git settings, cannot prompt, and has a time limit."""
-        self.options["HA_TOKEN"] = "long-lived-token"
-        self.options["ha_url"] = "http://homeassistant:80"
-        self.assertIn("HA_URL", server.codex_env())
+        value = "x" * 40
         completed = subprocess.CompletedProcess([], 0, stdout="abc\n", stderr="")
         with (
-            patch.dict(server.os.environ, {"SUPERVISOR_TOKEN": "supervisor", "HASSIO_TOKEN": "hassio"}),
+            patch.dict(server.os.environ, dict.fromkeys(("SUPERVISOR_TOKEN", "HASSIO_TOKEN"), value)),
             patch.object(server.subprocess, "run", return_value=completed) as run,
         ):
+            # Codex itself has the key; this Git talks to the internet and does not.
+            self.assertIn(value, server.codex_env().values())
             self.assertEqual(server._ha_docs_git("rev-parse", "HEAD"), "abc")
 
         self.assertEqual(run.call_args.args[0], ["git", "rev-parse", "HEAD"])
         env = run.call_args.kwargs["env"]
         for key in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN", "HA_URL"):
             self.assertNotIn(key, env)
+        self.assertNotIn(value, env.values())
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
         self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")

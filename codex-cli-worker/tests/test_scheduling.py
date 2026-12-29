@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -53,7 +54,7 @@ def open_exchange(test, task_id):
 class FakeWorker:
     def __init__(self):
         self.tasks = {}; self.sent = []; self.blocked = False
-    def busy(self):
+    def busy(self, chat_id=''):
         return self.blocked
     def snapshot(self, task_id):
         return self.tasks.get(task_id)
@@ -305,6 +306,139 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(self.request_owner('POST', route + '/delete', {}).status_code, 200)
         self.assertEqual(self.request_owner('GET', '/schedules').json['schedules'], [])
 
+    def test_owner_saves_each_of_the_four_modes(self):
+        """A new schedule and an edit take each mode, Full access also while its switch is off."""
+        for switch in (False, True):
+            for mode in ('default', 'auto-review', 'read-only', 'full-access'):
+                with self.subTest(mode=mode, switch=switch), \
+                        patch.object(server.full_access, 'is_on', return_value=switch):
+                    made = self.request_owner('POST', '/schedules', proposal(mode=mode))
+                    self.assertEqual((made.status_code, made.json['schedule']['mode']), (201, mode))
+                    other = self.request_owner('POST', '/schedules', proposal()).json['schedule']
+                    edited = self.request_owner('PATCH', '/schedules/' + other['id'], proposal(mode=mode))
+                    self.assertEqual((edited.status_code, edited.json['schedule']['mode']), (200, mode))
+                    saved = {row['id']: row['mode'] for row in self.service.engine().store.schedules()}
+                    self.assertEqual((saved[made.json['schedule']['id']], saved[other['id']]), (mode, mode))
+
+    def exchange_settings(self, task_id):
+        """Return what Codex would get for the chat's current exchange, and then end that exchange."""
+        proc = types.SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
+        with patch.object(server, 'AppServerSession') as constructor, patch.object(server, 'CONFIG_ROOT', self.root):
+            server.create_approval_session(task_id, proc, 'Sample prompt', self.root / 'final.json', None, {}, server.task_options(task_id))
+        thread, turn = (constructor.call_args.kwargs[name] for name in ('thread_params', 'turn_params'))
+        self.assertEqual((thread['approvalPolicy'], thread['approvalsReviewer']),
+                         (turn['approvalPolicy'], turn['approvalsReviewer']))
+        server.update_task(task_id, status='completed')
+        server.active_task_runners.discard(task_id)
+        return thread['sandbox'], turn['sandboxPolicy']['type'], turn['approvalPolicy'], turn['approvalsReviewer']
+
+    def test_only_the_owners_wider_modes_are_not_narrowed_by_a_read_only_chat(self):
+        """Each run continues one Read only chat; the owner's next message there is Read only again."""
+        chat = 'sample-chat'
+        read_only = ('read-only', 'readOnly', 'on-request', 'user')
+        automatic = ('workspace-write', 'workspaceWrite', 'on-request', 'auto_review')
+        full = ('danger-full-access', 'dangerFullAccess', 'never', 'user')
+        server.tasks[chat] = {
+            'task_id': chat, 'status': 'completed', 'title': 'Sample chat', 'prompt': 'First message',
+            'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'permission_mode': 'read-only',
+            'current_turn_id': 'first', 'turns': [{'turn_id': 'first', 'message': 'First message', 'status': 'completed'}]}
+        for item in (patch.object(server, 'session_available', return_value=True),
+                     patch.object(self.service.worker, 'session_available', return_value=True)):
+            item.start(); self.addCleanup(item.stop)
+
+        def owner_message():
+            sent = self.request_owner('POST', f'/tasks/{chat}/continue', {'message': 'Thanks'})
+            self.assertEqual(sent.status_code, 200)
+
+        for what, mode, by_owner, switch, expected in (
+            ('Approve for me of the owner', 'auto-review', True, False, automatic),
+            ('Ask for approval of the owner', 'default', True, False, read_only),
+            ('a one-time wakeup that Codex set', 'default', False, False, read_only),
+            ('Full access with the switch off', 'full-access', True, False, read_only),
+            ('Full access with the switch on', 'full-access', True, True, full),
+        ):
+            with self.subTest(what), patch.object(server.full_access, 'is_on', return_value=switch):
+                item = proposal(mode=mode, spec={'kind': 'once', 'at': time.time() + 3600})
+                if by_owner:
+                    self.assertEqual(self.request_owner('POST', '/schedules', {**item, 'chat_id': chat}).status_code, 201)
+                else:
+                    owner_message()  # Codex sets the wakeup in an exchange that a person started.
+                    server.update_task(chat, status='running')
+                    thread = open_exchange(self, chat)
+                    answer = self.service.dispatch({'operation': 'propose_schedule', 'arguments': item, 'thread_id': thread})
+                    self.assertTrue(answer['approved'])
+                    self.assertEqual(self.exchange_settings(chat), read_only)
+                self.service.engine().tick(time.time() + 7200)
+                turn = server.current_turn(server.tasks[chat])
+                self.assertEqual((turn['task_source'], turn['background_mode']), ('schedule', mode))
+                self.assertEqual(self.exchange_settings(chat), expected)
+                owner_message()
+                self.assertEqual(self.exchange_settings(chat), read_only)
+
+    def test_a_due_run_waits_only_for_a_message_that_is_ready_to_start(self):
+        """A message held by its chat's question, or one whose chat works, does not stop the schedule of another chat."""
+        self.addCleanup(server.message_queue.clear)
+        server.read_options.return_value['simultaneous_chats'] = 2
+        available = patch.object(self.service.worker, 'session_available', return_value=True)
+        available.start(); self.addCleanup(available.stop)
+        store = self.service.engine().store
+        for what, status, starts in (('held by a question', 'waiting_for_input', True),
+                                     ('its chat works', 'running', True),
+                                     ('ready to start', 'completed', False)):
+            with self.subTest(what):
+                server.tasks.clear(); server.active_task_runners.clear(); server.message_queue.clear()
+                for chat, state in (('message-chat', status), ('schedule-chat', 'completed')):
+                    server.tasks[chat] = {
+                        'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
+                        'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
+                        'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
+                entry = {'queue_id': 'a' * 32, 'task_id': 'message-chat', 'turn_id': 'b' * 32, 'message': 'Next message',
+                         'sent_during_turn_id': 'first'}
+                server.message_queue.append(entry)
+                before = len(store.runs())
+                schedule = store.save(proposal(chat_id='schedule-chat'), owner=True, now=time.time() - 3601)
+                self.service.engine().tick()
+                store.action(schedule['id'], 'delete', time.time())
+                sources = [turn.get('task_source') for turn in server.tasks['schedule-chat']['turns']]
+                self.assertEqual(sources, [None, 'schedule'] if starts else [None])
+                self.assertEqual(len(store.runs()) - before, int(starts), 'a run that waits leaves no line in the run log')
+                self.assertEqual(server.message_queue, [entry])
+                if not starts:
+                    with self.assertRaises(scheduling.Busy):
+                        self.service.runner.submit('new-chat', 'Sample prompt', 'default', 'Sample', schedule['id'])
+
+    def test_a_working_chat_holds_back_only_its_own_schedule(self):
+        """Two schedules are due and one place is free; a schedule whose chat works stays due without a log line."""
+        server.read_options.return_value['simultaneous_chats'] = 2
+        available = patch.object(self.service.worker, 'session_available', return_value=True)
+        available.start(); self.addCleanup(available.stop)
+        store = self.service.engine().store
+        for what, first_status, second_status, first_unfinished, second_runs in (
+            ('the chat of the first works', 'running', 'completed', False, 1),
+            ('the first has an unfinished run and the chat of the second works', 'waiting_for_input', 'running', True, 0),
+        ):
+            with self.subTest(what):
+                server.tasks.clear(); server.active_task_runners.clear()
+                for chat, state in (('first-chat', first_status), ('second-chat', second_status)):
+                    server.tasks[chat] = {
+                        'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
+                        'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
+                        'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
+                now = time.time()
+                first = store.save(proposal(chat_id='first-chat'), owner=True, now=now - 7400)
+                second = store.save(proposal(chat_id='second-chat'), owner=True, now=now - 3650)
+                if first_unfinished:  # Its next time is then 100 seconds ago, still before the second's.
+                    run = store.reserve(now - 3700, first['id'])
+                    store.started(run['id'], scheduling.Placed('first-chat', 'first'))
+                self.service.engine().tick(now)
+                logged = [run['schedule_id'] for run in store.runs()]
+                self.assertEqual(logged.count(first['id']), int(first_unfinished))
+                self.assertEqual(logged.count(second['id']), second_runs)
+                due = {row['id'] for row in store.schedules() if row['next_due'] <= now}
+                self.assertEqual(due, {first['id']} if second_runs else {first['id'], second['id']})
+                for schedule in (first, second):
+                    store.action(schedule['id'], 'delete', now)
+
     def test_agent_cannot_answer_native_approval_or_create_bypass_fields(self):
         call = self.agent()
         self.assertEqual(self.client.post('/tasks/sample/approvals/sample', json={'decision': 'allow'}).status_code, 401)
@@ -315,24 +449,6 @@ class SchedulingApiTests(unittest.TestCase):
                 call('propose_schedule', proposal(**data))
         self.assertEqual(self.service.engine().store.schedules(), [])
         server.start_background_task.assert_not_called()
-
-    def test_saved_readonly_task_still_refuses_an_invalid_global_policy(self):
-        task_id = 'synthetic-task'
-        server.tasks[task_id] = {'status': 'queued', 'task_source': 'schedule', 'background_mode': 'read-only'}
-        with patch.object(server, 'read_options', return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'danger-full-access'}), \
-             patch.object(server, 'fail_task_launch') as refused, \
-             patch.object(server, 'record_baseline') as baseline:
-            server.run_task(task_id, 'Inspect the sample configuration.')
-        refused.assert_called_once(); baseline.assert_not_called()
-
-    def test_policy_refusal_is_not_bypassed_by_a_due_schedule(self):
-        store = self.service.engine().store
-        store.save(proposal(), owner=True, now=NOW)
-        with patch.object(server.protected_policy, 'policy_problem', return_value='Synthetic policy refusal.'):
-            with self.assertRaises(ValueError):
-                self.service.engine().tick(NOW + 3601)
-        server.start_background_task.assert_not_called()
-        self.assertEqual(store.runs()[0]['status'], 'failed')
 
     def test_oversized_or_malformed_json_do_not_launch(self):
         self.assertEqual(self.client.post('/schedules', data='not json', content_type='application/json', headers=self.owner, environ_overrides=self.owner_env).status_code, 400)

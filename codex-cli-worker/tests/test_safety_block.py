@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_approvals
+import test_approvals_approval_api as approval_api
 from test_server import server
 from safety_block import MESSAGE, NEXT_STEP, SUMMARY, SafetyBlockSession, is_safety_block
 
@@ -108,10 +109,43 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(self.session.safety_blocked)
 
 
+class SharedConnectionTests(unittest.TestCase):
+    """The worker's session class on the live process, where the turn can go on after the session closed."""
+
+    def setUp(self):
+        self.writer = test_approvals.Transport()
+        self.session = server.AppServerSession(
+            self.writer, lock=threading.RLock(), thread_params={"threadId": "thread"}, turn_params={},
+            on_event=lambda event: None, on_approvals=lambda records: None, on_final=lambda text: None,
+            is_active=lambda: True, redact=lambda text: text, owns_connection=False,
+        )
+        self.session.start()
+        self.reply = {"id": self.writer.messages()[0]["id"], "result": {"turn": {"id": "turn"}}}
+
+    def interrupts(self):
+        return [message["params"] for message in self.writer.messages() if message.get("method") == "turn/interrupt"]
+
+    def test_a_stop_before_the_reply_to_turn_start_interrupts_the_turn_once(self):
+        self.session.close()
+        self.assertEqual(self.interrupts(), [])
+        self.session.receive(self.reply)
+        self.session.receive({"method": "turn/completed", "params": {
+            "threadId": "thread", "turn": {"id": "turn", "status": "interrupted"}}})
+        self.assertEqual(self.interrupts(), [{"threadId": "thread", "turnId": "turn"}])
+        self.assertFalse(self.session.turn_running)
+
+    def test_a_block_that_ends_the_turn_sends_no_interrupt(self):
+        self.session.receive(self.reply)
+        self.session.receive(block_event("turn/completed"))
+        self.assertTrue(self.session.safety_blocked)
+        self.assertEqual(self.interrupts(), [])
+        self.assertFalse(self.session.turn_running)
+
+
 class WorkerTests(unittest.TestCase):
     def run_blocked_task(self, method):
         """Use the existing bidirectional fake process with a typed block instead of its generic failure."""
-        harness = test_approvals.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
+        harness = approval_api.ApprovalRunTests("test_failed_turn_still_reviews_edits_and_recovery")
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         process = harness.process(failure="failed")
@@ -130,7 +164,7 @@ class WorkerTests(unittest.TestCase):
              patch.object(server, "fire_ha_event", return_value=(True, "")) as event, \
              patch.object(server, "notify", REAL_NOTIFY), \
              patch.object(server, "call_ha_service", return_value=(True, "")) as service, \
-             patch.object(server, "diff_manifests", wraps=server.diff_manifests) as review:
+             patch.object(server, "drop_credential_backups", wraps=server.drop_credential_backups) as review:
             server.run_task("task", "Read history")
         return copy.deepcopy(server.tasks["task"]), launch, event, service, review, process, harness
 

@@ -15,16 +15,28 @@ on a test Home Assistant first.
 
 ## What it does
 
-- A chat page in Home Assistant, with saved conversations and a task queue. Codex works in a sandbox.
+- A chat page in Home Assistant, with saved conversations. Two chats can work at the same time, and further messages
+  wait in a queue. Codex works in a sandbox.
+- Codex can help you [build an automation or add a device](codex-cli-worker/DOCS.md#build-an-automation-or-add-a-device).
+- [Slash commands](codex-cli-worker/DOCS.md#slash-commands) in the message box, such as `/compact` to shorten a long
+  chat, and [your own skills](codex-cli-worker/DOCS.md#skills) in a folder that is in the app's backup.
+- [Pictures](codex-cli-worker/DOCS.md#pictures): attach one, let Codex make one, or have one cropped, resized or converted.
+- You choose the [folder that Codex works in](codex-cli-worker/DOCS.md#your-files).
+- A [terminal](codex-cli-worker/DOCS.md#terminal-advanced) with the Codex command line, for administrators. It is off
+  until you turn it on.
 - In Ask for approval, the default mode, Codex edits files in your configuration folder without a question. It asks before a command
   that uses the network, a write outside your configuration folder, `/share`, `/media` and the app's own folder
   (`/addon_config`, where its `AGENTS.md` is), or a change to a device. Only an administrator can answer. The other
   [permission modes](#permission-modes) ask less or more.
+- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
+  `HA_TOKEN`) is in the environment of its commands, it uses the Home Assistant MCP server first, and for the rest
+  the shell with `ha`, `curl` and `ha-ws`. In Ask for approval each command that uses the key shows a card
+  ([How Codex works with Home Assistant](codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant)).
 - Codex is told to save the earlier copy of a file before it changes it, and the chat lists the copies it saved. A
   copy can be missing, and `secrets.yaml` and the files under `.storage` (dashboards kept there too) are never
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
-- After a change to YAML, the app asks Home Assistant to check the configuration, unless you turned that option off
-  or Home Assistant cannot run the check. The chat says which ([Validation](docs/app-reference.md#validation)).
+- Codex is told to check YAML changes; some changes need Home Assistant's full configuration check. The app runs no
+  check of its own when a turn ends ([Validation](docs/app-reference.md#validation)).
 - The Codex program is pinned and never updates itself.
 
 ## Quick start
@@ -33,7 +45,7 @@ on a test Home Assistant first.
    **Repositories**.
 2. Install and start **Codex for Home Assistant**.
 3. Restart Home Assistant when the notification asks.
-4. Add **Discovered: Codex** under **Settings** > **Devices & services**.
+4. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**.
 5. Open the chat and [sign in](#sign-in).
 
 Start with the app (step 1). The Marketplace and HACS install only the integration, which does nothing without the
@@ -70,9 +82,9 @@ and workspace access vary. See [OpenAI's current availability](https://help.open
 2. **Install and start the app.** Install **Codex for Home Assistant**, read its options and start it. At start, the
    app installs the Codex integration of the same version in `/homeassistant/custom_components/codex_cli`.
 3. **Restart Home Assistant once.** A notification asks for it: **Settings** > **System** > restart.
-4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex**. Choose **Add**. It
-   finds the app by itself; there is no address or token to enter. If nothing is shown, choose **Add integration** >
-   **Codex**.
+4. **Add the integration.** **Settings** > **Devices & services** shows **Discovered: Codex for Home Assistant**.
+   Choose **Add**. It finds the app by itself; there is no address or token to enter. If nothing is shown, choose
+   **Add integration** > **Codex for Home Assistant**.
 5. **Sign in.** Choose **Open Web UI** on the app page to open the chat. You can turn on **Show in sidebar** there.
    Then follow [Sign-in](#sign-in).
 
@@ -83,8 +95,8 @@ notification buttons. The web page opens only through Home Assistant Ingress; th
 (`install_integration`) first. Then do one of these, and restart Home Assistant:
 
 - Home Assistant 2026.11 or later: in the **Marketplace**, add `https://github.com/fatherdoctor/ha_codex` as a
-  custom repository with the category **Integration**, and install **Codex**. The Marketplace takes the integration
-  only; it does not list apps, so install the app first from **Settings** > **Apps**.
+  custom repository with the category **Integration**, and install **Codex for Home Assistant**. The Marketplace
+  takes the integration only; it does not list apps, so install the app first from **Settings** > **Apps**.
 - Older releases: add the same custom repository in HACS as an **Integration**.
 - By hand: copy `custom_components/codex_cli` to `/config/custom_components/codex_cli`.
 
@@ -98,9 +110,9 @@ The app's own install of the integration (steps 2 to 4) needs nothing else.
 
 - **The app does not install or update.** The image for that version is not published yet. Wait and try again, or
   [report it](#reporting-a-problem-and-testing).
-- **Marketplace or HACS does not offer Codex, or the download fails.** That route needs a GitHub release of this
-  repository that holds `codex_cli.zip`, and a version can have an image and no such release. Let the app install the
-  integration, or copy the folder by hand.
+- **Marketplace or HACS does not offer Codex for Home Assistant, or the download fails.** That route needs a
+  GitHub release of this repository that holds `codex_cli.zip`, and a version can have an image and no such release.
+  Let the app install the integration, or copy the folder by hand.
 
 Every app option is in [docs/app-reference.md](docs/app-reference.md).
 
@@ -121,10 +133,10 @@ How releases are tested and how a bad release is undone: [docs/updates-and-rollb
 
 ## Uninstalling
 
-1. **Settings** > **Devices & services** > **Codex**. Delete the integration entry.
+1. **Settings** > **Devices & services** > **Codex for Home Assistant**. Delete the integration entry, **Codex**.
 2. Uninstall **Codex for Home Assistant** under **Settings** > **Apps**.
 3. Uninstalling the app does not remove the integration. Delete `/config/custom_components/codex_cli` (or remove
-   **Codex** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
+   **Codex for Home Assistant** in the Marketplace or HACS if you installed it there), and restart Home Assistant.
 
 The chats and their logs are in the app's private folder (`/data/codex_tasks`), which uninstalling the app removes.
 
@@ -134,24 +146,26 @@ You ask: "Turn the porch light on at sunset and off at 11 pm."
 
 ```mermaid
 flowchart LR
-    A[You write in the chat] --> B[Codex reads your configuration]
-    B --> C[Codex writes the automation]
-    C --> D{Does the step need your permission?}
-    D -- no --> E[Codex reloads automations and names the action]
-    D -- yes --> F[Permission needed card: Allow once or Deny]
-    F --> E
-    E --> G[Chat shows what changed and which files can be restored]
+    A[You write in the chat] --> B[Codex looks up the porch light]
+    B --> C[Codex edits the automation in automations.yaml]
+    C --> D[Card for the check and the reload]
+    D -- Allow once --> E[The check runs and the automation reloads]
+    D -- Deny --> F[The step does not run; Codex says so]
+    E --> G[Codex reports the result]
 ```
 
-1. You write the request. Codex reads your files and the local copy of the Home Assistant documentation. It may ask a
-   question and offer two or three short answers as buttons.
-2. Codex edits the automation file. In the default `workspace-write` mode, an edit inside your configuration folder
-   needs no permission. Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
-3. Codex asks to reload automations. A permission card shows the action, and you choose **Allow once** or **Deny**.
-4. Codex runs Home Assistant's configuration check after a YAML change, and the chat shows the result. The app
-   runs no check of its own when the turn ends.
-5. You read the summary. If you do not like it, ask Codex to undo it, or restore the saved earlier copy if the chat
-   lists one.
+These are the steps in Ask for approval, the default mode.
+
+1. You write the request. Codex looks up the light by its name in Home Assistant and asks if the name is ambiguous.
+2. Codex keeps a copy of `automations.yaml` and edits the automation in it. A write in your configuration folder
+   needs no card.
+3. Codex checks the automation, reloads it and reads it back. In Ask for approval, Codex asks before running the
+   commands; **Deny** stops that step, and Codex says so.
+4. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
+
+For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
+For a new `!include` or a YAML file other than `automations.yaml`, `scripts.yaml` and `scenes.yaml`, Codex is told to
+run `ha core check`. The app runs no check of its own when the turn ends.
 
 Screenshots of these screens are in [screenshots/SCREENSHOTS.md](screenshots/SCREENSHOTS.md).
 
@@ -173,6 +187,10 @@ and **Deny**. Only a Home Assistant administrator can answer it. A command or fi
 chat**: Codex then repeats that same command, or changes those same files, without asking again until the chat is
 paused or the app restarts.
 
+A question that a tool asks is a card with fields or with a link: only an administrator can answer it, the answer goes
+to the tool and stays in the chat, and a form is declined if it asks for a date, an email address,
+a web address or more than one choice from a list.
+
 ## Safety
 
 Codex's own permission modes and the sandbox are the protection, as in the Claude add-on. The app adds no command
@@ -183,6 +201,8 @@ check of its own.
   to your `AGENTS.md`.
 - **Complete cards.** A command or file change that is incomplete, too large or redacted can be denied but never
   allowed: its card has no **Allow once** button.
+- **The terminal is separate.** It is off by default, and only an administrator can open it. A command typed there has
+  no sandbox and shows no card.
 - **A protected policy.** The allowed modes come from a file inside the app image. Options and chats cannot loosen it.
 
 What the safeguards do not do:
@@ -195,7 +215,9 @@ What the safeguards do not do:
 - Backups depend on Codex following its instructions, and `secrets.yaml` and the files under `.storage` are never
   copied. Keep your own Home Assistant backups.
 
-The app asks for no host networking, Docker access or elevated Supervisor roles, and it keeps AppArmor on. Your
+The app asks for no host networking and no Docker access, and it keeps AppArmor on. It asks for one Supervisor
+role, `manager`, so that Codex can install, update, start, stop, restart and uninstall apps (add-ons) when you allow
+it; see [Managing apps](docs/app-reference.md#managing-apps-add-ons). Your
 `/homeassistant` folder is mounted for writing, because editing it is the purpose of the app. More detail:
 [Security Model](docs/app-reference.md#security-model), [Sandbox](docs/app-reference.md#sandbox) and
 [Backups](docs/app-reference.md#backups).
@@ -224,7 +246,9 @@ or a custom interval, cron rule or single time, in your Home Assistant time zone
 - A schedule you save is approved when you save it. Codex can only propose a repeating schedule; it stays off until
   an administrator reads the full prompt and approves it. A one-time wakeup that Codex proposes runs at its time
   without approval, in the chat it came from.
-- A scheduled run asks for permission like any other run and waits for you in its chat.
+- Nobody attends a scheduled run, so a step that needs a permission is refused at once. The run finishes what it can,
+  and its chat shows the refused step with **Do it now**. For a job that changes the house with nobody there, see
+  [Unattended jobs](docs/unattended-jobs.md).
 - Limits: 100 approved schedules, 24 runs per schedule per UTC day, and 64 scheduled runs per UTC day.
 
 Details: [Scheduled runs](docs/app-reference.md#scheduled-runs).
@@ -258,9 +282,10 @@ starter Assist script is in [examples/scripts.yaml](examples/scripts.yaml).
 
 | What you see | What to do |
 |---|---|
-| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
+| A line at the top of the chat says the integration is missing, old or not connected | Restart Home Assistant if a notification asks for it, then add **Codex for Home Assistant** under **Devices & services**. If you installed the integration yourself, update it to the app's version. |
 | A banner offers **Sign in** | The sign-in is missing, ended or rejected. Sign in again. |
 | A request waits and nothing moves | A permission card is open. Open the chat and answer it. |
+| **Connection lost. Reconnecting…** | The page does not reach the app. The buttons on cards are off until it does; then the line goes away by itself. See [When the connection is lost](codex-cli-worker/DOCS.md#when-the-connection-is-lost). |
 | A task stops with no output for 10 minutes | The stall limit (`task_stall_seconds`) ended it. A quiet long command can trigger it. Raise the limit. |
 | A task fails before it starts, with a sandbox error | The host may not allow the sandbox. See [the sandbox test steps](codex-cli-worker/SANDBOX_TESTING.md). |
 | An answer is wrong or a change broke something | Restore the saved earlier copy that the chat lists, or use a Home Assistant backup. |
@@ -272,6 +297,15 @@ of the release that the project started from ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.7.0 | Remote Control is back and off until an administrator turns it on; Codex has the app's own access to Home Assistant; question cards; typed text stays after a reload; faster changes to one automation, script or scene. |
+| 0.7.0-beta.7 | A test build of 0.7: Remote Control is part of the full release, text and PDF files can be sent again over http, and three sentences of the documents are corrected. |
+| 0.7.0-beta.6 | A test build of 0.7: a narrower list of folders left out of a backup, the newest Home Assistant log lines, and two clearer texts on the page. |
+| 0.7.0-beta.5 | A test build of 0.7: faster changes of one automation, script or scene, and clearer words for Remote Control. |
+| 0.7.0-beta.4 | A test build of 0.7: no second "Go ahead" question, and "Take back" for a chat that your phone holds. |
+| 0.7.0-beta.3 | A test build of 0.7: Stop also ends the helpers that Codex started in a chat. |
+| 0.7.0-beta.2 | A test build of 0.7: Codex works with Home Assistant as in the Claude Code add-on, through the Home Assistant MCP server and the shell. |
+| 0.7.0-beta.1 | A test build of 0.7: what 0.6.1-beta.1 had, a card for questions with choices, a dot on answers not yet seen, a line when the connection is lost, and Remote Control back. Turn on the backup in the update window, and restart Home Assistant once after the update. |
+| 0.6.1-beta.1 | A test build with parts of 0.7: a terminal with the Codex command line, your own skills, slash commands, a choice of working folder, two chats at once, guides for a new automation or device, and picture editing. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on a touch screen; a schedule in three choices, and scheduled runs that never wait for a permission; GitHub in three steps. Turn on the backup in the update window, and restart Home Assistant once after the update. |
 | 0.5.1 | Codex works from `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex does not call Home Assistant's own address itself, except for the API call that the Home Assistant access token option allows; settings polish. |
 | 0.5.0 | Four permission modes named as in the ChatGPT desktop app; the account's default model and a model picker; downloadable files; schedules that continue their chat; the Home Assistant MCP server on by default; chats in the app's private folder with retention; answers that lead with the result, with work steps folded. Remote Control is paused. |

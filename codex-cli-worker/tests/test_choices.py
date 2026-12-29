@@ -22,6 +22,8 @@ class ChoiceTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        # These tests are about one chat at a time; test_parallel_chats.py has the cases with two.
+        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
         self.stack.enter_context(patch.dict(server.tasks, clear=True))
         for name, value in (("running_processes", {}), ("message_queue", [])):
             self.stack.enter_context(patch.object(server, name, value))
@@ -67,7 +69,6 @@ class ChoiceTests(unittest.TestCase):
         process = StubAppServer(session, final)
         with (
             patch.object(server, "CONFIG_ROOT", self.root),
-            patch.object(server, "build_manifest", return_value={}),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server, "validate_changed_files", return_value=[]),
@@ -93,6 +94,15 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["choices"], {"type": "array", "items": {"type": "string"}})
         self.assertIn("choices", server.PAGE_INSTRUCTIONS)
 
+    def test_the_answer_schema_explains_its_fields_and_stays_strict(self):
+        """Codex reads what each text field is for, and the schema keeps the form that strict output needs."""
+        schema = server.FINAL_RESPONSE_SCHEMA
+        for name in ("status", "summary", "question", "details"):
+            with self.subTest(field=name):
+                self.assertTrue(schema["properties"][name].get("description"))
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(set(schema["required"]), set(schema["properties"]))
+
     def test_question_with_choices_is_stored_and_published_with_its_turn(self):
         """A question's choices are saved on the task and its turn, and go out in the event and the notification."""
         task_id = self.create()
@@ -111,6 +121,36 @@ class ChoiceTests(unittest.TestCase):
         question.assert_called_once_with(task_id, turn_id, "Remove the duplicate?", choices)
         latest = self.client.get("/status", headers=self.headers).json["latest_task"]
         self.assertEqual((latest["choices"], latest["current_turn_id"]), (choices, turn_id))
+
+    def test_the_turn_carries_the_times_the_page_reads_for_its_line(self):
+        """Each exchange keeps its own duration, including one that ends with a question."""
+        answer = {"status": "completed", "summary": "Removed it.", "question": "", "details": "", "choices": []}
+        question = {"status": "needs_input", "summary": "Two are duplicates.", "question": "Remove one?",
+                    "details": "", "choices": ["Go ahead"]}
+        ends = (("an answer", answer), ("a question", question),
+                ("a failure", {"status": "failed", "summary": "The file is locked", "question": "", "details": ""}))
+        for name, final in ends:
+            with self.subTest(name):
+                task_id = self.create()
+                self.run_codex(task_id, final)
+                turn = server.tasks[task_id]["turns"][0]
+                self.assertTrue(turn.get("started_at"), name)
+                self.assertGreaterEqual(turn["completed_at"], turn["started_at"], name)
+                self.assertEqual(bool(server.tasks[task_id]["completed_at"]), final["status"] != "needs_input", name)
+        task_id = self.create()
+        self.run_codex(task_id, question)
+        asked_end = server.tasks[task_id]["turns"][0]["completed_at"]
+        server.update_task(task_id, title="Duplicate automations")
+        asked_turn = server.tasks[task_id]["current_turn_id"]
+        # The reply opens the second exchange; a run alone would write the answer over the question's turn.
+        reply = self.post(f"/tasks/{task_id}/reply", {"reply": "Go ahead", "turn_id": asked_turn})
+        self.assertEqual(reply.status_code, 200, reply.json)
+        self.run_codex(task_id, answer, reply="Go ahead")
+        turns = server.tasks[task_id]["turns"]
+        self.assertEqual(len(turns), 2)
+        self.assertTrue(turns[1].get("completed_at"))
+        self.assertEqual(turns[0]["completed_at"], asked_end)
+        self.assertLessEqual(asked_end, turns[1]["started_at"])
 
     def test_choices_are_kept_only_for_a_question(self):
         """An answer that asks nothing has no choices, whatever Codex put in the list."""

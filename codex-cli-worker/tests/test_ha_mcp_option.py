@@ -3,7 +3,7 @@
 The server reads Home Assistant with the Supervisor token, which has full rights. These tests check that
 Codex is offered hass-mcp's read tools approved ahead and its write tools on prompt, each write with a page
 card; that a tool not sorted into a list is never offered; that a scheduled run gets the same server as a page chat; that the option turns all of it off; and that the token
-reaches the server without a place a command Codex runs could read it. All data here is invented.
+reaches the server and is on no command line. All data here is invented.
 """
 from __future__ import annotations
 
@@ -27,13 +27,12 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 import approvals
 import hass_mcp
 import hass_mcp_launch
-import remote_control as rc
 
 WORKER = Path(__file__).resolve().parents[1]
 PREFIX = f"mcp_servers.{hass_mcp.SERVER_NAME}."
 FAKE_TOKEN = "invented-supervisor-token-0123456789abcdef"
 
-# Every tool of hass-mcp 0.6.0 (app/server.py of the pinned wheel, sha256 37ad047c...0be8). When the pin moves,
+# Every tool of hass-mcp 0.6.4 (app/server.py at the tag v0.6.4; pinned wheel sha256 5800d127...436f). When the pin moves,
 # this list moves with it, and each new tool goes into READ_TOOLS or WRITE_TOOLS in hass_mcp.py.
 PINNED_TOOLS = {
     "add_card", "add_view", "call_service_tool", "domain_summary_tool", "entity_action", "get_dashboard_config",
@@ -64,6 +63,15 @@ class ToolListTests(unittest.TestCase):
         self.assertFalse(reads & writes)
         self.assertEqual(reads | writes, PINNED_TOOLS)
 
+    def test_the_pinned_tool_list_holds_29_tools_and_each_tool_once(self):
+        """The counts only: 29 tools, 17 read and 12 write, each named once, so the allow list offers 29 names.
+        A name taken for another is not what this shows; the pinned list above holds the names."""
+        self.assertEqual(len(PINNED_TOOLS), 29)
+        # The lengths, not the sets: a tool in a list twice would pass a set count and offer two entries.
+        self.assertEqual(len(hass_mcp.READ_TOOLS), 17)
+        self.assertEqual(len(hass_mcp.WRITE_TOOLS), 12)
+        self.assertEqual(len([*hass_mcp.READ_TOOLS, *hass_mcp.WRITE_TOOLS]), 29)
+
     def test_the_pin_is_the_same_in_the_module_the_dockerfile_and_the_requirements(self):
         dockerfile = (WORKER / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn(f"ARG HASS_MCP_VERSION={hass_mcp.VERSION}\n", dockerfile)
@@ -88,8 +96,7 @@ class ToolListTests(unittest.TestCase):
     def test_every_write_tool_is_on_prompt_on_every_launch(self):
         # A write tool with no mode would be "auto", whose question offers "Allow for this session".
         with patch.object(server, "read_options", return_value={}):
-            launches = {"page": server.build_app_server_args(),
-                        "relay": server.relay_tool_args()}
+            launches = {"page": server.build_app_server_args()}
         for name, args in launches.items():
             settings = server_settings(args)
             for tool in hass_mcp.WRITE_TOOLS:
@@ -107,10 +114,9 @@ class LaunchTests(unittest.TestCase):
 
     def launches(self, options):
         with patch.object(server, "read_options", return_value=options):
-            return {"page": server.build_app_server_args(),
-                    "relay": server.relay_tool_args()}
+            return {"page": server.build_app_server_args()}
 
-    def test_on_by_default_for_a_page_chat_and_the_relay(self):
+    def test_on_by_default_for_a_page_chat(self):
         for options in ({}, {"home_assistant_mcp": True}):
             launches = self.launches(options)
             with self.subTest(options=options):
@@ -119,9 +125,6 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(page["args"], [hass_mcp.LAUNCHER])
                 self.assertFalse(page["required"])
                 self.assertNotIn("env_vars", page)
-                relay = server_settings(launches["relay"])
-                self.assertEqual(relay["env_vars"], [hass_mcp.KEY_ENV])
-                self.assertEqual(relay["enabled_tools"], [*hass_mcp.READ_TOOLS, *hass_mcp.WRITE_TOOLS])
 
     def test_off_removes_the_server_everywhere(self):
         for name, args in self.launches({"home_assistant_mcp": False}).items():
@@ -138,38 +141,25 @@ class LaunchTests(unittest.TestCase):
 
 
 class TokenTests(unittest.TestCase):
-    """The token reaches hass-mcp, and no launch line, chat environment or shell command holds it."""
-
-    def relay_env(self, options):
-        with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN}), \
-                patch.object(server, "refresh_core_address"), \
-                patch.object(server, "read_options", return_value=options):
-            return rc.remote_env(server.relay_env())
+    """The token reaches hass-mcp and a chat's environment, and no launch line holds it."""
 
     def test_no_launch_line_holds_the_token(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN}), \
                 patch.object(server, "read_options", return_value={}):
-            for args in (server.build_app_server_args(), server.relay_tool_args()):
-                self.assertFalse([value for value in args if FAKE_TOKEN in value])
+            args = server.build_app_server_args()
+            self.assertFalse([value for value in args if FAKE_TOKEN in value])
 
-    def test_a_chat_environment_holds_no_token(self):
+    def test_a_chat_environment_holds_the_token_under_its_two_names_only(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": FAKE_TOKEN, hass_mcp.KEY_ENV: FAKE_TOKEN}), \
                 patch.object(server, "read_options", return_value={}):
             env = server.codex_env()
         self.assertNotIn(hass_mcp.KEY_ENV, env)
-        self.assertFalse([name for name, value in env.items() if FAKE_TOKEN in value])
-
-    def test_the_relay_gets_the_token_under_the_excluded_name_only_when_on(self):
-        self.assertEqual(self.relay_env({})[hass_mcp.KEY_ENV], FAKE_TOKEN)
-        self.assertNotIn(hass_mcp.KEY_ENV, self.relay_env({"home_assistant_mcp": False}))
-        with patch.object(server, "refresh_core_address"), patch.object(server, "read_options", return_value={}):
-            self.assertNotIn(hass_mcp.KEY_ENV, rc.remote_env(server.relay_probe_env()))
+        self.assertEqual({name for name, value in env.items() if FAKE_TOKEN in value}, {"SUPERVISOR_TOKEN", "HA_TOKEN"})
 
     def test_every_shell_exclude_covers_the_key_name(self):
         managed = tomllib.loads((WORKER / "gate" / "managed_config.toml").read_text(encoding="utf-8"))
-        for patterns in (managed["shell_environment_policy"]["exclude"], list(server.SHELL_EXCLUDED_ENV)):
-            self.assertTrue(any(fnmatch.fnmatchcase(hass_mcp.KEY_ENV, pattern) for pattern in patterns))
-        self.assertIn('shell_environment_policy.exclude=["HA_*_CAPABILITY"]', configured(server.relay_tool_args()))
+        patterns = managed["shell_environment_policy"]["exclude"]
+        self.assertTrue(any(fnmatch.fnmatchcase(hass_mcp.KEY_ENV, pattern) for pattern in patterns))
 
     def test_the_token_file_is_hidden_from_every_sandboxed_command(self):
         bwrap = (WORKER / "codex-bwrap").read_text(encoding="utf-8")

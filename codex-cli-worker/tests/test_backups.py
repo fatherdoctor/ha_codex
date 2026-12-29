@@ -1,13 +1,13 @@
-"""Per-file backups, the optional full snapshot, change detection, and backup cleanup."""
+"""Per-file backups, the backup list of the app, the optional full snapshot, and backup cleanup."""
 from __future__ import annotations
 
 import json
 import os
+import sys
 import tarfile
 import tempfile
-import time
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
@@ -23,13 +23,86 @@ def sha(path: Path) -> str:
     return server.file_hash(path)
 
 
+@contextmanager
+def audited(watch):
+    """Call watch(event, arguments) for each audit event of Python while the block runs, in every thread."""
+    active = [True]
+    sys.addaudithook(lambda event, arguments: watch(event, arguments) if active else None)  # It cannot be removed.
+    try:
+        yield
+    finally:
+        active.clear()
+
+
+# The paths the Supervisor matches in the app's backup: the app's data folder and the app's own folder, as they
+# stand on the host of the archive. The host part in front is made up; only the part from the app's folders on is
+# the app's. A run on a box reports the folder names of a real house and what one restore of a skill shows.
+DATA_FOLDER = PurePosixPath("/mnt/data/supervisor/apps/data/local_codex_cli")
+OWN_FOLDER = PurePosixPath("/mnt/data/supervisor/apps/config/local_codex_cli")
+SKILLS_FOLDER = OWN_FOLDER / "skills"
+
+
+def backup_patterns():
+    """The patterns of backup_exclude in config.yaml, in the order the file lists them."""
+    config = server.yaml.safe_load(Path(server.__file__).with_name("config.yaml").read_text(encoding="utf-8"))
+    return config["backup_exclude"]
+
+
+def left_out(path, patterns):
+    """True when the Supervisor leaves this path out of the app backup.
+
+    It matches every pattern from the right of the whole path with PurePath.match, and it does not enter a folder it
+    leaves out: a path is out when it or any folder above it matches a pattern.
+    """
+    folders = [folder for folder in (path, *path.parents)
+               if folder.is_relative_to(DATA_FOLDER) or folder.is_relative_to(OWN_FOLDER)]
+    return any(folder.match(pattern) for folder in folders for pattern in patterns)
+
+
+# One row for every pattern that names the data folder: the pattern in config.yaml, a folder below the data folder
+# that stays out of the backup, the same name below the app's own folder, and one of the owner's skill folders.
+BACKUP_EXCLUDE_ROWS = (
+    ("data/*/ha-docs*", DATA_FOLDER / "ha-docs", OWN_FOLDER / "ha-docs", SKILLS_FOLDER / "ha-docs-reader"),
+    ("data/*/ha-data*", DATA_FOLDER / "ha-data", OWN_FOLDER / "ha-data", SKILLS_FOLDER / "ha-data-audit"),
+    ("data/*/.ssh", DATA_FOLDER / ".ssh", OWN_FOLDER / ".ssh", SKILLS_FOLDER / ".ssh"),
+    ("data/*/github", DATA_FOLDER / "github", OWN_FOLDER / "github", SKILLS_FOLDER / "github"),
+)
+
+
+class BackupExcludeTests(unittest.TestCase):
+    """The list the Supervisor reads: the folders it names below the app's data folder go, and the app's own folder
+    with the owner's skills stays."""
+
+    def test_each_pattern_names_the_data_folder_and_nothing_of_the_apps_own_folder(self):
+        """Every row of the table above, read against the list in config.yaml."""
+        patterns = backup_patterns()
+        # A short form reaches from the right, so it took a folder of the same name below the app's own folder too.
+        for short in ("*/ha-docs*", "*/ha-data*", "*/.ssh", "*/github"):
+            self.assertNotIn(short, patterns, f"config.yaml still takes the app's own folder out: {short}")
+        for pattern, below_data, below_own_folder, skill in BACKUP_EXCLUDE_ROWS:
+            with self.subTest(pattern=pattern):
+                self.assertIn(pattern, patterns, f"config.yaml no longer lists {pattern}")
+                self.assertTrue(left_out(below_data, patterns), below_data)
+                self.assertFalse(left_out(below_own_folder, patterns), below_own_folder)
+                self.assertFalse(left_out(skill, patterns), skill)
+
+    def test_the_list_decides_only_inside_the_apps_two_folders(self):
+        """A folder above them is not the app's, so no pattern of the list reaches it; the same name inside is.
+
+        The first path is made up: it only shows where the list stops. The rule is the one
+        test_attachments.py states for the paths the Supervisor archives.
+        """
+        patterns = backup_patterns()
+        self.assertFalse(left_out(PurePosixPath("/backup/chat_uploads/turn1/picture.png"), patterns))
+        self.assertTrue(left_out(DATA_FOLDER / "chat_uploads" / "turn1" / "picture.png", patterns))
+
+
 class SSHBackupExclusionTests(unittest.TestCase):
     """Keep persistent connection credentials out of Supervisor app archives."""
 
     def test_ssh_directory_is_pruned_from_app_backup(self):
-        """Prune nested SSH keys with archive-relative or host-prefixed filter paths."""
-        config = server.yaml.safe_load(Path(server.__file__).with_name("config.yaml").read_text(encoding="utf-8"))
-        exclusions = config["backup_exclude"]
+        """Prune the whole SSH folder: nothing of it and nothing below it enters the archive."""
+        patterns = backup_patterns()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "app-data"
@@ -38,22 +111,21 @@ class SSHBackupExclusionTests(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text("fixture", encoding="utf-8")
 
-            for prefix in ("archive", "host"):
-                with self.subTest(prefix=prefix):
-                    def exclude(info):
-                        """Prune matching directories before visiting any of their contents."""
-                        filter_path = PurePosixPath(info.name)
-                        if prefix == "host":
-                            filter_path = PurePosixPath(data.as_posix()) / filter_path.relative_to("data")
-                        return None if any(filter_path.match(pattern) for pattern in exclusions) else info
+            def exclude(info):
+                """Prune matching directories before visiting any of their contents."""
+                # The Supervisor matches the whole path on the host, not the name inside the archive.
+                folder = DATA_FOLDER
+                if info.name != "data":
+                    folder = DATA_FOLDER / PurePosixPath(info.name).relative_to("data")
+                return None if left_out(folder, patterns) else info
 
-                    with tarfile.open(root / "app.tar", "w") as archive:
-                        archive.add(data, arcname="data", filter=exclude)
-                    with tarfile.open(root / "app.tar") as archive:
-                        names = archive.getnames()
-                    self.assertIn("data/.ssh-notes", names)
-                    self.assertIn("data/tasks/kept.txt", names)
-                    self.assertFalse(any(name == "data/.ssh" or name.startswith("data/.ssh/") for name in names), names)
+            with tarfile.open(root / "app.tar", "w") as archive:
+                archive.add(data, arcname="data", filter=exclude)
+            with tarfile.open(root / "app.tar") as archive:
+                names = archive.getnames()
+        self.assertIn("data/.ssh-notes", names)
+        self.assertIn("data/tasks/kept.txt", names)
+        self.assertFalse(any(name == "data/.ssh" or name.startswith("data/.ssh/") for name in names), names)
 
 
 class CredentialCopyTests(unittest.TestCase):
@@ -88,18 +160,38 @@ class CredentialCopyTests(unittest.TestCase):
 class BackupFolderTests(unittest.TestCase):
     """Where Codex is told to put its copies, and when it is not told at all."""
 
+    def test_backup_folder_follows_the_chat_mode_and_app_option(self):
+        cases = (
+            ("full-access", "workspace-write", True),
+            ("full-access", "read-only", True),
+            ("read-only", "workspace-write", False),
+            ("read-only", "read-only", False),
+            ("default", "workspace-write", True),
+            ("default", "read-only", False),
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(server, "task_root", return_value=Path(temp)),
+            patch.object(server.full_access, "is_on", return_value=True),
+            patch.dict(server.tasks, clear=True),
+        ):
+            for mode, option, expected in cases:
+                with self.subTest(mode=mode, option=option):
+                    server.tasks["chat"] = {"permission_mode": mode}
+                    run_dir = Path(temp) / mode / option
+                    with patch.object(server, "read_options", return_value={"codex_sandbox": option}):
+                        options = server.task_options("chat")
+                    server.make_backup_dir("chat", run_dir, options)
+                    self.assertEqual((run_dir / "backups").is_dir(), expected)
+
     def test_folder_depends_on_the_sandbox_and_the_task_folder(self):
         """Codex gets a backup folder only where its sandbox lets it write."""
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
-            inside = data / "codex_tasks" / "t" / "turns" / "a"
             outside = Path(temp) / "config" / "codex_tasks" / "t"
             with patch.object(server, "DATA_ROOT", data):
-                self.assertEqual(server.codex_backup_dir(inside, {"codex_sandbox": "workspace-write"}), inside / "backups")
-                self.assertEqual(server.codex_backup_dir(inside, {}), inside / "backups")
-                self.assertIsNone(server.codex_backup_dir(inside, {"codex_sandbox": "read-only"}))
-                self.assertIsNone(server.codex_backup_dir(outside, {"codex_sandbox": "workspace-write"}))
-                self.assertEqual(server.codex_backup_dir(outside, {"codex_sandbox": "danger-full-access"}), outside / "backups")
+                self.assertIsNone(server.codex_backup_dir(outside, "workspace-write"))
+                self.assertEqual(server.codex_backup_dir(outside, "danger-full-access"), outside / "backups")
 
     def test_exchange_info_carries_the_backup_folder_only_when_there_is_one(self):
         """exchange_info gives the backup instruction when a folder is given, and says to make no copies without one."""
@@ -128,95 +220,42 @@ class BackupFolderTests(unittest.TestCase):
         self.assertEqual(response.json["backup_retention_days"], 2)
 
 
-class ManifestTests(unittest.TestCase):
-    """The list of files with hashes that change detection compares."""
+class ConfigEntriesTests(unittest.TestCase):
+    """The files that a full snapshot may hold."""
 
     def setUp(self):
-        """Scan a temporary config tree with an empty cache."""
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        self.config = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "config"
-        self.config.mkdir()
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
-        self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "my_tasks"))
-        self.hashed = []
-        real = server.file_hash
-        self.stack.enter_context(patch.object(
-            server, "file_hash", side_effect=lambda path: (self.hashed.append(path.name), real(path))[1]))
+        """Make a small configuration folder with one file of each kind."""
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.root / "config"
+        for rel, content in (("automations.yaml", "- alias: old\n"), ("packages/lights.yaml", "light: []\n"),
+                             ("www/card.js", "card"), ("notes.log", "log"), ("home-assistant_v2.db", "db"),
+                             ("secrets.yaml", "invented: value\n"), (".storage/lovelace", "{}"),
+                             ("my_tasks/t/task.json", "{}"), ("my_tasks/t/turns/a/backups/automations.yaml", "- alias: old\n")):
+            path = self.config / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        (self.config / "big.yaml").write_bytes(b"#" * (server.SNAPSHOT_MAX_BYTES + 1))
+        (self.config / "linked.yaml").symlink_to(self.config / "automations.yaml")
+        self.enterContext(patch.object(server, "CONFIG_ROOT", self.config))
+        self.enterContext(patch.object(server, "task_root", return_value=self.config / "my_tasks"))
 
-    def write(self, rel, content, age=None):
-        """Write a config file, optionally dated some seconds in the past."""
-        path = self.config / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        if age:
-            os.utime(path, (time.time() - age, time.time() - age))
-        return path
-
-    @staticmethod
-    def tick():
-        """Let the file system clock move on, as it has long done between scans in real use."""
-        time.sleep(0.05)
-
-    def test_unchanged_files_are_read_once_and_changes_are_found(self):
-        """Files at rest are not hashed again, and every kind of change is still found."""
-        self.write("automations.yaml", "- alias: old\n")
-        self.write("scripts.yaml", "a: 1\n")
-        first = server.build_manifest()
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "scripts.yaml"])
-        # A file changed just before a scan may change again within the same timestamp, so it is read again.
-        self.hashed.clear()
-        self.assertEqual(server.build_manifest(), first)
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "scripts.yaml"])
-        # Once the files have been at rest for a while, a scan no longer reads them.
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        self.hashed.clear()
-        self.assertEqual(server.build_manifest(), first)
-        self.assertEqual(self.hashed, [])
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        self.hashed.clear()
-        self.tick()
-        self.write("automations.yaml", "- alias: new\n")
-        self.write("packages/new.yaml", "sensor: []\n")
-        (self.config / "scripts.yaml").unlink()
-        second = server.build_manifest()
-        self.assertEqual(sorted(self.hashed), ["automations.yaml", "new.yaml"])
-        self.assertEqual(server.diff_manifests(first, second),
-                         {"added": ["packages/new.yaml"], "changed": ["automations.yaml"], "deleted": ["scripts.yaml"]})
-
-    def test_same_size_and_date_with_new_content_is_still_found(self):
-        """New content behind an unchanged size and modification time is detected."""
-        path = self.write("automations.yaml", "- alias: one\n", age=3600)
-        first = server.build_manifest()
-        server.manifest_cache["scanned_ns"] += 10 * server.MANIFEST_SETTLE_NS
-        stat = path.stat()
-        self.tick()
-        path.write_text("- alias: two\n", encoding="utf-8")
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        second = server.build_manifest()
-        self.assertEqual(second["automations.yaml"]["mtime_ns"], first["automations.yaml"]["mtime_ns"])
-        self.assertEqual(server.diff_manifests(first, second)["changed"], ["automations.yaml"])
-
-    def test_cache_is_not_reused_for_another_config_folder(self):
-        """Hashes remembered for one folder are not trusted for another."""
-        self.write("automations.yaml", "- alias: old\n")
-        server.build_manifest()
-        server.manifest_cache.update(root="/elsewhere", scanned_ns=server.manifest_cache["scanned_ns"] + 10 * server.MANIFEST_SETTLE_NS)
-        self.hashed.clear()
-        server.build_manifest()
-        self.assertEqual(self.hashed, ["automations.yaml"])
+    def test_the_archive_leaves_out_links_excluded_and_secret_files(self):
+        run_dir = self.root / "run"
+        run_dir.mkdir()
+        with patch.object(server, "get_run_dir", return_value=run_dir):
+            snapshot = server.create_snapshot("chat")
+        with tarfile.open(snapshot["path"]) as archive:
+            self.assertEqual(archive.getnames(), ["automations.yaml", "packages/lights.yaml"])
+        self.assertEqual(snapshot["file_count"], 2)
 
     def test_the_task_folder_is_left_out_under_any_name(self):
-        """The worker's task files never count as configuration changes."""
-        self.write("automations.yaml", "- alias: old\n")
-        self.write("my_tasks/t/turns/a/backups/automations.yaml", "- alias: old\n")
-        self.write("my_tasks/t/task.json", "{}")
-        self.assertEqual(list(server.build_manifest()), ["automations.yaml"])
+        """The worker's task files never go into a snapshot; a secret file is listed, and create_snapshot skips it."""
+        names = sorted(rel for rel, _path, _stat in server.config_entries(self.config, str(self.config / "my_tasks")))
+        self.assertEqual(names, [".storage/lovelace", "automations.yaml", "packages/lights.yaml", "secrets.yaml"])
 
 
 class RunTests(unittest.TestCase):
-    """A whole exchange: the baseline, Codex's copies, the result, and the steps shown in the chat."""
+    """A whole exchange: Codex's copies, the result, and the steps shown in the chat."""
 
     def setUp(self):
         """Run against a temporary config tree with Codex and Home Assistant faked."""
@@ -229,7 +268,6 @@ class RunTests(unittest.TestCase):
         for name, value in (("task_activity", {}), ("running_processes", {})):
             self.stack.enter_context(patch.object(server, name, value))
         self.stack.enter_context(own_runners(server))
-        self.stack.enter_context(patch.object(server, "manifest_cache", {"root": "", "scanned_ns": 0, "files": {}}))
         self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "codex_tasks"))
         self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
@@ -292,8 +330,7 @@ class RunTests(unittest.TestCase):
             server.run_task(self.task_id, "Rename the automation")
         task = server.tasks[self.task_id]
         self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["changes"], {
-            "added": ["packages/new.yaml"], "changed": [".storage/core.restore_state", "automations.yaml", "scripts.yaml"], "deleted": []})
+        self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         saved = self.run_dir / "backups" / "automations.yaml"
         self.assertEqual(saved.read_text(encoding="utf-8"), "- alias: old\n")
         self.assertNotIn("backups", task)
@@ -303,18 +340,35 @@ class RunTests(unittest.TestCase):
         self.assertEqual(task["details"], "Notes")
         self.assertFalse((self.run_dir / server.SNAPSHOT_FILE).exists())
         self.assertNotIn("snapshot", task)
-        self.assertFalse((self.run_dir / "manifest-after.json").exists())
+        for name in (server.BASELINE_FILE, "manifest-after.json", "changes.json"):
+            self.assertFalse((self.run_dir / name).exists(), name)
         # The backup folder reaches Codex through exchange_info; the message holds only the user's words.
         self.assertEqual([task_id for task_id, _ in recorded], [self.task_id])
         self.assertIn(f"copy it to {self.run_dir / 'backups'} under", recorded[0][1]["backups"])
         self.assertEqual((self.run_dir / "prompt.txt").read_text(encoding="utf-8"), "Rename the automation")
         self.assertEqual(self.steps(), [
-            ("phase", "Noting the current state of your configuration files", "done"),
             ("phase", "Starting Codex", "done"),
             ("phase", "Codex is thinking", "done"),
             ("file_change", "Edited scripts.yaml, Added packages/new.yaml", "done"),
             ("phase", "Checking the changes", "done"),
         ])
+
+    def test_a_turn_reads_no_configuration_file(self):
+        """With full snapshots off, the app neither lists nor opens the configuration folder around a turn."""
+        read = []
+
+        def watch(event, arguments):
+            if event in ("open", "os.scandir", "os.listdir") and isinstance(arguments[0], (str, os.PathLike)):
+                path = Path(arguments[0])
+                if path == self.config or (path.is_relative_to(self.config)
+                                           and not path.is_relative_to(self.config / "codex_tasks")):
+                    read.append((event, str(path)))
+
+        process = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {"status": "completed", "summary": "Done"})
+        with patch.object(server.subprocess, "Popen", return_value=process), audited(watch):
+            server.run_task(self.task_id, "Which lights are on?")
+        self.assertEqual(server.tasks[self.task_id]["status"], "completed")
+        self.assertEqual(read, [])
 
     def test_full_snapshot_is_archived_and_not_reported(self):
         """With the option on, the archive is made; the answer says nothing about which copies exist."""
@@ -348,13 +402,14 @@ class RunTests(unittest.TestCase):
         self.assertEqual(task["snapshot_error"], "disk full")
         failed = ("phase", "Saving a full snapshot of your configuration", "failed")
         self.assertIn(failed, self.steps())
-        self.assertIn(("phase", "Noting the current state of your configuration files", "done"), self.steps())
         server.finish_activity(self.task_id)
         stored = json.loads((self.run_dir / server.ACTIVITY_FILE).read_text(encoding="utf-8"))
         self.assertIn(failed, [(step["kind"], step["text"], step["status"]) for step in stored["steps"]])
 
     def test_working_files_are_removed_when_the_exchange_ends(self):
-        """The file list is deleted after the run while the copies stay."""
+        """A file list that an older version left is deleted after the run while the copies stay."""
+        self.run_dir.mkdir(parents=True)
+        (self.run_dir / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         with self.codex(keep_copy=True), patch.object(server.verification, "end"):
             server._run_background_task(self.task_id, "Rename the automation", None, None)
         self.assertEqual(server.tasks[self.task_id]["status"], "completed")

@@ -21,9 +21,11 @@ Commands (run from a clone of fatherdoctor/ha_codex):
 
   fork_release.py rollback <good-version> [--to <new-version>] [--accept-stored-data]
       Prepare a roll-forward rollback in the working tree: the app (codex-cli-worker/) and the integration
-      (custom_components/) as they were at tag v<good-version>, under the next version number, with a changelog
-      entry and a rollback record. Home Assistant offers it as an ordinary update, so nobody at the house has to
-      do anything. Review, commit, open a pull request and merge it; then run `tag` on main.
+      (custom_components/) as they were at tag v<good-version>, under the next version number, with its own entry
+      as the only one in the changelog, and a rollback record. Home Assistant offers it as an ordinary update, so
+      nobody at the house has to do anything. Review, commit, open a pull request and merge it; then run `tag` on
+      main. It stops when a version newer than the good one changed the stored data. The notes of each version are
+      read from its own tag, so fetch all tags first: a tag that is missing or has no notes stops the rollback.
 
 Docs: docs/updates-and-rollback.md.
 """
@@ -82,6 +84,8 @@ CONFIG_VERSION = re.compile(r'^version:\s*"?(?P<version>[^"\n]+?)"?\s*$', re.MUL
 MANIFEST_VERSION = re.compile(r'^(?P<lead>\s*"version":\s*")(?P<version>[^"]+)(?P<trail>")', re.MULTILINE)
 # A changelog bullet that starts this way marks a release whose stored data an older build may not read.
 STORED_DATA_MARK = "Stored data:"
+# The last line of the changelog, the same as in changelog_notes.py. It belongs to no version.
+EARLIER_LINE = "[Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)"
 
 
 class ReleaseError(Exception):
@@ -152,9 +156,11 @@ def versions_at(rev: str, root: Path = ROOT) -> tuple[str, str]:
 
 
 def changelog_sections(text: str) -> list[tuple[str, list[str]]]:
-    """[(version, lines)] in file order, newest first by convention."""
+    """[(version, lines)] in file order. The file of today has one version; at an old tag it has more, newest first."""
     sections: list[tuple[str, list[str]]] = []
     for line in text.splitlines():
+        if line.strip() == EARLIER_LINE:
+            continue
         heading = re.match(r"^## (\S+)", line)
         if heading:
             sections.append((heading.group(1), []))
@@ -164,14 +170,15 @@ def changelog_sections(text: str) -> list[tuple[str, list[str]]]:
 
 
 def check_release_files(version: str, rev: str, root: Path = ROOT) -> None:
-    """The app, the integration and the changelog all say <version> at <rev>."""
+    """The app, the integration and the changelog all say <version> at <rev>, and the changelog has no other version."""
     config, manifest = versions_at(rev, root)
     if config != version or manifest != version:
         raise ReleaseError(
             f"at {rev[:12]} the app says {config} and the integration says {manifest}, not {version}"
         )
     text = show(rev, CHANGELOG, root)
-    for heading, lines in changelog_sections(text):
+    sections = changelog_sections(text)
+    for heading, lines in sections:
         if heading == version:
             if re.search(rf"^## {re.escape(version)} \(unreleased\)\s*$", text, re.MULTILINE):
                 raise ReleaseError(
@@ -180,6 +187,9 @@ def check_release_files(version: str, rev: str, root: Path = ROOT) -> None:
                 )
             if not "\n".join(lines).strip():
                 raise ReleaseError(f"{CHANGELOG} has a heading for {version} but no notes")
+            if len(sections) > 1:
+                # The release build refuses this too, but only after the tag is pushed.
+                raise ReleaseError(f"{CHANGELOG} holds more than one version at {rev[:12]}; keep only {version}")
             return
     raise ReleaseError(f"{CHANGELOG} has no heading for {version} at {rev[:12]}")
 
@@ -435,15 +445,40 @@ def cmd_tag(args: argparse.Namespace) -> int:
     return 0
 
 
-def stored_data_changes(changelog: str, good: str) -> list[str]:
-    """Versions newer than <good> whose notes say the stored data changed."""
-    found = []
-    for heading, lines in changelog_sections(changelog):
-        if heading == good:
-            break
+def recorded_versions(root: Path = ROOT) -> list[str]:
+    """The versions that have a record on HEAD, in either folder."""
+    versions = []
+    for folder in RECORD_KINDS:
+        for path in git("ls-tree", "--name-only", "HEAD", f"{folder}/", root=root).split():
+            version = Path(path).name.removeprefix("v").removesuffix(".json")
+            if VERSION_PATTERN.fullmatch(version) or is_beta(version):
+                versions.append(version)
+    return versions
+
+
+def stored_data_changes(good: str, root: Path = ROOT) -> list[str]:
+    """Versions newer than <good>, betas too, whose notes say the stored data changed.
+
+    The changelog holds one version, so the notes of each version are read at its own tag. A record names a version
+    whose tag this clone may not have. The version on HEAD may have no tag yet, so its notes are read there too.
+    Notes that cannot be read raise ReleaseError: they may hold the mark.
+    """
+    current, _ = versions_at("HEAD", root)
+    known = {*released_versions(root, include_beta=True), *recorded_versions(root)}
+    found = set()
+    for version, rev in [*((version, f"refs/tags/v{version}") for version in known), (current, "HEAD")]:
+        if version_key(version) <= version_key(good):
+            continue
+        if rev != "HEAD" and not tag_exists(f"v{version}", root):
+            raise ReleaseError(f"v{version} has a record but is not tagged here, so its notes cannot be read; "
+                               "fetch tags first")
+        lines = dict(changelog_sections(show(rev, CHANGELOG, root))).get(version, [])
+        if not "\n".join(lines).strip():
+            raise ReleaseError(f"{CHANGELOG} at {rev} has no notes for {version}, so nobody can tell whether it "
+                               "changed stored data")
         if any(STORED_DATA_MARK in line for line in lines):
-            found.append(heading)
-    return found
+            found.add(version)
+    return sorted(found, key=version_key)
 
 
 def rollback(good: str, new: str | None, accept_stored_data: bool, root: Path = ROOT) -> str:
@@ -460,8 +495,7 @@ def rollback(good: str, new: str | None, accept_stored_data: bool, root: Path = 
     check_version_text(new)
     if version_key(new) <= max(version_key(current), version_key(newest_tag)):
         raise ReleaseError(f"{new} must be newer than {current} and {newest_tag}")
-    changelog = (root / CHANGELOG).read_text(encoding="utf-8")
-    risky = stored_data_changes(changelog, good)
+    risky = stored_data_changes(good, root)
     if risky and not accept_stored_data:
         raise ReleaseError(
             f"releases {', '.join(risky)} changed stored data that {good} may not read; "
@@ -469,7 +503,6 @@ def rollback(good: str, new: str | None, accept_stored_data: bool, root: Path = 
         )
 
     git("restore", f"--source={good_tag}", "--staged", "--worktree", "--", *CODE_PATHS, root=root)
-    (root / CHANGELOG).write_text(changelog, encoding="utf-8")
     config_path = root / WORKER_CONFIG
     config_path.write_text(CONFIG_VERSION.sub(f'version: "{new}"', config_path.read_text(encoding="utf-8"), count=1),
                            encoding="utf-8")
@@ -483,9 +516,7 @@ def rollback(good: str, new: str | None, accept_stored_data: bool, root: Path = 
         f"- Rollback: the app and the integration are exactly {good} again, released under a new number so "
         f"Home Assistant offers it as an ordinary update. Nothing needs to be done at the house; update as usual.\n\n"
     )
-    first = changelog.find("\n## ")
-    head, rest = (changelog[: first + 1], changelog[first + 1 :]) if first >= 0 else (changelog + "\n", "")
-    (root / CHANGELOG).write_text(head + entry + rest, encoding="utf-8")
+    (root / CHANGELOG).write_text(f"# Changelog\n\n{entry}{EARLIER_LINE}\n", encoding="utf-8")
     record_path = root / RECORD_DIR / f"v{new}.json"
     record_path.parent.mkdir(parents=True, exist_ok=True)
     record_path.write_text(

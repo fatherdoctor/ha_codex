@@ -1,6 +1,7 @@
 "use strict";
 // The page's shared base, loaded first: the element helper, labels, state, the session and fetch helpers,
-// poll() and busyAction(), text and date helpers, the icons and the theme. It uses no name of the later files.
+// poll() and busyAction(), text and date helpers, the duration and checks helpers, the icons and the theme.
+// It uses no name of the later files.
 /** Return the page element with the given id. */
 const $ = (id) => document.getElementById(id);
 // Remote Control is paused in this version: the worker marks the page root (server.mark_remote_paused), the page
@@ -20,6 +21,36 @@ const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const UPLOADS_PER_MESSAGE = 6;
 const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const UPLOAD_MAX_EDGE = 2048;
+const DRAFT_PREFIX = "codex-draft:";
+/**
+ * The typed text of each chat by its id, null for a new chat. A copy in the tab's sessionStorage outlives a
+ * reload; when that storage is full or blocked, the text is kept on this page only, as the files always are.
+ */
+class DraftMap extends Map {
+  get(id) {
+    if (this.has(id)) return super.get(id);
+    try {
+      return sessionStorage.getItem(DRAFT_PREFIX + (id || "")) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+  set(id, text) {
+    if (super.get(id) === text) return this;
+    super.set(id, text);
+    try {
+      if (text) sessionStorage.setItem(DRAFT_PREFIX + (id || ""), text);
+      else sessionStorage.removeItem(DRAFT_PREFIX + (id || ""));
+    } catch (_) {
+      /* Storage may be full or disabled. */
+    }
+    return this;
+  }
+  delete(id) {
+    this.set(id, "");
+    return super.delete(id);
+  }
+}
 const state = {
   id: null,
   task: null,
@@ -33,7 +64,7 @@ const state = {
   busy: false,
   loading: false,
   generation: 0,
-  drafts: new Map(),
+  drafts: new DraftMap(),
   signature: "",
   approvalsShown: new Set(),
   listSignature: "",
@@ -197,41 +228,104 @@ $("session-reload").onclick = () => {
   location.reload();
 };
 let sessionGeneration = 0;
+// Every request to the worker ends after this many milliseconds when it gets no answer. When the limit
+// passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
+// request arrived. The page never sends the request again by itself.
+const REQUEST_TIMEOUT_MS = 15000;
+// Seven requests are known to take longer, each named here. Two get this limit: the download of a file for
+// the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
+const LONG_REQUEST_TIMEOUT_MS = 60000;
+// The third is the clone of a repository: the worker answers when git ends, and stops git after 300 seconds.
+const CLONE_PATH = "github/repos/clone";
+const CLONE_TIMEOUT_MS = 310000;
+// The other four are Remote Control requests (remote_host.py): a new pairing code, a stop, Full access, and
+// Take back. The worker gives a new pairing code 90 seconds and a stop 30 seconds;
+// ending a command that passed its limit takes up to 6 seconds more.
+const REMOTE_PAIR_TIMEOUT_MS = 110000;
+// A stop takes up to 30 seconds plus cleanup, and two can run back to back. Full access uses this limit
+// because changing it restarts Remote Control when it is on; Take back uses it for the stop its route runs
+// (chat-thread.js).
+const REMOTE_STOP_TIMEOUT_MS = 90000;
+/** The plain error of a request that reached its limit: nobody knows whether it arrived. */
+function timeoutError(limitMs) {
+  return workerError(
+    `The worker did not answer within ${Math.round(limitMs / 1000)} seconds. ` +
+      "Nobody knows whether it arrived. Nothing was sent again.",
+  );
+}
 /**
  * fetch() for the worker: on HTTP 401 renew the ingress session and send the
  * request once more. Requests that fail together share one renewal, and a
  * request sent before a renewal finished is sent again without a new one.
+ * Every request carries a limit (options.limitMs, REQUEST_TIMEOUT_MS by
+ * default) for all of it, a session renewal and the whole body included: when
+ * it passes the request ends and throws a plain error that says nobody knows
+ * whether the request arrived. A signal of the caller ends the request too;
+ * that is not a timeout.
  */
-async function pageFetch(url, options) {
+async function pageFetch(url, options = {}) {
+  const { limitMs = url === CLONE_PATH ? CLONE_TIMEOUT_MS : REQUEST_TIMEOUT_MS, signal, ...rest } = options;
   const generation = sessionGeneration;
-  const response = await fetch(url, options);
-  if (response.status !== 401) {
-    showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
-    return response;
-  }
-  let renewed = generation !== sessionGeneration;
-  if (!renewed) {
-    ingressRenewal ||= renewIngressSession()
-      .then((ok) => {
-        if (ok) sessionGeneration += 1;
-        return ok;
-      })
-      .finally(() => {
-        ingressRenewal = null;
+  const controller = new AbortController();
+  const relayCallerSignal = () => controller.abort();
+  signal?.addEventListener("abort", relayCallerSignal, { once: true });
+  if (signal?.aborted) controller.abort(); // An already-ended request ends at once, as before.
+  const timer = setTimeout(() => controller.abort(), limitMs);
+  try {
+    const send = async () => {
+      const answer = await fetch(url, { ...rest, signal: controller.signal });
+      // Wait for the whole body while the limit runs; the caller then reads the kept copy at once.
+      await answer.clone().arrayBuffer();
+      return answer;
+    };
+    const response = await send();
+    if (response.status !== 401) {
+      showSessionExpired(false); // The session works again, for example after a sign-in in another tab.
+      return response;
+    }
+    let renewed = generation !== sessionGeneration;
+    if (!renewed) {
+      ingressRenewal ||= renewIngressSession()
+        .then((ok) => {
+          if (ok) sessionGeneration += 1;
+          return ok;
+        })
+        .finally(() => {
+          ingressRenewal = null;
+        });
+      // Home Assistant's answer to the renewal has no limit of its own, so this request's end stops the wait.
+      const ended = new Promise((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
       });
-    renewed = await ingressRenewal;
+      renewed = await Promise.race([ingressRenewal, ended]);
+    }
+    const retry = renewed ? await send() : response;
+    showSessionExpired(retry.status === 401);
+    if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
+    return retry;
+  } catch (error) {
+    // The limit passed and the caller did not end the request: say nobody knows whether it arrived.
+    if (controller.signal.aborted && !signal?.aborted) {
+      ingressRenewal = null; // A renewal that never answers must not hold the next request too.
+      throw timeoutError(limitMs);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", relayCallerSignal);
   }
-  const retry = renewed ? await fetch(url, options) : response;
-  showSessionExpired(retry.status === 401);
-  if (retry.status === 401) throw workerError(SESSION_EXPIRED, 401);
-  return retry;
 }
-/** Send a JSON request to the worker API and return the parsed response. */
-async function api(path, body, method) {
+/**
+ * Send a JSON request to the worker API and return the parsed response. An
+ * options object with limitMs sets the request's limit; without it the
+ * request carries the default REQUEST_TIMEOUT_MS.
+ */
+async function api(path, body, method, { limitMs } = {}) {
   const response = await pageFetch(path.replace(/^\//, ""), {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(limitMs === undefined ? {} : { limitMs }),
   });
   const data = await response.json().catch(() => null);
   if (!data)
@@ -243,14 +337,16 @@ async function api(path, body, method) {
     throw workerError(
       data.error || `The worker returned HTTP ${response.status}.`,
       response.status,
+      Boolean(data.error),
     );
   return data;
 }
 
-/** Build an error that keeps the HTTP status so callers can tell 404 apart. */
-function workerError(message, status) {
+/** Build an error that keeps the HTTP status so callers can tell 404 apart; answered: the words are the worker's own. */
+function workerError(message, status, answered = false) {
   const error = new Error(message);
   error.status = status;
+  error.answered = answered;
   return error;
 }
 /** Create an element with the given text and optional class name. */
@@ -260,10 +356,63 @@ function textNode(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
-/** Show or clear the error line above the composer. */
+/** Show or clear the error line above the composer. The connection line speaks for a lost read (chat-connection.js). */
 function showError(error) {
+  if (error?.lostRead) return;
   $("error").textContent = error ? String(error.message || error) : "";
   $("error").hidden = !error;
+}
+// The Home Assistant app shows this page in a web view (WKWebView on iPhone and iPad, a WebView on Android) that
+// ignores the download attribute and Content-Disposition: attachment, so a download link does nothing there. Where
+// that web view has the system share sheet, a tap shares the file instead; its Save Image and Save to Files keep it.
+const IN_HA_APP = /Home Assistant\/|; wv\)/.test(navigator.userAgent);
+// The share sheet refuses or mislabels a file of an unknown type, and the files route always answers
+// application/octet-stream, so the type comes from the name for the kinds Codex usually makes.
+const SHARE_TYPES = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
+};
+/** Return the file at url, fetched for the share sheet, typed by its name where the server gives no useful type. */
+async function fileForShare(url, name) {
+  // The download of a file for the share sheet: a large file can need more than the short limit.
+  const response = await pageFetch(url, { cache: "no-store", limitMs: LONG_REQUEST_TIMEOUT_MS });
+  if (!response.ok) throw new Error("The file could not be loaded. Try again.");
+  const blob = await response.blob();
+  const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  return new File([blob], name, { type: SHARE_TYPES[extension] || blob.type || "application/octet-stream" });
+}
+// One for the page, not for each link: there is one share sheet, and a redraw of the chat makes new links.
+let shareBusy = false;
+/**
+ * In the Home Assistant app, make a tap on a download link open the share sheet with the file. Elsewhere, and
+ * where the web view has no share sheet, the link downloads as before. A tap fetches the file; if the web view then
+ * refuses the share because the tap is too old, the link asks for a second tap, which shares the kept file at once.
+ * In every other case the file is dropped, so the next save gets it as it is then.
+ */
+function offerAppSave(link, name) {
+  if (!IN_HA_APP || typeof navigator.share !== "function" || typeof navigator.canShare !== "function") return;
+  const label = link.textContent;
+  let kept = null;
+  link.addEventListener("click", async (event) => {
+    event.preventDefault();
+    if (shareBusy) return;
+    shareBusy = true;
+    showError(null);
+    let file = kept;
+    kept = null;
+    try {
+      file ||= await fileForShare(link.href, name);
+      if (!navigator.canShare({ files: [file] }))
+        throw new Error("This app cannot save this file. Open Home Assistant in a web browser to download it.");
+      await navigator.share({ files: [file] });
+    } catch (error) {
+      if (error?.name === "NotAllowedError" && file) kept = file;
+      else if (error?.name !== "AbortError") showError(error); // AbortError: the user closed the share sheet.
+    } finally {
+      link.textContent = kept ? "Tap again to save" : label;
+      shareBusy = false;
+    }
+  });
 }
 /**
  * Format a timestamp in the browser's locale as a day and month, or as a full
@@ -275,6 +424,65 @@ function dateLabel(value, full = false) {
   return full
     ? date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+/** "12s", "1m 05s", or "1h 02m": how long the running exchange has taken so far. */
+function elapsedLabel(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60);
+  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
+}
+/** A check result that proves something did not work. */
+const FAILED_CHECK_STATUSES = new Set(["failed"]);
+/** Check results that could not confirm anything either way; they are not a failure. */
+const UNCONFIRMED_CHECK_STATUSES = new Set(["issues", "unavailable"]);
+/** The words of a row, the same ones the closed line and the line under the answer count. */
+const CHECK_LABELS = {passed: "Passed", failed: "Failed", observed: "Readback"};
+/** Count an exchange's checks by kind: real failures apart from checks that could not confirm. */
+function checkCounts(checks) {
+  const count = kinds => checks.filter(check => kinds.has(check.status)).length;
+  return {failed: count(FAILED_CHECK_STATUSES), unconfirmed: count(UNCONFIRMED_CHECK_STATUSES)};
+}
+/** Say "1 failed", "2 not confirmed" or both, for the closed line; "" when there is neither. */
+function checkCountText({failed, unconfirmed}) {
+  return [failed && `${failed} failed`, unconfirmed && `${unconfirmed} not confirmed`].filter(Boolean).join(", ");
+}
+/**
+ * Build the collapsed checks block of an answer: one expandable row per check with its result and details. It stays
+ * closed under the answer. The closed line counts the failed and the not confirmed results apart, so a failed check
+ * shows without opening the block; only a failure is red. Returns null when the turn has no checks.
+ */
+function renderVerification(turn) {
+  const checks = turn.verification || [];
+  if (!checks.length) return null;
+  const section = textNode("details", "", "verification disclosure");
+  const counts = checkCounts(checks);
+  const title = checks.length === 1 ? "Check and readback" : `Checks and readback (${checks.length})`;
+  const counted = checkCountText(counts);
+  const summary = textNode("summary", counted ? `${title} · ${counted}` : title);
+  if (counts.failed) summary.classList.add("has-failed");
+  else if (counts.unconfirmed) summary.classList.add("has-unconfirmed");
+  section.append(summary);
+  for (const check of checks) {
+    const row = textNode("details", "", `verification-result disclosure is-${check.status}`);
+    const label = CHECK_LABELS[check.status] || "Not confirmed";
+    row.append(textNode("summary", `${label} · ${check.entity_id || check.path || check.target || check.operation}`));
+    if (check.message) row.append(textNode("pre", check.message));
+    if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
+    if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
+    if (check.checked_at) row.append(textNode("small", dateLabel(check.checked_at, true)));
+    section.append(row);
+  }
+  return section;
+}
+/** Format the exchange's duration, or return "" when its start or end was not saved. */
+function workedLabel(turn) {
+  const started = Date.parse(turn?.started_at || "");
+  const completed = Date.parse(turn?.completed_at || "");
+  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
+  return `Worked for ${elapsedLabel(completed - started)}`;
 }
 /** Build the small pin icon shown beside pinned chat titles. */
 /** One 24 px Material Design icon, the set Home Assistant uses, filled with the text color. */

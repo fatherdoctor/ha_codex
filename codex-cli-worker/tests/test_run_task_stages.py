@@ -12,7 +12,7 @@ from unittest.mock import patch
 from test_server import server
 
 STAGES = (
-    "check_launch_policy", "begin_exchange", "record_before_state", "make_backup_dir", "reset_final_file",
+    "begin_exchange", "record_before_state", "make_backup_dir", "reset_final_file",
     "write_exchange_message", "check_model_pin", "prepare_exchange", "start_launch", "start_codex_process",
     "run_process_exchange", "launch_exchange", "run_live_exchange",
 )

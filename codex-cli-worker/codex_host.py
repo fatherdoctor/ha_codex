@@ -14,10 +14,13 @@ What the host does:
   ago, and the selected chat last. A chat with a running exchange is never paused. When every live chat works, `wake`
   raises `AllChatsBusy` and the caller keeps the message in its queue.
 - One reader thread reads the process output for its whole life and gives each line to one place, by the thread id
-  in the line (see `_route`). A Codex sub-agent is its own thread; the host maps it to its chat through the parent's
-  `collabAgentToolCall` item.
+  in the line (see `_route`). A Codex sub-agent (a helper) is its own thread; the host maps it to its chat through
+  the parent's `collabAgentToolCall` item, and keeps the turn each helper runs now, so a stop ends those turns too.
 - A fingerprint of everything that reaches Codex at its start is compared at each message (`ready_for_message`).
   When it differs, a restart is due. A due restart waits until no exchange runs; new messages wait in the queue.
+- A stopped turn that does not end in time makes a restart due, and its chat keeps working (`wait_ended`) until its
+  turn and the turns of its helpers complete, or the process is gone. A restart does not wait for such a turn, only
+  for the other chats.
 - A crash (the end of the output, or no reply to a host request in time) fails every running exchange and starts a
   new process. After `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
 - Before a turn, the host compares the chat's session file with what it recorded at the end of the last exchange.
@@ -35,6 +38,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,7 +53,8 @@ UNLOAD_ARGS = ["--config", "thread_unload_delay_secs=0"]
 REPLY_TIMEOUT = 30.0  # No reply to a host request in this time counts as a crash.
 READY_TIMEOUT = 60.0  # A woken chat's tool programs must be ready in this time, or the wake fails.
 INTERRUPT_TIMEOUT = 10.0  # A canceled turn must complete in this time, or a restart is due.
-THREAD_JOIN_TIMEOUT = 2.0  # How long a stop waits for the reader threads of the process it reaped.
+ENDED_POLL = 1.0  # How often wait_ended looks again at a turn that nothing has reported as ended.
+THREAD_JOIN_TIMEOUT = 2.0 # How long a stop waits for the reader threads of the process it reaped.
 CRASH_LIMIT = 3
 CRASH_WINDOW = 600.0
 CRASH_PAUSE = 3600.0
@@ -77,6 +82,21 @@ def changed_rows(old: dict[str, str], new: dict[str, str]) -> list[str]:
     return sorted(name for name in set(old) | set(new) if old.get(name) != new.get(name))
 
 
+def spawned_threads(method: Any, item: Any, parents: tuple[str, ...]) -> list[str]:
+    """Return the helper threads that a completed spawn item of one of the parent threads names.
+
+    It is the only collab item whose ids Codex made. In the other collab tools (send_input, wait, resume_agent,
+    close_agent and the rest) the model writes the receiver, so those ids may name the thread of another chat.
+    """
+    if (method != "item/completed" or not isinstance(item, dict) or item.get("type") != "collabAgentToolCall"
+            or item.get("tool") != "spawnAgent" or item.get("senderThreadId") not in parents):
+        return []
+    receivers = item.get("receiverThreadIds")
+    if not isinstance(receivers, list):
+        return []
+    return [child for child in receivers if isinstance(child, str) and child and child not in parents]
+
+
 def file_signature(path: Path | None) -> tuple[int, int] | None:
     """Return the size and change time of a file, or None when there is no file."""
     if path is None:
@@ -101,12 +121,22 @@ class Chat:
     tool_names: tuple[str, ...] = ()
     file_signature: tuple[int, int] | None = None
     turn_running: bool = False  # Set by turn/started, cleared by turn/completed, for this chat's own thread.
+    # Set when the turn of the exchange completed, or its process was stopped and waited for. Each exchange has its own.
     turn_done: threading.Event = field(default_factory=threading.Event)
+    turn_lost: bool = False  # The process was taken during the exchange; turn_done follows once it is gone.
+    overdue: bool = False  # The turn was stopped and did not end in time; it may still write.
+    # The helper threads that the chat's spawn items named. Each session of the chat uses this same set.
+    child_threads: set[str] = field(default_factory=set)
+    # The turn each helper thread runs now, by its thread id, from its turn/started; the session of the chat sends the
+    # interrupt for these too, because a helper can outlive the message of the exchange.
+    child_turns: dict[str, str] = field(default_factory=dict)
+    # A stop was asked for this chat: a helper turn that starts from now on ends at once.
+    stopping: bool = False
 
     @property
     def working(self) -> bool:
         """A chat works while an exchange is attached or its turn has not completed."""
-        return self.session is not None or self.turn_running
+        return self.session is not None or self.turn_running or self.overdue or (self.stopping and bool(self.child_turns))
 
 
 @dataclass
@@ -116,6 +146,7 @@ class _Taken:
     process: Any
     sessions: list[Any]
     readers: list[threading.Thread]
+    turns: list[threading.Event]  # turn_done of each chat that worked, to set once the process is gone.
 
 
 class CodexHost:
@@ -134,8 +165,8 @@ class CodexHost:
     - log(line) writes one line to the worker log. The host never logs a fingerprint value.
     - lock is the worker's reentrant lock, the one that AppServerSession uses.
 
-    A caller of wake, pause, select, attach, detach, cancel, ready_for_message, stop or close must not hold that
-    lock: these methods wait for replies that the reader thread delivers, and the reader needs the lock to do it.
+    A caller of wake, pause, select, attach, detach, cancel, wait_ended, ready_for_message, stop or close must not
+    hold that lock: these methods wait for replies that the reader thread delivers, and the reader needs the lock to do it.
     """
 
     def __init__(
@@ -169,6 +200,8 @@ class CodexHost:
         self._stderr_count = 0  # Lines read from the error output so far, so an exchange copies only its own.
         self._fingerprint: dict[str, str] = {}
         self._threads: dict[str, str] = {}  # thread id -> chat id, for each chat's thread and its sub-agents
+        self._early_turns: dict[str, Any] = {}  # thread id -> turn id, of a helper that no spawn item has named yet
+        self._early_children: dict[str, set[str]] = {}
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
         self._next_id = 0
@@ -242,8 +275,11 @@ class CodexHost:
         return False
 
     def _anyone_working(self) -> bool:
-        """True while any chat has a running exchange. Lock held."""
-        return any(chat.working for chat in self.chats.values())
+        """True while any chat has a running exchange. Lock held.
+
+        A stopped turn that did not end in time does not count: a restart is what ends it.
+        """
+        return any(chat.working and not chat.overdue for chat in self.chats.values())
 
     def _start(self, new_fingerprint: dict[str, str]) -> bool:
         """Start a process and initialize it. On failure, stop that process again and return False."""
@@ -307,7 +343,8 @@ class CodexHost:
 
     def _take_process(self) -> _Taken:
         """Take the process away from the host: every chat is paused, every waiter wakes. Lock held."""
-        taken = _Taken(self.process, self._forget_all(), self._readers)
+        turns = [chat.turn_done for chat in self.chats.values() if chat.working]
+        taken = _Taken(self.process, self._forget_all(), self._readers, turns)
         self.process = None
         self.writer = None
         self._readers = []
@@ -319,9 +356,17 @@ class CodexHost:
 
         The lock is not held. A reader that calls this (the end of the output) does not wait for itself.
         """
-        for session in taken.sessions:
-            session.fail(failure)
-        self.reap(taken.process)
+        try:
+            for session in taken.sessions:
+                session.fail(failure)
+        finally:
+            try:
+                self.reap(taken.process)
+            finally:
+                for done in taken.turns:
+                    done.set()
+                with self.lock:  # A cancel that waits for the turns of one chat can look at them now.
+                    self._notice.notify_all()
         for reader in taken.readers:
             if reader is not threading.current_thread():
                 reader.join(THREAD_JOIN_TIMEOUT)
@@ -329,13 +374,22 @@ class CodexHost:
             self.log(f"Codex host: the process stopped ({reason}).")
 
     def _forget_all(self) -> list[Any]:
-        """Mark every chat paused and wake every waiter; return the sessions that were attached. Lock held."""
-        sessions = [chat.session for chat in self.chats.values() if chat.session is not None]
+        """Mark every chat paused and wake every waiter; return the sessions to fail. Lock held.
+
+        The session of an overdue turn is left out: its exchange was stopped already and has its own outcome.
+        """
+        sessions = [chat.session for chat in self.chats.values() if chat.session is not None and not chat.overdue]
         for chat in self.chats.values():
+            chat.turn_lost = chat.working
             chat.live = False
             chat.session = None
             chat.turn_running = False
-            chat.turn_done.set()
+            chat.overdue = False
+            chat.child_threads.clear()
+            chat.child_turns.clear()
+            chat.stopping = False
+        self._early_turns.clear()
+        self._early_children.clear()
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -375,6 +429,12 @@ class CodexHost:
             raise OSError("no Codex process")
         self.writer.write(json.dumps(message) + "\n")
         self.writer.flush()
+
+    def _interrupt_thread(self, thread_id: str, turn_id: str) -> None:
+        """Ask Codex to stop one running turn; when the write fails, the process is gone and the turn with it. Lock held."""
+        with suppress(OSError, ValueError):
+            self._write({"id": f"host-stop-{thread_id}", "method": "turn/interrupt",
+                         "params": {"threadId": thread_id, "turnId": turn_id}})
 
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send a request of the host and wait for its reply. No reply in time is a crash."""
@@ -619,6 +679,8 @@ class CodexHost:
         for sub, owner in list(self._threads.items()):
             if owner == chat_id and sub != thread_id:
                 del self._threads[sub]
+        self.chats[chat_id].child_threads.clear()
+        self.chats[chat_id].child_turns.clear()
 
     # Exchanges -------------------------------------------------------------------------------------------------
 
@@ -645,7 +707,11 @@ class CodexHost:
             if not chat.live or self.process is None:
                 raise HostError("the chat is not live")
             chat.session = session
-            chat.turn_done.clear()
+            session.child_threads = chat.child_threads  # A helper of an earlier message can still ask.
+            session.child_turns = chat.child_turns  # The turns of those helpers: a stop ends them too.
+            chat.turn_done = threading.Event()  # A new one: a process that is still stopping sets the old one.
+            chat.turn_lost = False
+            chat.stopping = False
             chat.last_used = self.clock()
 
     def detach(self, chat_id: str) -> None:
@@ -658,6 +724,7 @@ class CodexHost:
             chat = self.chats.get(chat_id)
             if chat is None:
                 return
+            chat.stopping = chat.stopping or getattr(chat.session, "stopped", False)
             chat.session = None
             chat.last_used = self.clock()
             if chat.live:
@@ -667,28 +734,77 @@ class CodexHost:
             self.ready_for_message()
 
     def cancel(self, chat_id: str, timeout: float = INTERRUPT_TIMEOUT) -> bool:
-        """Stop the running exchange of one chat; the other chats go on.
+        """Stop the running exchange of one chat and the turns of its helpers; the other chats go on.
 
-        The session's close sends turn/interrupt for this chat's thread. When turn/completed does not arrive in
-        time, the exchange counts as stopped and a restart is due (False).
+        The session's close sends turn/interrupt for this chat's thread and for each turn of its helpers; a helper
+        that starts after the stop gets its own from the host. When one of those turns does not end in time, a
+        restart is due and the chat keeps working (False): the caller then calls wait_ended before it lets the chat go.
+
+        The session stays with the chat until its turns have ended: when close came before the reply to turn/start,
+        that reply must still reach the session, which then sends the interrupt.
         """
         with self.lock:
             chat = self.chats.get(chat_id)
-            session = chat.session if chat else None
-        if chat is None:
-            return True
+            if chat is None:
+                return True
+            session = chat.session
+            chat.stopping = True  # A helper turn that starts from now on ends at once.
         if session is not None:
-            session.close()
+            try:
+                session.close()
+            except OSError as exc:
+                # Its records could not be saved; the interrupt was sent before that.
+                self.log(self.redact(f"Codex host: a stopped exchange was not saved: {exc}"))
         with self.lock:
-            chat.session = None
-            running = chat.turn_running or bool(getattr(session, "turn_running", False))
-        if running and not chat.turn_done.wait(timeout):
+            if not getattr(session, "stopped", False):  # It had ended by itself, so its close interrupted no helper.
+                for thread_id, turn_id in chat.child_turns.items():
+                    self._interrupt_thread(thread_id, turn_id)
+            if not self._turns_over(chat, session):
+                self._notice.wait_for(lambda: self._turns_over(chat, session), timeout)
+            if self._turns_over(chat, session):
+                if chat.session is session:
+                    chat.session = None
+                return True
+            if chat.turn_lost:
+                return False  # Its process is being stopped already.
+            chat.overdue = True
+            self.restart_due = True
+        self.log("Codex host: a canceled turn did not end; restart due.")
+        return False
+
+    def _turn_open(self, chat: Chat, session: Any) -> bool:
+        """Whether a turn of this exchange can still run, by what is known without turn_done. Lock held."""
+        return chat.turn_running or chat.turn_lost or bool(getattr(session, "turn_running", False))
+
+    def _turns_over(self, chat: Chat, session: Any) -> bool:
+        """Whether every turn of this exchange has ended: its own, and each of the turns of its helpers. Lock held."""
+        return (chat.turn_done.is_set() or not self._turn_open(chat, session)) and not chat.child_turns
+
+    def wait_ended(self, chat_id: str) -> None:
+        """After cancel returned False: wait until the turns of this chat complete or its process is gone.
+
+        The other chats of the process go on. When none of them works, the process is stopped here; the caller's
+        detach then starts a new one.
+        """
+        while True:
+            taken = None
             with self.lock:
-                chat.turn_running = False
-                self.restart_due = True
-            self.log("Codex host: a canceled turn did not end; restart due.")
-            return False
-        return True
+                chat = self.chats.get(chat_id)
+                if chat is None:
+                    return
+                if self._turns_over(chat, chat.session):
+                    chat.session = None
+                    chat.overdue = False
+                    return
+                if chat.overdue and self.process is not None and not self._anyone_working():
+                    taken = self._take_process()
+            if taken is not None:
+                self._finish_stop(taken, "a stopped turn did not end")
+            else:
+                # The notice, not the chat's turn event: its own turn can be over while a turn of its helpers still
+                # runs, and that event is already set then, so waiting on it would spin on the worker's lock.
+                with self.lock:
+                    self._notice.wait(ENDED_POLL)
 
     def stderr_mark(self) -> int:
         """Return a mark of the error output read so far, for stderr_since."""
@@ -781,6 +897,10 @@ class CodexHost:
                 self._tool_status[(key, name)] = str(params.get("status") or "")
         elif method == "thread/closed" and isinstance(thread_id, str):
             self._closed_threads.add(thread_id)
+            self._early_turns.pop(thread_id, None)
+            owner = self.chats.get(self.chat_for_thread(thread_id))
+            if owner is not None:  # A thread that closed runs no turn, so a stop waits for none of its turns.
+                owner.child_turns.pop(thread_id, None)
         elif method in ("item/started", "item/completed"):
             item = params.get("item") if isinstance(params.get("item"), dict) else {}
             if item.get("type") == "collabAgentToolCall":
@@ -790,13 +910,66 @@ class CodexHost:
                     for child in receivers:
                         if isinstance(child, str) and child and child not in self._threads:
                             self._threads[child] = owner
+                sender = item.get("senderThreadId")
+                if isinstance(sender, str):
+                    children = spawned_threads(method, item, (sender,))
+                    if owner:
+                        self._register_helpers(self.chats[owner], children)
+                    elif children:
+                        self._early_children.setdefault(sender, set()).update(children)
         elif method in ("turn/started", "turn/completed"):
             chat = self.chats.get(self.chat_for_thread(thread_id))
             if chat is not None and chat.thread_id == thread_id:
                 chat.turn_running = method == "turn/started"
                 if method == "turn/completed":
+                    chat.overdue = chat.overdue and bool(chat.child_turns)  # A helper's turn can still need the restart.
                     chat.turn_done.set()
+            elif chat is not None and isinstance(thread_id, str) and thread_id in chat.child_threads:
+                self._helper_turn(chat, thread_id, method, params)
+            elif isinstance(thread_id, str):
+                # A helper's turn can start before the completed spawn item names its thread: keep the id until then.
+                self._early_turns.pop(thread_id, None)
+                if method == "turn/started" and isinstance(params.get("turn"), dict):
+                    self._early_turns[thread_id] = params["turn"].get("id")
         self._notice.notify_all()
+
+    def _register_helpers(self, chat: Chat, children: list[str]) -> None:
+        """Recover spawn notices that arrived before their sender was mapped. Lock held."""
+        pending = list(children)
+        while pending:
+            child = pending.pop()
+            if child == chat.thread_id or child in chat.child_threads or self._threads.get(child, chat.chat_id) != chat.chat_id:
+                continue
+            self._threads[child] = chat.chat_id
+            chat.child_threads.add(child)
+            turn_id = self._early_turns.pop(child, None)
+            self._helper_turn(chat, child, "turn/started", {"turn": {"id": turn_id}})
+            pending.extend(self._early_children.pop(child, ()))
+
+    def _helper_turn(self, chat: Chat, thread_id: str, method: Any, params: dict[str, Any]) -> None:
+        """Track a helper turn in the session's shared map and interrupt it if the chat is stopping. Lock held."""
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        turn_id = turn.get("id")
+        if method == "turn/completed":
+            chat.child_turns.pop(thread_id, None)
+        elif isinstance(turn_id, str) and turn_id:
+            chat.child_turns[thread_id] = turn_id
+            if chat.stopping or getattr(chat.session, "stopped", False):  # The Stop route closes the session first.
+                self._interrupt_thread(thread_id, turn_id)
+                timer = threading.Timer(INTERRUPT_TIMEOUT, self._late_interrupt_expired,
+                                        args=(chat, thread_id, turn_id, self._generation))
+                timer.daemon = True
+                timer.start()
+
+    def _late_interrupt_expired(self, chat: Chat, thread_id: str, turn_id: str, generation: int) -> None:
+        """Use the normal restart path if a late helper ignores its interrupt."""
+        with self.lock:
+            if self._generation != generation or chat.child_turns.get(thread_id) != turn_id:
+                return
+            chat.overdue = self.restart_due = True
+            taken = self._take_process() if not self._anyone_working() else None
+        if taken is not None:
+            self._finish_stop(taken, "a stopped helper turn did not end")
 
 
 class _HostReply:

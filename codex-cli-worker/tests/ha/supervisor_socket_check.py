@@ -33,8 +33,8 @@ WORKER_APP = {
     "logo": False, "repository": "local", "stage": "stable", "update_available": False, "url": None,
     "version": "1.0.0", "version_latest": "1.0.0", "state": "started", "arch": ["amd64"], "documentation": False,
     "apparmor": "default", "auth_api": False, "docker_api": False, "full_access": False, "homeassistant_api": True,
-    "host_network": False, "host_pid": False, "ingress": True, "rating": 5, "signed": False, "hassio_api": True,
-    "hassio_role": "default", "dns": [], "protected": True, "boot": "auto", "boot_config": "auto", "options": {},
+    "host_network": False, "host_pid": False, "ingress": True, "rating": 4, "signed": False, "hassio_api": True,
+    "hassio_role": "manager", "dns": [], "protected": True, "boot": "auto", "boot_config": "auto", "options": {},
     "schema": None, "machine": [], "network": None, "network_description": None, "host_ipc": False,
     "host_uts": False, "host_dbus": False, "privileged": [], "changelog": False, "stdin": True, "gpio": False,
     "usb": False, "uart": False, "kernel_modules": False, "devicetree": False, "udev": False, "video": False,
@@ -44,6 +44,9 @@ WORKER_APP = {
     "system_managed": False, "system_managed_config_entry": None, "log_format": "plain",
 }
 OTHER_APP = {**WORKER_APP, "name": "Other app", "slug": "core_other", "hostname": "core-other"}
+# A Core log longer than the 32768 bytes the view keeps, whose first and last lines differ, so the check can tell
+# the start of the log from the end. 11 + 39990 + 10 = 40011 bytes.
+LOG = "first line\n" + "x" * 39990 + "last line\n"
 
 
 class FakeSupervisor:
@@ -69,7 +72,7 @@ class FakeSupervisor:
         elif route == f"POST /addons/{SLUG}/stdin":
             self.pairings.append(json.loads(await request.read()))
         elif route == "GET /core/logs" and request.query.get("lines") == "100":
-            return web.Response(text="x" * 40000)
+            return web.Response(text=LOG)
         else:
             return web.json_response({"result": "error", "message": "Unknown route"}, status=404)
         return web.json_response({"result": "ok", "data": data})
@@ -118,7 +121,8 @@ async def check(folder):
     assert supervisor.pairings == [{"command": "set_api_token", "token": worker.api_token}], "wrong pairing"
     assert status == 200, (status, logs)
     assert headers["Cache-Control"] == "no-store"
-    assert logs == {"text": "x" * 32768, "truncated": True}, "the logs are not cut at 32768 bytes"
+    assert logs == {"text": LOG[-core_logs.KEEP_BYTES:], "truncated": True}, \
+        "the logs keep the newest 32768 bytes and report the cut, not the first lines"
     assert supervisor.requests == ["GET /addons", f"GET /addons/{SLUG}/info", f"POST /addons/{SLUG}/stdin",
                                    "GET /core/logs"], supervisor.requests
     assert not supervisor.with_authorization, supervisor.with_authorization

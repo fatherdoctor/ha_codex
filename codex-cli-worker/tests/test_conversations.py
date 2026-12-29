@@ -364,6 +364,63 @@ class ConversationTests(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
                 self.assertEqual(self.new_chat_settings(), expected)
 
+    def new_chat_mode(self):
+        """Return the permission mode the catalog offers a new chat in the page."""
+        return self.client.get("/chat-options", headers=self.headers).json["new_chat_permission_mode"]
+
+    def test_new_chats_start_on_the_last_picked_mode(self):
+        """A mode picked for a new chat or a saved one is kept beside the model; a message that carries one is no pick."""
+        (self.root / "data").mkdir()
+        self.assertEqual(self.new_chat_mode(), "default")
+        luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
+        self.assertEqual(self.post("/chat-options/new-chat", {"chat_settings": luna}).status_code, 200)
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "read-only"}).status_code, 200)
+        self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("read-only", luna))
+        # The first message carries a mode, and so does each later one.
+        response = self.post("/tasks", {"prompt": "Review", "permission_mode": "auto-review"})
+        task_id = response.json["task_id"]
+        self.finish(task_id)
+        response = self.post(f"/tasks/{task_id}/continue", {"message": "Next", "permission_mode": "auto-review"})
+        self.assertEqual(response.status_code, 200)
+        self.finish(task_id)
+        self.assertEqual(self.new_chat_mode(), "read-only")
+        # A pick in a saved chat counts, and a model choice after it leaves the mode.
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"permission_mode": "auto-review"}).status_code, 200)
+        self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna}).status_code, 200)
+        self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("auto-review", luna))
+        # An option that sets the model does not hide the mode.
+        with patch.object(server, "read_options", return_value={"model_pin": "gpt-6.1-sol"}):
+            self.assertEqual((self.new_chat_mode(), self.new_chat_settings()), ("auto-review", None))
+
+    def test_the_kept_mode_is_only_for_new_chats_in_the_page(self):
+        """A caller that sends no mode and a schedule both keep the default mode."""
+        (self.root / "data").mkdir()
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "auto-review"}).status_code, 200)
+        default = server.protected_policy.mode_settings(server.protected_policy.DEFAULT_MODE)
+        task_id = self.create()
+        self.assertEqual(server.task_mode_settings(task_id), default)
+        self.finish(task_id)
+        worker = server.schedule_service.worker
+        with (patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+              patch.object(worker, "start_background_task")):
+            server.schedule_service.runner.submit("scheduled-mode", "Check", "default", "Morning check", "c" * 32)
+        self.assertEqual(server.tasks["scheduled-mode"]["permission_mode"], server.protected_policy.DEFAULT_MODE)
+        self.assertEqual(server.task_mode_settings("scheduled-mode"), default)
+
+    def test_a_damaged_kept_mode_gives_ask_for_approval(self):
+        """An unknown mode, Full access, a wrong type or an unreadable file never reaches a new chat."""
+        (self.root / "data").mkdir()
+        path = self.root / "data" / server.LAST_CHAT_SETTINGS_NAME
+        for text in ('{"permission_mode": "invented-mode"}', '{"permission_mode": "full-access"}',
+                     '{"permission_mode": ["read-only"]}', '{"permission_mode": null}', '{"model": null}',
+                     '["read-only"]', "{not json"):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(self.new_chat_mode(), "default")
+        # The next pick repairs the file.
+        self.assertEqual(self.post("/chat-options/new-chat", {"permission_mode": "read-only"}).status_code, 200)
+        self.assertEqual(self.new_chat_mode(), "read-only")
+
     def test_a_choice_that_cannot_be_kept(self):
         """A bad choice is refused; when the file cannot be written, a saved chat still keeps its choice."""
         self.assertEqual(self.post("/chat-options/new-chat", {}).status_code, 400)
@@ -559,26 +616,10 @@ class ConversationTests(unittest.TestCase):
         """The text of a follow-up message is that message only, not the chat's original request."""
         self.assertEqual(server.page_message("ORIGINAL_REQUEST", reply="CURRENT_MESSAGE"), "CURRENT_MESSAGE")
 
-    def test_prompt_names_the_api_address_only_when_codex_has_a_token(self):
-        """With the HA_TOKEN option exchange_info tells Codex to call Home Assistant at HA_URL; without it, nothing is said."""
-        self.assertNotIn("home_assistant_api", server.exchange_info("task", None))
-        # The fixed rules name HA_URL only to forbid calling it; the address and the token header come with the token.
-        self.assertNotIn("$HA_URL/api", server.PAGE_INSTRUCTIONS)
-        self.assertNotIn("Authorization: Bearer", server.PAGE_INSTRUCTIONS)
-        with patch.object(server, "read_options", return_value={"HA_TOKEN": "token-value"}):
-            prompt = server.exchange_info("task", None)["home_assistant_api"]
-        # From 0.3.6 a reload goes through the call tool; the token is only for an API call that is not a service.
-        self.assertIn("a reload and a restart included, use the home_assistant_call call tool", prompt)
-        self.assertIn('$HA_URL/api/template, with the header "Authorization: Bearer $HA_TOKEN"', prompt)
-        self.assertIn("Do not use http://supervisor/core, which does not accept this token", prompt)
-        # The token itself is never written into the prompt.
-        self.assertNotIn("token-value", prompt)
-
-    def test_runs_keep_separate_artifacts_and_changes(self):
-        """Each exchange keeps Codex's output in its own folder and records only its own file changes."""
+    def test_runs_keep_separate_artifacts(self):
+        """Each exchange keeps Codex's output in its own folder; the list of changes is empty."""
         task_id = self.create()
         output_dirs = []
-        manifests = [{}, {"first.yaml": {"sha256": "one"}}, {"first.yaml": {"sha256": "one"}}, {"first.yaml": {"sha256": "one"}, "second.yaml": {"sha256": "two"}}]
 
         def codex(*_args, **_kwargs):
             output_dirs.append(server.get_run_dir(task_id))
@@ -586,7 +627,6 @@ class ConversationTests(unittest.TestCase):
 
         with (
             patch.object(server, "CONFIG_ROOT", self.root),
-            patch.object(server, "build_manifest", side_effect=manifests),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server, "validate_changed_files", return_value=[]),
@@ -601,8 +641,8 @@ class ConversationTests(unittest.TestCase):
         self.assertNotEqual(output_dirs[0], output_dirs[1])
         self.assertTrue((output_dirs[0] / "final.json").exists())
         self.assertTrue((output_dirs[1] / "final-resume.json").exists())
-        self.assertEqual(server.tasks[task_id]["turns"][0]["changes"]["added"], ["first.yaml"])
-        self.assertEqual(server.tasks[task_id]["turns"][1]["changes"]["added"], ["second.yaml"])
+        for turn in server.tasks[task_id]["turns"]:
+            self.assertEqual(turn["changes"], {"added": [], "changed": [], "deleted": []})
 
     def test_pin_persists_without_reordering_and_lists_first(self):
         """Pinning persists, keeps the recent order, and lists pinned chats first."""
@@ -719,8 +759,11 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn(b'assets/chat.js', response.data)
         # The Markdown parser and the math typesetter are bundled, so the chat never loads a script from another server.
         scripts = re.findall(rb'<script src="([^"]+)"', response.data)
-        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/vendor/katex.min.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js", b"assets/keyboard.js"])
-        for name in ("text-size.js", "keyboard.js", *CHAT_SCRIPTS, "chat.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md", "vendor/katex.min.js", "vendor/katex.LICENSE.txt", "vendor/noto-sans-math.woff2", "vendor/noto-sans-math.LICENSE.txt"):
+        self.assertEqual(scripts, [b"assets/text-size.js", b"assets/vendor/marked.umd.js", b"assets/vendor/katex.min.js", b"assets/markdown.js", *(f"assets/{name}".encode() for name in CHAT_SCRIPTS), b"assets/studio.js", b"assets/schedules.js", b"assets/full_access.js", b"assets/update_banner.js", b"assets/keyboard.js", b"assets/terminal.js"])
+        # The four chat stylesheets are one cascade, cut in order; the page's own styles come after them.
+        styles = re.findall(rb'<link rel="stylesheet" href="assets/([^"]+)"', response.data)
+        self.assertEqual(styles, [b"chat.css", b"chat-messages.css", b"chat-dialogs.css", b"chat-accounts.css", b"studio.css", b"terminal.css"])
+        for name in ("text-size.js", "keyboard.js", "terminal.js", "terminal.css", *CHAT_SCRIPTS, "chat.css", "chat-messages.css", "chat-dialogs.css", "chat-accounts.css", "studio.js", "studio.css", "markdown.js", "vendor/marked.umd.js", "vendor/marked.LICENSE.md", "vendor/katex.min.js", "vendor/katex.LICENSE.txt", "vendor/noto-sans-math.woff2", "vendor/noto-sans-math.LICENSE.txt"):
             with self.client.get("/assets/" + name) as asset:
                 self.assertEqual(asset.status_code, 200)
 

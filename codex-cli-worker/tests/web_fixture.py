@@ -36,8 +36,86 @@ def preview_png(width=320, height=200):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
 
 
+def preview_save(message):
+    """Return the invented setup tool call that a message asks for, or None.
+
+    "Request permission to call the automation editor" saves a porch light automation; with "clipped" its config is
+    longer than the page shows, and with "which fails" the allowed call fails. "Request permission to call the device
+    editor" names a plug and puts it in a room.
+    """
+    if message.startswith("Request permission to call the device editor"):
+        return {"tool": "device", "arguments": {
+            "operation": "name_room", "device_id": "invented_plug", "name": "Reading lamp plug", "area": "Living room"}}
+    if not message.startswith("Request permission to call the automation editor"):
+        return None
+    action = {"action": "light.turn_on", "target": {"entity_id": "light.porch"}}
+    if "clipped" in message:
+        action["alias"] = "x" * 40000
+    return {"tool": "automation", "arguments": {
+        "operation": "save", "title": "Porch light at sunset", "sentence": "Turns on the porch light when the sun sets.",
+        "request": "Turn on the porch light at sunset",
+        "config": {"triggers": [{"trigger": "sun", "event": "sunset"}], "conditions": [], "actions": [action],
+                   "mode": "single"}}}
+
+
+def preview_question(message):
+    """Return the invented question of a tool server that a message asks for, or None.
+
+    "Request permission to ask a question" sends a form of a text, a choice and a yes or no, with markup in its text.
+    "Request permission to open a link" sends an address. Neither is Codex's own form, so neither has an approval kind.
+    """
+    if message.startswith("Request permission to ask a question"):
+        return {"mode": "form", "message": "Which lamp do you mean?\n<img src=x onerror=alert(1)> **not bold**",
+                "requestedSchema": {"type": "object", "required": ["room"], "properties": {
+                    "room": {"type": "string", "title": "Room", "description": "Where the lamp stands"},
+                    "color": {"type": "string", "title": "Color", "oneOf": [
+                        {"const": "warm", "title": "Warm white"}, {"const": "cold", "title": "Cold white"}]},
+                    "quiet": {"type": "boolean", "title": "Only at night", "default": False}}}}
+    if message.startswith("Request permission to open a link"):
+        return {"mode": "url", "message": "Open this page to connect the lamp.", "elicitationId": "preview-link",
+                "url": "https://lamps.example.test/connect/start?step=1&lamp=kitchen%20ceiling#begin"}
+    return None
+
+
+class TerminalStandIn:
+    """Answers for terminal/ and terminal/status in place of the app's own routes, which need ttyd and tmux.
+
+    The modes: "off" is the option off (404), "on" works, "busy" works while another window looks at the terminal,
+    "refused" is a person who is no administrator (403), and "page-fails" has a status but no page (503).
+    """
+
+    MODES = ("off", "on", "busy", "refused", "page-fails")
+    # Like ttyd's page, it takes the keyboard by itself and asks before the browser loads another page in its place.
+    PAGE = """<!doctype html><html lang="en"><title>Terminal stand-in</title>
+<body style="margin:0;background:#111;color:#eee"><textarea aria-label="Terminal input"></textarea>
+<script>document.querySelector("textarea").focus();
+addEventListener("beforeunload", event => { event.preventDefault(); event.returnValue = "Close?"; });</script></body></html>"""
+
+    def __init__(self, mode):
+        self.choose(mode)
+
+    def choose(self, mode):
+        """Use another mode from the next request on."""
+        if mode not in self.MODES:
+            raise ValueError(f"the terminal's mode is one of {', '.join(self.MODES)}")
+        self.mode = mode
+
+    def answer(self, name):
+        """Return the answer for one path below terminal/, in the form terminal_door.py gives it."""
+        if self.mode == "off" or name not in ("", "status"):
+            return Response("Not Found", status=404, mimetype="text/html")
+        if self.mode == "refused":
+            return Response("Only a Home Assistant administrator can open the terminal.", status=403, mimetype="text/plain")
+        if name == "status":
+            return Response(json.dumps({"running": True, "windows": int(self.mode == "busy")}), mimetype="application/json")
+        if self.mode == "page-fails":
+            return Response("The terminal is not available. The app's log says why.", status=503, mimetype="text/plain")
+        return Response(self.PAGE, mimetype="text/html")
+
+
 def main():
     """Serve the chat UI with simulated conversations under an Ingress-style prefix."""
+    os.environ.setdefault("ADDON_VERSION", "0.6.0-beta.1")
     spec = importlib.util.spec_from_file_location("web_fixture_server", Path(__file__).resolve().parents[1] / "server.py")
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
@@ -66,6 +144,8 @@ def main():
         server.AGENTS_PATH = root / "AGENTS.md"
         # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
         server.OPTIONS_PATH = root / "options.json"
+        # The browser checks of the queue need one chat at a time; a check of two sets simultaneous_chats there.
+        server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}
@@ -121,10 +201,12 @@ def main():
 
         @server.app.post('/fixture/studio-pairing')
         def studio_pairing():
-            from remote_control import qr_data_url
+            from remote_host import qr_data_url
             return {'qr': qr_data_url('https://chatgpt.com/codex/pair?pairing_code=SAMPLE-NOT-VALID')}
 
         release = threading.Event()
+        # What the stand-in host and the chats did since POST fixture/phone-holds, in order.
+        take_back_steps = []
 
         def spreadsheet_answer(task_id):
             """Save an invented workbook and a hidden file in the chat's files folder; answer with links."""
@@ -158,12 +240,10 @@ def main():
                 """Play the worker's and Codex's steps for one exchange, then finish it."""
                 server.update_task(task_id, status="running", started_at=server.utc_now())
                 server.start_activity(task_id, server.tasks[task_id].get("current_turn_id") or "")
-                # The worker's own steps come first, as in a real run.
-                server.start_phase(task_id, "baseline", "Noting the current state of your configuration files")
+                # The worker's own step comes first, as in a real run.
+                server.start_phase(task_id, "launch", "Starting Codex")
                 if live:
                     time.sleep(1.5)
-                server.finish_phase(task_id, "baseline")
-                server.start_phase(task_id, "launch", "Starting Codex")
                 started = [{"type": "thread.started", "thread_id": session_id}, {"type": "turn.started"}]
                 for event in started + preview_events(summary):
                     if live:
@@ -216,6 +296,8 @@ def main():
                     server.approval_sessions[task_id] = session
                     session.thread_id, session.turn_id = session_id, "preview-native"
                     file_permission = (reply or prompt).startswith("Request permission to rename")
+                    save_call = preview_save(reply or prompt)
+                    question = preview_question(reply or prompt)
                     hidden_permission = (reply or prompt).startswith("Request permission with hidden")
                     if hidden_permission:
                         command = "tool --password 'private password'"
@@ -224,7 +306,11 @@ def main():
                         command = 'curl "$HA_URL/api/history/period?filter_entity_id=sensor.energy" -H "Authorization: Bearer $HA_TOKEN"'
                     else:
                         command = "curl '$HA_URL/api/history/period' -H 'Authorization: Bearer $HA_TOKEN'\n# <img src=x onerror=alert(1)>"
-                    if (reply or prompt).startswith("Request permission to use a ChatGPT app"):
+                    if question:
+                        session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "example_lamps",
+                            "_meta": None, **question}})
+                    elif (reply or prompt).startswith("Request permission to use a ChatGPT app"):
                         # Codex's request before a tool call of a ChatGPT app, as Codex 0.166.0 sends it;
                         # the repository is invented.
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
@@ -235,6 +321,15 @@ def main():
                                       "connector_name": "GitHub", "tool_title": "Create pull request",
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
+                    elif save_call:
+                        # A save of the chat's setup tools: it runs after POST fixture/release, once it is allowed.
+                        release.clear()
+                        session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_setup",
+                            "mode": "form",
+                            "message": f'Allow the home_assistant_setup MCP server to run tool "{save_call["tool"]}"?',
+                            "requestedSchema": {"type": "object", "properties": {}},
+                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": save_call["arguments"]}}})
                     elif (reply or prompt).startswith("Request permission to call"):
                         # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
@@ -260,6 +355,16 @@ def main():
                             **({} if file_permission else {"availableDecisions": ["accept", "cancel"]}),
                         }})
                     answered.wait(120)
+                    if save_call:
+                        allowed = server.tasks[task_id]["approvals"][-1]["status"] == "allowed"
+                        if allowed:
+                            release.wait(120)
+                            release.clear()
+                        done = allowed and "which fails" not in (reply or prompt)
+                        session.receive({"method": "item/completed", "params": {
+                            "threadId": session_id, "turnId": "preview-native", "item": {
+                                "id": "preview-save", "type": "mcpToolCall", "server": "home_assistant_setup",
+                                **save_call, "status": "completed" if done else "failed", "error": None}}})
                     session.close()
                     with server.lock:
                         server.approval_sessions.pop(task_id, None)
@@ -285,8 +390,10 @@ def main():
                                        details="", question="", completed_at=server.utc_now())
                 server.finish_activity(task_id)
                 server.active_task_runners.discard(task_id)
-                # The real runner starts the next queued message when it ends.
+                take_back_steps.append("answer")
+                # The real runner starts the next queued message when it ends, and the host after a Take back.
                 server.start_next_queued()
+                server.start_host_after_take_back(task_id)
 
             if live or held or permission:
                 threading.Thread(target=run, daemon=True).start()
@@ -374,6 +481,8 @@ def main():
                                 "url": f"/tasks/preview-02/attachments/{attachment_id}"}]
             extra = {}
             if index == 1:
+                # What /status says about how full this chat is.
+                extra["token_usage"] = {"last_tokens": 104000, "total_tokens": 150000, "context_window": 272000}
                 extra["config_check"] = {"result": "valid", "errors": "", "warnings": ""}
                 extra["verification"] = [
                     {"operation": "entity", "status": "passed", "entity_id": "sensor.energy", "state": "42", "expected_state": "42",
@@ -420,18 +529,79 @@ def main():
             server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
 
+        # A chat whose thread the phone holds, opened one by one by a browser check of Take back.
+        held_chats = iter(range(1, 100))
+
+        @server.app.post("/fixture/phone-holds")
+        @server.require_auth
+        def fixture_phone_holds():
+            """Open a chat whose thread the phone holds, as the worker records it: the sentence in place of the
+            raw active-writer error, and the message kept. A stand-in host runs with the saved choice on; with
+            {"slow_stop": true} its first stop reaches the limit."""
+            slow_stops = [True] if (server.request.get_json(silent=True) or {}).get("slow_stop") else []
+
+            def run_host(arguments, **_options):
+                """Answer the host's commands as Codex does."""
+                step = arguments[-1] if arguments[-1] == "version" else arguments[1]
+                if step == "stop" and slow_stops:
+                    slow_stops.pop()
+                    take_back_steps.append("slow stop")
+                    return 124, ""
+                if step != "version":
+                    take_back_steps.append(step)
+                return 0, json.dumps({"status": {"stop": "stopped", "start": "connected"}.get(step, "running")})
+
+            take_back_steps.clear()
+            host = server.remote_control_supervisor = server.make_remote_host()
+            host.run, host.signed_in, host.workdir_factory = run_host, lambda: True, lambda: str(root)
+            host.state_path.write_text(json.dumps({"enabled": True}), encoding="utf-8")
+            index = next(held_chats)
+            task_id = f"preview-held-{index:02}"
+            task_session = f"{session_id[:-4]}{0x60 + index:04x}"
+            (sessions / f"rollout-preview-{task_session}.jsonl").write_text("{}\n")
+            message = f"Turn on the reading lamp from my phone ({index})."
+            turn = server.new_turn(message)
+            server.update_task(
+                task_id, title=f"Remote Control holds this chat {index}", prompt=message,
+                created_at=server.utc_now(), turns=[turn], current_turn_id=turn["turn_id"],
+                status="failed", session_id=task_session, summary=server.PHONE_HAS_CHAT,
+                question="", details="", error="", completed_at=server.utc_now(), phone_holds_chat=True)
+            return {"ok": True, "task_id": task_id, "message": message}
+
+        @server.app.get("/fixture/phone-holds")
+        @server.require_auth
+        def fixture_take_back_steps():
+            """Return what happened since the chat was opened, and the state of the stand-in host."""
+            host = server.remote_control_supervisor.snapshot()
+            return {"steps": take_back_steps, "state": host["state"], "enabled": host["enabled"]}
+
+        # CODEX_FIXTURE_TERMINAL names the first mode of the terminal's stand-in; POST fixture/terminal changes it.
+        # Without the variable the app's own routes answer 404, because the option is off, and the page has no row.
+        terminal_mode = os.environ.get("CODEX_FIXTURE_TERMINAL")
+        terminal = TerminalStandIn(terminal_mode) if terminal_mode else None
+        if terminal:
+            @server.app.post("/fixture/terminal")
+            def fixture_terminal():
+                """Choose how the terminal answers, from the "mode" of the JSON body."""
+                terminal.choose((server.request.get_json(silent=True) or {}).get("mode"))
+                return {"ok": True}
+
         # A prefix checks that every browser URL works under Home Assistant Ingress.
-        mounted = DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
+        mounted =DispatcherMiddleware(Response("Open /preview/", status=404), {"/preview": server.app})
 
         def ingress(environ, start_response):
             """Mark every request as if it arrived through Home Assistant Ingress."""
+            before, below, name = environ.get("PATH_INFO", "").partition("/preview/terminal/")
+            if terminal and below and not before:
+                return terminal.answer(name)(environ, start_response)
             environ["HTTP_X_INGRESS_PATH"] = "/preview"
             environ["REMOTE_ADDR"] = server.INGRESS_PROXY_IP
             # Supervisor names the signed-in user; the preview's user is an administrator.
             environ["HTTP_X_REMOTE_USER_ID"] = "preview-admin"
             return mounted(environ, start_response)
 
-        run_simple("127.0.0.1", 9137, ingress, threaded=True, use_reloader=False)
+        # A browser test that needs a fixture of its own starts it on another port.
+        run_simple("127.0.0.1", int(os.environ.get("CODEX_FIXTURE_PORT", "9137")), ingress, threaded=True, use_reloader=False)
 
 
 if __name__ == "__main__":

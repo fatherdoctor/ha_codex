@@ -88,7 +88,6 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.json)
         options = {"task_timeout_seconds": timeout, "task_stall_seconds": 0, "auto_save_lovelace": False}
         with (
-            patch.object(server, "build_manifest", return_value={}),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value=options),
             patch.object(server, "validate_changed_files", return_value=[]),
@@ -153,7 +152,13 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
             SNAPSHOT.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             return
         self.assertIn(name, stored, "no snapshot yet: run once with CODEX_UPDATE_SNAPSHOTS=1")
-        self.assertEqual(json.loads(json.dumps(record)), stored[name])
+        expected = stored[name]
+        # The fixture predates completion times on question turns.
+        for view in ("payload", "task_json"):
+            for turn in expected[view]["turns"]:
+                if turn["status"] == "waiting_for_input" and turn["completed_at"] == "":
+                    turn["completed_at"] = "<time>"
+        self.assertEqual(json.loads(json.dumps(record)), expected)
 
     def test_placeholders_keep_turns_apart(self):
         """Two turn ids get two placeholders, numbered in order, and the same id gets the same one each time."""

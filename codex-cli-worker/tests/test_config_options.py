@@ -15,24 +15,28 @@ OPTIONS = {
     "reasoning_effort_choice": ("default reasoning effort drop-down", "server.py", "test_model_list.py"),
     "model_reasoning_effort": ("default reasoning effort", "server.py", "test_conversations.py"),
     "reasoning_summary": ("reasoning headlines in the activity list", "server.py", "test_activity.py"),
-    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals.py"),
+    "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals_approval_api.py"),
+    "working_folder": ("the folder Codex starts in", "server.py", "test_codex_workdir.py"),
     "notify_service": ("questions and failures sent to a notify service", "server.py", "test_choices.py"),
     "git_author_name": ("commit author and committer", "server.py", "test_git_author.py"),
     "git_author_email": ("commit author and committer", "server.py", "test_git_author.py"),
     "github_client_id": ("GitHub sign-in", "server.py", "test_github_routes.py"),
     "task_timeout_seconds": ("run time limit for a task", "server.py", "test_server.py"),
     "task_stall_seconds": ("stop a task that goes silent", "server.py", "test_sign_in_watchdog.py"),
+    "simultaneous_chats": ("how many chats can work at the same time", "server.py", "test_parallel_chats.py"),
     "full_snapshot": ("archive of the config folder before a message", "server.py", "test_backups.py"),
     "backup_retention_days": ("how long backups are kept", "server.py", "test_backups.py"),
     "chat_retention_days": ("delete chats after days without a message", "retention.py", "test_retention.py"),
     "local_docs": ("local copy of the Home Assistant documentation", "server.py", "test_local_docs.py"),
     "warm_start": ("keep Codex running between messages", "server.py", "test_live_exchange.py"),
-    "ha_url": ("address for Codex's own Home Assistant API calls", "core_address.py", "test_ha_url_review.py"),
-    "HA_TOKEN": ("token for Codex's own Home Assistant API calls", "server.py", "test_ha_data.py"),
+    # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
+    "ha_url": ("none: Codex gets the Supervisor's address", "core_address.py", "test_core_address.py"),
+    "HA_TOKEN": ("only the mask of a value that is still saved", "server.py", "test_ha_data.py"),
     "remote_control_name": ("machine name in the ChatGPT app", "server.py", "test_remote_name_and_first_reply.py"),
     "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
     "home_assistant_mcp": ("tools of the bundled Home Assistant MCP server", "hass_mcp.py", "test_ha_mcp_option.py"),
+    "terminal": ("the terminal's door: administrators only, off by default", "terminal_door.py", "test_terminal_door.py"),
 }
 
 
@@ -44,6 +48,9 @@ def read_form(key: str, text: str) -> re.Pattern:
 
 
 MAX_DESCRIPTION_WORDS = 25
+# One description is longer: it must also say what the choice does to the size of Home Assistant's backup.
+LONGER_DESCRIPTIONS = {"working_folder": 33}
+NO_EFFECT = ("ha_url", "HA_TOKEN")
 CODE_WORDS = ("HA_TOKEN", "HA_URL", "_seconds", "_mib", "_days")
 
 
@@ -79,6 +86,12 @@ class ConfigurationOptionsTests(unittest.TestCase):
                 self.assertTrue(entry.get("name", "").strip())
                 self.assertTrue(entry.get("description", "").strip())
 
+    def test_an_option_without_effect_keeps_its_name_and_says_so(self):
+        for key in NO_EFFECT:
+            with self.subTest(option=key):
+                self.assertIn(key, self.config["schema"])
+                self.assertIn("no effect", self.translations[key]["description"])
+
     def test_labels_are_plain_and_descriptions_stay_short(self):
         for key, entry in self.translations.items():
             with self.subTest(option=key):
@@ -86,7 +99,8 @@ class ConfigurationOptionsTests(unittest.TestCase):
                 for word in CODE_WORDS:
                     self.assertNotIn(word, name, f"the name of {key} uses the code word {word}")
                 words = len(entry["description"].split())
-                self.assertLessEqual(words, MAX_DESCRIPTION_WORDS, f"the description of {key} has {words} words")
+                limit = LONGER_DESCRIPTIONS.get(key, MAX_DESCRIPTION_WORDS)
+                self.assertLessEqual(words, limit, f"the description of {key} has {words} words")
 
     def test_no_option_belongs_to_a_hidden_feature(self):
         names = " ".join(self.config["schema"]).lower()

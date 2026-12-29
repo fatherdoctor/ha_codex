@@ -1,6 +1,7 @@
 """Verification boundaries, result ownership, and credential protection."""
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -209,7 +210,9 @@ class VerificationTests(unittest.TestCase):
                                               "save_pending": True})
             self.assertEqual(result["status"], "observed")
             self.assertEqual([name for name, _ in calls], ["save", "read"])
-            self.assertEqual(calls[0][1], ("chat", "/lovelace/0"))
+            # The save is given the turn of this check and the exchange that authorized it.
+            self.assertEqual(calls[0][1], ("chat", "/lovelace/0", server.tasks["chat"]["current_turn_id"],
+                                           self.capability))
             calls.clear()
             self.engine.run("chat", {"operation": "dashboard_readback", "path": "/lovelace/0"})
             self.assertEqual([name for name, _ in calls], ["read"])
@@ -226,8 +229,8 @@ class VerificationTests(unittest.TestCase):
                 save.assert_not_called()
                 read.assert_not_called()
 
-    def test_snapshot_excludes_credentials_but_manifest_detects_changes(self):
-        """Secret files (secrets.yaml and all of .storage) stay out of the archive but in change detection."""
+    def test_snapshot_excludes_credentials(self):
+        """Secret files (secrets.yaml and all of .storage) stay out of the archive."""
         for name in ("secrets.yaml", ".storage/auth", ".storage/auth_provider.homeassistant", ".storage/core.config_entries", ".storage/lovelace",
                      "automations.yaml"):
             path = self.config / name
@@ -237,71 +240,217 @@ class VerificationTests(unittest.TestCase):
         snapshot = server.create_snapshot("chat")
         with tarfile.open(snapshot["path"]) as archive:
             self.assertEqual(archive.getnames(), ["automations.yaml"])
-        self.assertIn("secrets.yaml", server.build_manifest())
         self.assertEqual(snapshot["file_count"], 1)
 
-    def test_supervisor_token_is_not_in_subprocess_environment(self):
-        """Keep the Supervisor tokens out of the environment Codex runs in."""
-        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "private", "HASSIO_TOKEN": "private"}):
+    def test_the_supervisor_key_is_in_the_codex_environment_and_masked_in_the_log(self):
+        """Codex runs with the key, under both names; the worker still hides its value in what it writes."""
+        value = "x" * 40
+        with patch.dict(os.environ, dict.fromkeys(("SUPERVISOR_TOKEN", "HASSIO_TOKEN"), value)):
             environment = server.codex_env()
-        self.assertNotIn("SUPERVISOR_TOKEN", environment)
+            self.assertNotIn(value, server.redact(f"the command printed {value}"))
+        self.assertEqual((environment["SUPERVISOR_TOKEN"], environment["HA_TOKEN"]), (value, value))
         self.assertNotIn("HASSIO_TOKEN", environment)
 
-    def test_token_option_comes_with_the_address_it_works_at(self):
-        """With the HA_TOKEN option Codex also gets HA_URL: Core's own address, or the ha_url option when it names another."""
-        with patch.object(server, "core_address", server.CoreAddress()), patch.dict(os.environ, {"HA_URL": "http://stale.example.test", "HA_TOKEN": "inherited"}):
-            # Before discovery, neither stale inherited variable reaches Codex.
-            environment = server.codex_env()
-            self.assertNotIn("HA_TOKEN", environment)
-            self.assertNotIn("HA_URL", environment)
-            server.core_address.refresh({}, 'synthetic', fetch=lambda _: {'result': 'ok', 'data': {'port': 8123, 'ssl': False}})
-            # Without the HA_TOKEN option there is no HA_URL either: an unauthenticated call gets the app banned.
-            self.assertNotIn('HA_URL', server.codex_env())
-            with patch.dict(self.options, {"HA_TOKEN": "token"}):
-                self.assertIn('HA_URL', server.codex_env())
-            addresses = {
-                None: "http://homeassistant:8123",
-                "  ": "http://homeassistant:8123",
-                # The option's earlier default, which rejects a Home Assistant token.
-                "http://supervisor/core": "http://homeassistant:8123",
-                "http://supervisor/core/api/": "http://homeassistant:8123",
-                "http://homeassistant:8123/": "http://homeassistant:8123",
-                "https://ha.example.test:8443/": "https://ha.example.test:8443",
-            }
-            for value, expected in addresses.items():
-                with self.subTest(ha_url=value), patch.dict(self.options, {"HA_TOKEN": " token ", "ha_url": value}):
+    def test_without_a_supervisor_key_no_other_value_takes_its_place(self):
+        """An inherited HA_TOKEN or HA_URL never reaches Codex, and neither does a saved option, whatever it holds."""
+        option = "HA_TOKEN"
+        inherited = {"SUPERVISOR_TOKEN": "", option: "inherited", "HA_URL": "http://stale.example.test"}
+        with patch.dict(os.environ, inherited):
+            for address in (None, "  ", "http://homeassistant:8123/", "https://ha.example.test:8443/"):
+                with self.subTest(ha_url=address), patch.dict(self.options, {option: "y" * 40, "ha_url": address}):
                     environment = server.codex_env()
-                    self.assertEqual((environment["HA_TOKEN"], environment["HA_URL"]), ("token", expected))
+                    self.assertNotIn(option, environment)
+                    self.assertEqual(environment["HA_URL"], "http://supervisor/core")
 
-    def test_pending_dashboard_cannot_save_unrelated_or_unvalidated_files(self):
-        """Refuse to save a pending dashboard in read-only mode, or without a turn baseline."""
-        self.options["codex_sandbox"] = "read-only"
-        with self.assertRaisesRegex(ValueError, "read-only"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+    def test_save_pending_saves_only_the_named_dashboard_and_only_when_it_differs(self):
+        """A save needs no file list from before the turn: it compares the dashboard's own file with Home Assistant,
+        sends the configuration it checked, and sends nothing once the chat's exchange has ended."""
+        old, new = {"views": []}, {"views": [{"title": "Edited"}]}
+        default, kitchen, moved = ".storage/lovelace", ".storage/lovelace.kitchen", ".storage/lovelace.lovelace"
+        both = {default: new, kitchen: new}
+        no_views = {"title": "No views"}
+        # name, path, files, URL paths in the registry, what Home Assistant has, mode, files saved
+        # A case that saves is "passed", "equal" is "observed", and every other case is "unavailable" with the reason.
+        cases = [
+            ("differs", "/lovelace/0", {default: new}, [], {None: old}, "write", [default]),
+            ("equal", "/lovelace/0", {default: new}, [], {None: new}, "write", []),
+            ("left behind", "/lovelace/0", {".storage/lovelace.old": new}, [], {None: old}, "write", []),
+            ("named", "/kitchen/0", both, ["kitchen"], {None: old, "kitchen": old}, "write", [kitchen]),
+            ("no configuration yet", "/lovelace/0", {default: new}, [], {}, "write", [default]),
+            ("default has its own entry", "/lovelace/0", {default: old, moved: new}, ["lovelace"], {None: old}, "write", [moved]),
+            ("does not parse", "/lovelace/0", {default: None}, [], {None: old}, "write", []),
+            ("no views list", "/lovelace/0", {default: no_views}, [], {None: old}, "write", []),
+            ("kept in YAML", "/lovelace/0", {}, [], {None: old}, "write", []),
+            ("link", "/lovelace/0", {default: "link"}, [], {None: old}, "write", []),
+            ("read-only", "/lovelace/0", {default: new}, [], {None: old}, "read-only", []),
+            ("read-only after the check", "/lovelace/0", {default: new}, [], {None: old}, "turns read-only", []),
+            # The chat stops while the dashboard it has now is being read, so no save goes out after that.
+            ("ended", "/lovelace/0", {default: new}, [], {None: old}, "write", []),
+            ("cancelled", "/lovelace/0", {default: new}, [], {None: old}, "write", []),
+            ("replaced", "/lovelace/0", {default: new}, [], {None: old}, "write", []),
+            # Another writer rewrites the file while the dashboard is read: the checked text is the saved text.
+            ("rewritten during the read", "/lovelace/0", {default: new}, [], {None: old},
+             "rewrites the file during the read", [default]),
+        ]
+        storage = self.config / ".storage"
+        for name, path, files, registry, loaded, mode, expected in cases:
+            with self.subTest(name):
+                # Every case starts from one running exchange of this chat, with no Stop recorded for it.
+                server.tasks["chat"].pop("cancellation_requested", None)
+                self.engine.begin("chat")
+                shutil.rmtree(storage, ignore_errors=True)
+                storage.mkdir()
+                for file, config in files.items():
+                    if config == "link":
+                        target = self.root / "elsewhere.json"
+                        target.write_text(json.dumps({"data": {"config": new}}))
+                        (self.config / file).symlink_to(target)
+                    else:
+                        (self.config / file).write_text(json.dumps({"data": {"config": config}}) if config else "{")
+                (storage / "lovelace_dashboards").write_text(json.dumps(
+                    {"data": {"items": [{"id": item, "url_path": item} for item in registry]}}))
+                self.options["codex_sandbox"] = "read-only" if mode == "read-only" else "workspace-write"
+                saved = []
+
+                def ws_read(message):
+                    """Answer with what Home Assistant has loaded, as the real read does."""
+                    if mode == "turns read-only":
+                        self.options["codex_sandbox"] = "read-only"
+                    if name in ("ended", "cancelled", "replaced"):
+                        # End, stop, or replace this chat's exchange while its present dashboard is read.
+                        if name == "ended":
+                            self.engine.end("chat")
+                        elif name == "cancelled":
+                            server.tasks["chat"]["cancellation_requested"] = True
+                        else:
+                            self.engine.begin("chat")
+                    if mode == "rewrites the file during the read":
+                        (self.config / default).write_text(json.dumps(
+                            {"data": {"config": {"views": [{"title": "Written by another user"}]}}}))
+                    if message.get("url_path") not in loaded:
+                        raise ValueError("Home Assistant could not read this dashboard")
+                    return loaded[message.get("url_path")]
+
+                def save(ref, config):
+                    """Send the configuration the worker checked; "lovelace" answers as the default dashboard."""
+                    saved.append(ref["storage_file"])
+                    url_path = ref["url_path"] if ref["url_path"] not in ("", "lovelace") else None
+                    loaded[url_path] = config
+                    return True, "saved"
+
+                with patch.object(self.engine, "ws_read", side_effect=ws_read), \
+                        patch.object(self.engine.dashboards, "save", side_effect=save):
+                    result = self.engine.run("chat", {"operation": "dashboard_readback", "path": path,
+                                                      "save_pending": True})
+                self.assertEqual(saved, expected)
+                status = "passed" if expected else "observed" if name == "equal" else "unavailable"
+                self.assertEqual(result["status"], status, result)
+                if status == "passed":
+                    self.assertIn("saved", result["message"])
+                elif status == "unavailable":
+                    if name in ("ended", "cancelled", "replaced"):
+                        # Nothing of a stopped chat's check is recorded either.
+                        self.assertEqual(result["message"], "Verification capability expired")
+                        self.assertEqual(server.tasks["chat"]["verification"], [])
+                    else:
+                        self.assertIn("nothing was saved" if mode == "write" else "read-only", result["message"])
+
+    def test_a_save_uses_the_turn_and_the_exchange_it_is_given(self):
+        """A save that names no turn and no exchange takes the chat's current turn and the exchange the worker holds;
+        one that names a turn the chat has left, an exchange that is not the worker's, or a chat with no exchange
+        at all, sends nothing."""
+        config = {"views": [{"title": "Edited"}]}
+        (self.config / ".storage").mkdir()
+        (self.config / ".storage/lovelace").write_text(json.dumps({"data": {"config": config}}))
         self.options["codex_sandbox"] = "workspace-write"
-        with self.assertRaisesRegex(ValueError, "baseline"):
-            self.engine.save_pending_dashboard("chat", "/lovelace/0")
+        state = {"loaded": {"views": []}}  # What Home Assistant has, which differs from the file at first.
+        saved = []
 
-    def test_default_storage_dashboard_is_discovered(self):
-        """Find the default dashboard in .storage/lovelace when that file changed."""
-        path = self.config / ".storage" / "lovelace"
-        path.parent.mkdir()
-        path.write_text(json.dumps({"data": {"config": {"views": [{"title": "Home"}]}}}))
-        refs = server.find_lovelace_dashboard_refs({"added": [], "changed": [".storage/lovelace"]})
-        self.assertEqual(refs[0]["storage_file"], ".storage/lovelace")
+        def ws_read(message):
+            """Answer with what Home Assistant has loaded."""
+            return state["loaded"]
+
+        def save(ref, checked):
+            """Send the configuration the worker checked, and load it into Home Assistant."""
+            saved.append((ref["storage_file"], checked))
+            state["loaded"] = checked
+            return True, "saved"
+
+        # name, turn, capability, refused, files saved
+        cases = [
+            ("the chat's own exchange", None, None, False, [".storage/lovelace"]),
+            ("a turn the chat has left", "an older turn", None, True, []),
+            ("an exchange that is not the worker's", None, "another exchange", True, []),
+        ]
+        for name, turn, capability, refused, expected in cases:
+            with self.subTest(name), patch.object(self.engine, "ws_read", side_effect=ws_read), \
+                    patch.object(self.engine.dashboards, "save", side_effect=save):
+                state["loaded"] = {"views": []}
+                saved.clear()
+                if refused:
+                    with self.assertRaises(ValueError) as stopped:
+                        self.engine.save_pending_dashboard("chat", "/lovelace/0", turn, capability)
+                    self.assertEqual(str(stopped.exception),
+                                     "This chat no longer runs this exchange, so the pending dashboard was not saved")
+                else:
+                    self.assertEqual(self.engine.save_pending_dashboard("chat", "/lovelace/0", turn, capability), config)
+            self.assertEqual([file for file, _ in saved], expected)
+            self.assertEqual([checked for _, checked in saved], [config] * len(expected))
+
+        # A chat with no exchange of its own refuses a save too, whether it is called directly or through a check.
+        self.engine.end("chat")
+        state["loaded"] = {"views": []}
+        saved.clear()
+        with patch.object(self.engine, "ws_read", side_effect=ws_read), \
+                patch.object(self.engine.dashboards, "save", side_effect=save):
+            with self.assertRaises(ValueError) as stopped:
+                self.engine.save_pending_dashboard("chat", "/lovelace/0")
+        self.assertEqual(str(stopped.exception),
+                         "This chat no longer runs this exchange, so the pending dashboard was not saved")
+        self.assertEqual(saved, [])
+
+    def test_the_save_sends_the_configuration_it_is_given_without_reading_the_file_again(self):
+        """The worker's save sends the configuration it was given, so the save itself reads no storage file."""
+        config = {"views": [{"title": "Edited"}]}
+        with patch.object(server, "ha_token", return_value="synthetic"), \
+                patch("ha_client.ws", return_value=[{"success": True}]) as send:
+            # self.config holds no .storage/lovelace: a read of the file here would raise.
+            ok, message = server.save_lovelace_dashboard({"storage_file": ".storage/lovelace", "url_path": ""}, config)
+        self.assertEqual((ok, message), (True, "saved"))
+        self.assertEqual(send.call_args.args[1][0], {"type": "lovelace/config/save", "config": config})
+
+    def test_configuration_check_says_why(self):
+        """The recorded check has the errors as its message, or else the warnings; a clean check needs none."""
+        cases = [
+            ("invalid", "Bad trigger", "Old option", "failed", "Bad trigger"),
+            ("invalid", "", "Old option", "failed", "Old option"),
+            ("unavailable", "No answer", "", "unavailable", "No answer"),
+            ("valid", "", "Old option", "passed", "Old option"),
+            ("valid", "", "", "passed", None),
+        ]
+        for outcome, errors, warnings, status, message in cases:
+            with self.subTest(outcome=outcome, errors=errors, warnings=warnings), \
+                    patch.object(self.engine, "check_config",
+                                 return_value={"result": outcome, "errors": errors, "warnings": warnings}):
+                self.engine.run("chat", {"operation": "config_check"})
+                recorded = server.tasks["chat"]["turns"][0]["verification"][-1]
+                self.assertEqual((recorded["status"], recorded.get("message")), (status, message))
 
     def test_expired_screenshot_is_deleted_but_other_images_remain(self):
-        """Delete an expired verification screenshot and keep an image the user attached."""
+        """The clean-up deletes an expired screenshot and keeps the user's image; a new exchange deletes neither."""
         root = server.get_task_dir("chat")
         (root / "expired.png").write_bytes(b"expired")
         (root / "user.png").write_bytes(b"user")
-        server.tasks["chat"]["turns"][0]["verification_attachments"] = [
-            {"origin": "verification", "expires_at": 0, "path": "expired.png"},
-            {"origin": "user", "expires_at": 0, "path": "user.png"},
-        ]
-        self.engine.cleanup()
-        self.assertFalse((root / "expired.png").exists())
-        self.assertTrue((root / "user.png").exists())
+        for step, screenshot_stays in ((lambda: self.engine.begin("chat"), True), (self.engine.cleanup, False)):
+            with self.subTest(screenshot_stays=screenshot_stays):
+                # A new exchange empties this list, so each step gets its own.
+                server.tasks["chat"]["turns"][0]["verification_attachments"] = [
+                    {"origin": "verification", "expires_at": 0, "path": "expired.png"},
+                    {"origin": "user", "expires_at": 0, "path": "user.png"},
+                ]
+                step()
+                self.assertEqual((root / "expired.png").exists(), screenshot_stays)
+                self.assertTrue((root / "user.png").exists())
 
 
 class WiringTests(unittest.TestCase):
@@ -315,7 +464,6 @@ class WiringTests(unittest.TestCase):
                                "task_options": server.task_options}.items():
             self.assertIs(getattr(tool, name), function, name)
         self.assertEqual(tool.dashboards, verification.DashboardFiles(
-            config_root=server.CONFIG_ROOT, build_manifest=server.build_manifest,
-            diff_manifests=server.diff_manifests, find_refs=server.find_lovelace_dashboard_refs,
+            config_root=server.CONFIG_ROOT, find_refs=server.find_lovelace_dashboard_refs,
             validate=server.validate_changed_files, save=server.save_lovelace_dashboard))
 

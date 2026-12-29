@@ -143,7 +143,7 @@ class NoAccessIsWidenedTests(ServiceCase):
         self.connect_app()
         self.http.gets = app_answers(repos=(REPO, OTHER))
         self.service.check()
-        with self.assertRaisesRegex(gh.GitHubError, r"accept it under Settings > GitHub first"):
+        with self.assertRaisesRegex(gh.GitHubError, r"accept it under Settings > Accounts and connections > GitHub first"):
             self.service.runner.connected_name(OTHER)
 
     def test_accept_needs_a_change(self):

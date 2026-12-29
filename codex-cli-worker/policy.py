@@ -1,41 +1,15 @@
-"""The protected permission policy: what the worker allows, read from a file Codex cannot edit.
+"""The permission modes: the Codex settings that each mode of a chat stands for.
 
-The policy ships inside the app image (read-only, outside /homeassistant and outside
-every sandbox's writable roots). The worker reads it at startup and before
-every exchange. Nothing in /homeassistant, the app options or a chat message can
-loosen it: a setting the policy does not allow stops the worker at startup and
-refuses each task with a "needs support" state.
+The app option codex_sandbox can only narrow a mode to read-only (mode_settings). Home Assistant holds the list
+of values that the option takes (config.yaml); the worker does not check it a second time.
 
 Owner instructions live in the app's own folder, /addon_config/AGENTS.md; no house
 rules ship with the app. The starter text a new install gets there (server.py: write_starter_agents_file)
 is an owner file from then on, and the built-in instructions (builtin_instructions.md) are text
-for Codex; neither is part of this policy.
+for Codex; neither is part of these settings.
 """
 
 from __future__ import annotations
-
-import json
-from pathlib import Path
-from typing import Any
-
-IMAGE_DIR = Path("/usr/share/ha_codex")
-SOURCE_DIR = Path(__file__).resolve().parent / "policy"
-
-
-def _shipped(name: str, source_name: str) -> Path:
-    """Return the image's copy of a policy file; a source checkout (tests, development) uses the one in policy/."""
-    image_copy = IMAGE_DIR / name
-    source = SOURCE_DIR / source_name
-    return image_copy if image_copy.exists() or not source.exists() else source
-
-
-POLICY_PATH = _shipped("policy.json", "policy.json")
-# Used only when the policy file is missing from the image, which is itself a
-# "needs support" fault: the defaults are the strict ones.
-STRICT_POLICY: dict[str, Any] = {
-    "allowed_sandbox_modes": ["workspace-write", "read-only"],
-    "approvals_require_admin": True,
-}
 
 NEEDS_SUPPORT = "needs_support"
 
@@ -43,7 +17,8 @@ NEEDS_SUPPORT = "needs_support"
 # only the Codex settings below, passed when the worker starts Codex for a chat
 # turn. The worker adds no check of its own to any of them (the
 # owner's decision: "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
-# Default and Auto-review to read-only (mode_settings).
+# "default" and "auto-review" to read-only (mode_settings). The page calls the four, in this order: Ask for approval,
+# Approve for me, Read only and Full access.
 MODES: dict[str, dict[str, str]] = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},
     "auto-review": {"sandbox": "workspace-write", "approval_policy": "on-request",
@@ -55,34 +30,12 @@ DEFAULT_MODE = "default"
 FULL_ACCESS_MODE = "full-access"
 
 
-class PolicyError(ValueError):
-    """The protected policy file is missing, unreadable or malformed."""
-
-
-def load_policy(path: Path | None = None) -> dict[str, Any]:
-    """Return the protected policy; raise PolicyError when it cannot be read."""
-    path = path or POLICY_PATH
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise PolicyError(f"The protected policy file {path} is missing from the app image.") from None
-    except (OSError, ValueError) as exc:
-        raise PolicyError(f"The protected policy file {path} could not be read: {exc}") from None
-    if not isinstance(data, dict):
-        raise PolicyError(f"The protected policy file {path} is not a JSON object.")
-    policy = {**STRICT_POLICY, **data}
-    modes = policy["allowed_sandbox_modes"]
-    if not isinstance(modes, list) or not modes or not all(isinstance(mode, str) for mode in modes):
-        raise PolicyError("allowed_sandbox_modes must be a non-empty list of sandbox modes.")
-    return policy
-
-
 def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, str]:
-    """Return the Codex settings of one permission mode; an unknown mode gets Default's.
+    """Return the Codex settings of one permission mode; an unknown mode gets those of Ask for approval.
 
     The app option codex_sandbox (app_sandbox) stays the limit for every chat:
-    when it is read-only, a Default or Auto-review chat runs in the read-only
-    sandbox too. Full access is the owner's choice for one chat (server.py
+    when it is read-only, a chat in Ask for approval or Approve for me runs in the
+    read-only sandbox too. Full access is the owner's choice for one chat (server.py
     allows it only while the Full access switch is on) and keeps its own
     settings.
     """
@@ -92,17 +45,16 @@ def mode_settings(mode: str, app_sandbox: str = "workspace-write") -> dict[str, 
     return settings
 
 
-def policy_problem(options: dict[str, Any], path: Path | None = None) -> str:
-    """Return why the app's sandbox option may not run under the protected policy, or an empty string."""
-    try:
-        policy = load_policy(path)
-    except PolicyError as exc:
-        return str(exc)
-    sandbox = str(options.get("codex_sandbox") or "workspace-write")
-    if sandbox not in policy["allowed_sandbox_modes"]:
-        allowed = " or ".join(policy["allowed_sandbox_modes"])
-        return (f'The sandbox mode "{sandbox}" is not allowed in this app. '
-                f"Choose {allowed} in the app's settings and restart it.")
-    return ""
+def app_tool_declined(read_only_option: bool) -> str:
+    """Say why a tool of a ChatGPT app was declined in the read-only sandbox, and what the person can change.
 
-
+    read_only_option says that the app option codex_sandbox, "Sandbox mode" on the Configuration tab, is read-only.
+    A change of the chat's mode alone does not help then.
+    """
+    asked = "A ChatGPT app asked to run one of its tools. "
+    if read_only_option:
+        return (asked + 'The app option "Sandbox mode" is read-only, so it was declined. To approve app tools one call at '
+                "a time, set it to workspace-write on the app's Configuration tab and restart the app. A chat that is "
+                "Read only itself must also be switched to Ask for approval.")
+    return (asked + "A Read only chat changes nothing, so it was declined. Switch the chat to Ask for approval to "
+            "approve app tools one call at a time.")

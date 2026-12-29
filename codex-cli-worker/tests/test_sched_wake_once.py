@@ -104,6 +104,27 @@ class WakeupStoreTests(unittest.TestCase):
         self.assertEqual(self.store.schedules(), [])
 
 
+class LeapDayTests(unittest.TestCase):
+    setUp = WakeupStoreTests.setUp
+
+    def test_a_cron_line_for_february_29_finds_its_next_day(self):
+        def morning(year):
+            return datetime(year, 2, 29, 7, tzinfo=ZoneInfo(ZONE)).timestamp()
+        for expression, after, year in (('0 7 29 2 *', NOW, 2028), ('0 7 29 2 *', morning(2028), 2032),
+                                        ('0 7 29 2 *', morning(2096), 2104),        # 2100 has no February 29.
+                                        ('0 7 29 2 */7', morning(2088), 2128)):     # Only on a Sunday.
+            with self.subTest(expression=expression, year=year):
+                spec = {'kind': 'cron', 'expression': expression}
+                self.assertEqual(scheduling.next_due(spec, after, ZONE), morning(year))
+
+    def test_a_schedule_for_february_29_is_saved_and_stays_on_after_it_ran(self):
+        item = self.store.save(proposal(spec={'kind': 'cron', 'expression': '0 7 29 2 *'}), owner=True, now=NOW)
+        self.assertIsNotNone(self.store.reserve(item['next_due'], item['id']))
+        saved = self.store.schedules()[0]
+        self.assertTrue(saved['enabled'])
+        self.assertEqual(datetime.fromtimestamp(saved['next_due'], ZoneInfo(ZONE)).year, 2032)
+
+
 class LocalTimeTextTests(unittest.TestCase):
     def test_times_are_written_in_the_named_zone(self):
         winter = datetime(2026, 11, 25, 0, 50, 58, tzinfo=timezone.utc).timestamp()

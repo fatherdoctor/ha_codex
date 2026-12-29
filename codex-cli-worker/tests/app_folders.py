@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 # /config is Home Assistant's folder in versions before 0.6; it is kept here so that no test makes it either.
-REAL_ROOTS = (Path("/data"), Path("/homeassistant"), Path("/addon_config"), Path("/config"))
+REAL_ROOTS = (Path("/data"), Path("/homeassistant"), Path("/addon_config"), Path("/config"),
+              Path("/run/codex-terminal"))
 
 
 def _under(path: Path, root: Path) -> bool:
