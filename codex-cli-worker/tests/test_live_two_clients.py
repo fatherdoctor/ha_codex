@@ -6,9 +6,8 @@ it could not see. It fails only when a step could not be made or a command left 
 are recorded, not required.
 
 By hand: HA_TEST_CODEX=<pinned codex> pytest -s <this file>. That is the pinned app-server without the image, so the
-answer about codex-bwrap is [not seen] there. The Verification checks container job runs this file in the built
-image, through load_tests of test_live_proofs.py, whose list of sibling modules must also name
-test_live_two_clients_more.py, or the moved half of the proof does not run in that job.
+answer about codex-bwrap is [not seen] there. The Verification checks container job runs this file and
+test_live_two_clients_more.py in the built image, through load_tests of test_live_proofs.py.
 
 A stand-in client is not the phone: how the ChatGPT app behaves stays [not seen] until the owner's test.
 

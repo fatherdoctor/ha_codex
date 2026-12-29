@@ -691,8 +691,8 @@ class NetworkNamespaceProbe(unittest.TestCase):
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
-    """Run test_live_proofs_more.py, test_live_two_clients.py and test_live_proofs_third.py too when unittest
-    loads this file and not those.
+    """Run test_live_proofs_more.py, test_live_two_clients.py, test_live_two_clients_more.py and
+    test_live_proofs_third.py too when unittest loads this file and not those.
 
     The Verification checks container job names this file only, and `discover -p test_live_proofs.py` finds this
     file only. Discovery with a pattern that also fits another file finds it itself, so that one is not added then.
@@ -700,7 +700,7 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     their proofs would run twice.
     """
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    for name in ("test_live_proofs_more", "test_live_two_clients", "test_live_proofs_third"):
+    for name in ("test_live_proofs_more", "test_live_two_clients", "test_live_two_clients_more", "test_live_proofs_third"):
         if pattern is None or not fnmatch.fnmatch(f"{name}.py", pattern):
             tests.addTests(loader.loadTestsFromModule(importlib.import_module(name)))
     return tests
