@@ -550,8 +550,8 @@ class HelperTracker:
                 dropped.add(parent)
                 self.parents.pop(chat_id, None)
                 self.parent_conn.pop(chat_id, None)
-                self.open.pop(chat_id, None)
-            elif connection is None:
+            # An unload of one connection keeps the exchange: attach can unload and wake a chat before its turn.
+            if connection is None:
                 self.open.pop(chat_id, None)
             self._drop_pending_for(dropped, connection)
 

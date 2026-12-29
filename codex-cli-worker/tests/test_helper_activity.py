@@ -331,6 +331,17 @@ class RowTests(unittest.TestCase):
         self.assertEqual([child["child_id"] for child in turns["worker-turn-1"]],
                          ["child-live", "grandchild-live", "child-early", "grandchild-early"])
 
+    def test_an_unload_before_attach_keeps_the_exchange_of_the_message(self) -> None:
+        """The host can unload and wake a chat between the start of an exchange and its turn: a helper of that
+        message still stands under it."""
+        self.feed.tracker.parent(CHAT, PARENT, connection="host")
+        self.feed.tracker.begin(CHAT, "worker-turn-3", PARENT)
+        self.feed.tracker.forget(CHAT, connection="host")
+        self.feed.tracker.parent(CHAT, PARENT, connection="host")
+        self.feed.send(turn_started(PARENT, "reloaded-turn"), spawn(PARENT, "child-1", turn="reloaded-turn"),
+                       connection="host")
+        self.assertEqual([child["child_id"] for child in self.feed.children("worker-turn-3")], ["child-1"])
+
     def test_the_parent_finishing_leaves_the_rows_of_its_helpers_alone(self) -> None:
         """The message is over; the helper it started is still shown as running."""
         self.feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"),
