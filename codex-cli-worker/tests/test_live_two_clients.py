@@ -657,6 +657,45 @@ class TwoClientsOneHost(unittest.TestCase):
         print(f"Notifications on an unsubscribed thread as it finishes: {work}; "
               "compare with thread/read status to see which work a restart watcher must query.")
 
+        self.observe_approval_and_command(observer, other)
+
+    def observe_approval_and_command(self, observer: SocketClient, chat: str) -> None:
+        """Record what an unsubscribed client learns while approval and command work is outstanding."""
+        from approvals import COMMAND_APPROVAL, decision_result
+
+        workspace = self.root / "workspace"
+        started, finish = workspace / "command-started", workspace / "command-finish"
+        self.addCleanup(finish.touch)
+        mark = observer.mark()
+        turn = self.start_on(
+            self.b, chat, "unsubscribed-command",
+            {"shell": f'touch "{started}"; while [ ! -e "{finish}" ]; do sleep 0.1; done',
+             "sandbox_permissions": "require_escalated", "justification": "Run a local command"},
+            {"final": "command done"},
+        )
+        approval = self.b.wait_for(lambda m: m.get("method") == COMMAND_APPROVAL
+                                   and m["params"].get("turnId") == turn)
+        try:
+            for phase in ("pending approval", "running command"):
+                params = {"threadId": chat, "includeTurns": False}
+                answer = observer.call("thread/read", params)
+                status = answer.get("result", {}).get("thread", {}).get("status")
+                with observer.changed:
+                    notices = [(m["method"], self.fields(m["params"])) for m in observer.messages[mark:]
+                               if "method" in m and chat in json.dumps(m.get("params", {}))]
+                    mark = len(observer.messages)
+                method = COMMAND_APPROVAL if phase == "pending approval" else "item/started"
+                seen = any(name == method for name, _ in notices)
+                print(f"Unsubscribed observer during {phase}: thread/read {params} returned "
+                      f"{status or answer.get('error')}; {method} seen: {seen}; "
+                      f"notices and fields: {notices or 'none'}.")
+                if phase == "pending approval":
+                    self.b.send({"id": approval["id"], "result": decision_result("command", "allow")})
+                    self.until(started.exists, "the approved command did not start")
+        finally:
+            finish.touch()
+        self.assertEqual(self.b.ended(turn), "completed")
+
     def paginated_turn_history(self, opened: dict[str, Any]) -> None:
         """Card 7: a reload or reconnect fills missed history by turn ID, from a paginated thread/turns/list."""
         chat = self.chat
@@ -670,25 +709,30 @@ class TwoClientsOneHost(unittest.TestCase):
         self.apps.insert(0, reader)
         reader.initialize()
 
-        def one_page(cursor: Any = None) -> dict[str, Any]:
+        def walk(client: SocketClient) -> list[dict[str, Any]] | None:
             params: dict[str, Any] = {"threadId": chat, "limit": 1, "itemsView": "full"}
-            if cursor is not None:
+            entries = []
+            for _ in range(12):  # The fixture saves fewer than twelve turns.
+                answer = client.call("thread/turns/list", params)
+                if missing := missing_capability(answer):
+                    print(f"thread/turns/list {params}: [not seen] {missing}.")
+                    return None
+                result = answer["result"]
+                print(f"thread/turns/list {params}: fields {self.fields(result)}, "
+                      f"turn ids {turn_ids(result['data'])}.")
+                entries.extend(result["data"])
+                cursor = result["nextCursor"]
+                if cursor is None:
+                    return entries
+                self.assertTrue(result["data"], result)
                 params["cursor"] = cursor
-            return reader.request("thread/turns/list", params)
+            self.fail("history pagination did not reach the end")
 
-        pages, ids, cursor = [], [], None
-        for _ in range(12):  # The chat holds far fewer turns than this; the loop ends at the last page.
-            result = one_page(cursor)
-            turns = result["data"]
-            pages.append(result)
-            ids += turn_ids(turns)
-            cursor = result["nextCursor"]
-            if not turns or cursor is None:
-                break
-        print(f"Paged reads of the history: {len(pages)} page(s), each holding: {self.fields(pages[0]) if pages else 'none'}; "
-              f"the turn ids in order: {ids}.")
+        before_pages = walk(reader)
+        if before_pages is None:
+            return
+        ids = turn_ids(before_pages)
         self.assertEqual(ids[:2], [last, step_turn])
-        self.assertIsNone(cursor, "history pagination did not reach the end")
         whole = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
         all_turns = whole["result"]["data"]
         print(f"One read of every turn holds the ids: {turn_ids(all_turns)}; the same as the pages: "
@@ -716,6 +760,13 @@ class TwoClientsOneHost(unittest.TestCase):
         after = self.ask(self.a, "thread/turns/list", {"threadId": chat, "limit": 50, "itemsView": "full"})
         after_turns = after["result"]["data"]
         self.assertEqual(turn_ids(after_turns), [held, *ids])
+        after_pages = walk(self.a)
+        if after_pages is not None:
+            self.assertEqual(turn_ids(after_pages), [held, *ids])
+            before_times = {entry["id"]: entry.get("startedAt") for entry in before_pages}
+            after_times = {entry["id"]: entry.get("startedAt") for entry in after_pages}
+            print(f"Paged startedAt before restart: {before_times}; after restart: {after_times}; "
+                  f"same for earlier turns: {before_times == {key: after_times[key] for key in ids}}.")
         for entry in (step_entry, turn_entry(after_turns, step_turn)):
             self.assertIsNotNone(entry)
             items = {item["type"]: item for item in entry["items"]}

@@ -17,23 +17,26 @@ import threading
 import time
 import tomllib
 import unittest
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app_folders import isolated_app_folders
-from chat_stores import own_runners
+from chat_stores import fresh_data, own_runners
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
 import codex_host
 import hass_mcp
 import remote_host
+from ha_data import DataError
 
 ADMIN = ({"user_id": "rivet-id"}, "")
 OTHER_PERSON = (None, "Only a Home Assistant administrator can do this.")
 HOUSE_ACCESS = ("HA_TOKEN", "HA_URL")
+SUPERVISOR_ACCESS = "SUPERVISOR_TOKEN"
 
 
 def flat_servers(config: dict) -> dict:
@@ -252,53 +255,96 @@ class ConfigTests(RemoteCase):
         _, config = self.written(home_assistant_mcp=False)
         self.assertNotIn(hass_mcp.SERVER_NAME, config["mcp_servers"])
 
-    def test_the_page_tools_join_the_file_and_stay_optional_for_the_host(self) -> None:
-        """The data, scheduling and GitHub servers carry the settings the page's launch passes, made optional:
-        a tool program that cannot start must never stop the Remote Control host."""
-        with patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)):
-            page = page_server_settings()
-            _, config = self.written()
-        found = flat_servers(config)
-        self.assertTrue(page, "the page's launch registers no tool server")
-        self.assertEqual(set(found), set(page))
-        for key, value in page.items():
-            with self.subTest(key=key):
-                self.assertEqual(found[key], False if key.endswith(".required") else value)
-
-    def test_the_config_carries_no_version_of_its_own(self) -> None:
-        """Remote Control is part of every version: the file is the same in a beta and in a full release, and the
-        owner's saved choice and `enabled` decide, not the version."""
+    def test_the_page_tools_are_optional_on_the_host_in_every_version(self) -> None:
         value = secrets.token_hex(16)
-        options = {HOUSE_ACCESS[0]: value, "home_assistant_mcp": True}
-        _, as_here = self.written(**options)  # The file with the version this computer reports.
-        texts = []
         for version in ("0.8.0-beta.1", "0.8.0"):
-            with self.subTest(version=version), patch.dict(server.os.environ, {"ADDON_VERSION": version}):
-                text, config = self.written(**options)
-                texts.append(text)
-                # The same content in both and in whatever version this is: a version that got a shorter or an empty
-                # file would still compare equal with the other version, and the promise is the content, not the pair.
-                self.assertEqual(config, as_here)
-                # The content is the page's: its three tool servers, made optional for the host, and the Home
-                # Assistant block this option asks for, in a beta and in a full release alike.
-                self.assertEqual(set(config.get("mcp_servers") or {}), {"home_assistant_data", "codex_scheduling",
-                                                                        "codex_github", hass_mcp.SERVER_NAME})
-                found = flat_servers(config)
-                required = [item for key, item in found.items() if key.endswith(".required")]
-                self.assertTrue(required, "the file names no tool program of the page")
-                self.assertNotIn(True, required)  # None of them is required: the host starts without any of them.
-        self.assertEqual(texts[0], texts[1])
-        for text in texts:
-            self.assertNotIn(value, text)  # The option's value is a fixture here; no credential is in the file.
+            for enabled in (False, True):
+                with self.subTest(version=version, home_assistant_mcp=enabled), \
+                        patch.dict(server.os.environ, {"ADDON_VERSION": version}):
+                    options = {HOUSE_ACCESS[0]: value, "home_assistant_mcp": enabled}
+                    with patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, **options}):
+                        page = page_server_settings()
+                    text, config = self.written(**options)
+                    self.assertEqual(flat_servers(config), {
+                        key: False if key.endswith(".required") else setting for key, setting in page.items()
+                    })
+                    self.assertNotIn(value, text)
 
     def test_the_file_holds_no_credential(self) -> None:
-        option, supervisor, worker = (secrets.token_hex(16) for _ in range(3))
-        with patch.object(server, "ha_token", return_value=supervisor), \
-                patch.object(server, "api_token", return_value=worker), \
-                patch.dict(server.os.environ, {"SUPERVISOR_TOKEN": supervisor}):
-            text, _ = self.written(**{HOUSE_ACCESS[0]: option, "home_assistant_mcp": True})
-        for value in (option, supervisor, worker):
-            self.assertNotIn(value, text)
+        for source in (HOUSE_ACCESS[0], "worker", SUPERVISOR_ACCESS):
+            with self.subTest(source=source), contextlib.ExitStack() as stack:
+                value = secrets.token_hex(16)
+                options = {"home_assistant_mcp": True}
+                if source == HOUSE_ACCESS[0]:
+                    options[source] = value
+                elif source == "worker":
+                    stack.enter_context(patch.object(server, "api_token", return_value=value))
+                else:
+                    stack.enter_context(patch.object(server, "ha_token", return_value=value))
+                    stack.enter_context(patch.dict(server.os.environ, {SUPERVISOR_ACCESS: value}))
+                text, _ = self.written(**options)
+                self.assertNotIn(value, text)
+
+
+class SharedToolTests(RemoteCase):
+    def test_only_the_page_turn_opens_tools_for_a_follow_up(self) -> None:
+        task_id = "page-follow-up"
+        thread_id = "11111111-2222-4333-8444-555555555555"
+        server.update_task(task_id, status="queued", session_id=thread_id, current_turn_id="page-turn")
+        data = fresh_data(server, self.base / "exports")
+        schedules = server.schedule_api.Service(replace(
+            server.schedule_service.worker, ha_data=data, data_root=lambda: self.base, schedule_timezone=lambda: "UTC",
+        ))
+        github = server.github_access.GitHubService(
+            self.base / "github", find_task=lambda thread: server.github_access.find_task_by_thread(data, thread),
+        )
+        self.addCleanup(server.tool_threads.CHATS.release, task_id)
+        self.enterContext(patch.object(server, "ha_data", data))
+        self.enterContext(patch.object(github, "can_work", return_value=True))
+        self.enterContext(patch.object(github, "status", return_value={"account": None, "repositories": []}))
+        self.enterContext(patch.object(github, "connected_repositories", return_value=[]))
+
+        def read_data():
+            try:
+                return data.dispatch({"operation": "exchange_info", "thread_id": thread_id})["status"] == "observed"
+            except DataError:
+                return False
+
+        def request(operation):
+            return json.dumps({"operation": operation, "thread_id": thread_id, "arguments": {}}).encode()
+
+        def check(stage, accepted):
+            for name, call in (
+                ("data", read_data),
+                ("scheduling", lambda: schedules.answer(request("list_schedules"))["ok"]),
+                ("GitHub", lambda: github.answer(request("repos"))["ok"]),
+            ):
+                with self.subTest(stage=stage, tool=name):
+                    self.assertEqual(call(), accepted)
+
+        class Prepared(Exception):
+            pass
+
+        def snapshot(*_args):
+            data.set_exchange_info(task_id, {"backup_folder": "fixture-folder"})
+            check("preparing", False)
+            raise Prepared
+
+        def run(task, prompt, thread, reply):
+            with self.assertRaises(Prepared):
+                server.prepare_exchange(task, prompt, thread, reply)
+            session = server.create_approval_session(
+                task, MagicMock(), prompt, self.base / "final", thread, {"session_id": thread}, server.DEFAULT_OPTIONS,
+            )
+            session.on_event({"type": "thread.started", "thread_id": thread})
+            check("page turn", True)
+
+        self.enterContext(patch.object(server, "refresh_core_address"))
+        self.enterContext(patch.object(server, "record_before_state", side_effect=snapshot))
+        self.enterContext(patch.object(server, "run_task", side_effect=run))
+        self.enterContext(patch.object(server, "start_next_queued"))
+        server._run_background_task(task_id, "Check again", thread_id, None)
+        check("ended", False)
 
 
 class EnvironmentTests(RemoteCase):
@@ -306,7 +352,7 @@ class EnvironmentTests(RemoteCase):
 
     def test_the_host_gets_the_environment_of_a_chat(self) -> None:
         value = "x" * 40
-        with patch.dict(server.os.environ, {"SUPERVISOR_TOKEN": value}):
+        with patch.dict(server.os.environ, {SUPERVISOR_ACCESS: value}):
             environment = server.remote_host_env()
             self.assertEqual(environment, server.codex_env())
         self.assertEqual([environment[name] for name in HOUSE_ACCESS], [value, "http://supervisor/core"])

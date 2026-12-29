@@ -5801,6 +5801,7 @@ def create_approval_session(
             session_holder["session_id"] = found
             update_task(task_id, session_id=found)
         if found:
+            # The session emits thread.started just before sending the turn, after preparation.
             bind_chat_thread(task_id, found)
         if event.get("type") == "agent.threads" and event.get("parent") == session_holder.get("session_id"):
             # A sub-agent of this chat: its tool calls name its own thread.
@@ -6527,15 +6528,12 @@ class PreparedExchange(NamedTuple):
     exchange_info_revision: str = ""
 
 
-def begin_exchange(task_id: str, session_id: str | None) -> None:
-    """Mark the task running and open its tools, its thread and its activity record."""
+def begin_exchange(task_id: str) -> None:
+    """Mark the task running and prepare its tool state and activity record."""
     update_task(task_id, status="running", started_at=utc_now(), error="")
     note_task_sign_in(task_id)
     verification.begin(task_id)
     ha_data.begin(task_id)
-    # A follow-up names its thread now; a new chat's thread is bound when Codex reports it (create_approval_session).
-    if session_id:
-        bind_chat_thread(task_id, session_id)
     with lock:
         current_turn_id = str(tasks.get(task_id, {}).get("current_turn_id") or "")
     start_activity(task_id, current_turn_id)
@@ -6634,7 +6632,7 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     task_dir.mkdir(parents=True, exist_ok=True)
     final_file = task_dir / ("final-resume.json" if reply else "final.json")
     prompt_file = task_dir / ("prompt-resume.txt" if reply else "prompt.txt")
-    begin_exchange(task_id, session_id)
+    begin_exchange(task_id)
     checkpoint(task_id)
     options = task_options(task_id)
     record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
