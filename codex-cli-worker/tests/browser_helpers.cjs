@@ -411,8 +411,11 @@ async function checkHelpers(browser, errors, viewport) {
   // back only when the word says a retry may work.
   let stopReply = {ok: false, error: "The helper could not be stopped.", retryable: true};
   await page.route(stopPath, (route) => route.fulfill({ status: stopReply.retryable ? 502 : 409, json: stopReply }));
-  const pressStop = () => page.evaluate(() =>
-    document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').click());
+  // A message queued in the open chat raises state.generation while a stop is out: its reply must still land.
+  const pressStop = () => page.evaluate(() => {
+    document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').click();
+    state.generation++;
+  });
   await pressStop();
   await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
   assert.equal(await page.evaluate(() =>

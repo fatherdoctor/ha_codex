@@ -129,7 +129,6 @@ function tickHelpers() {
 async function stopHelper(id, turnId, row) {
   const key = helperRowKey(id, turnId, row);
   if (helperStatus(row, key) !== "Running" || !row.addressable) return;
-  const {generation} = state;
   const helperRead = nextHelperRead();
   state.helperPending.set(key, row.revision);
   state.helperFailures.delete(key);
@@ -149,7 +148,9 @@ async function stopHelper(id, turnId, row) {
   } catch (error) {
     failure = {text: String(error?.message || error), retryable: true};
   }
-  if (generation !== state.generation || id !== state.id) return;
+  // A chat that was left drops the reply, and one opened again has forgotten the press (forgetHelpers). A message
+  // queued in the open chat raises state.generation too, so that number alone must not leave the row at Stopping.
+  if (id !== state.id || state.helperPending.get(key) !== row.revision) return;
   state.helperPending.delete(key);
   if (failure) state.helperFailures.set(key, {...failure, revision: row.revision});
   if (!snapshot || !applyHelperSnapshot(id, snapshot, helperRead)) {
