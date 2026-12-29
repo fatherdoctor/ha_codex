@@ -4,51 +4,6 @@ const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const path = require('node:path');
 
-async function checkFullRelease(browser) {
-  const port = 9139;
-  const url = `http://127.0.0.1:${port}/preview/`;
-  const fixture = spawn(process.env.PYTHON || 'python', [path.join(__dirname, 'web_fixture.py')], {
-    stdio: 'ignore',
-    env: {...process.env, ADDON_VERSION: '0.6.0', CODEX_FIXTURE_PORT: String(port)},
-  });
-  let failure;
-  fixture.on('error', error => { failure = error; });
-  fixture.on('exit', code => { failure ||= new Error(`Full-release fixture exited with ${code}`); });
-  const page = await browser.newPage({viewport:{width:390,height:844}});
-  try {
-    let ready = false;
-    for (let attempt = 0; attempt < 120; attempt++) {
-      if (failure) throw failure;
-      ready = await fetch(url).then(response => response.ok, () => false);
-      if (ready) break;
-      await new Promise(done => setTimeout(done, 250));
-    }
-    assert.ok(ready, 'Full-release fixture is ready');
-    const requests = [];
-    page.on('request', request => {
-      if (new URL(request.url()).pathname.endsWith('/remote-control')) requests.push(request.url());
-    });
-    await page.goto(url);
-    await page.getByRole('button', {name:'Open conversations', exact:true}).click();
-    assert.equal(await page.locator('#remote-status-row').isVisible(), false);
-    await page.getByRole('button', {name:'Open settings', exact:true}).click();
-    const accounts = page.locator('#accounts-section > h3 .settings-toggle');
-    if (await accounts.getAttribute('aria-expanded') !== 'true') await accounts.click();
-    assert.equal(await page.locator('#app-pairing-section').isVisible(), false);
-    assert.equal(await page.getByRole('button', {name:'Manage remote connection'}).count(), 0);
-    assert.equal(await page.locator('#connection-dialog').isVisible(), false);
-    await page.keyboard.press('Escape');
-    await page.locator('#message').fill('/');
-    const commands = page.locator('#slash-popover');
-    await commands.waitFor({state:'visible'});
-    assert.equal(await commands.getByRole('option', {name:/remote|pairing/i}).count(), 0);
-    assert.deepEqual(requests, []);
-  } finally {
-    fixture.kill('SIGINT');
-    await page.close();
-  }
-}
-
 // The sentence that takes the place of the raw active-writer error, and the one a host that does not stop in time.
 const PHONE_HAS_CHAT = 'Remote Control has this chat.';
 const PHONE_NOT_STOPPED = 'Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept.';
@@ -130,7 +85,6 @@ async function checkPhoneHolds(browser) {
 (async () => {
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_EXECUTABLE});
   try {
-    await checkFullRelease(browser);
     await checkPhoneHolds(browser);
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];

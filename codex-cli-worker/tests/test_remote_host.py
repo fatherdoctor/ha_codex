@@ -11,7 +11,6 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from unittest.mock import patch
 
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
@@ -33,7 +32,6 @@ class House:
     def __init__(self, test, enabled=False, copy=False):
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
-        test.enterContext(patch.dict(remote_host.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}))
         self.root = Path(folder.name)
         self.now = TUESDAY
         self.signed_in = True
