@@ -171,7 +171,6 @@ $("connection-content").append(retryConnection);
 let connectionTimer;
 let lastRemoteState = null;
 function connectionLabel(rc) {
-  if (!rc.available) return {state: "error", text: rc.blocked_reason || "Unavailable"};
   if (!rc.enabled && !remoteStopFailed(rc)) return {state: "off", text: "Off"};
   if (rc.state === "starting") return {state: "starting", text: "Starting"};
   if (["ready", "pairing"].includes(rc.state))
@@ -179,9 +178,8 @@ function connectionLabel(rc) {
   if (rc.state === "reconnecting") return {state: "reconnecting", text: "Reconnecting"};
   return {state: "error", text: rc.message || "Connection error"};
 }
-/** The Remote row's dot and words. A version that cannot turn remote control on shows a gray dot. */
+/** The Remote row's dot and words. */
 function remoteFootRow(rc, label) {
-  if (!rc.available) return ["off", "Unavailable"];
   if (label.state === "ready") return ["ready", "Ready"];
   if (label.state === "reconnecting") return ["needs-owner", "Reconnecting"];
   if (label.state === "error") return ["error", remoteStopFailed(rc) ? "Not stopped" : "Connection error"];
@@ -191,11 +189,11 @@ function renderStudioRemote(rc) {
   lastRemoteState = rc;
   const label = connectionLabel(rc);
   $("remote-control-pair").disabled = label.state !== "ready";
-  retryConnection.hidden = label.state !== "error" || !rc.enabled || !rc.available;
+  retryConnection.hidden = label.state !== "error" || !rc.enabled;
   // The Remote row at the foot of the side bar keeps to a word or two; its tooltip and the window's title say more.
   setFootRow("remote-status-row", ...remoteFootRow(rc, label));
   // Only an error while the owner's switch is on counts as a sign-out; Off is the owner's choice.
-  noteAttention("remote", Boolean(rc.available && rc.enabled && label.state === "error"));
+  noteAttention("remote", Boolean(rc.enabled && label.state === "error"));
   $("remote-status-row").title = `Remote · ${label.text}`;
   document.body.dataset.connection = label.state;
   $("connection-title").textContent = `Remote connection · ${label.text}`;
