@@ -1,6 +1,8 @@
 "use strict";
 // The Settings window and the account lines: usage, attention notes, the integration line, the sections,
 // text size and the ChatGPT sign-in. Loads after chat-core.js; chat-connections.js follows with the connections.
+// The sign-in page's own buttons, its three views and the presses around them are in chat-settings_parts.js,
+// which the page must load with this file, in one scope with it; nothing here calls them while it loads.
 let usageLoading = false;
 // The last sign-in state and reads behind the ChatGPT details in Settings; see renderChatgptDetails.
 // changes counts the sign-in changes, so that a usage read can tell it was asked for an earlier account.
@@ -584,121 +586,6 @@ function drawSigninView(key, { step, title, help, body }) {
   if (signinPage.focus) $("signin-title").focus();
   signinPage.focus = false;
 }
-/** A button of the page; its action runs once at a time and the view that follows takes the focus. */
-function signinButton(text, action, className = "signin-text-button") {
-  const button = textNode("button", text, className);
-  button.type = "button";
-  button.onclick = () => {
-    $("signin-error").hidden = true;
-    signinPage.focus = true;
-    return busyAction(button, action, chatgptSignInError);
-  };
-  return button;
-}
-function signinLinks(...buttons) {
-  const row = textNode("div", "", "signin-links");
-  row.append(...buttons);
-  return row;
-}
-/** Ask the worker for a code; it keeps the code of a sign-in that already runs. */
-async function requestChatgptCode() {
-  await api("auth/start", {});
-  signinPage.endedCode = "";
-}
-/** Ask for a code and show it. */
-async function startChatgptSignIn() {
-  await requestChatgptCode();
-  await polls.login.run();
-}
-/** Leave the page for the chat; without a saved chat there is nothing to go back to and the page stays. */
-function leaveSigninPage() {
-  if (!signinPage.again) return;
-  setSigninAgain(false);
-  renderSigninPage();
-}
-/** Step 1: the ChatGPT setting without which the code is refused. */
-function signinSettingView(saved) {
-  const done = signinButton("I did this", async () => {
-    // Remembered only once the worker took the request: after a failure, step 1 must come back.
-    await requestChatgptCode();
-    setSigninSettingDone(true);
-    await polls.login.run();
-  });
-  return {
-    step: 1, title: "Allow sign-in with a code",
-    help: "ChatGPT, Settings, Security: turn on device code authorization.",
-    body: [
-      outsideLink("Open ChatGPT settings", CHATGPT_SECURITY_URL, "signin-go"),
-      signinLinks(done, ...(saved ? [signinButton("Back", leaveSigninPage)] : [])),
-    ],
-  };
-}
-function signinBackButton() {
-  return signinButton("Back", () => {
-    setSigninSettingDone(false);
-    renderSigninPage();
-  });
-}
-/** Step 2 while a code waits. When its time is over, signinEndedView takes the place of the whole view. */
-function signinCodeView(auth) {
-  const view = { step: 2, title: "Enter this code in ChatGPT", help: "The code stays here while you switch apps." };
-  const links = signinLinks(signinBackButton(), signinButton("Get a new code", newChatgptCode));
-  if (!auth.user_code) return { ...view, body: [textNode("p", "Waiting for the sign-in code…", "muted"), links] };
-  const code = signInCode(auth.user_code);
-  const body = [code];
-  const url = chatgptSignInUrl(auth);
-  if (url) body.push(...copyCodeLink("Copy code and open ChatGPT", url, code, "signin-go"));
-  const expiry = codeExpiry(auth.expires_in, newChatgptCode, "chatgpt", minuteWords, () => {
-    signinPage.endedCode = auth.user_code;
-    renderSigninPage();
-  });
-  body.push(...(expiry.length ? expiry : [textNode("p", "Waiting for ChatGPT.", "muted")]));
-  if (auth.qr_path) {
-    const phone = matchMedia("(max-width:700px)").matches;
-    body.push(signInQr(auth.qr_path, "QR code that opens the ChatGPT sign-in page",
-      phone ? "Show a QR code" : "Use your phone instead"));
-  }
-  return { ...view, body: [...body, links] };
-}
-/**
- * Step 2 with no code that works: why the last one ended, in the worker's words when it gives any, and a new one. A
- * code whose time is over can still wait at the worker, which must cancel it before it makes another.
- */
-function signinEndedView(auth) {
-  const timeOver = signinCodeEnded(auth);
-  const ended = timeOver || auth.status === "failed";
-  const reason = timeOver ? "Its time is over. Get a new code to sign in."
-    : ended ? auth.error || "The last sign-in did not finish." : "No code is waiting.";
-  return {
-    step: 2, title: ended ? "This code has ended" : "Get a code for ChatGPT", help: "",
-    body: [
-      textNode("p", reason, ended ? "signin-reason signin-expired" : "signin-reason"),
-      signinButton("Get a new code", timeOver ? newChatgptCode : startChatgptSignIn, "signin-go"),
-      signinLinks(signinBackButton()),
-    ],
-  };
-}
-$("signin-again").onclick = () => busyAction($("signin-again"), async () => {
-  setSigninAgain(true);
-  signinPage.back = false;
-  signinPage.focus = true;
-  // With the setting already on, the press asks for the code at once.
-  if (signinPage.settingDone || signInRuns(signinPage.auth)) await startChatgptSignIn();
-  else signinPage.back = true;
-  renderSigninPage();
-}, (error) => {
-  renderSigninPage();
-  chatgptSignInError(error);
-});
-// Opening a chat or a new one leaves the page that "Sign in again" opened.
-$("chat-list").addEventListener("click", (event) => {
-  if (event.target.closest(".row-main")) leaveSigninPage();
-});
-$("new-chat").addEventListener("click", leaveSigninPage);
-/** The person comes back from ChatGPT: a phone may have stopped the timers, so read the sign-in at once. */
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && signinPage.auth && !signinPage.auth.codex_login?.status_ok) polls.login.run().catch(() => {});
-});
 /**
  * Show the ChatGPT sign-in state in the settings dialog and, while the assistant is not signed in, on the sign-in
  * page or in the line above the message box. polls.login checks again every three seconds while a sign-in waits,
