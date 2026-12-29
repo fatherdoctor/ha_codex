@@ -11,20 +11,22 @@ from typing import ClassVar
 
 from test_approvals import Transport  # first: it puts the worker folder on the import path
 import approvals
-from approvals import AppServerSession
+from approvals import COMMAND_APPROVAL, AppServerSession
 
-QUESTION = 'Allow the home_assistant_call MCP server to run tool "call"?'
+# Codex 0.166.0's question before a call of a write tool of the bundled Home Assistant MCP server (hass_mcp.py).
+QUESTION = 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?'
 
 
 def tool_params(**overrides):
-    """A Home Assistant action as the plain tool receives it, with invented entity ids."""
-    params = {"service": "light.turn_off", "target": {"entity_id": "light.kitchen_ceiling"}}
+    """A Home Assistant action as hass-mcp's call_service_tool receives it, with invented entity ids."""
+    params = {"domain": "light", "service": "turn_off", "data": {"entity_id": "light.kitchen_ceiling"}}
     params.update(overrides)
     return params
 
 
 class ToolCardTests(unittest.TestCase):
-    """One card for each tool request of the Home Assistant tool; every other question is declined as before."""
+    """One card for each tool request of a write tool of the bundled Home Assistant MCP server; every other question
+    is declined as before."""
 
     def setUp(self):
         self.writer = Transport()
@@ -50,9 +52,10 @@ class ToolCardTests(unittest.TestCase):
     def ask(self, request_id=7, arguments=None, **overrides):
         """Send the request Codex 0.166.0 sends before a tool call; return the records saved for the page."""
         params = {
-            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
+            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_mcp", "mode": "form",
             "message": QUESTION, "requestedSchema": {"type": "object", "properties": {}},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+            # The approval mode of a write tool is "prompt": Codex offers no session answer with it.
+            "_meta": {"codex_approval_kind": "mcp_tool_call",
                       "tool_params": tool_params() if arguments is None else arguments},
         }
         params.update(overrides)
@@ -66,18 +69,19 @@ class ToolCardTests(unittest.TestCase):
     def test_request_waits_for_the_owner_and_sends_nothing_yet(self):
         self.assertEqual(self.ask(), [])
         record = self.record()
-        self.assertEqual((record["kind"], record["status"], record["tool"]), ("tool", "pending", "home_assistant_call.call"))
+        self.assertEqual((record["kind"], record["status"], record["tool"]),
+                         ("tool", "pending", "home_assistant_mcp.call_service_tool"))
         self.assertTrue(record["can_allow"])
         self.assertTrue(self.session.waiting_for_user())
 
     def test_card_shows_every_argument_exactly(self):
-        arguments = tool_params(service="notify.notify", target=None,
-                                data={"title": "Kitchen", "message": "Line one.\nLine two, with light.porch in it."})
+        arguments = tool_params(domain="lock", service="unlock", data={
+            "entity_id": "lock.side_gate", "message": "Line one.\nLine two, with light.porch in it."})
         self.ask(arguments=arguments)
         self.assertEqual(json.loads(self.record()["arguments"]), arguments)
 
     def test_plain_words_name_the_action_and_only_its_target(self):
-        self.ask(arguments=tool_params(data={"note": "not light.porch"}))
+        self.ask(arguments=tool_params(data={"entity_id": "light.kitchen_ceiling", "note": "not light.porch"}))
         plain = self.record()["confirmation"]
         self.assertEqual(plain["what"], "Run the Home Assistant action light.turn_off.")
         self.assertEqual(plain["where"], "light.kitchen_ceiling.")
@@ -85,7 +89,7 @@ class ToolCardTests(unittest.TestCase):
 
     def test_plain_words_name_every_id_the_target_holds(self):
         """The three plain lines never name fewer places than the call reaches (review F1)."""
-        cases = {  # target: (where, what the effect line says it turns off)
+        cases = {  # data: (where, what the effect line says it turns off)
             "an entity and an area": (
                 {"entity_id": "light.kitchen_ceiling", "area_id": "upstairs"},
                 "light.kitchen_ceiling, every light in area upstairs."),
@@ -99,43 +103,27 @@ class ToolCardTests(unittest.TestCase):
                             "Every light of device device_one, every light of device device_two."),
             "every entity of the domain": ({"entity_id": "all"}, "Every light."),
         }
-        for number, (name, (target, where)) in enumerate(cases.items(), start=20):
+        for number, (name, (data, where)) in enumerate(cases.items(), start=20):
             with self.subTest(name):
-                self.ask(request_id=number, arguments=tool_params(target=target))
+                self.ask(request_id=number, arguments=tool_params(data=data))
                 plain = self.record()["confirmation"]
                 self.assertEqual(plain["where"], where)
                 self.assertEqual(plain["effect"], "This turns off " + where[0].lower() + where[1:])
 
     def test_plain_words_claim_no_limit_for_a_target_they_cannot_read(self):
-        """No target, an unknown field or a value that is not an id: the words say every light the action reaches."""
-        targets = [None, {}, {"code": "invented"}, {"entity_id": [1]}, "light.desk",
-                   {"entity_id": "light.desk", "code": "invented"}, {"entity_id": "light.desk", "area_id": [1]}]
+        """No target field, an unknown field or a value that is not an id: the words say every light the action reaches.
+
+        Arguments that do not fit the tool at all (no domain, or data that is not an object) get the tool's own words;
+        HassMcpWriteCardTests holds them.
+        """
+        targets = [{}, {"code": "invented"}, {"entity_id": [1]}, {"entity_id": [None]}, {"area_id": [1]},
+                   {"floor_id": 2}]
         for number, target in enumerate(targets, start=30):
             with self.subTest(target=target):
-                self.ask(request_id=number, arguments=tool_params(target=target))
+                self.ask(request_id=number, arguments=tool_params(data=target))
                 plain = self.record()["confirmation"]
                 self.assertEqual(plain["where"], "Every light the action reaches.")
                 self.assertEqual(plain["effect"], "This turns off every light the action reaches.")
-
-    def test_plain_words_name_the_one_device_a_call_by_name_reaches(self):
-        target = {"entity_id": "light.desk"}
-        every = ("Every light the action reaches.", "This turns off every light the action reaches.")
-        cases = {  # arguments: (where, effect)
-            "a name": ({"service": "light.turn_off", "name": "kitchen ceiling"},
-                       ('The one light named "kitchen ceiling".', "This turns off that light.")),
-            "a name and a target": ({"service": "light.turn_off", "name": "kitchen ceiling", "target": target},
-                                    ("light.desk.", "This turns off light.desk.")),
-            "an empty name": ({"service": "light.turn_off", "name": ""}, every),
-            "neither": ({"service": "light.turn_off"}, every),
-            "a reload, which reaches more than the name": (
-                {"service": "automation.reload", "name": "morning"},
-                ("This Home Assistant.", "Automations read their configuration again; none is run by this step.")),
-        }
-        for number, (name, (arguments, words)) in enumerate(cases.items(), start=40):
-            with self.subTest(name):
-                self.ask(request_id=number, arguments=arguments)
-                plain = self.record()["confirmation"]
-                self.assertEqual((plain["where"], plain["effect"]), words)
 
     def test_allow_once_accepts_this_call_only(self):
         self.ask()
@@ -178,7 +166,8 @@ class ToolCardTests(unittest.TestCase):
             "another server": {"serverName": "codex_scheduling",
                                "message": 'Allow the codex_scheduling MCP server to run tool "list_schedules"?'},
             "message names another server": {"message": 'Allow the github MCP server to run tool "call"?'},
-            "another tool of the server": {"message": 'Allow the home_assistant_call MCP server to run tool "read"?'},
+            # A tool the server holds in neither list of hass_mcp.py, so no card waits for it.
+            "another tool of the server": {"message": 'Allow the home_assistant_mcp MCP server to run tool "read"?'},
             "not a form": {"mode": "url"},
             "a different sentence": {"message": QUESTION + " Also allow everything"},
         }
@@ -228,13 +217,8 @@ class ToolCardTests(unittest.TestCase):
         self.assertEqual(reply, [{"id": 7, "result": {"action": "decline", "content": None, "_meta": None}}])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 class HassMcpWriteCardTests(unittest.TestCase):
-    """The write tools of the bundled Home Assistant MCP server get the same card as home_assistant_call."""
+    """The write tools of the bundled Home Assistant MCP server each get a card of their own name."""
 
     setUp = ToolCardTests.setUp
     record = ToolCardTests.record
@@ -271,7 +255,7 @@ class HassMcpWriteCardTests(unittest.TestCase):
         self.assertEqual(self.writer.messages()[-1],
                          {"id": 8, "result": {"action": "decline", "content": None, "_meta": None}})
 
-    def test_a_read_tool_question_is_declined(self):
+    def test_a_question_about_the_read_tool_is_declined(self):
         # Reads are approved ahead, so Codex never asks; a question about one is not a card.
         reply = self.ask("get_entity", {"entity_id": "light.desk_lamp"})
         self.assertEqual(reply, [{"id": 7, "result": {"action": "decline"}}])
@@ -282,6 +266,13 @@ class HassMcpWriteCardTests(unittest.TestCase):
         self.asked = getattr(self, "asked", 100) + 1
         self.ask(tool, arguments, request_id=self.asked)
         return self.record()["confirmation"]
+
+    def test_a_legacy_service_call_shape_is_shown_as_raw_arguments(self):
+        arguments = {"service": "light.turn_on", "name": "Kitchen ceiling"}
+        plain = self.words("call_service_tool", arguments)
+        self.assertIn("home_assistant_mcp.call_service_tool", plain["what"])
+        self.assertNotIn("Kitchen ceiling", plain["where"])
+        self.assertEqual(json.loads(self.record()["arguments"]), arguments)
 
     def test_entity_action_names_the_action_and_every_target_params_add(self):
         plain = self.words("entity_action", {"entity_id": "light.desk_lamp", "action": "on", "params": {"brightness": 90}})
@@ -318,80 +309,68 @@ class HassMcpWriteCardTests(unittest.TestCase):
         self.assertEqual(plain["what"], "Run the tool home_assistant_mcp.call_service_tool, with the arguments shown below.")
 
 
-class AppChangeCardTests(unittest.TestCase):
-    """The tool that changes an app (add-on), `app` of home_assistant_call, gets the same card as `call`."""
+class AppCommandCardTests(unittest.TestCase):
+    """The words of one change of an add-on app, now only through the shell command `ha apps`.
+
+    The app tool of home_assistant_call is gone, but approval_words still holds each action's words, so a card of the
+    shell command says the same: what the action does to the app, and its effect. The card waits for the owner like
+    every other card in Default.
+    """
 
     setUp = ToolCardTests.setUp
     record = ToolCardTests.record
 
-    def ask(self, arguments, request_id=7, tool="app"):
-        """Send Codex's question before a call of one tool of the server; return what the session wrote back."""
-        params = {
-            "threadId": "thread", "turnId": "turn", "serverName": "home_assistant_call", "mode": "form",
-            "message": f'Allow the home_assistant_call MCP server to run tool "{tool}"?',
-            "requestedSchema": {"type": "object", "properties": {}},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments},
-        }
+    # The action of `ha apps`, and the two sentences its card holds: what it does, and its effect.
+    ACTIONS = {
+        "install": ("Install the app example_app.",
+                    "The Supervisor downloads the app and installs it; the app is not started."),
+        "update": ("Update the app example_app.",
+                   "The app is replaced by its newest version, and starts again if it was running."),
+        "start": ("Start the app example_app.", "The app starts running."),
+        "stop": ("Stop the app example_app.", "The app stops running until it is started again."),
+        "restart": ("Restart the app example_app.", "The app stops and starts again; it is unavailable for a moment."),
+        "uninstall": ("Uninstall the app example_app.",
+                      "The app is removed, and its own data and settings go away with it; the store keeps its entry, "
+                      "so it can be installed again."),
+    }
+
+    def ask(self, action, request_id=7, command=None):
+        """Send the request Codex sends before one `ha apps` command; return what the session wrote back."""
+        params = {"threadId": "thread", "turnId": "turn", "itemId": f"item-{request_id}", "cwd": "/homeassistant",
+                  "command": f"ha apps {action} example_app" if command is None else command}
         before = len(self.writer.messages())
-        with redirect_stdout(io.StringIO()):
-            self.session.receive({"id": request_id, "method": "mcpServer/elicitation/request", "params": params})
+        self.session.receive({"id": request_id, "method": COMMAND_APPROVAL, "params": params})
         return self.writer.messages()[before:]
 
     def test_each_action_waits_for_the_owner_and_says_what_it_does(self):
-        verbs = {"install": "Install", "update": "Update", "start": "Start", "stop": "Stop", "restart": "Restart",
-                 "uninstall": "Uninstall"}
-        effects = set()
-        for number, (action, verb) in enumerate(verbs.items(), start=20):
+        for number, action in enumerate(self.ACTIONS, start=40):
             with self.subTest(action=action):
-                arguments = {"action": action, "slug": "example_app"}
-                self.assertEqual(self.ask(arguments, request_id=number), [])
+                what, effect = self.ACTIONS[action]
+                self.assertEqual(self.ask(action, request_id=number), [])  # It waits for the owner; nothing goes out.
                 record = self.record()
-                self.assertEqual((record["status"], record["tool"]), ("pending", "home_assistant_call.app"))
-                self.assertTrue(record["can_allow"])
-                self.assertEqual(json.loads(record["arguments"]), arguments)
+                self.assertEqual((record["kind"], record["status"]), ("command", "pending"))
+                self.assertTrue(record["can_allow"])  # The owner can allow this one command.
                 plain = record["confirmation"]
-                self.assertEqual((plain["what"], plain["where"]),
-                                 (f"{verb} the app example_app.", "This Home Assistant."))
-                effects.add(plain["effect"])
-        self.assertEqual(len(effects), len(verbs))  # Each action has an effect sentence of its own.
+                self.assertEqual(plain["what"], what)
+                self.assertEqual(plain["where"], "This Home Assistant.")
+                self.assertEqual(plain["effect"], effect)
 
     def test_an_uninstall_card_says_that_the_apps_own_data_and_settings_go_too(self):
-        self.ask({"action": "uninstall", "slug": "example_app"})
-        effect = self.record()["confirmation"]["effect"]
-        self.assertIn("its own data and settings", effect)
-        self.assertIn("removed", effect)
+        """The uninstall words say what leaves with the app, and that allowing the command changes no setting."""
+        self.ask("uninstall")
+        record = self.record()
+        self.assertEqual(record["confirmation"]["what"], "Uninstall the app example_app.")
+        self.assertIn("its own data and settings go away with it", record["confirmation"]["effect"])
+        self.assertIn("the store keeps its entry", record["confirmation"]["effect"])
+        self.assertIn("does not change your sandbox setting", record["note"])
 
-    def test_the_card_shows_the_backup_choice_of_an_update(self):
-        arguments = {"action": "update", "slug": "example_app", "backup": True}
-        self.ask(arguments)
-        self.assertEqual(json.loads(self.record()["arguments"]), arguments)
-
-    def test_allow_once_accepts_this_call_only_and_deny_declines(self):
-        self.ask({"action": "install", "slug": "example_app"})
-        with redirect_stdout(io.StringIO()):
-            self.session.decide(self.record()["approval_id"], "allow")
-        self.assertEqual(self.writer.messages()[-1],
-                         {"id": 7, "result": {"action": "accept", "content": None, "_meta": None}})
-        self.ask({"action": "stop", "slug": "example_app"}, request_id=8)
-        with redirect_stdout(io.StringIO()):
-            self.session.decide(self.record()["approval_id"], "deny")
-        self.assertEqual(self.writer.messages()[-1],
-                         {"id": 8, "result": {"action": "decline", "content": None, "_meta": None}})
-
-    def test_arguments_out_of_form_fall_back_to_the_tool_and_its_arguments(self):
-        cases = ({"action": "rebuild", "slug": "example_app"}, {"action": "install", "slug": "../example"},
-                 {"action": ["install"], "slug": "example_app"}, {"action": "install"}, {"slug": "example_app"})
-        for number, arguments in enumerate(cases, start=40):
-            with self.subTest(arguments=arguments):
-                self.ask(arguments, request_id=number)
-                self.assertEqual(self.record()["confirmation"]["what"],
-                                 "Run the tool home_assistant_call.app, with the arguments shown below.")
-
-    def test_a_question_about_the_read_tool_is_declined(self):
-        # app_read is approved ahead, so Codex never asks; a question about it is not a card.
-        reply = self.ask({"action": "list"}, tool="app_read")
-        self.assertEqual(reply, [{"id": 7, "result": {"action": "decline"}}])
-        self.assertEqual(self.saved, [])
+    def test_a_slug_that_is_not_an_addon_id_gets_the_words_of_the_command_itself(self):
+        """Only an add-on id fits the words of an action; another slug gets the general words and names no app."""
+        self.assertEqual(self.ask("uninstall", command="ha apps uninstall ../etc"), [])
+        plain = self.record()["confirmation"]
+        self.assertEqual(plain["what"], "Run one command outside the sandbox, shown below.")
+        self.assertEqual(plain["where"], "In /homeassistant.")
+        self.assertEqual(plain["effect"], "Only what that command does; it may read files and use the network.")
 
 
 class AppToolCardTests(unittest.TestCase):
@@ -553,3 +532,7 @@ class AppToolCardTests(unittest.TestCase):
                               "params": {**review, "review": {"status": "approved", "riskLevel": "low"}}})
         self.assertEqual(self.saved, [])
         self.assertEqual(self.events[-1]["status"], "approved")
+
+
+if __name__ == "__main__":
+    unittest.main()

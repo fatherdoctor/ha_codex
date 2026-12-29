@@ -385,6 +385,7 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
   state.files = state.draftFiles.get(id) || [];
   renderPending();
   state.task = null;
+  showRetentionWarning(null);
   state.edit = null;
   state.generation++;
   state.signature = "";
@@ -514,7 +515,7 @@ function openChatMenu(id, trigger, point = null) {
   for (const action of ["pin", "rename", "share", "schedule", "select", "delete", "archive"])
     panel.querySelector(`[data-action="${action}"]`)?.toggleAttribute("disabled", !id ||
       (action === "select" && chatBatch.listPending) ||
-      (["delete", "archive"].includes(action) && (working || Boolean(state.task?.queued_message))));
+      (["delete", "archive"].includes(action) && (working || chatQueued(id))));
   panel.querySelector('[data-action="archive"]').textContent = chat?.archived ? "Restore chat" : "Archive";
   menuItems()[0]?.focus();
 }
@@ -763,6 +764,9 @@ async function forgetChat(id, keepSidebar = false) {
   state.chatSettings.delete(id);
   if (state.id === id) await selectChat(null, false, keepSidebar);
   state.drafts.delete(id);
+  for (const upload of state.draftFiles.get(id) || []) {
+    if (upload.url) URL.revokeObjectURL(upload.url);
+  }
   state.draftFiles.delete(id);
   renderList();
 }
@@ -958,22 +962,6 @@ async function refresh() {
     showError(error);
   }
 }
-/** Show or hide the blocked-address banner from the worker's /status core_access payload. */
-function renderCoreAccess(access) {
-  const banner = $("core-access-banner");
-  const blocked = Boolean(access && access.state && access.state !== "clear" && access.message);
-  const message = blocked ? String(access.message) : "";
-  const steps = blocked && access.steps ? String(access.steps) : "";
-  // Read every minute: leave unchanged text alone so a screen reader does not repeat the alert.
-  const signature = blocked ? `${access.state}\n${message}\n${steps}` : "";
-  if (banner.dataset.shown !== signature) {
-    banner.dataset.shown = signature;
-    $("core-access-message").textContent = message;
-    $("core-access-steps").textContent = steps;
-  }
-  banner.hidden = !blocked;
-}
-document.addEventListener("worker-status", (event) => renderCoreAccess(event.detail?.core_access));
 poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
 // The new chat's draft from before a reload; selectChat() puts in that of a remembered chat.

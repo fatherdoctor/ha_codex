@@ -13,13 +13,14 @@ from test_server import server
 from approvals import (AppServerSession, COMMAND_APPROVAL, FILE_APPROVAL, SESSION_DECISION, TOOL_APPROVAL,
                        decision_result)
 
-# Codex 0.166.0's question before a call of the plain Home Assistant tool, with invented arguments.
+# Codex 0.166.0's question before a call of a write tool of the bundled Home Assistant MCP server (hass_mcp.py),
+# with invented arguments. Its approval mode is "prompt", so Codex offers no session answer here.
 TOOL_QUESTION = {
-    "serverName": "home_assistant_call", "mode": "form",
-    "message": 'Allow the home_assistant_call MCP server to run tool "call"?',
+    "serverName": "home_assistant_mcp", "mode": "form",
+    "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
     "requestedSchema": {"type": "object", "properties": {}},
-    "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
-              "tool_params": {"service": "light.turn_off", "target": {"entity_id": "light.example"}}},
+    "_meta": {"codex_approval_kind": "mcp_tool_call",
+              "tool_params": {"domain": "light", "service": "turn_off", "data": {"entity_id": "light.example"}}},
 }
 
 # What Codex 0.166.0 lists in availableDecisions for a command request (protocol/src/approvals.rs): accept, an

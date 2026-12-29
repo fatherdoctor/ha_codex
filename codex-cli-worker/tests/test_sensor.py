@@ -286,5 +286,61 @@ class LastTaskSensorTests(unittest.TestCase):
         self.assertEqual(prompts.extra_state_attributes["file_change"], 0)
 
 
+class SensorZeroAndTypeTests(unittest.TestCase):
+    """Sensors handle integer zero, booleans, and invalid values faithfully."""
+
+    def _entry(self) -> SimpleNamespace:
+        return SimpleNamespace(entry_id="entry-1", data={"base_url": "http://worker"})
+
+    def test_zero_percent_is_reported_as_zero_not_unknown(self) -> None:
+        coordinator = SimpleNamespace(
+            data={
+                "codex_usage": {
+                    "status": "ok",
+                    "five_hour_percent": 0,
+                    "weekly_percent": 0,
+                }
+            }
+        )
+        entry = self._entry()
+        five_hour = sensor.CodexFiveHourLimitSensor(coordinator, entry)
+        weekly = sensor.CodexWeeklyLimitSensor(coordinator, entry)
+
+        self.assertEqual(five_hour.native_value, 0)
+        self.assertIs(five_hour.extra_state_attributes["reported"], True)
+        self.assertEqual(weekly.native_value, 0)
+        self.assertIs(weekly.extra_state_attributes["reported"], True)
+
+    def test_non_numeric_percent_is_not_marked_reported(self) -> None:
+        coordinator = SimpleNamespace(
+            data={
+                "codex_usage": {
+                    "status": "ok",
+                    "five_hour_percent": "n/a",
+                    "weekly_percent": False,
+                }
+            }
+        )
+        entry = self._entry()
+        five_hour = sensor.CodexFiveHourLimitSensor(coordinator, entry)
+        weekly = sensor.CodexWeeklyLimitSensor(coordinator, entry)
+
+        self.assertIsNone(five_hour.native_value)
+        self.assertIs(five_hour.extra_state_attributes["reported"], False)
+        self.assertIsNone(weekly.native_value)
+        self.assertIs(weekly.extra_state_attributes["reported"], False)
+
+    def test_explicit_zero_active_task_count_does_not_fall_back_to_task_count(self) -> None:
+        coordinator = SimpleNamespace(data={"active_task_count": 0, "task_count": 4})
+        count_sensor = sensor.CodexTaskCountSensor(coordinator, self._entry())
+        self.assertEqual(count_sensor.native_value, 0)
+
+    def test_prompt_count_ignores_boolean_total(self) -> None:
+        coordinator = SimpleNamespace(data={"latest_task": {"task_id": "t1", "approval_counts": {"total": True}}})
+        prompts = sensor.CodexPromptCountSensor(coordinator, self._entry())
+        self.assertEqual(prompts.native_value, 0)
+        self.assertIs(type(prompts.native_value), int)
+
+
 if __name__ == "__main__":
     unittest.main()

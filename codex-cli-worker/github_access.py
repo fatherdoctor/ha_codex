@@ -227,10 +227,11 @@ class GitHubService:
     def connected_repositories(self) -> list[str]:
         """The repositories git may use now, each judged on its own: the owner picked it and it takes a push.
         One added on GitHub since is usable only after Accept."""
-        state = self.store.read_state()
-        if not self.store.read_credential() or state.get("last_check", {}).get("state") not in USABLE_STATES:
-            return []
-        return usable_repositories(state)
+        with self.store.lock:
+            state = self.store.read_state()
+            if not self.store.read_credential() or state.get("last_check", {}).get("state") not in USABLE_STATES:
+                return []
+            return usable_repositories(state)
 
     def can_work(self) -> bool:
         """Whether git may run at all; with access_changed, only while a repository is still usable."""
@@ -297,26 +298,39 @@ class GitHubService:
         return (option, "option") if option else (GITHUB_CLIENT_ID, "built_in")
 
     def current_state(self) -> str:
-        if not self.store.read_credential():
-            flow = self.flow.public if self.flow else {}
-            return "connecting" if flow.get("status") == "waiting_for_user" else "disconnected"
-        return str(self.store.read_state().get("last_check", {}).get("state") or "ok")
+        flow_obj = self.flow
+        with self.store.lock:
+            if not self.store.read_credential():
+                flow = flow_obj.public if flow_obj else {}
+                return "connecting" if flow.get("status") == "waiting_for_user" else "disconnected"
+            return str(self.store.read_state().get("last_check", {}).get("state") or "ok")
 
     def status(self) -> dict[str, Any]:
         """The page contract: never a token, never a device code, never an email."""
-        state = self.store.read_state() if self.store.read_credential() else {}
-        credential = self.store.read_credential() or {}
+        flow_obj = self.flow
+        last_test_obj = self.last_test
+        with self.store.lock:
+            credential = self.store.read_credential()
+            state = self.store.read_state() if credential else {}
+        credential = credential or {}
         last = state.get("last_check") if isinstance(state.get("last_check"), dict) else None
-        flow = dict(self.flow.public) if self.flow else {"status": "idle", "user_code": "", "verification_uri": "",
-                                                         "expires_at": None, "error": ""}
-        if self.flow and flow.get("status") == "waiting_for_user":
+        flow = dict(flow_obj.public) if flow_obj else {
+            "status": "idle", "user_code": "", "verification_uri": "", "expires_at": None, "error": "",
+        }
+        if flow_obj and flow.get("status") == "waiting_for_user":
             # Seconds the code still works, by the worker's clock, so the page's countdown does not depend
             # on the phone's clock.
-            flow["expires_in"] = max(0, int(self.flow.deadline - time.monotonic()))
+            flow["expires_in"] = max(0, int(flow_obj.deadline - time.monotonic()))
+        if not credential:
+            current = "connecting" if flow.get("status") == "waiting_for_user" else "disconnected"
+            usable: list[str] = []
+        else:
+            current = str(state.get("last_check", {}).get("state") or "ok")
+            usable = usable_repositories(state) if current in USABLE_STATES else []
         working = {name.lower() for name in working_repositories(state)}
         repositories = stored_repositories(state)
         return {
-            "state": self.current_state(),
+            "state": current,
             "kind": credential.get("kind"),
             "account": {"login": state["account"]["login"]} if isinstance(state.get("account"), dict)
             and state["account"].get("login") else None,
@@ -328,7 +342,7 @@ class GitHubService:
             "repository_count": len(repositories),
             "repositories_capped": bool(state.get("repositories_capped")),
             "expected_repositories": list((state.get("expected") or {}).get("repositories") or []),
-            "usable_repositories": self.connected_repositories(),
+            "usable_repositories": usable,
             # The repositories in use on this box, which the page lists first.
             "working": [r["full_name"] for r in repositories if r["full_name"].lower() in working],
             "can_accept": can_accept(state),
@@ -341,7 +355,7 @@ class GitHubService:
             "expires_at": state.get("expires_at"),
             "connected_at": state.get("connected_at"),
             "last_check": {"at": last.get("at"), "state": last.get("state"), "reason": last.get("reason")} if last else None,
-            "last_test": dict(self.last_test) if self.last_test else None,
+            "last_test": dict(last_test_obj) if last_test_obj else None,
             "revoke_url": TOKEN_REVOKE_URL if credential.get("kind") == "token" else APP_REVOKE_URL,
             "add_repositories_url": add_repositories_url(state) if credential.get("kind") == "app" else "",
             "flow": flow,

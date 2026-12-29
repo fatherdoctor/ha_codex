@@ -37,25 +37,25 @@ def preview_png(width=320, height=200):
 
 
 def preview_save(message):
-    """Return the invented setup tool call that a message asks for, or None.
+    """Return the invented tool call arguments that a message asks for, or None.
 
+    The fixture sends them as the arguments of a home_assistant_mcp write tool question.
     "Request permission to call the automation editor" saves a porch light automation; with "clipped" its config is
     longer than the page shows, and with "which fails" the allowed call fails. "Request permission to call the device
     editor" names a plug and puts it in a room.
     """
     if message.startswith("Request permission to call the device editor"):
-        return {"tool": "device", "arguments": {
-            "operation": "name_room", "device_id": "invented_plug", "name": "Reading lamp plug", "area": "Living room"}}
+        return {"operation": "name_room", "device_id": "invented_plug",
+                "name": "Reading lamp plug", "area": "Living room"}
     if not message.startswith("Request permission to call the automation editor"):
         return None
     action = {"action": "light.turn_on", "target": {"entity_id": "light.porch"}}
     if "clipped" in message:
         action["alias"] = "x" * 40000
-    return {"tool": "automation", "arguments": {
-        "operation": "save", "title": "Porch light at sunset", "sentence": "Turns on the porch light when the sun sets.",
-        "request": "Turn on the porch light at sunset",
-        "config": {"triggers": [{"trigger": "sun", "event": "sunset"}], "conditions": [], "actions": [action],
-                   "mode": "single"}}}
+    return {"operation": "save", "title": "Porch light at sunset",
+            "sentence": "Turns on the porch light when the sun sets.", "request": "Turn on the porch light at sunset",
+            "config": {"triggers": [{"trigger": "sun", "event": "sunset"}], "conditions": [], "actions": [action],
+                       "mode": "single"}}
 
 
 def preview_question(message):
@@ -322,24 +322,26 @@ def main():
                                       "tool_params": {"repository_full_name": "example-owner/example-repo",
                                                       "head": "feature", "base": "main", "draft": True}}}})
                     elif save_call:
-                        # A save of the chat's setup tools: it runs after POST fixture/release, once it is allowed.
+                        # A question of a write tool of home_assistant_mcp: it runs after POST fixture/release,
+                        # once it is allowed.
                         release.clear()
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
-                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_setup",
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_mcp",
                             "mode": "form",
-                            "message": f'Allow the home_assistant_setup MCP server to run tool "{save_call["tool"]}"?',
+                            "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
                             "requestedSchema": {"type": "object", "properties": {}},
-                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": save_call["arguments"]}}})
+                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": save_call}}})
                     elif (reply or prompt).startswith("Request permission to call"):
                         # Codex's own request before a tool call, as Codex 0.166.0 sends it. A clipped
                         # request carries an argument longer than the page shows, so it has no Allow button.
                         text = "x" * 40000 if "clipped" in (reply or prompt) else "Dinner is ready.\n<img src=x onerror=alert(1)>"
                         session.receive({"id": 0, "method": "mcpServer/elicitation/request", "params": {
-                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_call",
-                            "mode": "form", "message": 'Allow the home_assistant_call MCP server to run tool "call"?',
+                            "threadId": session_id, "turnId": "preview-native", "serverName": "home_assistant_mcp",
+                            "mode": "form", "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
                             "requestedSchema": {"type": "object", "properties": {}},
                             "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {
-                                "service": "notify.notify", "data": {"title": "Kitchen", "message": text}}}}})
+                                "domain": "notify", "service": "notify",
+                                "data": {"title": "Kitchen", "message": text}}}}})
                     else:
                         if file_permission:
                             session.receive({"method": "item/started", "params": {
@@ -363,8 +365,9 @@ def main():
                         done = allowed and "which fails" not in (reply or prompt)
                         session.receive({"method": "item/completed", "params": {
                             "threadId": session_id, "turnId": "preview-native", "item": {
-                                "id": "preview-save", "type": "mcpToolCall", "server": "home_assistant_setup",
-                                **save_call, "status": "completed" if done else "failed", "error": None}}})
+                                "id": "preview-save", "type": "mcpToolCall", "server": "home_assistant_mcp",
+                                "tool": "call_service_tool", "arguments": save_call,
+                                "status": "completed" if done else "failed", "error": None}}})
                     session.close()
                     with server.lock:
                         server.approval_sessions.pop(task_id, None)
@@ -500,6 +503,26 @@ def main():
                              recovery_files=[{"path": "automations.yaml", "copy": saved_copy}],
                              verification=[{"operation": "entity", "status": "unavailable",
                                             "message": "The requested entity was not found."}])
+            if index == 8:
+                # An old saved chat can hold an answered request of a setup tool, which 0.7 no longer offers.
+                # The page draws it as a normal card, with its answer and its time, and shows no error.
+                # Not in the chat with Markdown: the README screenshots show that one.
+                turn["created_at"], turn["completed_at"] = "2026-09-12T12:00:00+00:00", "2026-09-12T12:05:00+00:00"
+                turn["approvals"] = [{
+                    "approval_id": "saved-setup-request", "kind": "tool", "status": "denied", "can_allow": True,
+                    "tool": "home_assistant_setup.automation",
+                    "arguments": json.dumps({"operation": "save", "title": "Porch light at sunset",
+                                             "sentence": "Turns on the porch light when the sun sets.",
+                                             "request": "Turn on the porch light at sunset",
+                                             "config": {"mode": "single"}, "id": "invented-1"},
+                                            indent=2, sort_keys=True),
+                    "scope": "Allow this one tool call once. Codex asks again before the next one.",
+                    "note": "Known credentials are hidden. Allow once runs this call only; it does not change "
+                            "your permission mode or approve the next call.",
+                    "confirmation": {"what": 'Save the automation "Porch light at sunset".',
+                                     "where": "Settings > Automations & scenes, where Home Assistant's editor reads it.",
+                                     "effect": "Home Assistant updates this automation."},
+                }]
             server.update_task(f"preview-{index:02}", title=title if index < 3 or index == 4 else f"Earlier chat {index}",
                                prompt=message, created_at=f"2026-09-{20 - index % 19:02}T10:00:00+00:00",
                                turns=[turn], current_turn_id=turn["turn_id"],

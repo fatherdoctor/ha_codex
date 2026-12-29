@@ -21,9 +21,9 @@ REAL_DATA_ROOT = server.DATA_ROOT
 # Every module whose tests list chats through the API or open the chat page.
 CHAT_MODULES = ("test_attachments", "test_conversations", "test_cx_ui", "test_integration_notice")
 # Every test class that runs run_task up to the start of Codex: beginning the exchange saves the chat through the
-# store, whatever the test does with server.update_task.
-LAUNCH_TESTS = ("test_ha_call.RunTaskLaunchTests", "test_sched_parity.LaunchParityTests",
-                "test_server.TaskLaunchFailureTests")
+# store, whatever the test does with server.update_task. LaunchParityTests holds the launch of both a scheduled run
+# and a chat on the page, and so checks that neither writes under this folder.
+LAUNCH_TESTS = ("test_sched_parity.LaunchParityTests", "test_server.TaskLaunchFailureTests")
 
 
 class RealDataRootTests(unittest.TestCase):
@@ -37,9 +37,10 @@ class RealDataRootTests(unittest.TestCase):
         return changes(before, snapshot((REAL_DATA_ROOT,))), result
 
     def test_chat_tests_write_nothing_under_the_real_data_root(self):
-        changed, _ = self.changes_after(CHAT_MODULES)
+        changed, result = self.changes_after(CHAT_MODULES)
         self.assertEqual(changed, [],
                          f"a chat test wrote under the real {REAL_DATA_ROOT}; patch server.DATA_ROOT in its setUp")
+        self.assertTrue(result.wasSuccessful(), [str(test) for test, _ in result.errors + result.failures])
 
     def test_launch_tests_write_nothing_under_the_real_data_root(self):
         """Where /data cannot be made, a launch test that writes there fails instead, so the run must also pass."""

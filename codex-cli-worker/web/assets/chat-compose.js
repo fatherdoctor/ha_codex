@@ -53,17 +53,18 @@ function selectedEfforts(settings = selectedSettings()) {
  * Return the reasoning level that applies to a chat: its own selection, or
  * else the level the worker gives its model (the defaults' level for a chat
  * on the default model). Falls back to medium when neither is known or the
- * chat's model does not offer that level.
+ * chat's model does not offer that level, and to the model's first level when
+ * it has no medium, as the worker does (resolve_chat_settings in server.py).
  */
 function effectiveEffort(settings = selectedSettings()) {
   const effort =
     settings.reasoning_effort ||
     (settings.model && selectedModel(settings)?.default_effort) ||
-    state.catalog?.defaults.reasoning_effort ||
+    state.catalog?.defaults?.reasoning_effort ||
     "medium";
-  return selectedModel(settings) && !selectedEfforts(settings).includes(effort)
-    ? "medium"
-    : effort;
+  const efforts = selectedModel(settings) ? selectedEfforts(settings) : [];
+  if (!efforts.length || efforts.includes(effort)) return effort;
+  return efforts.includes("medium") ? "medium" : efforts[0];
 }
 /**
  * Return whether a chat runs on Fast: null when its model has no Fast tier,
@@ -112,14 +113,30 @@ function closePicker(focus = false) {
   renderSheetScrim();
   if (focus && wasOpen) $("picker-button").focus();
 }
+let pendingRefocusClear = null;
+const INTERACTIVE_TARGET = "button, a, input, textarea, select, summary";
 /**
  * After a press outside closed a panel, give the focus back to the panel's
  * button, unless the press was on another control. It waits for the click,
  * because the browser moves the focus itself between the press and the click.
  */
 function refocusAfterPress(event, button) {
-  if (event.target.closest("button, a, input, textarea, select, summary")) return;
-  document.addEventListener("click", () => button.focus(), { once: true });
+  pendingRefocusClear?.();
+  if (event.target.closest(INTERACTIVE_TARGET)) return;
+  const finish = (clickEvent) => {
+    clear();
+    if (!clickEvent.target?.closest?.(INTERACTIVE_TARGET)) button.focus();
+  };
+  const clear = () => {
+    document.removeEventListener("click", finish);
+    document.removeEventListener("pointercancel", clear);
+    document.removeEventListener("pointerdown", clear, true);
+    pendingRefocusClear = null;
+  };
+  pendingRefocusClear = clear;
+  document.addEventListener("click", finish);
+  document.addEventListener("pointercancel", clear);
+  document.addEventListener("pointerdown", clear, true);
 }
 /**
  * Fill the "How long it thinks" part for a level, by default the one that

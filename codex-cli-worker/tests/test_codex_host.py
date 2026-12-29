@@ -695,11 +695,13 @@ class ReaderTests(HostTest):
 
     def test_a_sub_agent_cannot_take_over_a_thread_of_another_chat(self) -> None:
         self.start()
-        self.begin("chat-a")
+        session_a = self.begin("chat-a")
         thread_b = self.wake("chat-b")
+        marker = {"method": "item/completed", "params": {"threadId": self.host.chat("chat-a").thread_id,
+                                                        "item": {"id": "marker"}}}
         self.codex.emit(spawn_item(self.host.chat("chat-a").thread_id, thread_b))
-        self.codex.emit({"method": "item/completed", "params": {"threadId": "marker"}})
-        time.sleep(0.05)
+        self.codex.emit(marker)
+        self.assertTrue(wait_until(lambda: marker in session_a.received))
         self.assertEqual(self.host.chat_for_thread(thread_b), "chat-b")
 
     def test_a_pause_forgets_the_chat_sub_agents(self) -> None:
@@ -810,13 +812,14 @@ class ExchangeTests(HostTest):
 
     def test_a_sub_agent_turn_does_not_end_its_chat_turn(self) -> None:
         self.start()
-        self.begin("chat-a")
+        session_a = self.begin("chat-a")
         parent = self.host.chat("chat-a").thread_id
+        marker = {"method": "item/completed", "params": {"threadId": parent, "item": {"id": "marker"}}}
         self.codex.emit({"method": "turn/started", "params": {"threadId": parent, "turn": {"id": "turn-a"}}})
         self.codex.emit(spawn_item(parent, "child-1"))
         self.codex.emit({"method": "turn/completed", "params": {"threadId": "child-1", "turn": {"id": "turn-c"}}})
-        self.codex.emit({"method": "item/completed", "params": {"threadId": "marker"}})
-        time.sleep(0.05)
+        self.codex.emit(marker)
+        self.assertTrue(wait_until(lambda: marker in session_a.received))
         self.assertTrue(self.host.chat("chat-a").turn_running)
 
 

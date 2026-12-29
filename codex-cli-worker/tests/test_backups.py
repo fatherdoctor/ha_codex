@@ -410,7 +410,7 @@ class RunTests(unittest.TestCase):
         """A file list that an older version left is deleted after the run while the copies stay."""
         self.run_dir.mkdir(parents=True)
         (self.run_dir / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
-        with self.codex(keep_copy=True), patch.object(server.verification, "end"):
+        with self.codex(keep_copy=True):
             server._run_background_task(self.task_id, "Rename the automation", None, None)
         self.assertEqual(server.tasks[self.task_id]["status"], "completed")
         self.assertFalse((self.run_dir / server.BASELINE_FILE).exists())
@@ -600,7 +600,8 @@ class ActivityPhaseTests(unittest.TestCase):
         """A worker step still open at a successful end is saved as done."""
         server.start_phase("t", "review", "Checking the changes")
         server.tasks["t"]["status"] = "completed"
-        with patch.object(server.task_store, "atomic_json_write") as write, patch.object(server, "task_root", return_value=Path(tempfile.gettempdir())):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server.task_store, "atomic_json_write") as write, \
+                patch.object(server, "task_root", return_value=Path(folder)):
             server.finish_activity("t")
         self.assertEqual([step["status"] for step in write.call_args.args[1]["steps"]], ["done"])
 

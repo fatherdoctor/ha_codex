@@ -512,6 +512,36 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       fullPage: true,
       animations: "disabled",
     });
+    // An old saved chat can hold an answered request of a setup tool; it draws as the normal closed card,
+    // with its answer in the closed line and the exchange's time below it, and the console shows no error.
+    const consoleErrors = [];
+    const noteConsole = (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    };
+    page.on("console", noteConsole);
+    await page.locator('[data-task-id="preview-08"]').click();
+    const savedCard = page.locator("#messages details.permission-card");
+    await savedCard.waitFor();
+    assert.equal(await savedCard.count(), 1, "the old saved request draws one card");
+    assert.equal(
+      await savedCard.locator("summary").textContent(),
+      'Denied: Save the automation "Porch light at sunset".',
+    );
+    assert.match(
+      await page.locator("#messages .exchange:has(details.permission-card) .turn-meta").textContent(),
+      /^Completed · Sep 12, 2026, \d/,
+    );
+    // It opens to the details of every other tool request, and nothing is left to press.
+    await savedCard.locator("summary").click();
+    await savedCard.getByText("Tool: home_assistant_setup.automation", { exact: true }).waitFor();
+    assert.equal(
+      JSON.parse(await savedCard.locator(".permission-command").textContent()).title,
+      "Porch light at sunset",
+    );
+    assert.equal(await savedCard.locator("button").count(), 0);
+    page.off("console", noteConsole);
+    assert.deepEqual(consoleErrors, [], "the old saved request logs no error");
+    assert.deepEqual(errors, [], "the old saved request throws no error");
     // Markdown in a sent message and in the answer is shown formatted.
     await page.locator('[data-task-id="preview-04"]').click();
     const sentMarkdown = page.locator("#messages .message.user");
@@ -623,9 +653,9 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       }),
       ["message", 0, 48000, "message", 0],
     );
-    // At phone and desktop widths a finished reply (its "Worked for" line, its text and its
+    // At phone and desktop widths a finished reply (its activity line, its text and its
     // "Completed" line) starts at the left edge of the message column, with no indent, and no part of it is cut off.
-    await page.locator('[data-task-id="preview-01"]').click();
+    await page.locator('[data-task-id="preview-00"]').click();
     await page.locator("#activity.worked .activity-toggle").waitFor();
     await page.locator("#messages .answer .turn-meta").waitFor();
     for (const width of [320, 390, 700, 1280]) {
@@ -1994,51 +2024,18 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     // The tap kept the side bar open; close it to reach the chat area.
     await phone.locator("#scrim").click({ position: { x: 380, y: 600 } });
     // The screenshot the user attached shows with their message.
-    // No bold Verification box under the answer: the checks sit in one closed block, readback and note inside.
-    // That block is inside the answer's closed "Worked for" line, and a failed check keeps one
-    // short line under the answer, in the error color.
-    const errorColor = await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
-      document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
-    const failedLine = phone.locator(".answer .check-failed-line");
-    await failedLine.waitFor();
-    assert.equal(await failedLine.textContent(), "1 check failed");
-    assert.equal(await failedLine.evaluate(node => getComputedStyle(node).color), errorColor);
-    const failedHeight = await failedLine.evaluate(node => node.getBoundingClientRect().height);
-    assert.ok(failedHeight >= 44 && failedHeight < 50, `a finger can press the failed check: ${failedHeight}`);
-    assert.equal(await phone.locator(".verification > summary").isVisible(), false);
-    await phone.locator("#activity > .activity-toggle").click();
-    await phone.locator(".verification > summary").waitFor();
-    assert.equal(await phone.locator(".verification h3").count(), 0);
-    assert.equal(await phone.locator(".verification").evaluate(node => node.open), false);
-    // The closed line names the check that needs review, in the error color, and keeps one line of height.
-    const closedLine = phone.locator(".verification > summary");
-    assert.equal(await closedLine.textContent(), "Checks and readback (2) · 1 failed");
-    assert.equal(await closedLine.evaluate(node => node.classList.contains("has-failed")), true);
-    assert.equal(await closedLine.evaluate(node => getComputedStyle(node).color),
-      await phone.evaluate(() => { const probe = document.createElement("span"); probe.style.color = "var(--error)";
-        document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; }));
-    assert.ok(await closedLine.evaluate(node => node.getBoundingClientRect().height) <= 24);
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), false);
-    await phone.locator(".verification > summary").click();
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), true);
-    assert.equal(await phone.locator(".verification-result").count(), 2);
-    await phone.locator(".verification-result").nth(1).locator("summary").click();
-    assert.equal(await phone.locator(".verification-result").nth(1).locator("summary").textContent(), "Failed · /lovelace/energy");
-    assert.equal(await phone.locator(".verification").getByText("Fresh dashboard configuration readback differs from the saved configuration.", {exact:true}).isVisible(), true);
-    // No dashboard is rendered: no screenshot and no screenshot note in the checks.
-    assert.equal(await phone.locator(".verification img").count(), 0);
-    assert.equal(await phone.locator(".verification").getByText(/screenshot/i).count(), 0);
-    await phone.screenshot({path: path.join(output, "verification-mobile.png"), fullPage: true});
-    // From a closed "Worked for" line, the failed-check line opens the line and the checks in one tap.
-    await phone.locator("#activity > .activity-toggle").click();
-    await phone.locator(".verification").evaluate(node => { node.open = false; });
-    assert.equal(await phone.locator(".verification > summary").isVisible(), false);
-    await failedLine.click();
-    assert.equal(await phone.locator(".verification-result").first().isVisible(), true);
     assert.equal(
       await phone.locator("#messages .user-attachments img").count(),
       1,
     );
+    // A chat saved before 0.7 holds a readback of its exchange: it draws nothing, and no line stands under the
+    // answer for it. Its configuration check still shows.
+    assert.equal(await phone.locator(".verification, .check-failed-line").count(), 0);
+    assert.equal(
+      await phone.locator("#messages .check.check-valid").textContent(),
+      "✓Home Assistant configuration check passed",
+    );
+    await phone.screenshot({path: path.join(output, "saved-checks-mobile.png"), fullPage: true});
     await touch.close();
     // Android WebViews get a single-select file input; everyone else keeps multiple.
     assert.equal(await page.locator("#file-input").getAttribute("multiple"), "");
@@ -2078,7 +2075,6 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_everyday_cards.cjs")(browser, output, errors);
     await require("./browser_text_select.cjs")(browser, output, errors);
     await require("./browser_select_chats.cjs")(browser, output, errors);
-    await require("./browser_journey_cards.cjs")(browser, output, errors);
     await require("./browser_ha_shapes.cjs")(browser, output, errors);
     await require("./browser_send_timeout.cjs")(browser, errors);
     await require("./browser_stop.cjs")(browser, errors);
@@ -2089,7 +2085,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, save cards (Save, Change, Cancel, their details and their closed lines), resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
         output,
     );
   } finally {

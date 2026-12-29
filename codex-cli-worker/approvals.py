@@ -19,11 +19,9 @@ from typing import Any, Callable, TextIO
 from urllib.parse import urlsplit
 
 import github_mcp
-import ha_setup
-import ha_setup_mcp
 import hass_mcp
 import policy
-from approval_words import CODEX_APPS_SERVER, _one_line, confirmation
+from approval_words import CODEX_APPS_SERVER, confirmation
 from codex_host import spawned_threads
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
@@ -57,10 +55,8 @@ SESSION_DECISION = "acceptForSession"
 # The (server, tool) pairs whose action requests get a page card: the tools that change something, those of the other
 # modules by the lists there. The tools of the ChatGPT apps get a card too (app_tool_request). Codex's question about
 # any other server or tool is still declined (_elicitation_refusal).
-TOOL_CARDS = frozenset({("home_assistant_call", "call"), ("home_assistant_call", "app"),
-                        *((hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS),
-                        *((github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS),
-                        *((ha_setup_mcp.SERVER_NAME, tool) for tool in ha_setup_mcp.PROMPT_TOOLS)})
+TOOL_CARDS = frozenset({(hass_mcp.SERVER_NAME, tool) for tool in hass_mcp.WRITE_TOOLS}
+                       | {(github_mcp.SERVER_NAME, tool) for tool in github_mcp.ASKING_TOOLS})
 
 # Codex 0.166.0 asks before a tool call with a form whose _meta has codex_approval_kind "mcp_tool_call" and the full
 # arguments in tool_params. The tool name is only in its message, which for a tool outside the ChatGPT apps is always
@@ -90,14 +86,11 @@ def show_direction_marks(text: str) -> str:
     return _DIRECTION_MARKS.sub(lambda mark: f"<U+{ord(mark[0]):04X}>", text)
 
 def _tool_confirmation(record: dict[str, Any]) -> dict[str, str]:
-    """Describe an editor, device or GitHub change using the same redacted arguments the page displays."""
+    """Describe a Home Assistant or GitHub change using the same redacted arguments the page displays."""
     server, _, tool = str(record.get("tool") or "").partition(".")
     words = None
     if record.get("kind") == "tool" and server == github_mcp.SERVER_NAME:
         words = github_mcp.card_words(tool, record)
-    if (record.get("kind") == "tool" and record["can_allow"]
-            and server == ha_setup_mcp.SERVER_NAME and tool in ha_setup_mcp.PROMPT_TOOLS):
-        words = ha_setup.card_words(tool, record["arguments"], record.get("present_name", ""))
     return words or confirmation(record)
 
 def _elicitation_refusal(params: dict[str, Any]) -> str:
@@ -231,7 +224,9 @@ def _question_fields(schema: Any) -> list[dict[str, Any]]:
     if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {
             "$schema", "type", "properties", "required"}:
         raise ValueError("unsupported form")
-    properties, required = schema.get("properties"), schema.get("required") or []
+    properties, required = schema.get("properties"), schema.get("required")
+    if required is None:
+        required = []
     if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
             or not all(isinstance(name, str) and name in properties for name in required)):
         raise ValueError("unsupported form")
@@ -352,7 +347,6 @@ class AppServerSession:
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
-        self._naming: set[Any] = set()  # The ids of the save requests whose card waits for a name (_publish_tool).
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
@@ -470,29 +464,15 @@ class AppServerSession:
         return shown[:DISPLAY_LIMIT], text != raw or len(shown) > DISPLAY_LIMIT
 
     def _publish_tool(self, request_id: Any, params: dict[str, Any]) -> None:
-        """Publish a tool request; a save that changes an existing thing first gets its name, read without the lock."""
-        (server, tool), args = self._tool_card(params), params["_meta"].get("tool_params")
-        if (request_id in self._naming or server != ha_setup_mcp.SERVER_NAME
-                or not ha_setup.can_read_name(tool, args)):
-            self._publish_approval(request_id, TOOL_APPROVAL, params)
-            return
-        self._naming.add(request_id)
-        ha_setup.read_name(tool, args, lambda name: self._publish_named(request_id, params, name), self.fail)
+        self._publish_approval(request_id, TOOL_APPROVAL, params)
 
-    def _publish_named(self, request_id: Any, params: dict[str, Any], name: str) -> None:
-        """Publish a save request with the name that was read, unless the request or the exchange ended meanwhile."""
-        with self.lock:
-            if request_id in self._naming and not self._closed and self.is_active():
-                self._naming.remove(request_id)
-                self._publish_approval(request_id, TOOL_APPROVAL, params, _one_line(self._display(name)[0]))
-
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any], present_name: str = "") -> None:
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
         """Expose only a request for the active thread and turn, with an opaque UI ID; an unattended session refuses it."""
         # Before the turn starts, turn_id is empty and a request without a turnId would match it.
         if not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id:
             raise ValueError("permission request does not belong to the active exchange")
         # A repeated request id is an error even when the request limit is reached.
-        if request_id in self._pending.values() or request_id in self._naming:
+        if request_id in self._pending.values():
             raise ValueError("duplicate live permission request")
         kind = {COMMAND_APPROVAL: "command", FILE_APPROVAL: "file_change", TOOL_APPROVAL: "tool"}[method]
         if len(self._records) >= REQUEST_LIMIT:
@@ -524,8 +504,6 @@ class AppServerSession:
             clipped |= arguments_clipped
             record["scope"] = "Allow this one tool call once. Codex asks again before the next one."
             record["can_allow"] = isinstance(arguments, dict)
-            if present_name:
-                record["present_name"] = present_name
         elif method == COMMAND_APPROVAL:
             record["command"], truncated = self._display(params.get("command"))
             record["cwd"], folder_truncated = self._display(params.get("cwd"))
@@ -789,8 +767,6 @@ class AppServerSession:
             self.child_threads.update(spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
             if method == "serverRequest/resolved":
                 changed = False
-                if params.get("threadId") == self.thread_id:
-                    self._naming.discard(params.get("requestId"))
                 for approval_id, request_id in list(self._pending.items()):
                     if request_id == params.get("requestId") and params.get("threadId") == self.thread_id:
                         self._pending.pop(approval_id)
@@ -985,9 +961,6 @@ class AppServerSession:
                 self._file_changes.pop(str(item["id"]), None)
                 self._file_texts.pop(str(item["id"]), None)
             event_item["changes"] = [{"path": c["path"], "kind": c["kind"], "move_path": c["move_path"]} for c in changes]
-        elif kind == "mcpToolCall" and item.get("server") == ha_setup_mcp.SERVER_NAME:
-            # As on the card: the worker finds a finished save's card by its arguments (server.py: note_save_result).
-            event_item["arguments"] = json.loads(show_direction_marks(json.dumps(item.get("arguments"), ensure_ascii=False)))
         elif kind == "reasoning":
             if method == "item/started" and len(self._reasoning_summaries) < REQUEST_LIMIT:
                 self._reasoning_summaries[str(item["id"])] = []

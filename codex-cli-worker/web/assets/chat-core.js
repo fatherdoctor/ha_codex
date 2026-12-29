@@ -4,8 +4,7 @@
 // It uses no name of the later files.
 /** Return the page element with the given id. */
 const $ = (id) => document.getElementById(id);
-// Remote Control is paused in this version: the worker marks the page root (server.mark_remote_paused), the page
-// hides every part of it and sends no remote-control request.
+// When the page root carries data-remote-paused, every Remote Control part is hidden and no remote-control request runs.
 const REMOTE_PAUSED = document.documentElement.hasAttribute("data-remote-paused");
 const labels = {
   queued: "Starting",
@@ -73,14 +72,16 @@ const state = {
   settingsBusy: false,
   activity: null,
   permissionModes: new Map(),
-  // Checks whose retry the owner started on this page. Their result shows open; a reload forgets them.
   // Earlier answers whose "Worked for" line the owner opened. The latest answer keeps this in state.activity.
   workedOpen: new Set(),
   // The saved steps of earlier answers, by "<chat id>/<turn id>", loaded the first time their line opens.
   earlierSteps: new Map(),
-  // The checks block of the latest answer. renderActivity puts it inside that answer's "Worked for" line.
-  latestChecks: null,
 };
+/** Whether the chat has a message waiting in the queue. */
+function chatQueued(id) {
+  return (id === state.id && Boolean(state.task?.queued_message)) ||
+    state.queue.some((entry) => entry.task_id === id);
+}
 const effortLabels = {
   low: "Low",
   medium: "Medium",
@@ -434,49 +435,6 @@ function elapsedLabel(ms) {
   if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
   return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
 }
-/** A check result that proves something did not work. */
-const FAILED_CHECK_STATUSES = new Set(["failed"]);
-/** Check results that could not confirm anything either way; they are not a failure. */
-const UNCONFIRMED_CHECK_STATUSES = new Set(["issues", "unavailable"]);
-/** The words of a row, the same ones the closed line and the line under the answer count. */
-const CHECK_LABELS = {passed: "Passed", failed: "Failed", observed: "Readback"};
-/** Count an exchange's checks by kind: real failures apart from checks that could not confirm. */
-function checkCounts(checks) {
-  const count = kinds => checks.filter(check => kinds.has(check.status)).length;
-  return {failed: count(FAILED_CHECK_STATUSES), unconfirmed: count(UNCONFIRMED_CHECK_STATUSES)};
-}
-/** Say "1 failed", "2 not confirmed" or both, for the closed line; "" when there is neither. */
-function checkCountText({failed, unconfirmed}) {
-  return [failed && `${failed} failed`, unconfirmed && `${unconfirmed} not confirmed`].filter(Boolean).join(", ");
-}
-/**
- * Build the collapsed checks block of an answer: one expandable row per check with its result and details. It stays
- * closed under the answer. The closed line counts the failed and the not confirmed results apart, so a failed check
- * shows without opening the block; only a failure is red. Returns null when the turn has no checks.
- */
-function renderVerification(turn) {
-  const checks = turn.verification || [];
-  if (!checks.length) return null;
-  const section = textNode("details", "", "verification disclosure");
-  const counts = checkCounts(checks);
-  const title = checks.length === 1 ? "Check and readback" : `Checks and readback (${checks.length})`;
-  const counted = checkCountText(counts);
-  const summary = textNode("summary", counted ? `${title} · ${counted}` : title);
-  if (counts.failed) summary.classList.add("has-failed");
-  else if (counts.unconfirmed) summary.classList.add("has-unconfirmed");
-  section.append(summary);
-  for (const check of checks) {
-    const row = textNode("details", "", `verification-result disclosure is-${check.status}`);
-    const label = CHECK_LABELS[check.status] || "Not confirmed";
-    row.append(textNode("summary", `${label} · ${check.entity_id || check.path || check.target || check.operation}`));
-    if (check.message) row.append(textNode("pre", check.message));
-    if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
-    if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
-    if (check.checked_at) row.append(textNode("small", dateLabel(check.checked_at, true)));
-    section.append(row);
-  }
-  return section;
-}
 /** Format the exchange's duration, or return "" when its start or end was not saved. */
 function workedLabel(turn) {
   const started = Date.parse(turn?.started_at || "");
@@ -484,7 +442,6 @@ function workedLabel(turn) {
   if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
   return `Worked for ${elapsedLabel(completed - started)}`;
 }
-/** Build the small pin icon shown beside pinned chat titles. */
 /** One 24 px Material Design icon, the set Home Assistant uses, filled with the text color. */
 function mdiIcon(path, className) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

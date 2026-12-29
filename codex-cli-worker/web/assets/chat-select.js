@@ -37,7 +37,7 @@ function pickBlock(id) {
   const chat = chatById(id);
   // The open chat is read on its own, so it can know of new work before the list does.
   const open = id === state.id ? state.task : null;
-  if (open?.queued_message || state.queue.some((entry) => entry.task_id === id)) return "queued";
+  if (chatQueued(id)) return "queued";
   if (chatWorks(id) || [chat?.status, open?.status].some((status) => ["queued", "running"].includes(status)))
     return "working";
   return !chat || chat.status === "in_queue" ? "unstarted" : "";

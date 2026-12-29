@@ -79,7 +79,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
     requests \
     websocket-client
 
-# The `ha` command, the Supervisor's own command line, for the commands Codex runs (as in the Claude add-on). Apache-2.0,
+# The `ha` command, the Supervisor's own command line, for the commands Codex runs. Apache-2.0,
 # https://github.com/home-assistant/cli. The program cannot print its version, so the SHA-256 sums are what pins it.
 ARG HA_CLI_VERSION=5.2.0
 ARG HA_CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987e7479
@@ -122,6 +122,10 @@ COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
 COPY turn_answer.py /
+# The masks of every text the worker writes (masking.py), the checks at its door (request_access.py), the
+# attachment storage (uploads.py), the account's model list with its usage read (model_usage.py) and the
+# Codex device sign-in (worker_signin.py), which server.py imports by name.
+COPY masking.py request_access.py uploads.py model_usage.py worker_signin.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
@@ -147,7 +151,7 @@ COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py core_access.py ban_file.py hass_mcp.py relay_reads.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approval_words.py policy.py remote_host.py verification.py verification_mcp.py ha_data.py ha_data_mcp.py ha_call.py ha_call_mcp.py ha_setup.py ha_setup_mcp.py name_match.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
+COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py hass_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approval_words.py policy.py remote_host.py ha_data.py ha_data_mcp.py ha_docs.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
 COPY web /web
 # The app's first skills, which app_paths.py copies to /addon_config/skills once.
 COPY starter_skills /usr/share/ha_codex/starter_skills

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import wraps
 import logging
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import (
     HomeAssistant,
@@ -50,7 +50,6 @@ from .const import (
     TASK_ID_PATTERN,
 )
 from .coordinator import CodexCliCoordinator, async_delete_repair_issues
-from .core_logs import DiagnosticView, loaded_runtime_data
 from .discovery import async_discover_worker
 from .notification_actions import async_listen_for_choices
 
@@ -95,14 +94,12 @@ class CodexCliRuntimeData:
 
     client: CodexCliApiClient
     coordinator: CodexCliCoordinator
-    # The paired worker's token, which the Core log view compares with the token in each request.
     worker_token: str
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the Codex CLI integration."""
     _async_register_services(hass)
-    hass.http.register_view(DiagnosticView(hass))
     return True
 
 
@@ -201,6 +198,13 @@ async def _async_remove_browser_user(hass: HomeAssistant) -> None:
         _LOGGER.info("Kept user %s, which the dashboard screenshot file of an earlier version names: it is not "
                      "a system user named %s", user.id, REMOVED_BROWSER_USER_NAME)
     await store.async_remove()
+
+
+def loaded_runtime_data(hass: HomeAssistant) -> Iterator[Any]:
+    """Yield the runtime data of each loaded Codex config entry, in entry order: the one place that picks an entry."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            yield getattr(entry, "runtime_data", None)
 
 
 def _first_runtime(hass: HomeAssistant) -> CodexCliRuntimeData:

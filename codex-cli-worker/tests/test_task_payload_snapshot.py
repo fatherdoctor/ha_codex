@@ -90,7 +90,6 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         with (
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value=options),
-            patch.object(server, "validate_changed_files", return_value=[]),
             patch.object(server.subprocess, "Popen", return_value=process or StubAppServer(SESSION_ID, final)),
         ):
             server.run_task(task_id, "Tidy up my automations", SESSION_ID if reply else None, reply)

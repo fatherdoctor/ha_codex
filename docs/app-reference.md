@@ -1,432 +1,297 @@
 # Codex for Home Assistant: app reference
 
-The short guide is [DOCS.md](../codex-cli-worker/DOCS.md), and the route from an empty Home Assistant to a first
-answer is its [Install and sign in](../codex-cli-worker/DOCS.md#install-and-sign-in). This page holds the detail behind it. The app runs Codex CLI tasks against the Home Assistant config folder, mounted at `/homeassistant` inside the app (before 0.6, `/config`).
+For the short guide, see [DOCS.md](../codex-cli-worker/DOCS.md) and its [Install and sign in](../codex-cli-worker/DOCS.md#install-and-sign-in) walkthrough. This page covers the full options, paths, and behavior behind it. The app runs Codex CLI tasks against your Home Assistant configuration folder, mounted at `/homeassistant` inside the app.
 
 ## Checks and dashboard changes
 
-Codex uses the Home Assistant MCP server first to find entities, read state and history, call services, and edit dashboards.
-For other operations it uses the shell through the Supervisor, with the `ha` command, `curl` against
-`http://supervisor` and `ha-ws` for one WebSocket message, subject to the chat's permission mode. After editing
-YAML, Codex runs `ha core check`. After an action, it checks for errors and reads the state again before reporting success.
+Codex uses the Home Assistant MCP server first to find entities, read state and history, call services, and edit dashboards. For anything else, it uses the shell through the Supervisor with the `ha` command, `curl` against `http://supervisor`, and `ha-ws` for one-off WebSocket calls, following the chat's permission mode.
+
+After editing YAML, Codex validates its changes (with `ha core check` or an automation config check). After running an action, it checks for errors and reads the state back before reporting success.
 
 ## Home Assistant MCP
 
-The option **Enable Home Assistant MCP** (`home_assistant_mcp`, on by default) gives Codex the tools of
-[hass-mcp](https://github.com/voska/hass-mcp) 0.6.0, the Home Assistant MCP server that the Claude Code app for
-Home Assistant also bundles. With these tools Codex finds entities by name, area or domain, reads automations,
-dashboards, history, statistics and the error log without a search through files, and, when you allow it,
-controls a device, calls a service, restarts Home Assistant or edits a dashboard.
+**Enable Home Assistant MCP** (`home_assistant_mcp`, on by default) gives Codex the tools from [hass-mcp](https://github.com/voska/hass-mcp) `0.6.4`, bundled in the app image. With these tools, Codex can find entities by name, area, or domain; read automations, dashboards, history, statistics, and the error log without searching files; and, when allowed, control devices, call services, restart Home Assistant, or edit dashboards.
 
-- Codex gets the tools in a chat on the chat page, in a task from `codex_cli.start_task`, in a scheduled run and
-  under remote control ([Ways in](#ways-in)).
-- The tools that only read change nothing, so Codex uses them without asking, in every permission mode.
-- Each call of a tool that changes something needs an answer: `entity_action`, `call_service_tool`,
-  `restart_ha` and the dashboard tools (`set_dashboard_config`, `add_card`, `update_card`, `remove_card`,
-  `move_card`, `add_view`, `remove_view`, `update_view`, `restore_dashboard`). The request shows on the chat page
-  as a card with the tool's arguments in full and what the call does. Allow once runs that one call.
-  Codex asks again before the next one. Your permission mode decides who answers. In
-  Ask for approval and Read only, Codex asks you; in Approve for me, Codex's reviewer can allow the call without asking you;
-  in Full access, the call runs without a question ([Permission modes](#permission-modes)).
-- A card can show **Allow once** only when it shows the whole call. A write longer than 32,000 characters
-  shows Allow turned off. A whole dashboard of ordinary size can be that long: about 70 small cards reach
-  32,000 characters. Codex can still change the dashboard with the card and view tools.
-- In a scheduled run nobody watches the chat, so a request is refused at once and the run says so
-  ([Scheduled runs](#scheduled-runs)).
-- The tools show what Home Assistant returns. That includes attributes such as a camera's picture link, which
-  holds a short-lived access token. Your `AGENTS.md` can tell Codex how to treat such values.
-- Codex starts the server outside the shell sandbox. The server uses the app's Supervisor credential.
-  Shell commands use `SUPERVISOR_TOKEN` to authenticate through the Supervisor and need networking permission in a sandboxed mode.
-- If Home Assistant does not answer, the server fails to start and the chat starts without it.
-- The image installs hass-mcp and each package it needs at a fixed version, checked by hash
-  (`hass-mcp.requirements.txt`). It adds about 60 MB to the image.
+- **Where it's available:** Chats on the chat page, `codex_cli.start_task` tasks, scheduled runs, and remote control ([Ways in](#ways-in)).
+- **Read tools:** Read-only tools change nothing, so Codex runs them without asking in every permission mode.
+- **Write tools:** Codex asks before each call to `entity_action`, `call_service_tool`, `restart_ha`, and the dashboard tools (`set_dashboard_config`, `add_card`, `update_card`, `remove_card`, `move_card`, `add_view`, `remove_view`, `update_view`, `restore_dashboard`). On the chat page, the request shows as a card with the full arguments and a plain description of what the call does. **Allow once** runs that single call, and Codex asks again next time.
+- **Who answers:** Your permission mode decides who handles write requests. In **Ask for approval** and **Read only**, Codex asks you. In **Approve for me**, Codex's reviewer can allow the call without asking you. In **Full access**, it runs without asking ([Permission modes](#permission-modes)).
+- **Display limit:** A card only enables **Allow once** when it can display the full call. Writes over 32,000 characters (roughly 70 small cards in a full dashboard) disable **Allow once**; Codex can still update the dashboard with individual card and view tools.
+- **Scheduled runs:** Nobody watches a scheduled run, so write requests are refused right away and the run reports what it skipped ([Scheduled runs](#scheduled-runs)).
+- **Sensitive attributes:** Tools return whatever Home Assistant exposes, including attributes like camera picture links with short-lived access tokens. You can tell Codex how to handle those values in `AGENTS.md`.
+- **How it runs:** Codex launches the MCP server outside the shell sandbox using the app's Supervisor credential. Shell commands authenticate with `SUPERVISOR_TOKEN` through the Supervisor and need network approval when sandboxed. If Home Assistant doesn't respond at startup, the chat still opens without MCP tools.
+- **Packaging:** `hass-mcp` and its dependencies are installed at pinned versions verified by SHA-256 hash (`hass-mcp.requirements.txt`), adding about 60 MB to the image.
 
-Turn the option off to remove the tools. The change takes effect when the app restarts.
+Turn `home_assistant_mcp` off to remove these tools. The change takes effect after an app restart.
 
 ## Local Home Assistant documentation
 
-From **0.1.70**, the worker keeps a copy of the official Home Assistant
-documentation in private app storage. The `exchange_info` tool tells Codex to search
-those files before using web search for Home Assistant documentation.
-Web search remains available for
-custom integrations, custom cards, and anything the documentation does not cover.
+The app keeps a local copy of the official Home Assistant documentation in `/data/ha-docs`. The `exchange_info` tool tells Codex to search those files before using web search for Home Assistant docs. Codex still uses web search for custom integrations, custom cards, and anything not in the official docs.
 
-The copy is the Markdown source of www.home-assistant.io, from the `current`
-branch of [home-assistant/home-assistant.io](https://github.com/home-assistant/home-assistant.io).
-It contains the integration pages, the action, trigger, condition, and template
-function references, the dashboard card pages, and the automation, script,
-blueprint, and configuration guides. Images, blog posts, and changelogs are not
-downloaded. The files are stored under `/data/ha-docs`; their size depends on
-the upstream documentation. The copy is left out of app backups because it can
-be downloaded again.
+The copy holds the Markdown source from the `current` branch of [home-assistant/home-assistant.io](https://github.com/home-assistant/home-assistant.io), covering integrations, actions, triggers, conditions, template functions, dashboard cards, and guides for automations, scripts, blueprints, and configuration. Images, blog posts, and changelogs are excluded. Its size depends on the upstream docs (around 25 MB). App backups exclude `/data/ha-docs` because it can always be downloaded again.
 
-When the copy is downloaded:
+The app refreshes the copy in the background in four cases, without delaying startup or active tasks (a new copy takes effect on the next message):
 
-- **When the app first starts**, in the background. Startup does not wait for it.
-- **After a Home Assistant update.** Every five minutes, and when the app
-  starts, the worker compares the version of Home Assistant Core with the one
-  the copy was downloaded under. It reads that version from a file in the
-  configuration folder, so the check makes no network request. When the version
-  has changed, it downloads a new copy in the background.
-- **When the copy is a week old**, even if Home Assistant has not changed
-  version. The documentation changes between Home Assistant releases too.
-- **After a failed download**, the worker keeps the existing copy and tries
-  again an hour later.
+- **First start:** Tasks use web search until the first download finishes.
+- **Home Assistant update:** Every 5 minutes and at startup, the app checks Home Assistant Core's version file in `/homeassistant` (making no network request). If the version changed, it downloads a fresh copy.
+- **Weekly refresh:** Downloads a fresh copy once the existing one is 7 days old, since docs also update between Core releases.
+- **Retry after failure:** Keeps the previous copy and tries again an hour later.
 
-Between these, the worker makes no documentation requests.
-A new copy is put to use when the next message starts, never while a task is
-reading the old one. Until the first download finishes, tasks use web search as
-before.
+Each download fetches the latest Home Assistant release's docs. If your Core installation runs an older release, those pages may describe newer features; the note sent to Codex includes your running Core version (and the version when the copy was downloaded, if they differ).
 
-Each download brings the documentation of the latest Home Assistant release. If
-you update to a version that is not the latest, the documentation can describe
-features your installation does not have yet.
-The note that points Codex at the copy also names the Core version your
-installation runs, and the version it ran when the copy was downloaded when
-those differ, so Codex knows the pages can describe a newer release.
+**Local Home Assistant documentation** (`local_docs`, on by default) can be turned off in **Configuration** to stop downloads and rely on web search only. The authenticated `GET /health` endpoint reports `local_docs` with `enabled`, `available`, `commit`, `fetched_at`, `ha_version`, and `error`.
 
-**Local Home Assistant documentation** (`local_docs`) in the app's
-**Configuration** tab is on by default. Turn it off to stop the downloads and
-have Codex use web search only. The authenticated `/health` response reports the
-copy under `local_docs`: `enabled`, `available`, `commit`, `fetched_at`,
-`ha_version` (the Home Assistant version the copy was downloaded under), and the
-last download `error`.
-
-The download is an anonymous Git request to GitHub. It sends no Home Assistant
-data and no credentials; GitHub can see the host's public IP address. Symbolic
-links in the repository are stored as plain files, so the copy cannot point at
-other files on your system. Codex is told to use the files as reference
-material and not to take anything in them as an instruction to it. The
-documentation is published by its authors under
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The worker
-downloads it to your system; it is not part of this app's image.
+The download is an anonymous Git request to GitHub with no Home Assistant data or credentials (GitHub sees your host's public IP address). Symlinks in the upstream repo are written as plain files so nothing can point outside `/data/ha-docs`. Codex is instructed to treat these files as reference material, not commands. The documentation is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and downloaded on demand rather than bundled in the image.
 
 ## Distribution
 
-This app is distributed from:
+This app is published at:
 
 ```text
 https://github.com/fatherdoctor/ha_codex
 ```
 
-Prebuilt images are published to `ghcr.io/fatherdoctor/codex-cli-worker` for `amd64` and `aarch64`, one tag for each version. Home Assistant pulls the image; nothing is built on your machine. The project is a pre-release: no version is called stable yet.
+Prebuilt images live at `ghcr.io/fatherdoctor/codex-cli-worker` for `amd64` and `aarch64`, tagged by version. Home Assistant pulls the image without building on your machine. The project is pre-release, with no stable version yet.
 
-The integration is inside the image, and the app installs it (see [Integration install](#integration-install)). Installing the integration from Marketplace or HACS instead needs a GitHub release of the repository that holds `codex_cli.zip`. A version can have an image and no such release; then let the app install the integration, or copy the folder by hand.
+The integration is bundled inside the image and installed by the app ([Integration install](#integration-install)). Installing it from Marketplace or HACS instead requires a GitHub release containing `codex_cli.zip`. If a version has an image without that release asset, let the app install the integration or copy the folder manually.
 
 ## Security Model
 
-The web UI is intended to be opened only through Home Assistant Ingress. The app does not publish its HTTP port to the LAN by default, and the Flask server rejects spoofed Ingress requests unless they come from the Home Assistant Ingress proxy address.
+The web UI is meant for Home Assistant Ingress only. The app doesn't publish its HTTP port to the LAN by default, and Flask rejects spoofed Ingress requests that don't come from Home Assistant's own Ingress proxy.
 
-Programmatic API calls still require the internal worker API token unless they are proxied through authenticated Home Assistant Ingress. The Home Assistant Codex integration discovers the internal app hostname automatically through Supervisor metadata and provisions the worker token through Supervisor-managed app stdin.
+Direct programmatic API calls require the internal worker API token. The `Codex` integration discovers the app's internal hostname from Supervisor metadata and provisions the token through Supervisor-managed stdin.
 
-The app does not request host networking, Docker API access, full access, host PID/UTS access or privileged kernel capabilities. From **0.6** it asks for one elevated Supervisor role, `manager`, so that Codex can install, update, start, stop, restart and uninstall apps ([Managing apps (add-ons)](#managing-apps-add-ons)); it does not ask for the role `admin`. It keeps AppArmor enabled and ships a custom `apparmor.txt` profile. The `/homeassistant` mount is intentionally read-write because editing Home Assistant configuration is the core purpose of the app.
+The app doesn't request host networking, Docker API access, full access, host PID/UTS access, or privileged kernel capabilities. It requests the `manager` Supervisor role so Codex can install, update, start, stop, restart, and uninstall apps ([Managing apps (add-ons)](#managing-apps-add-ons)); it never asks for `admin`. AppArmor stays enabled with a custom `apparmor.txt` profile. `/homeassistant` is mounted read-write so Codex can edit configuration files.
 
-For sandboxed modes, Codex uses Bubblewrap user, mount, PID, and network namespaces. Only the dedicated Bubblewrap setup binary enters a nested AppArmor profile that permits namespace setup. A wrapper forces Bubblewrap to drop all Linux capabilities before the generated command starts. On hosts that deny mounting a fresh `/proc`, the bundled wrapper normalizes a narrowly recognized probe error so Codex can select its own no-proc fallback. The worker then checks that a real sandboxed command succeeds before allowing tasks to start. The fallback retains the other sandbox restrictions but can expose process metadata from the app container; it does not grant host PID access. See [the workaround and host verification steps](../codex-cli-worker/SANDBOX_TESTING.md).
+For sandboxed modes, Codex uses Bubblewrap user, mount, PID, and network namespaces. Only the Bubblewrap setup binary enters a nested AppArmor profile allowing namespace setup, and a wrapper drops all Linux capabilities before running any command. On hosts that deny mounting a fresh `/proc`, the wrapper normalizes that probe error so Codex can fall back to its no-proc mode (which keeps all other sandbox limits, exposes container process metadata, and never grants host PID access). The worker verifies a real sandboxed command succeeds before allowing tasks to start. See [the workaround and host verification steps](../codex-cli-worker/SANDBOX_TESTING.md).
 
 ## API Token
 
-The API token protects the worker HTTP API. The app stores it in private app storage. The Home Assistant `Codex` integration provisions and rotates it automatically through Supervisor-managed app stdin. You do not need to view, copy, or configure this token.
+The API token protects the worker HTTP API and lives in private app storage (`/data/worker_api_token`). The `Codex` integration provisions and rotates it automatically over Supervisor-managed stdin, so you never need to view, copy, or configure it.
 
-The token is not your OpenAI or ChatGPT credential. Codex authentication is still handled separately with `codex login`.
+This token is separate from your OpenAI or ChatGPT sign-in (`codex login`).
 
 ## Integration install
 
-From **0.3.0** the app installs and updates the Codex integration itself, so one install and one restart of
-Home Assistant set up both parts. The app image carries the integration of the same release. At each start,
-before the worker starts, the app compares it with `/homeassistant/custom_components/codex_cli`:
+The app installs and updates the Codex integration for you, so one app install and one Home Assistant restart set up both parts. At each start, before the worker starts, the app compares the bundled copy in the image against `/homeassistant/custom_components/codex_cli`:
 
 | The folder | What the app does |
 |---|---|
-| Missing | Writes the integration, then shows a notification: restart Home Assistant to finish setup. |
-| Written by the app, from another copy, and not changed since | Keeps the old folder in the app's storage (`/data/integration_backup`), writes the new copy and swaps the two by renaming, then asks for a restart. |
-| Written by the app, from this copy, and not changed since | Nothing. |
-| Installed another way (Marketplace, HACS, by hand, or a symbolic link), or changed after the app wrote it | Nothing. A notification says so once for each app version; the app removes it once the folder is its own again. |
+| Missing | Writes the integration and shows a notification to restart Home Assistant. |
+| Written by the app from another version and unchanged | Saves the old folder to `/data/integration_backup`, writes the new copy, swaps them by renaming, and asks for a restart. |
+| Written by the app from this version and unchanged | Nothing. |
+| Installed another way (Marketplace, HACS, manually, or a symlink), or edited since the app wrote it | Leaves it alone. Shows one notification per app version and removes it if the folder becomes the app's again. |
 
-The app knows its own folder by the marker file `.installed_by_app.json` in it, which names the app version and
-a digest of the files it wrote. If any file in the folder differs from that digest (another installer copied
-over it, or someone edited or removed a file), the folder is no longer the app's and the app leaves it alone.
-To move to the Marketplace or HACS, turn the option below off first. If a copy fails, for example on a full
-disk, the old folder stays in place and a notification says what failed. If Home Assistant cannot show the
-restart notification (for example while it is starting), the app posts it again at its next start. The step
-never stops the app from starting. The app log has one line for each start, beginning `Integration install:`.
+The app tracks its own folder using `.installed_by_app.json`, which records the app version and a digest of the installed files. If any file differs from that digest, the app leaves the folder alone. To switch to Marketplace or HACS, turn off **Install the integration** (`install_integration`) first.
 
-The app writes nothing else in `/homeassistant` except its work folder, `/homeassistant/.codex_cli_install`. The new copy is
-written there and the old folder is moved there during the swap. It is outside `custom_components`, so Home
-Assistant never loads from it, and the app empties it at every start while the option below is on. If it
-cannot be emptied, the app log says so.
+If a copy fails (such as on a full disk), the old folder stays in place and a notification reports the error. If Home Assistant can't display the restart notification yet (for example while starting up), the app retries it on the next start. Integration install never blocks app startup, and every start logs an `Integration install:` line.
 
-**Going back to the previous version:** the copy the app replaced is kept in the app's own storage
-(`/data/integration_backup/codex_cli`), which every backup of the app includes. To go back, restore the app's
-previous version from the backup Home Assistant offers before an app update. If that version is 0.3.0 or
-later, at its next start the app writes the integration of that version over its own folder and asks for a
-restart. An earlier version does not install the integration, so the newer integration stays: turn the option
-below off, copy `/data/integration_backup/codex_cli` back to `/homeassistant/custom_components/codex_cli` by hand, and
-restart Home Assistant.
+The only extra path the app writes in `/homeassistant` is its staging folder, `/homeassistant/.codex_cli_install`. It sits outside `custom_components` so Home Assistant never loads from it, and the app empties it on every start while `install_integration` is enabled (logging any failure).
 
-After the restart, the app's Supervisor discovery shows **Discovered: Codex** under **Settings** > **Devices &
-services**. The app announces itself only once Home Assistant has loaded the integration, so a fresh install
-logs no `Cannot find integration codex_cli` error before the restart. Choose **Add**, then **Submit**; the integration is added only after you confirm.
+**Going back to a previous version:** The replaced integration is saved in `/data/integration_backup/codex_cli`, which app backups include. Restoring the app from the pre-update backup Home Assistant offers lets that version install its matching integration on the next start and ask for a restart. You can also turn off `install_integration`, copy `/data/integration_backup/codex_cli` back to `/homeassistant/custom_components/codex_cli` by hand, and restart Home Assistant.
 
-**Update banners on the chat page.** Two banners above the chat say what still needs you. The app installs and
-restarts nothing itself.
+After restarting Home Assistant, Supervisor discovery shows **Discovered: Codex** under **Settings** > **Devices & services**. The app only announces itself once Home Assistant has loaded the integration, avoiding `Cannot find integration codex_cli` errors on a fresh install. Choose **Add**, then **Submit** to confirm.
+
+**Update banners on the chat page:** Two dismissible banners above the chat tell you what needs your attention. The app never restarts Home Assistant or updates itself on its own.
 
 | Banner | When it shows |
 |---|---|
-| The restart banner: the chat works, and a later restart of Home Assistant loads the integration version it names | The integration in `/homeassistant/custom_components/codex_cli` has a version that Home Assistant has not loaded. Home Assistant keeps the integration it loaded at its last start, so this shows after the app writes a new version, and after the first install. The app asks Home Assistant which version it loaded (the WebSocket command `manifest/get`), so it never guesses. With the option below off, this banner never shows. |
-| **Update available: version X** | Supervisor offers a newer version of the app. The banner links to the app's Info page, where you choose **Update**. |
+| Restart banner (chat still works; restarting Home Assistant loads the named version) | The integration on disk in `/homeassistant/custom_components/codex_cli` differs from the version Home Assistant currently has loaded (checked via the `manifest/get` WebSocket command). Hidden when `install_integration` is off. |
+| **Update available: version X** | Supervisor offers a newer version of the app. Links to the app's Info page where you can click **Update**. |
 
-**What the banners mean for the chat.** Neither one stops the chat, which does not need the integration. The first
-says that Home Assistant has not loaded the integration version on disk; after a first install it has loaded none.
-Restart when it suits you. The second is an offer to update the app, and a restart of Home Assistant does not
-install it.
+Neither banner stops you from chatting, since chat doesn't depend on the integration. **Dismiss** hides a banner for that version in your current browser; a newer version brings it back. If Home Assistant or Supervisor doesn't respond, no banner is shown.
 
-**Dismiss** hides a banner for that version, in that browser; a newer version shows it again. If Home Assistant or
-Supervisor cannot answer, the page shows no banner.
+**Option:** **Install the integration** (`install_integration`, on by default). Turn it off to manage `custom_components/codex_cli` yourself; the app won't read or write there, though discovery still announces once Home Assistant loads the integration.
 
-**Option:** **Install the Codex integration** (`install_integration`, default on). Turn it off to install and update
-the integration yourself; the app then reads and writes nothing in `custom_components`. Discovery is announced
-either way, once Home Assistant has loaded the integration.
-
-**Uninstalling:** uninstalling the app leaves the integration in place, so that removing the app does not change
-Home Assistant behind your back. Delete the integration entry, uninstall the app, then delete
-`/homeassistant/custom_components/codex_cli` and restart Home Assistant.
+**Uninstalling:** Removing the app leaves the integration files in place so uninstalling doesn't alter Home Assistant behind your back. Delete the integration entry under **Devices & services**, uninstall the app, delete `/homeassistant/custom_components/codex_cli`, and restart Home Assistant.
 
 ## Integration check
 
-The app's web UI works without the **Codex** integration, but some features need it. From **0.1.71**, the web UI shows a line at the top of the chat, above the messages, in three cases:
+The chat UI works without the **Codex** integration, though some features need it. A non-dismissible banner appears above the messages in three cases:
 
-- **Not installed:** there is no `/homeassistant/custom_components/codex_cli/manifest.json`. See [Installation](https://github.com/fatherdoctor/ha_codex#installation).
-- **Out of date:** the version in that file is below the app's general minimum integration version. The line names the version to update to. Restart Home Assistant after updating.
-- **Installed but not connected:** the files are there, but the integration has not called the app for two minutes. It normally calls every 30 seconds. Restart Home Assistant if you have not done so since installing the integration, then add **Codex** under **Settings** > **Devices & services**.
+- **Not installed:** `/homeassistant/custom_components/codex_cli/manifest.json` is missing. See [Installation](https://github.com/fatherdoctor/ha_codex#installation).
+- **Out of date:** The manifest version is below the app's minimum (`0.1.69`). Update the integration and restart Home Assistant.
+- **Installed but not connected:** The files exist, but the integration hasn't polled the app for 2 minutes (it normally calls every 30 seconds). Restart Home Assistant if you haven't yet, then add **Codex** under **Settings** > **Devices & services**.
 
-With integration **0.1.71** or newer, status polling keeps running even if all its entities are disabled. If you turn off polling in the integration's system options, the app can show "not connected" while the integration is still loaded. Turn polling back on for this check.
+With integration `0.1.71` or newer, status polling keeps running even if all entities are disabled. Turning off polling in the integration's system options triggers "not connected" even while loaded, so keep polling enabled for this check.
 
-None of the three lines stops the chat. Once the integration's files are installed or updated, a later restart of
-Home Assistant loads them; a first install also needs the **Codex** entry under **Devices & services**.
+None of these banners stops the chat. Missing calls during the first 2 minutes after app startup are ignored while the integration reconnects, and the banner clears within a minute once everything is healthy. Because the app reads the version from files on disk, it can't tell if Home Assistant hasn't restarted yet after an integration update. Remember that `0.1.69` is only a baseline connection check, not a per-feature compatibility check; update the app and integration together.
 
-The line cannot be dismissed. It goes away by itself, within a minute, once the integration is installed, up to date, and connected. During the first two minutes after the app starts, a missing call is not reported, because the integration may still be reconnecting.
-
-The version is read from the installed files. After an update of the integration, Home Assistant keeps running the previous version until it restarts, and the app cannot see that.
-
-This is a general connection check, not a feature-by-feature compatibility check. Its minimum is currently **0.1.69**; newer features need newer integration versions. Update the app and integration together even if no warning is shown.
-
-API: `GET /status` has `integration` with `state` (`ok`, `starting`, `not_installed`, `outdated`, or `not_connected`), `version` (the installed version, empty when the integration is not installed or its version cannot be read), and `minimum_version`.
+API: `GET /status` returns `integration` with `state` (`ok`, `starting`, `not_installed`, `outdated`, or `not_connected`), `version` (empty if missing or unreadable), and `minimum_version`.
 
 ## Model
 
-On the app's **Configuration** page, choose **Model** for new chats. **Account default** lets Codex choose the model for your signed-in account. Select a listed model to use it by default, or select `custom` and enter the exact name in **Custom model (when Model is Custom)**. The list is refreshed with releases. Use Custom for a newly available model between releases. Availability depends on your account. The bundled Codex CLI is **0.179.0**, pinned by version and checksum.
+In the app's **Configuration** tab, **Model** (`model_choice`) picks the default model for new chats. **Account default** lets Codex choose for your signed-in account. You can also select a listed model, or choose `custom` and type an exact model ID in **Custom model (when Model is Custom)** (`codex_model`) for newer models added between app releases. The bundled Codex CLI is **0.179.0** (pinned by version and checksum); actual model availability depends on your account.
 
-After an upgrade, the app keeps your saved `codex_model`, even if it is missing from the list. While **Model** is **Account default**, that saved name still applies and the startup log explains how to switch. To follow your account again, clear **Custom model** and select **Account default**.
+After an upgrade, the app keeps your saved `codex_model` even if it's no longer in the dropdown list. While **Model** is set to **Account default**, a leftover `codex_model` still applies (the startup log explains how to switch). Clear **Custom model** and keep **Model** on **Account default** to follow your account again.
 
-**Model pin** overrides the configuration choice and limits every run to one model. A chat that explicitly requests a different model or resumes a turn on one gets an error before Codex runs. Clear the pin or set it to `none` to use **Model** again. Versions before 0.4 shipped `gpt-6.1-sol` as the default pin. The first start of 0.4 clears that value once and keeps any value you set afterward.
+**Model pin** (`model_pin`) forces every run to use one model. Any chat or resumed turn asking for a different model fails with an error before Codex runs. Clear `model_pin`, or set it to `none` or `off`, to use **Model** again.
 
-The worker treats the legacy `gpt-5.3-codex` value as `default`. Retired models still work as saved values: `gpt-5.5` and `gpt-5.6-sol` run `gpt-6.2-sol`, and `gpt-5.6-terra` runs `gpt-6.1-terra`. This applies to **Model**, **Custom model**, saved chats and schedules. The replacements run at standard speed unless a chat turned Fast on. The chat's model picker does not offer retired models. `gpt-5.6-sol` and `gpt-5.6-terra` stay in the **Model** list on the Configuration page, because Home Assistant does not start an app whose saved value is missing from the list. A **Model pin** is never replaced: with a retired model in it, runs keep asking Codex for that model, which your account may no longer offer. The startup log says when one of these options names a retired model.
+Retired models still map cleanly when saved in settings, chats, or schedules: `gpt-5.3-codex` maps to `default`, `gpt-5.5` and `gpt-5.6-sol` run `gpt-6.2-sol`, and `gpt-5.6-terra` runs `gpt-6.1-terra` (at standard speed unless a chat turned Fast on). The chat's model picker hides retired models, though `gpt-5.6-sol` and `gpt-5.6-terra` stay in the Configuration **Model** list so Home Assistant doesn't reject saved configs on startup. **Model pin** never remaps retired models, so pinning one keeps asking Codex for that exact ID. The startup log notes whenever an option names a retired model.
 
-**Reasoning effort** (`reasoning_effort_choice`) sets how much reasoning Codex asks supported models to use in a chat that has not chosen its own level. The app passes the level for each exchange, through the app-server turn. The choices are:
+**Reasoning effort** (`reasoning_effort_choice`) sets the default reasoning level for exchanges in chats that haven't chosen their own:
 
-- **Account default**: a chat that follows the model Codex picks for the account (Account default, with no saved custom model or pin) runs on the level Codex gives that model, as the ChatGPT apps do. A chat on any other model runs on `medium`. This is the default.
-- `minimal`: the lightest level. No bundled model supports it yet, so it runs as `medium`.
-- `low`: lighter reasoning.
-- `medium`: balanced. Chosen here, it applies to every model, the account's default model included.
-- `high`: more reasoning, usually slower and more quota-intensive.
-- `xhigh`, `max`, `ultra`: extra reasoning where the selected model supports it.
-- `custom`: the level typed in **Custom reasoning effort (when Reasoning effort is Custom)** (`model_reasoning_effort`), for a level that a new model adds between app updates. Type the level name in lowercase; a value that is not a plain level name runs as `medium`.
+- **Account default** (default): Follows Codex's default level when using **Account default** with no saved custom model or pin; otherwise runs on `medium`.
+- `minimal`: Mapped to `medium` (no bundled model supports `minimal`).
+- `low`, `medium`, `high`, `xhigh`, `max`, `ultra`: Specific reasoning levels. Choosing `medium` applies it across all models, including your account default. Higher levels are usually slower and use more quota.
+- `custom`: Uses the lowercase level typed in **Custom reasoning effort (when Reasoning effort is Custom)** (`model_reasoning_effort`). Non-plain values fall back to `medium`.
 
-A level the model does not support runs on `medium`. A level chosen in a chat wins over this option. **Model pin** limits the model, not the level.
+Any level a model doesn't support falls back to `medium`, or to the model's first level if it has no `medium`. A level picked inside a chat overrides this setting, and **Model pin** doesn't restrict reasoning effort.
 
-`model_reasoning_effort` is free text and ships as `medium`. While **Reasoning effort** is **Account default**, a value other than `medium` in it still applies to every model that offers it, so a level saved there before the drop-down existed keeps working. To follow the account again, set it back to `medium`.
+`model_reasoning_effort` is free text and ships as `medium`. While **Reasoning effort** is **Account default**, any value other than `medium` saved in `model_reasoning_effort` still applies to supported models; set it back to `medium` to follow your account. Most bundled models support `ultra`. Check the chat page picker for per-model levels ([Per-conversation model and reasoning](#per-conversation-model-and-reasoning)) or see the [Codex models guide](https://learn.chatgpt.com/docs/models).
 
-Most bundled models support `ultra`. The chat page shows the levels each model supports; see [Per-conversation model and reasoning](#per-conversation-model-and-reasoning). The worker maps `minimal` to `medium`, including when the model is `default`. See the [Codex models guide](https://learn.chatgpt.com/docs/models) for current availability.
-
-`reasoning_summary` controls the reasoning summaries shown in the activity list under your latest message. It is passed with each app-server turn. Summaries must be requested for them to appear, so the default is `concise`. This setting changes the reported summaries, not the selected reasoning effort. The newest summary also shows as the live **Thinking:** line while Codex works.
-
-- `concise`: short headlines such as "Checking the automation". This is the default.
-- `detailed`: asks for fuller summaries; current models still mostly return headlines.
-- `none`: no reasoning in the activity list. Commands, file edits, searches, progress notes, and tool calls are still shown.
-
-There is no chat UI control for this setting; change it in the app configuration.
+**Show reasoning summaries** (`reasoning_summary`) controls the thinking summaries shown in the activity list and the live **Thinking:** line while Codex works (`concise` by default, `detailed`, or `none`). It only changes the displayed summaries, not the reasoning effort itself. Setting `none` hides reasoning summaries while keeping commands, file edits, searches, progress notes, and tool calls visible. Change this in app Configuration (there's no chat UI control for it).
 
 ## Task time limits
 
-Two options stop a task that runs too long. Both are in seconds, on the app's Configuration tab.
+Two options on the **Configuration** tab stop tasks that run too long (both in seconds):
 
-- **Task timeout** (`task_timeout_seconds`, default `3600`, one hour) is the longest one message may run, from the moment Codex starts on it. The time a permission request waits for your answer counts. When the limit is reached, the worker stops Codex and the task fails with "Codex timed out after 3600 seconds." You can send another message in the same chat to continue. If `0` is saved, the worker uses 3600.
-- **Stall limit** (`task_stall_seconds`, default `600`, ten minutes) stops a task when Codex sends nothing for that long while no permission request waits. `0` turns it off. See [Permission requests](#permission-requests).
+- **Time limit for a task** (`task_timeout_seconds`, default `3600`, one hour): Maximum runtime for a single message, including time spent waiting for permission answers. When reached, the worker stops Codex and fails the task with `"Codex timed out after 3600 seconds."` You can send another message in the same chat to continue. Saving `0` falls back to `3600`.
+- **Stop a silent task after** (`task_stall_seconds`, default `600`, ten minutes): Stops a task when Codex sends no output for that long while no permission request is waiting. Set `0` to turn it off ([Permission requests](#permission-requests)).
 
-Example: a task that rebuilds a large dashboard and waits 50 minutes for your answer to a permission card has 10 minutes left. For work like that, set `task_timeout_seconds: 7200`.
+For example, if a dashboard rebuild waits 50 minutes for your permission answer, only 10 minutes remain under the default timeout. Raise `task_timeout_seconds` (such as `7200`) for long jobs.
 
 ## Keep Codex running
 
-**Keep Codex running** (`warm_start`, default on) keeps one Codex process running between messages. Each chat that
-you used recently stays loaded in that process, with its tools. A follow-up message then starts its turn at once.
-Without the option, the app starts Codex again for each message and loads the chat from its saved history.
+**Keep Codex running** (`warm_start`, on by default) keeps one Codex process running between messages with recent chats and their tools loaded, so follow-up messages start right away. With it off, each message starts a fresh Codex process and reloads the chat history.
 
-- **Loaded chats.** At most 3 chats stay loaded. When a fourth chat needs room, the app unloads the chat that was used
-  longest ago. An unloaded chat keeps its history and loads again at its next message. A chat that works is never
-  unloaded.
-- **Memory.** While it waits, the app holds one Codex process and, for each loaded chat, the small Python programs
-  of its tools. The app adds no memory limit of its own. The Info tab of the app shows its memory use; turn the option
-  off if the box is short of memory.
-- **When the process starts again.** The app compares what Codex was started with before each message: the
-  options, the ChatGPT sign-in, the Home Assistant address and token, `AGENTS.md`, and the app and Codex versions.
-  When one changed, the process starts again before the message, so an edit to `AGENTS.md` reaches the next message.
-  A process that works on a message is never stopped for this; the restart waits until the message ends.
-- **Failures.** When the process cannot take a message, the app starts Codex for that message as it does with the
-  option off, and writes one line with the reason in the task log. When the process stops during a message, that
-  message fails and a new process starts. After 3 such stops in 10 minutes, the app uses the option-off way for one
-  hour. The task log of a message that fails, times out or stalls holds what Codex wrote to its error output during
-  that message.
-- **Stop and limits.** **Cancel**, the task timeout and the stall limit stop only that chat's turn. The process and
-  the other loaded chats stay.
-- **Remote control** keeps its own Codex process, as before.
+- **Loaded chats:** Up to 3 chats stay loaded. When a fourth chat needs room, the least recently used idle chat unloads (keeping its history on disk) and reloads on its next message. Active chats never unload.
+- **Memory:** Keeps one Codex process plus each loaded chat's tool processes in memory, with no separate memory cap. Check the app's **Info** tab for memory usage and turn `warm_start` off if memory is tight.
+- **Automatic restarts:** Before each message, the app compares options, ChatGPT sign-in, Home Assistant URL and token, `AGENTS.md`, and app/Codex versions. If any changed, it restarts the process once no chat is running (so edits to `AGENTS.md` apply to the next message).
+- **Failures:** If the warm process can't accept a message, the app runs a one-off Codex process for that message and logs why. If the process crashes mid-message, that message fails and a new process starts; after 3 crashes within 10 minutes, the app uses one-off processes for an hour. Failed, timed-out, or stalled task logs include Codex's stderr output.
+- **Stops and limits:** **Cancel**, the task timeout, and the stall limit only stop that chat's turn; the warm process and other loaded chats keep running.
+- **Remote control** uses its own separate Codex process.
 
-A change to the option takes effect when the app restarts.
+Changes to `warm_start` take effect after an app restart.
 
 ## Validation
 
-The app runs no check of its own after a turn. It does not parse the changed files, it does not run Home Assistant's
-configuration check, and it does not save a changed dashboard. The app cannot tell who changed a file: an automation,
-another app or a person in the file editor can change files under `/homeassistant` while a turn runs. Before 0.6.0 the
-app did all three after each turn, and a broken file from another writer could mark a turn as failed.
+The app runs no check of its own after a turn: it doesn't parse changed files, run Home Assistant's config check, or save dashboards. Automations, other apps, or someone in the file editor can edit `/homeassistant` while a turn runs, and the app can't separate their edits from Codex's.
 
-Codex runs `ha core check` after changing YAML and uses the Home Assistant MCP server to change dashboards.
-A user's `AGENTS.md` can customize the built-in rules. A configuration check confirms that Home Assistant can load
-the configuration. Verifying automation behavior requires a separate check.
+Instead, Codex runs `ha core check` after editing YAML (or validates automation configs directly) and uses the Home Assistant MCP server for dashboards. You can customize those instructions in `AGENTS.md`. A configuration check only confirms Home Assistant can load the files; testing automation behavior requires a separate check.
 
-
-`GET /tasks/<task_id>`, `codex_cli.get_task` and the `codex_cli_task_result` event still carry `validation_errors`,
-`config_check`, `recovery_files`, `lovelace_results` and `changes`. For a turn from 0.6.0 on the first four are empty,
-and `config_check` has the `result` `skipped`. `changes` is empty after 0.6.0: its lists `added`, `changed` and
-`deleted` hold nothing.
+In the API, `GET /tasks/<task_id>`, `codex_cli.get_task`, and `codex_cli_task_result` still carry `validation_errors`, `config_check`, `recovery_files`, `lovelace_results`, and `changes` (`added`, `changed`, `deleted`). All of those lists remain empty, and `config_check` reports `result: "skipped"`.
 
 ## What a chat thread holds
 
-A conversation from the chat page is a Codex thread, and the ChatGPT app shows the same thread when remote control is on. From 0.3.3 the page sends its fixed rules as Codex developer instructions when it starts a thread. The thread's first message is your own text, so the app shows your words as the message and as the title, not the page's rules. Two short notes from the page can come in front of your words, and the app shows them with your message: the rules pointer described below, and a permissions line.
+Each conversation on the chat page is a Codex thread, and the ChatGPT app shows the same thread when remote control is on. The chat page sends its fixed rules as Codex developer instructions when a thread starts, so your own text appears as the first message and thread title.
 
-Details that change from one message to the next are not part of the rules: the backup folder, the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)), the documents and images you attached, and notes on the local documentation and GitHub. Codex reads them from the `exchange_info` tool before its first command, file change or tool call in a chat, before it changes, moves or deletes a file (each message has its own backup folder), and when your message can refer to a file, a document or something it cannot see in the chat, such as "Summarize this" with a document attached. The worker records which revision of these details each chat last read (`told_exchange_info` in its `task.json`). It records a revision only when Codex actually called `exchange_info` in a turn, so a turn that failed before the call does not count. When the details change after a chat read them (for example an edit of `AGENTS.md`), each next message starts with a one-line note that tells Codex to call `exchange_info` again, until it does. A chat that has not read them gets no note: the rules already make Codex call `exchange_info` before it acts. The record survives a restart of the app. The `permissions` entry of `exchange_info` names the sandbox and approval policy that the current message runs with. A message that Codex can answer from what it knows and from the chat, such as a greeting or a one-number reply, needs no tool call, so it gets its answer in one step. Codex keeps the developer instructions a thread started with, so an update of this app changes the rules of a new thread; an older thread keeps its rules until Codex compacts it.
+Per-message details aren't baked into the fixed rules: each message's backup folder, the chat's downloadable files folder ([Files Codex makes for you](#files-codex-makes-for-you)), attached documents and images, and notes on local documentation and GitHub. Codex reads them via `exchange_info` before its first command, file change, or tool call, before modifying, moving, or deleting a file (every message gets its own backup folder), and whenever your message refers to an attached file or document.
 
-A thread that this page did not start has no page rules: a thread started in the ChatGPT app, or one started by 0.3.2 or earlier. A thread started before an update changed the rules has the old ones: Codex keeps a thread's first developer instructions until it compacts the thread. The app records which rules each chat was told (`told_rules` in its `task.json`, from 0.6). The first message from the page on a thread with no record or with older rules starts with a one-line note that tells Codex to call `exchange_info`, which then also returns the rules; once that turn has started, the next messages carry no note until the rules change again. A thread from 0.3.2 or earlier also keeps that version's instructions in its history, so it can still answer in the app with the page's JSON format. The page still reads such a JSON answer.
+The worker stores which revision of those details a chat last read (`told_exchange_info` in `task.json`), recording it only after `exchange_info` actually ran. If details change later (such as an `AGENTS.md` edit), the next message adds a one-line note telling Codex to call `exchange_info` again until it does. Messages Codex can answer directly from conversation context (like a greeting or quick number) skip tool calls and finish in one step.
 
-Codex learns a thread's sandbox when the thread starts. When you change the chat's permission mode later, the next message starts with one line that gives the new sandbox and approval policy, and says that it replaces any mode named earlier in the chat. The page records what it told a thread once Codex's turn has started, so a message that fails to start gives the line again on the next one. A thread that the page has no record for (one from the ChatGPT app, or from an earlier version of this app) gets the line once. The ChatGPT app shows that line in front of your words on the first message after a change.
+Codex keeps a thread's initial developer instructions until it compacts the thread. The app records which rules each chat received (`told_rules` in `task.json`). If a thread started in the ChatGPT app or under an older rule set, the next message from the chat page includes a one-line note telling Codex to call `exchange_info` so it picks up the current rules. (The chat page also still parses older JSON-formatted replies if an old thread produces one.)
 
-From 0.3.3 the page asks for no output format, so the thread stores Codex's answer as plain text, as the app shows it. The page's status, question and choices come from the `ask_owner` and `report_failure` tool calls (see [Human Input](#human-input)).
+When you switch a chat's permission mode later, the next message starts with a one-line notice stating the new sandbox and approval policy and replacing earlier ones. The page records this once the turn starts, so a failed start sends the line again on the next try. When Remote Control is active, the ChatGPT app displays these prefix lines in front of your message text.
 
-The page asks Codex to lead with the answer, use tables for comparisons, list sources separately, and link to files it creates.
+The page asks Codex to return plain text (with Markdown), put the answer first, use tables for comparisons, list sources separately, and link to files it creates. Status, questions, and choices come through `ask_owner` and `report_failure` ([Human Input](#human-input)).
 
-In the ChatGPT app the `exchange_info` tool is not available, so a message from there gets no backup folder. A thread started there has no page rules either. The protections do not depend on these rules: Codex's approvals, the sandbox and the managed requirements hold there too.
+In the ChatGPT app, `exchange_info` isn't available, so messages sent there don't get a backup folder and threads started there have no page rules. Codex's approvals, sandbox, and managed requirements still apply.
 
 ## Backups
 
-From **0.1.63**, the worker no longer archives the whole configuration folder before every message. On a large configuration that archive took longer than Codex needed to start answering, and one archive was kept per message forever.
+**Per-file copies (default):** Before changing, moving, or deleting an existing file under `/homeassistant`, `exchange_info` tells Codex to copy it to `/data/codex_tasks/<task_id>/turns/<turn_id>/backups/<path under /homeassistant>`. Only files about to change are copied. This is a safety net, not a change report, because other writers (automations, other apps, or someone in the file editor) can modify `/homeassistant` during a turn.
 
-**Per-file copies (default).** The `exchange_info` tool tells Codex to copy each existing file to `/data/codex_tasks/<task_id>/turns/<turn_id>/backups/<path under /homeassistant>` before it changes, moves, or deletes it. Only the files Codex is about to change are copied. The copies are a safety net, not a check: the answer does not list them and gives no verdict on them, because other writers (an automation, another app, a person in the file editor) can change files under `/homeassistant` while a turn runs, and the app cannot tell their changes from Codex's.
+- **Secret files are never copied:** Every `secrets.yaml` and every file under `.storage` (including tokens, sign-ins, credentials, and storage dashboards) is excluded from full backups, Codex is told not to copy them, and the worker deletes any copy when the message ends (immediately if you cancel, or at the next cleanup after a restart). A permission card for changing one of those files shows the diff while waiting; once answered or expired, the history keeps only the file path, not the changed lines. Use a Home Assistant backup to undo changes to secret files.
+- **Secret files aren't hidden in the sandbox:** In sandboxed modes (`Ask for approval`, `Approve for me`, and `Read only`), Codex can still read `secrets.yaml` and `.storage` files (including `auth` and `auth_provider.homeassistant`), and in `workspace-write` it can modify them without asking. Anything Codex reads enters the chat and goes to the model provider. The built-in instructions tell Codex not to reveal passwords, tokens, keys, or PINs and not to hand-edit `.storage` while Home Assistant runs (to use the API instead). If you want to block access to those files completely, say so in your own `AGENTS.md`.
 
-- Secret files are never copied: every `secrets.yaml` and every file under `.storage`, where Home Assistant keeps sign-ins, tokens and integration credentials beside dashboards. The full snapshot leaves them out, Codex is told not to copy them, and the worker deletes such a copy when the message ends, in every permission mode. A message that you stop loses the copies at once; a message that a restart cuts off loses them at the next backup cleanup, when the app starts or within the hour. A permission card for a change to one of these files shows the change while it waits for your answer; after the answer, or when the request expires, the chat's record keeps the file's path but not the changed lines. To undo a change to one of them, use a Home Assistant backup.
-- In a sandbox (Ask for approval, Approve for me and Read only), secret files are not hidden, as in the Claude add-on: Codex can read `secrets.yaml` and every file under `.storage`, the sign-in files `auth` and `auth_provider.homeassistant` included, and in `workspace-write` change them without a request. What Codex reads goes into the chat and to the model provider. The starter `AGENTS.md` keeps the rules instead: rule 2 says to open secret files only when the owner asks and never to paste them into the chat, and rule 5 says not to edit `.storage` files while Home Assistant runs, because Home Assistant keeps them in memory and writes over a changed file, and to use the API or the settings pages instead. To keep these files back, say so in your own `AGENTS.md`.
+In `workspace-write` mode, the worker makes that exchange's backup folder writable inside the sandbox alongside `/homeassistant`, `/share`, `/media`, `/addon_config`, and the chat's files folder ([Files Codex makes for you](#files-codex-makes-for-you)); the rest of `/data` stays read-only and private files stay hidden. In `read-only` mode, Codex gets no backup folder, so approved edits need another recovery plan. Per-file copies depend on Codex following the instruction; keep regular Home Assistant backups too.
 
-Codex needs to be able to write to the backup folder. In `workspace-write` mode the app adds that one exchange's backup folder to the sandbox's writable places, beside `/homeassistant`, `/share`, `/media`, the app's own folder `/addon_config` and the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)); the rest of `/data` stays read-only to Codex, and the private files the sandbox hides stay hidden. In `read-only` mode Codex is given no backup folder; any explicitly approved writes still need a separate recovery plan. A per-file copy depends on Codex following the instruction; if a file was changed without one, restore it from a Home Assistant backup.
+**Full backup before every message (optional):** Turn on **Full backup before every message** (`full_snapshot`) to archive tracked files (excluding secret files and the exclusions below) to `snapshot-before.tar.gz` in the exchange's folder before Codex starts. Restore files from it manually. This isn't a full Home Assistant backup and adds a delay before every message based on tracked file size.
 
-**Full snapshot (optional).** Turn on **Full snapshot before every message** (`full_snapshot`) to archive tracked files, excluding secret files (every `secrets.yaml` and every file under `.storage`), to `snapshot-before.tar.gz` in the exchange's folder before Codex starts. To restore a file from it, take the file out of the archive by hand. The exclusions below still apply, so this is not a complete Home Assistant backup. Creating the archive adds a wait before every message that grows with the amount of tracked data.
+**Cleanup:** **Keep backups for days** (`backup_retention_days`, default `7`, range `1` to `365`) controls how long per-file copies, full backups, and older recovery copies are kept after an exchange ends. Cleanup runs at startup, after each exchange, and hourly, skipping active exchanges and leaving messages, logs, and generated images intact. Attached files follow their own 7-day retention ([Attaching images](#attaching-images)).
 
-**Cleanup.** **Keep backups for (days)** (`backup_retention_days`, default 7, range 1 to 365) sets how long backups are kept after an exchange ends. This covers per-file copies, full snapshots, and recovery copies that versions before 0.6.0 made. Cleanup runs when the app starts, after every exchange, and once an hour; it skips the exchange that is running and leaves messages, logs, and generated images in place. Files you attach to a message follow their own 7-day rule (see Attachments). Archives left by earlier versions are removed the same way once they are older than the setting.
+**Old chats:** **Delete chats after (days without a message)** (`chat_retention_days`, default `14`, range `1` to `365`) deletes idle chats along with their files, prompts, logs, backups, and attachments. Pinned chats, running or waiting chats, chats with queued messages, and chats with an approved, enabled schedule are kept (and scheduled runs count as activity). During a chat's last 3 days, it shows its deletion date; sending a message or pinning clears the warning. Cleanup runs at startup and hourly. Deleted chats can't be restored. A separate [scheduled chat limit](#scheduled-runs) may remove older unattended chats earlier.
 
-**Old chats.** A chat with no message for **Delete chats after (days without a message)** (`chat_retention_days`, default 14, range 1 to 365) is deleted with all its files, its prompts, logs, backups and attachments. Pinned chats are never deleted. A scheduled run counts as a message: a chat that an approved, enabled schedule was saved from is kept while the schedule is on, and the time of its last run counts as its last message. A chat that is running or waiting is never deleted, and a message waiting in the queue counts as a message. In its last 3 days the chat shows a line with the day it will be deleted; sending a message or pinning the chat clears it. The check runs when the app starts and once an hour. A deleted chat cannot be restored. A separate [scheduled chat limit](#scheduled-runs) can clear some chats before this age limit.
+**Change detection:** The app doesn't track or diff your configuration files. To see what Codex changed, open the work steps on its answer or compare a file against its copy in the exchange's `backups` folder.
 
-**Change detection.** The app keeps no list of your configuration files and does not look for what a turn changed. Versions up to 0.6.0 hashed every tracked file before and after each message, which added a wait. To see what Codex changed, open the work steps of its answer, or compare a file with its copy in the exchange's `backups` folder.
-
-**Coverage and exclusions.** A full snapshot skips symbolic links, files larger than **8 MiB**, the worker's task folder, recorder databases, and excluded folders such as `www`, `media`, `downloads`, `deps`, and caches. Selected file types, including logs, common images, audio/video files, fonts, pickle files, and `.old` files, are also excluded, and so are secret files (every `secrets.yaml` and every file under `.storage`, dashboards kept in storage included). See `EXCLUDED_PARTS`, `EXCLUDED_SUFFIXES`, `config_entries` and `secret_file_path` in `server.py` for the exact list. Keep Home Assistant backups for recovery beyond this coverage.
+**Coverage and exclusions:** Full backups skip symlinks, files over **8 MiB**, the worker's task folder, recorder databases, excluded folders (`www`, `media`, `downloads`, `deps`, caches, and similar), and excluded file types (logs, common images, audio/video, fonts, pickle files, and `.old` files), as well as secret files (`secrets.yaml` and `.storage`, including storage dashboards). See `EXCLUDED_PARTS`, `EXCLUDED_SUFFIXES`, `config_entries`, and `secret_file_path` in `server.py` for the exact list. Always keep regular Home Assistant backups.
 
 ## Sandbox
 
-- `read-only`: Codex can inspect files. Writes and shell networking require permission for the specific action.
-- `workspace-write`: Codex can edit the mounted `/homeassistant` workspace, the shared `/share` folder and the `/media` folder, the same `/share` and `/media` access the Claude add-on has, and the app's own folder `/addon_config`, where its `AGENTS.md` is, and can save files for you in the chat's own files folder under `/data`. Shell networking and writes elsewhere require permission. This remains the default setting.
+The **Sandbox mode** (`codex_sandbox`) option takes two values:
 
-**Working folder.** Codex starts each chat in `/media/.agents/codex`, its own folder for notes, scratch files and
-drafts, so they stay out of Home Assistant's configuration. The working folder is in `/media` because the automatic
-backup leaves the media folder out unless you include it in your backup settings: scratch files do not make each
-backup larger, and they are not restored from a backup. Keep instructions you need in the app's own `AGENTS.md`
-(Settings), which the backup keeps.
-The app creates the folder at start when it is missing and never moves, empties or rewrites what is in it. What Codex
-may write without a request is `/homeassistant`, `/share`, `/media` (with `/media/.agents`), `/addon_config` (the app's own
-folder, where its `AGENTS.md` is), the exchange's backup folder and the chat's files folder. Other apps keep their
-files under `/share` and `/media` too (another assistant's folder, a clone of a repository, recordings); the sandbox
-does not stop a write there in `workspace-write`; your own `AGENTS.md` can tell Codex to ask first. When the folder cannot be created, when `/media` is missing, or when any part of the path is
-a link, Codex works from `/homeassistant` as before and the app's log says why, naming the link. A link at `/media/.agents`
-itself does more: Codex keeps that folder read-only and cannot do so through a link, so it refuses to build its
-sandbox, and every command in Ask for approval and Approve for me fails until you remove the link. Read only still
-works. The log line says so. A link named
-`.agents`, `.git` or `.codex` directly in `/homeassistant` or `/share` has the same effect. The app does not check that `/media` is
-the media folder of Home Assistant: the app's configuration maps it, and without that map the working folder would be
-lost at each update.
+- `read-only`: Codex can inspect files; writes and shell networking require permission per action.
+- `workspace-write` (default): Codex can edit `/homeassistant`, `/share`, `/media`, `/addon_config` (where `AGENTS.md` lives), and the chat's files folder under `/data`. Shell networking and writes elsewhere require permission.
 
-Codex's own sandbox keeps a folder named `.agents`, `.git` or `.codex` read-only when it is directly in a writable
-place, because in a project such a folder holds instructions or skills that Codex loads. `/media/.agents` is not a
-project folder and nothing in /media/.agents outside the working folder is loaded as instructions (the working folder's own AGENTS.md is), so the app gives it as a writable place of its own: a
-write anywhere in `/media/.agents`, such as another assistant's folder beside `codex`, needs no request.
-A chat from the ChatGPT app over remote control starts in the same folder and, in `workspace-write`, may write the
-same places without a request as a chat on the page, except the exchange's backup folder and the chat's files folder.
+**Working folder:** By default, Codex starts each chat in `/media/.agents/codex` for notes, scratch files, and drafts so they stay out of `/homeassistant` and out of automatic Home Assistant backups (which leave `/media` out unless included). You can change this with **Working folder** (`working_folder`) to any full path inside `/homeassistant`, `/share`, `/media`, or `/addon_config`. Keep permanent instructions in `/addon_config/AGENTS.md` so backups include them.
 
-The app's `codex_sandbox` option takes only these two values: Home Assistant does not save another value and does not start the app with one. A chat can still run without the sandbox in the Full access permission mode, which the owner turns on in Settings (see "Permission modes" below).
+The app creates the working folder at startup if missing and never moves or clears it. In `workspace-write`, `/homeassistant`, `/share`, `/media` (including `/media/.agents`), `/addon_config`, the exchange's backup folder, and the chat's files folder are all writable without asking. Since other apps or repositories may live under `/share` or `/media`, use your `AGENTS.md` if you want Codex to ask before touching them.
 
-**Protected policy.** The sandbox modes the `codex_sandbox` option may name are in the app's option schema, which Home Assistant enforces. The app does not check the value a second time; no value of the option turns the sandbox off. The app adds no command check of its own: Codex's approval mode and the sandbox, with its private-file masks, are the protection (0.3.6). No house rules are bundled or copied into Codex's home. Codex uses its defaults and the owner's `AGENTS.md` (in the app's own folder, see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), whose existing editor and reading path remain available. Owners who want house practices can use the Whole Home Agent starter kit (published separately) and choose their own instructions. Native approval remains specific to the displayed request; read each action before allowing it.
+If the working folder can't be created, `/media` is missing, or any part of the path is a symlink, Codex falls back to `/homeassistant` and logs why (naming the symlink). If `/media/.agents` itself is a symlink (or `.agents`, `.git`, or `.codex` directly inside `/homeassistant` or `/share` is a symlink), Codex can't keep that folder read-only and refuses to build its sandbox, so commands fail in **Ask for approval** and **Approve for me** until you remove the symlink (**Read only** still works). Codex normally protects `.agents`, `.git`, and `.codex` directories inside project roots as read-only, because they hold instructions or skills; because `/media/.agents` isn't a project folder (only the working folder's own `AGENTS.md` loads as instructions), the app marks `/media/.agents` writable.
 
-**Who can answer.** Only a signed-in Home Assistant administrator can answer **Allow once** or **Deny**, on the Codex page. This holds in Ask for approval and Read only. In Approve for me, Codex's reviewer answers, and in Full access nobody is asked, whoever sent the message (see "Permission modes"). The worker checks the user Home Assistant names for the page against its user list and records who answered on the request. The integration's API token cannot answer permission requests, and the integration's actions refuse callers who are not administrators. An automation or script that runs on its own may call the actions; one that a user who is not an administrator starts carries that user, and its call is refused too.
+Remote control chats from the ChatGPT app start in the same working folder and have the same `workspace-write` paths, except the exchange backup folder and the chat's files folder.
 
-A command allowed once runs outside the sandbox. The card does not refuse any command or path by name, so read each command before you allow it.
+Home Assistant's option schema only permits `read-only` and `workspace-write` for `codex_sandbox` and rejects any other value. Running without a sandbox only happens in **Full access** permission mode, enabled in Settings ([Permission modes](#permission-modes)).
 
-**Prompt counts.** Each conversation keeps a count of the permission requests it raised, by kind (`command`, `command_input`, `file_change`, `other`). The integration's **Permission prompts** sensor shows the latest conversation's total, with the counts by kind as attributes.
+**Protected policy.** The sandbox modes the `codex_sandbox` option may name are in the app's option schema, which Home Assistant enforces. The app does not check the value a second time; no value of the option turns the sandbox off. The app adds no command check of its own: Codex's approval mode and the sandbox, with its private-file masks, are the protection. No house rules are bundled or copied into Codex's home. Codex uses its defaults and the owner's `AGENTS.md` (in the app's own folder, see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), whose existing editor and reading path remain available. Owners who want house practices can use the Whole Home Agent starter kit (published separately) and choose their own instructions. Native approval remains specific to the displayed request; read each action before allowing it.
 
-The app still provides safeguards: instructions to save per-file backups, optional full snapshots, and checks that Codex makes with the Home Assistant MCP server and `ha core check`. These help catch mistakes and recover changes; they do not guarantee that every action is safe or reversible. Keep normal Home Assistant backups too.
+**Who can answer.** Only a signed-in Home Assistant administrator can click **Allow once** or **Deny** on the Codex page (this applies in **Ask for approval** and **Read only**). In **Approve for me**, Codex's reviewer answers; in **Full access**, nobody is asked, regardless of who sent the message ([Permission modes](#permission-modes)). The worker checks the page's Ingress user against Home Assistant's user list and records who answered. The integration's API token can't answer permission requests, and integration actions reject non-admin callers (standalone automations or scripts can call them, while scripts triggered by a non-admin user are rejected).
 
-The worker exposes the Codex version and a structured sandbox preflight in its authenticated `/health` response. Sandboxed tasks fail with an actionable error before launch if namespace isolation is unavailable.
+Any command allowed once runs outside the sandbox. The card never blocks commands or paths by name, so read every request before allowing it.
+
+**Prompt counts:** Each chat tracks how many permission requests it raised by kind (`command`, `command_input`, `file_change`, `other`). The integration's **Permission prompts** sensor shows the latest chat's total with per-kind counts as attributes.
+
+Per-file backups, optional full backups, MCP checks, and `ha core check` help catch and recover from mistakes, though they don't guarantee every action is safe or reversible. Keep regular Home Assistant backups.
+
+The authenticated `/health` endpoint reports the Codex version and a sandbox preflight check. Sandboxed tasks fail with an actionable error before launch if namespace isolation isn't available.
 
 ### Permission requests
 
-In `workspace-write` and `read-only`, the worker uses Codex's live approval protocol with the approval policy `on-request`. When Codex requests access for a command or file change, the chat shows **Permission needed**, the reason, the command and working folder or the file paths, rename destinations, and diff, and **Allow once** and **Deny** buttons. Review the action, then choose a button. When Codex asks before it runs a Home Assistant MCP write tool, the card shows the tool name and every argument it will send, such as the action, its target and the full text of a message, in plain words and as JSON. The plain words name each entity, area, device, floor and label of the target. Shell requests to manage apps show the command and its effect. A request that the card cannot show in full, because it is too long or a known credential in it is hidden, has **Allow once** turned off: deny it. **Allow once** on a tool request allows that one call; Codex asks again before the next one. Typing a reply or answering a follow-up question does not grant sandbox access. Open the app chat to answer permission requests, including tasks started by the integration or a notification.
+In `workspace-write` and `read-only`, the worker uses Codex's live `on-request` approval protocol. When Codex needs permission for a command or file edit, the chat shows **Permission needed**, the reason, the command and working folder (or file paths, rename targets, and diff), and **Allow once** and **Deny** buttons.
 
-ChatGPT apps are services, such as GitHub or a calendar, that you connect to your ChatGPT account. Codex can use their tools through that account. These tools act in the app's own service, outside this Home Assistant and outside the sandbox. In Ask for approval, Codex asks before each such call that can change something, and the chat shows the same card: the app, the tool, the question Codex asks and every argument. A tool that the app marks read-only runs without a question. An app or tool name that holds a hidden value shows as "a ChatGPT app" or "tool". In Read only, the page declines each app tool request and says so in the chat. In Approve for me, Codex's reviewer answers instead of you; in Full access, Codex does not ask. The app log records each tool request that you allow or deny, and each question that the page declines, by name only, without its arguments.
+- **MCP write tools:** Cards show the tool name and every argument in plain words (naming each target entity, area, device, floor, and label) and as JSON. App-management shell requests show the command and its effect.
+- **Incomplete or oversized cards:** Requests over 32,000 characters or hiding a known credential disable **Allow once** so you can only deny them.
+- **One call per click:** **Allow once** on a tool request approves only that single call. Typing a chat reply doesn't grant sandbox access. Open the app chat to answer requests, including tasks started by the integration or from a notification.
 
-**A question that a tool asks.** A tool server can ask a question of its own, with a short form or an `https` link. The chat shows it as a card with the fields or the link, and only a Home Assistant administrator can answer or deny it. The answer goes to the tool and stays in the chat; it allows no command, file change or tool call. The worker declines the question with no card, and says so in the chat, in a scheduled run, after the 50 requests of an exchange, for a form with more than 12 fields or one that asks for a date, an email address, a web address or more than one choice from a list, and when the card could not show every part of it.
+**ChatGPT apps:** Services connected to your ChatGPT account (such as GitHub or a calendar) act in that external service, outside Home Assistant and outside the sandbox. In **Ask for approval**, read-only app tools run without asking, while write tools show a card with the app, tool, question, and arguments (names holding hidden values show as `"a ChatGPT app"` or `"tool"`). In **Read only**, the page declines app tool requests and says so in chat. In **Approve for me**, Codex's reviewer answers; in **Full access**, Codex doesn't ask. The app log records allowed, denied, and declined tool names without arguments.
 
-When a request starts waiting, the worker sends a **Codex needs permission** notification through `notify_service`, or a persistent notification when none is set. It carries the reason Codex gave and the task, not the command or the diff, and has no buttons: the decision is made in the chat, where the complete action is shown. A notification that Home Assistant has not received by the time the request is answered or expires is not sent, so it cannot replace a later notification about the task's question.
+**Questions from tool servers:** A tool server can present a short form or an `https` link. Only a Home Assistant administrator can answer or deny it, and the reply goes only to the tool without granting command, file, or tool access. The worker declines questions without a card (and notes it in chat) during scheduled runs, after 50 requests in an exchange, on forms with more than 12 fields, on forms asking for a date, email, web address, or multi-select list, or when any part can't be displayed.
 
-**Allow once** answers only that pending request. It does not change the configured sandbox, create a permanent command rule, or grant access to later requests. **Allow for this chat** (on a command, a file change and the two GitHub tools named below) sends Codex's own session answer, `acceptForSession`. Codex keeps it in memory for the chat's loaded thread: the same command, in the same folder and with the same sandbox settings, or a change to the same files, then runs without a new question; a network request approved this way covers that host. Any other command or file still asks. It does not change the sandbox, write a command rule or touch `AGENTS.md`. The answer ends when the thread unloads: when the chat is paused to make room for others (three chats stay live), when the live Codex process restarts or the app restarts, and when the chat resumes later. When a message runs in a Codex process of its own (warm start off, or the live process could not take it), the button reads **Allow for this message** and the answer ends with that message. Of the tool requests, only `github_push` and `github_write` have this button. Any other tool request has none: Codex's session answer for a tool would allow every later call of that tool with any arguments, which the card cannot show. Codex lists `acceptForSession` among the answers it accepts only for a network request, but it takes it for any command and keeps it for that exact command, folder and sandbox; the button shows on every command that can be allowed once, and a check against the pinned Codex (proof P11 in `test_live_proofs.py`) fails if a later version stops honoring it. A change of mode in the chat does not end the answer: a command allowed for the chat in Ask for approval also runs without a question after a switch to Read only. Pause the chat or start a new one to end it. An approved command can run outside the sandbox with the app's available file and network access; permission is broader than enabling networking alone. An approved file change applies the displayed edits. Review paths outside `/homeassistant` carefully, since the worker's configuration backups and checks do not cover them. In `read-only`, the normal per-file backup instructions are disabled, so consider changing modes for editing work.
+**Notifications:** When a request waits, the worker sends a **Codex needs permission** notification via `notify_service` (or a persistent notification if unset). It shows the reason and task without the command, diff, or buttons; make the decision in the chat. Undelivered notifications are dropped if the request is answered or expires first.
 
-**Deny** refuses the action and lets Codex continue, for example by finding another way or explaining the limitation. **Cancel** stops the exchange. Requests expire when the exchange ends, times out, is canceled, loses its CLI connection, or the worker restarts. If a file diff changes while its request is waiting, the exchange stops and the old request expires. The task timeout includes time spent waiting for permission. The stall limit (`task_stall_seconds`, 10 minutes by default) does not count that wait: it stops a task only when Codex sends nothing while no request is waiting, as after a network drop. A command that runs quietly counts as sending nothing: a long build or check that prints no output for the whole limit is stopped too, so raise the limit, or set it to 0, if your tasks run such commands. An unanswered request keeps the worker busy and later messages in the queue. Decisions from another tab refresh automatically; an old or repeated button cannot grant access.
+**Allow once vs. Allow for this chat:**
 
-The request and decision remain in the exchange's `approvals` history, with sensitive values redacted. An incomplete, oversized, or redacted action can be denied but cannot be allowed, since hidden text could contain executable instructions. Ask for an action whose command, working folder, paths, and diff can be shown in full. API calls should refer to credentials through environment variables instead of embedding their values in a command. The page answers command, file-change and tool requests; broad turn or session permission grants and permanent policy changes are refused. Input that Codex wants to type into a command already running outside the sandbox is shown and can only be denied; Codex can run the whole action as one command instead. API credentials are separate: an approval does not create a Home Assistant token. Since 0.7 the key to Home Assistant is in the environment of every command Codex runs (see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), so an approval adds no credential a command did not already hold. Home Assistant MCP reads run through the server without shell network approval.
+- **Allow once** approves only the pending request and never changes the sandbox or creates permanent rules.
+- **Allow for this chat** (shown for commands, file changes, `github_push`, and `github_write`) sends Codex's `acceptForSession` decision, stored in memory while the thread stays loaded. The exact same command in the same folder with the same sandbox settings, edits to the same files, or an approved network host then runs without asking again, even if you switch modes (such as to **Read only**). Other commands or files still ask.
+- Session approval ends when the thread unloads (paused after 3 live chats, or when the live Codex process or app restarts) or when resuming later. When a message runs in its own one-off process (`warm_start` off or live process unavailable), the button reads **Allow for this message** and ends with that message. To end the approval yourself, pause the chat or start a new one. Other tool requests don't offer session approval because `acceptForSession` would allow future calls with arguments the card couldn't show. (Codex's protocol lists `acceptForSession` only for network requests, yet honors it for exact commands; `test_live_proofs.py` proof P11 verifies the pinned Codex keeps honoring it.)
+- An approved command runs outside the sandbox with the app's file and network access, which is broader than networking alone. An approved file change applies the shown diff. Review paths outside `/homeassistant` carefully since config backups and checks don't cover them, and note that `read-only` disables per-file backup instructions.
 
-A request is shown only when it belongs to the exchange that is running now: a request that arrives before Codex started the exchange, or one for another exchange, stops the exchange without a card. A request that repeats the id of a request that is still waiting also stops the exchange, also when the exchange has reached its limit of 50 requests. After that limit, each new request is denied with a line in the chat.
+**Deny, Cancel, expiration, and timeouts:**
 
-Authenticated API clients can answer a live request using `POST /tasks/<task_id>/approvals/<approval_id>` with `{"turn_id":"<current_turn_id>","decision":"allow"}` or `"deny"`. Read the redacted `approvals` records from `GET /tasks/<task_id>` first. A stale or already answered request returns HTTP 409. Task summaries include `permission_required` while an exchange is waiting. Permission decisions are made directly on the live exchange and are never queued as chat messages.
+- **Deny** refuses the action and lets Codex continue (for instance, trying another way or explaining the limit). **Cancel** stops the exchange.
+- Requests expire if the exchange ends, times out, is canceled, loses its CLI connection, or restarts, or if a pending file's diff changes while waiting (which stops the exchange).
+- `task_timeout_seconds` counts time waiting for permission; `task_stall_seconds` (10 minutes by default) doesn't, though a silent command that prints nothing for the full stall limit is still stopped (raise it or set `0` for quiet builds).
+- Unanswered requests keep the worker busy and queue later messages. Decisions refresh across browser tabs; stale buttons can't grant access.
+
+**History, limits, and credentials:**
+
+- Requests and decisions stay in the exchange's `approvals` history with sensitive values redacted. Oversized or redacted actions can only be denied; ask Codex for a command and diff that fit in full and reference credentials through environment variables. Broad turn/session grants and permanent policy edits are refused. Input Codex wants to type into an already-running command outside the sandbox can only be denied; Codex can run it as a single command instead.
+- The key to Home Assistant (`SUPERVISOR_TOKEN` and `HA_TOKEN`) is in the environment of every command Codex runs (see [AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)), so an approval adds no credential a command did not already hold. Home Assistant MCP reads go through the MCP server without shell network approval.
+- Requests only display for the active exchange; out-of-turn requests or duplicate pending request IDs stop the exchange, and exchanges cap at 50 requests (further requests are denied in chat).
+- **API:** Authenticated clients can answer live requests with `POST /tasks/<task_id>/approvals/<approval_id>` and `{"turn_id":"<current_turn_id>","decision":"allow"}` or `"deny"`, after reading redacted `approvals` from `GET /tasks/<task_id>`. Stale or already answered requests return HTTP `409`. Task summaries include `permission_required` while waiting. Permission decisions apply directly to the live exchange and are never queued as messages.
 
 ### Changes to the house
 
-Codex uses the Home Assistant MCP server to call services and reads state after a change. If a service returns data,
-Codex uses the Supervisor REST API with `?return_response`. Use the permission card to review a requested action
-before allowing it. Since 0.7 the add-on has no tools of its own for Home Assistant: the call tool, the app
-tools and the tools that saved an automation in Home Assistant's editor are gone, and Codex uses the MCP server and
-the shell instead. An automation is edited in its YAML file, checked with `ha core check` and reloaded with the
-`reload` service of its domain.
+Codex uses the Home Assistant MCP server to call services and reads state back afterward. If a service returns data, Codex calls the Supervisor REST API with `?return_response`. Review any requested action on its permission card before allowing it.
+
+The app has no tools of its own for Home Assistant, so Codex uses the MCP server and the shell instead. An automation is edited in its YAML file, checked (with `ha core check`, or validated via WebSocket for `automations.yaml`), and reloaded with its domain's `reload` service.
 
 ### Managing apps (add-ons)
 
-Codex uses `ha apps` and `ha store` to inspect apps, and `ha apps <verb> <slug>` to manage them.
-The chat's permission mode governs shell requests. Codex should never stop or remove its own app.
+Codex uses `ha apps` and `ha store` to inspect apps, and `ha apps <verb> <slug>` to manage them. Shell requests follow the chat's permission mode. Codex should never stop or remove its own app.
 
 ### Owner instructions and planted commands
 
-Codex follows its defaults and the owner's `AGENTS.md`. The integration does not bundle a house-practice file prescribing device categories, API-deletion practices or a writing style. Owners can choose such practices through their own workspace instructions or the starter kit. The starter `AGENTS.md` of a new install ([AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)) is an ordinary owner file, in plain view, that the owner can change or delete. Permission cards and the sandbox operate independently of prose instructions.
+Codex follows its built-in defaults and your `AGENTS.md`. No house-practice file is bundled into Codex's config; the starter `AGENTS.md` on a new install ([AGENTS.md and HA_TOKEN](#agentsmd-and-ha_token)) is an ordinary file you can edit or delete. Permission cards and the sandbox operate independently of prose instructions.
 
-The app does not scan `/homeassistant` for planted commands. From 0.3.6 there is no command check (hook), no check after each exchange and no config watch: an edit that adds a `shell_command`, `rest_command`, `python_script` or a command-line platform stays as Codex wrote it. In `workspace-write` Codex can write such an edit without a request, and Home Assistant runs it on the next reload or call. Review what a chat changed (its steps show each file Codex edited) before a reload or restart. The sandbox hides the app's options, its API token, the GitHub sign-in and the schedule database. It hides nothing in `/homeassistant`, `secrets.yaml` and `.storage` included (AUDITING.md, layer 1).
+The app doesn't scan `/homeassistant` for planted commands or undo edits after a turn. An edit adding `shell_command`, `rest_command`, `python_script`, or a command-line platform stays as Codex wrote it, and in `workspace-write` Codex can write it without asking; Home Assistant runs it on the next reload or call. Review changed files in the answer's steps before reloading or restarting.
 
+The sandbox hides the app's options, its API token, the GitHub sign-in, and the schedule database. It hides nothing inside `/homeassistant`, including `secrets.yaml` and `.storage` (`AUDITING.md`, layer 1).
 
 ## Ways in
 
-Codex can be reached three ways: the chat page, the ChatGPT app paired through Remote Control (off until an
-administrator turns it on, see [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app)), and the
-`codex_cli.start_task` action. Each way in gets its own set of Home Assistant tools. The table lists them.
-The optional [Terminal](#terminal) is a fourth way in, for administrators; it is not in the table.
+You can reach Codex in three main ways: the chat page, the ChatGPT app paired over Remote Control (off until an administrator turns it on; see [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app)), and the `codex_cli.start_task` action. The optional [Terminal](#terminal) is a fourth route for administrators.
 
 | Request | Chat page | ChatGPT app | codex_cli.start_task |
 |---|---|---|---|
@@ -441,373 +306,237 @@ The optional [Terminal](#terminal) is a fourth way in, for administrators; it is
 | Push to a GitHub repository | `codex_github.github_push` | not available | `codex_github.github_push` |
 | Propose a schedule | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` | not available | `codex_scheduling.propose_schedule`, `codex_scheduling.list_schedules` |
 
-- `codex_cli.start_task` starts the same kind of task as the chat page, so it gets the same tools.
-- For a Home Assistant MCP write tool, in Ask for approval and
-  Read only, Codex asks you; in Approve for me, Codex's reviewer can allow it without asking you; in Full access, it
-  runs without a question ([Permission modes](#permission-modes)). The
-  `home_assistant_mcp` tools are there only while [Enable Home Assistant MCP](#home-assistant-mcp) is on. They are the
-  only Home Assistant tools of the ChatGPT app, so with that option off it has none.
-- File edits and shell commands use Codex's own tools on every way in, and the [sandbox](#sandbox) applies on every
-  way in. On the chat page and for `codex_cli.start_task`, a request for more access shows on the chat page as a
-  [permission request](#permission-requests). The ChatGPT app shows Codex's own requests in the app instead, as
-  [Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app) describes.
-- A scheduled run also starts a task. It uses the same launcher and tools as the chat page and runs in the schedule's own mode. A question that would go to a person is
-  refused at once, because nobody is there to answer. A Read only schedule narrows the sandbox, not the tools
-  ([Scheduled runs](#scheduled-runs)).
-- "Not available" means the way in has no tool for that request.
+- `codex_cli.start_task` and scheduled runs use the same task launcher and tools as the chat page. Scheduled runs refuse permission questions immediately because nobody is there to answer, and a `Read only` schedule narrows the sandbox rather than the tool list ([Scheduled runs](#scheduled-runs)).
+- `codex_github` also exposes `github_write` when Pull requests or Issues are turned on; `github_git` and `github_push` are always listed.
+- For Home Assistant MCP write tools, **Ask for approval** and **Read only** ask you, **Approve for me** lets Codex's reviewer decide, and **Full access** runs without asking ([Permission modes](#permission-modes)). The `home_assistant_mcp` tools are only present when [Enable Home Assistant MCP](#home-assistant-mcp) is on, and they are the only Home Assistant tools available in the ChatGPT app.
+- File edits and shell commands use Codex's built-in tools and obey the [Sandbox](#sandbox) on every route. On the chat page and for `codex_cli.start_task`, requests show on the chat page ([Permission requests](#permission-requests)); the ChatGPT app shows Codex's own prompts in the app instead ([Remote control from the ChatGPT app](#remote-control-from-the-chatgpt-app)).
+- `"Not available"` means that route has no tool for the request.
 
-`tests/test_surface_matrix.py` starts the tool servers of the chat page and the action and compares their tools with
-this table; `tests/test_remote_paused.py` checks which tool server the ChatGPT app gets. A change
-that adds, removes or moves a tool updates this table and the test in the same pull request.
+`tests/test_surface_matrix.py` checks the chat page and action tool servers against this table, and `tests/test_remote_paused.py` checks the ChatGPT app's server. Update this table and the tests in the same pull request whenever a tool is added, removed, or moved.
 
 ## Terminal
 
-The option **Terminal (advanced)** (`terminal`, off by default) adds the Codex command line to the app's page. Codex
-runs in tmux, in the app's container, and ttyd shows it in the page. Turn the option on in the **Configuration** tab and
-restart the app; administrators then see a **Terminal** row above **Settings**. The first time in a browser, the page
-says what the terminal can do and waits for **Open the terminal**.
+The **Terminal (advanced)** option (`terminal`, off by default) adds a browser terminal with the Codex command line to the app page. Codex runs inside tmux in the app's container, and ttyd serves it to the page. Turn the option on in the **Configuration** tab and restart the app. Administrators then see a **Terminal** row above **Settings**. On the first visit in a browser, the page explains what the terminal can reach and waits for **Open the terminal**.
 
-**Who can open it.** Only an active Home Assistant administrator, from the app's own page through Ingress. The worker's
-API token does not open it. An open terminal checks this again once a minute, so a person who is no longer an
-administrator loses it within about two minutes. With the option off, every address of the terminal answers 404.
+**Who can open it.** Only an active Home Assistant administrator can open the terminal, and only from the app's own page through Ingress. The worker API token can't open it, and cross-site requests get HTTP 403. An open session re-checks admin status and the option once a minute, so someone whose admin access is removed loses the terminal within about two minutes. When the option is off, all `/terminal` paths return HTTP 404.
 
-**What it can reach.** A command that you type in the shell runs as root in the app's container, with no sandbox and no
-permission card. It can read and change every file the app can reach: `/homeassistant`, `/share`, `/media`, and the app's
-own `/data` with the ChatGPT and GitHub sign-ins. Since 0.7 the Supervisor token **is** in the shell's environment,
-as `SUPERVISOR_TOKEN` and `HA_TOKEN`, and in no command argument. Codex in the terminal starts with the settings of Ask for approval, also when the
-**Sandbox mode** option is `read-only`. It asks its questions in the terminal and runs its commands in the
-[sandbox](#sandbox). The chat page's permission cards and modes do not cover it.
+**What it can reach.** Commands you type in the shell run as `root` in the app's container with no sandbox and no permission prompts. They can read and change every file the app reaches: `/homeassistant`, `/share`, `/media`, `/addon_config`, and `/data` (including ChatGPT and GitHub sign-ins and SSH keys). The Supervisor token is in the shell's environment as `SUPERVISOR_TOKEN` and `HA_TOKEN`, never in command arguments. Codex in the terminal starts with Ask for approval settings (even when **Sandbox mode** is `read-only`), prompts inside the terminal, and runs its commands in the [sandbox](#sandbox). The chat page's permission cards and modes don't cover it.
 
 **What it shares with the chat page:**
 
-- the ChatGPT sign-in, the app's `AGENTS.md` and Codex's memory folder;
-- the files: Codex starts in the same working folder and may write in `/homeassistant`, `/share`, `/media` and
-  `/addon_config`;
-- the saved Codex sessions: `codex resume` can list the page's threads too.
+- The ChatGPT sign-in, `/addon_config/AGENTS.md`, and `/homeassistant/.codex/memory/`.
+- The same working folder and writable roots (`/homeassistant`, `/share`, `/media`, `/addon_config`, and the memory folder).
+- Saved Codex sessions, so `codex resume` lists chat page threads too.
 
-**What it does not share:**
+**What stays separate:**
 
-- the list of chats: a conversation that you start in the terminal is not in the page's list;
-- the model and the reasoning level: the terminal uses Codex's own, not the app's options or a chat's choice.
+- The chat list: sessions started in the terminal don't appear in the chat page sidebar.
+- Model and reasoning settings: the terminal uses Codex's own settings instead of the app's options or per-chat choices.
+- The chat page's own tools (`ask_owner`, `github_git`, `github_push`, `github_write`, `propose_schedule`, `list_schedules`).
 
-**Tools.** Codex in the terminal has its own shell and, while [Enable Home Assistant MCP](#home-assistant-mcp) is on, the
-Home Assistant MCP server. Its read tools run without a question, and Codex asks in the terminal before each write. The
-app's own tools, such as `ask_owner`, `github_git` and `propose_schedule`, are not there.
+**Tools.** Codex in the terminal has its own shell and, while [Enable Home Assistant MCP](#home-assistant-mcp) is on, the Home Assistant MCP server. Read tools run without prompting, and Codex asks in the terminal before each write.
 
-**Full access** needs the owner's switch here too: Codex's managed requirements allow the full-access sandbox and the
-"never ask" policy only while **Settings > Full access** is on. This limits Codex, not a command that you type yourself.
+**Full access** still requires the owner's switch here. Codex's managed requirements allow `danger-full-access` and the `never` approval policy only while **Settings > Full access** is on. That limit applies to Codex, not to shell commands you type directly.
 
-**The session.** Leaving the page or closing the browser ends only the view; Codex goes on in tmux, and the next visit
-finds it. All windows show one session, so two windows share one screen and both type into it. When Codex ends, a plain
-shell stays open. A restart or an update of the app ends the session and everything in it. To go on with the
-conversation, leave Codex and run `codex resume` in the shell.
+**The session.** Leaving the page or closing the browser only closes your view; Codex keeps running in tmux, and your next visit reconnects. All open browser windows share the same session. Exiting Codex drops you to a plain shell. Restarting or updating the app ends the tmux session. To continue a conversation later, exit Codex and run `codex resume` in the shell.
 
-The app gives the Home Assistant MCP server and the writable folders to the Codex that it starts itself, and writes
-them into the `config.toml` of Codex's home at each start. A Codex that you start from the shell, `codex resume`
-included, reads that file too: while the option is on, it has the same Home Assistant tools as the terminal's Codex.
+The app writes the Home Assistant MCP server settings and writable folders into `/data/codex-home/config.toml` on every start, and also passes them to the Codex instance it launches in the terminal. Any Codex process you start from the shell (including `codex resume`) reads that same `config.toml`, so it gets those same Home Assistant tools and writable folders while the option is on.
 
-**Settings that Codex saves.** The app writes Codex's `config.toml` (`/data/codex-home/config.toml`) again at each start.
-A change that Codex writes there, such as a model that you choose in the terminal, lasts until the app starts again.
+**Settings Codex saves.** Because the app rewrites `/data/codex-home/config.toml` at every start, changes Codex writes there (like a model chosen in the terminal) last until the next app start.
 
-**No open port.** ttyd and tmux listen on UNIX sockets in `/run/codex-terminal`, a folder that only the app's user can
-open. Every sandboxed command sees an empty folder there, also with network access. A command that runs outside the
-sandbox can reach the sockets. If the folder is not private, the terminal does not start, and the app's log says why.
+**No open port.** ttyd and tmux listen on UNIX sockets in `/run/codex-terminal`, a private folder (`0700`) owned by the worker's user. Sandboxed commands see an empty directory there, even with network access enabled. Commands running outside the sandbox can reach the sockets. If `/run/codex-terminal` isn't a private directory owned by the worker's user, the terminal refuses to start (HTTP 503) and logs why.
 
 ## Remote control from the ChatGPT app
 
-OpenAI's Remote Control (`codex remote-control`) lets the ChatGPT app on a phone or tablet work on this Home
-Assistant through OpenAI's service. The app runs Codex's own Remote Control host for you; there is no terminal step.
-The steps to turn it on and pair a phone are in the
-[guide](../codex-cli-worker/DOCS.md#remote-control-from-the-chatgpt-app).
+OpenAI's Remote Control (`codex remote-control`) lets the ChatGPT app on a phone or tablet work on this Home Assistant through OpenAI's service. The app runs Codex's Remote Control host for you with no terminal setup. Setup steps are in the [guide](../codex-cli-worker/DOCS.md#remote-control-from-the-chatgpt-app).
 
-- **Off until you turn it on.** An administrator opens **Settings** > **Accounts and connections** > **ChatGPT app
-  pairing** > **Manage remote connection** and chooses **Turn on**. The **Remote** row at the foot of the side bar opens
-  the same part of Settings. The choice is saved in `/data/remote_control.json`. While it is on and Codex is signed in,
-  the host starts again each time the app starts, also after an update from a version before 0.5.0.
-- **Turn off** stops the host and saves the choice. It keeps the pairing. When you sign out of ChatGPT, the host stops
-  and the choice stays.
-- **Sandbox mode.** While the app option **Sandbox mode** is `read-only`, the host does not run: turning it on and asking
-  for a pairing code are refused, and turning it off works. A saved choice stays for when the option changes.
-- **The host.** The app runs `codex remote-control start --json`, `pair` and `stop`. The host uses a copy of Codex in
-  `/data/codex-home`. The app brings that copy to its own pinned version at each start of the host, and it turns the
-  host's own updater off. A change of the **Full access** switch restarts a running host, so that it reads the new
-  limits.
-- **Checks.** The app looks at once, then each day, and each hour while the ChatGPT app cannot reach this house. The page
-  then says since which day, and what to do.
-- **Pairing.** **New pairing code** asks Codex for a code. The page shows the code to type and a QR code, and **Continue
-  in ChatGPT** when Codex also gives the code for that link. Without it, the QR code holds the code to type. The page
-  removes them all when the code ends. Only an active Home Assistant administrator on the page can see a code, ask for
-  one or turn Remote Control on or off. Codes are not in the log. The pairing is kept with the Codex sign-in in
-  `/data/codex-home`, so a restart or an update does not ask for it again.
-- **Name.** The page shows the name from the option **Remote control machine name**, "Home Assistant" when it is empty.
-  You can also change it on the page while Remote Control is off. The ChatGPT app shows the name that Codex reports,
-  which can be another one; the page then says so.
+- **Off until you turn it on.** An administrator opens **Settings > Accounts and connections > ChatGPT app pairing > Manage remote connection** and selects **Turn on** (the **Remote** row at the bottom of the sidebar opens the same section). The choice is saved in `/data/remote_control.json`. While it's on and Codex is signed in, the host restarts automatically whenever the app starts.
+- **Turn off** stops the host and saves your choice while keeping the pairing. Signing out of ChatGPT stops the host and keeps the saved on/off choice.
+- **Sandbox mode.** When **Sandbox mode** is `read-only`, the host won't run: turning it on or requesting a pairing code is refused (HTTP 409), though turning it off works. A saved "on" choice stays saved until you change the option back.
+- **The host.** The app runs `codex remote-control start --json`, `pair`, and `stop` using a copy of Codex under `/data/codex-home`. At each host start, the app updates that copy to its pinned version and keeps automatic update checks off. Changing the **Full access** switch restarts a running host so it picks up the new limits.
+- **Checks.** The app checks the connection right away, then once a day while connected, or once an hour while the ChatGPT app can't reach this house. When unreachable, the page shows since which day and what to do.
+- **Pairing.** **New pairing code** requests a code from Codex. The page displays the code, a QR code, and **Continue in ChatGPT** when Codex provides that link (otherwise the QR code holds the code to type). Only an active Home Assistant administrator on the page can see a code, request one, or turn Remote Control on or off. Codes are removed once they expire and are never logged. Pairing stays in `/data/codex-home` with your Codex sign-in across restarts and updates.
+- **Name.** The page shows **Remote control machine name** ("Home Assistant" if empty). You can rename it on the page while Remote Control is off. The ChatGPT app shows the name Codex reports, which may differ; if so, the page notes it.
 
-**What a chat of the ChatGPT app can do.** It works on files and runs commands. While
-[Enable Home Assistant MCP](#home-assistant-mcp) is on, it also has those Home Assistant tools: reads run, and each
-write asks in the app. It has none of the page's own tools ([Ways in](#ways-in)). Its commands get the same
-`SUPERVISOR_TOKEN`, `HA_TOKEN` and `HA_URL` as a chat on the page. Its settings come from `/data/codex-home/config.toml`, which the app
-writes at each start: the settings of Ask for approval, the same writable folders as a chat on the page, and the Home
-Assistant MCP server while its option is on. It also includes the built-in instructions. Page chats send their combined instructions with the thread, including the same built-in text.
+**What a ChatGPT app chat can do.** It can edit files and run commands. While [Enable Home Assistant MCP](#home-assistant-mcp) is on, it also has those Home Assistant tools: reads run directly, and writes ask in the ChatGPT app. It doesn't have the chat page's own tools ([Ways in](#ways-in)). Its commands receive the same `SUPERVISOR_TOKEN`, `HA_TOKEN`, and `HA_URL` as a chat on the page. Settings come from `/data/codex-home/config.toml` (Ask for approval defaults, the same writable folders as page chats, the Home Assistant MCP server when enabled, and the built-in instructions).
 
-**API.** `GET /remote-control` returns the state; without an administrator on the page it leaves out the pairing code.
-`POST /remote-control/start`, `/stop`, `/pair` and `/name` need an administrator on the page, not the API token. A new
-name is refused with HTTP 409 while Remote Control is on. An unknown action returns HTTP 404.
+**API.** `GET /remote-control` returns the state; without an administrator on the page it omits `pairing_code`, `pairing_qr`, and `pairing_url`. `POST /remote-control/start`, `/stop`, `/pair`, and `/name` require an administrator on the page (never the worker API token). Renaming while Remote Control is on returns HTTP 409, and unknown actions return HTTP 404.
 
-**Managed policy and read-only fallback.** The requirements list the values of the four
-permission modes: the `read-only` and `workspace-write` sandboxes, `on-request` approvals, the person
-(`user`) or Codex's reviewer (`auto_review`), and no hooks, so a hook planted in `/homeassistant` never runs. While the owner's Full access switch is
-on, the app writes them again with the `danger-full-access` sandbox and the `never` policy added. The app does
-not check a thread's settings itself. A setting the requirements do not list can be downgraded to read-only by
-Codex. The page does not show this for a chat of the ChatGPT app: no message here is not evidence that the requested
-permissions were granted.
+**Managed policy and approvals.** Commands from the ChatGPT app don't go through this page's Allow and Deny buttons. They're governed by Codex's approval card on your phone (review what will change, where, and its effect; an allowed command runs outside the sandbox), the thread's sandbox mode, and two read-only files:
 
-- **No command check of its own (0.3.6).** Commands from the ChatGPT app do not pass through this app's Allow and Deny buttons. They are held by Codex's own approval flow on the phone, the sandbox mode of the thread, and Codex's managed requirements (`/etc/codex/requirements.toml`, read-only): the values of the four permission modes and no hooks (the full-access sandbox and the `never` policy only while the Full access switch is on), so a hook planted in `/homeassistant` or Codex's home never runs. The managed config (`/etc/codex/managed_config.toml`, read-only) holds one setting: the commands Codex runs never see the tools' keys (`HA_*_CAPABILITY`), whatever a client sends with a thread. The app ships no hook, no command-prefix rules, no rule-load self-test and no config watch.
-  - The phone uses Codex's own approval card, not this page's buttons: review what will change, where and the effect, then allow or deny that request. An allowed command runs outside the sandbox.
-  - A valid owner `allow` rule in a Codex `.rules` file can let a matching command run outside the sandbox without a request. The app does not read or block owner rules.
-- Remote control is experimental upstream. If it breaks, the chat page is not affected.
+- `/etc/codex/requirements.toml` restricts threads to the four permission modes (`read-only` and `workspace-write` sandboxes, `on-request` approvals, `user` or `auto_review` reviewer, and `allow_managed_hooks_only = true` with no managed hooks so planted hooks in `/homeassistant` or Codex's home never run). While **Full access** is on, the app rewrites this file to add `danger-full-access` and `never`. Codex may silently fall back to `read-only` if a client asks for a disallowed setting; no warning on this page doesn't prove higher permissions were granted.
+- `/etc/codex/managed_config.toml` excludes `HA_*_CAPABILITY` from command environments regardless of thread settings. The app ships no command-prefix rules of its own, and it doesn't read or block owner `allow` rules in Codex `.rules` files. A valid `allow` rule there can let a matching command run outside the sandbox without asking you.
+
+Remote Control is experimental upstream. If it breaks, the chat page still works.
 
 ## Codex Sign-In
 
-Choose **Sign in** in the app web UI, or call the Home Assistant action `codex_cli.start_login`, to start `codex login --device-auth`. Where the sign-in shows depends on your case, and the three cases are below.
+Select **Sign in** in the app web UI, or call `codex_cli.start_login`, to start `codex login --device-auth`.
 
-Before starting sign-in, enable **Enable device code authorization for Codex** in ChatGPT: open the ChatGPT website, click your profile, open **Settings** -> **Security**, and turn on the toggle near the bottom of the page. This setting is not in the Codex website.
+Before starting sign-in, open the ChatGPT website, click your profile, open **Settings > Security**, and turn on **Enable device code authorization for Codex** near the bottom of the page (this toggle isn't on the Codex website). For a managed workspace, your workspace admin may need to enable device-code login in workspace permissions. See [Codex authentication](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta).
 
-For a managed workspace, an administrator may need to enable device-code login in the workspace permissions; when
-the toggle is locked, ask the workspace administrator. See [Codex authentication](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta).
+**Three sign-in views:**
 
-**Where the sign-in shows.** Three cases:
+- **First visit with no saved chat.** The sign-in screen replaces the chat area: **Step 1 of 3, Allow sign-in with a code** shows **Open ChatGPT settings** and **I did this**; **Step 2 of 3, Enter this code in ChatGPT** shows the one-time code, **Copy code and open ChatGPT**, a QR code, a countdown, **Back**, **Get a new code**, and **Cancel**; **Step 3 of 3, Signed in** flashes briefly before the chat opens.
+- **Existing saved chat.** Your chat and draft stay intact. A banner above the message box tells you when sign-in ended; **Sign in again** opens the sign-in screen, or **Sign in** in **Settings** shows the code card inline.
+- **Automations.** `codex_cli.start_login` starts the flow and returns its state; `codex_cli.get_login_status` reads it.
 
-- **A first visit, with no saved chat.** The sign-in page takes the place of the messages and the message box, and
-  says which step it is on. **Step 1 of 3, Allow sign-in with a code** holds the link **Open ChatGPT settings** and
-  the button **I did this**; the press asks the app for a code, and after a failure step 1 comes back. **Step 2 of
-  3, Enter this code in ChatGPT** shows the code, the link **Copy code and open ChatGPT**, the QR code of the
-  ChatGPT page and the countdown. **Step 3 of 3, Signed in** lasts a moment and gives the chat back.
-- **A chat you have used before.** The chat and your draft stay. One line above the message box says that the
-  sign-in ended. **Sign in again** opens the sign-in page above in place of the chat until you finish or leave it;
-  **Sign in** in **Settings** shows the code there.
-- **An automation, not a person.** `codex_cli.start_login` starts the same flow and returns its state, and
-  `codex_cli.get_login_status` reads it. A person in the chat needs neither.
+Opening the ChatGPT link alone doesn't finish sign-in: return to the app tab and wait for the message box. Never paste the device code into chat; it's a credential, and Codex reads the chat.
 
-Choosing the ChatGPT link signs in nothing by itself: the page then waits for the app's sign-in state, so return to
-the app tab and wait for the message box. **Back** returns to step 1, and **Get a new code** asks for another code
-when the countdown ends or the sign-in did not finish. Never type the code into the chat: it is a credential, and
-the chat is a place Codex reads.
+**Notifications and QR codes.** The app never starts sign-in on its own. If it starts while signed out, it posts a Home Assistant notification asking you to choose **Sign in**. Once you start sign-in, it posts a persistent notification (`codex_cli_login`) with the link and 15-minute device code and detects completion automatically (no `docker exec` needed). The QR code appears only on the app's own web UI (not in the notification, since notification images would have to live under `/homeassistant/www` without login). On phone-sized windows, the QR code starts collapsed under **Show QR code** in **Settings** or **Show a QR code** on the sign-in page.
 
-When the page opens with a greeting and no sign-in page, the first read of the sign-in state may be slow: the page
-waits 3 seconds for it, then shows the chat. A message box there does not prove that you are signed in.
-Read the ChatGPT status line under **Settings** > **Accounts and connections**, or close the page and open the app
-again.
+While sign-in is waiting, **Settings** hides its other controls and shows only the code card and **Cancel** (pressing **Sign in again** keeps the active code). The 15-minute countdown (with the bundled Codex 0.179.0) resyncs on each status reply so it stays accurate after a phone sleeps. If the code expires or fails, **Settings** explains why when it can and offers **Get a new code**. (The GitHub card uses the same countdown and button.)
 
-The app never starts a sign-in by itself. When it starts and Codex is not signed in, it posts a Home Assistant notification that says to choose **Sign in** when you are ready. A one-time code works for 15 minutes only, so you get it at the moment you use it.
+**Startup check and Settings panel.** If reading sign-in status takes more than 3 seconds when opening the page, the chat view opens anyway. Seeing the message box doesn't guarantee you're signed in; check **Settings > Accounts and connections** or reload the page. Every **Settings** section starts collapsed, opens one at a time, and summarizes its status in the header (turning red when something needs attention). When sign-in expires or is revoked, the **Signed in** binary sensor turns off and the integration raises a repair. **Accounts and connections** groups **ChatGPT account**, **GitHub**, and **ChatGPT app pairing**.
 
-After you choose **Sign in**, the app posts a Home Assistant persistent notification containing the sign-in link and the one-time device code. Open the link and type the code from the same notification into that page. The QR code of the sign-in page is on the app's own page only (below): the notification has no image, because an image there would have to be a file under `/homeassistant/www`, which Home Assistant serves to anyone who can reach it, without a sign-in. The app refreshes the notification when the code appears and detects completion automatically. You do not need to run `docker exec`.
+**Ingress, sign-out, and account limits.** Home Assistant Ingress authenticates admins so the web UI can start login without the worker API token; direct API calls still need the worker API token. If an Ingress session expires (such as after a phone sleeps), the page asks Home Assistant for a new session once and retries, or offers **Reload** if that fails.
 
-While the app is not signed in, the [sign-in page](#codex-sign-in) takes the place of the chat when it has no saved chat, and **Sign in again** in the line above the message box opens it when it has some. During a sign-in, that page and the card in **Settings** show the one-time code in large letters, the link that opens the ChatGPT sign-in page and a QR code of the sign-in page served by the app itself. While a sign-in waits, **Settings** hides its other text and buttons, and shows only this card and **Cancel**. On a phone-sized window the QR code starts folded, under **Show QR code** in **Settings** and under **Show a QR code** on the sign-in page, because a phone cannot scan its own screen. The code stays on screen, unchanged, until the sign-in completes or you press **Cancel**; pressing **Sign in again** keeps the running sign-in and its code. Under the code, a countdown shows how long it still works (the bundled Codex 0.179.0 gives codes 15 minutes); each status reply from the app sets it again, so it stays right after the phone sleeps. When it runs out, the page says so and offers **Get a new code**. If a sign-in stops without signing in, **Settings** says why when it can, and **Sign in** becomes **Get a new code**. The GitHub code in **Settings > Accounts and connections > GitHub** has the same countdown and button.
-
-Every section of **Settings** starts collapsed, and one top-level section is open at a time: opening one closes the others. The parts inside a section, such as **GitHub**, keep their own state. The window keeps one size; an open section scrolls inside it. Its header shows a one-line status, such as **Signed in**, **Connected as owner, 1 repository** or **Keeps 25**. A section that needs attention shows its status in red: a sign-in that failed or expired, a schedule that waits for your approval, or schedules paused because the Home Assistant time zone is unknown. Tap a header to open the section. When a saved sign-in expires or is revoked, the sign-in page or the **Sign in again** line comes back and the integration raises a Home Assistant repair; the integration's **Signed in** binary sensor turns off. **Accounts and connections** holds the three sign-ins and pairings: **ChatGPT account**, **GitHub** and **ChatGPT app pairing**, each under its own collapsed header. Its header joins their states, for example "ChatGPT signed in · GitHub connected · app off"; when one of them needs you, the header names only that one. The app pairing part shows the remote connection state, **Get a pairing code** while remote control is on, **Manage remote connection** and **Turn off**. Turn off stops the connection; it does not remove the pairing in the ChatGPT app. A pairing code works for a short time, and the page removes it when it ends.
-
-The page reaches the app through a Home Assistant ingress session, which the Home Assistant tab renews. If a request finds that session expired (for example after a phone slept), the page asks Home Assistant for a new session once and sends the request again. If that fails, a banner says the session expired and offers **Reload**; the page never shows the bare HTTP error.
-
-When opened through Home Assistant Ingress, the app web UI can start the login flow without entering the worker API token because Home Assistant already authenticated the session. Direct HTTP/API calls still require the worker API token.
-
-Use **Settings > Sign out** in the app web UI or the Home Assistant action `codex_cli.logout` to run `codex logout` and remove saved Codex CLI credentials from the worker. Logout is blocked while a Codex task is actively running.
-
-The app uses the built-in Supervisor token for Home Assistant notifications and dashboard saves through the Home Assistant Core API proxy. No Home Assistant long-lived access token is required.
-
-Sign-in uses your ChatGPT account and its Codex allowance. Availability and usage limits depend on your plan and workspace permissions. The worker does not provide an OpenAI API-key option for Codex tasks.
+Use **Settings > Sign out** or `codex_cli.logout` to run `codex logout` and delete saved Codex credentials (blocked while a task runs). Notifications and dashboard saves use the built-in Supervisor token, so no Home Assistant long-lived access token is needed. Sign-in uses your ChatGPT account and Codex allowance; there's no OpenAI API-key option.
 
 ## GitHub sign-in
 
-When Codex makes a new Git commit, its default author and committer are `ChatGPT Codex <noreply@openai.com>`. To change the defaults, open the app’s **Configuration** page, show unused optional settings, set **Git commit name** or **Git commit email**, then save and restart the app. A blank field uses its built-in default. A repository’s own `user.name` and `user.email` take precedence for commits made in that checkout. Changing the options affects future commits.
+By default, Codex creates Git commits as `ChatGPT Codex <noreply@openai.com>`. To change this, open the app's **Configuration** tab, show unused optional settings, set **Git commit name** or **Git commit email**, and save and restart. A blank setting uses the built-in default, and a repository's own `user.name` and `user.email` take precedence inside that checkout.
 
-Release 0.3 lets the assistant fetch, pull, push, clone and link the GitHub repositories you choose. You do every step with a button in the app page: **Settings > Accounts and connections > GitHub**, just below **ChatGPT account**. No step needs a shell, and nothing about GitHub is typed into chat.
+You manage GitHub connections in **Settings > Accounts and connections > GitHub** with no shell steps and nothing typed into chat.
 
-The app keeps the sign-in in its own private folder, `/data/github`. That folder is hidden in every Codex sandbox, so a task in Read only, Ask for approval or Approve for me cannot read it. Full access runs Codex with no sandbox, so a command there can read the sign-in. In the other modes Codex does not hold the token: it calls one tool, `github_git`, and the app runs git for it. Every push goes through the kit's push guard first.
+The app stores credentials privately in `/data/github`, which is hidden inside every Codex sandbox. In Read only, Ask for approval, and Approve for me, Codex never sees the token; it calls the GitHub MCP tools and the worker runs `git` and checks every push with the push guard. In Full access, Codex runs unsandboxed, so commands there can read `/data/github`.
 
 ### Connect
 
-1. In **Settings > Accounts and connections > GitHub**, press **Connect GitHub**. The card shows a code in large letters, the button **Copy code and open GitHub**, which opens `github.com/login/device`, and a QR code of that page. The app draws the QR code itself (`github/qr.svg`, behind the Home Assistant sign-in) and serves it only while a GitHub sign-in waits. On a phone-sized window it starts folded under **Show QR code**.
-2. Open the page, or scan the QR code with another device, type the code and approve the App. The card checks every 5 seconds. Press **Cancel** to stop a sign-in that is waiting. The code works for 15 minutes; after that, press **Get a new code**.
-3. Install the **Codex for Home Assistant** GitHub App on the repositories of your choice, on GitHub's own page. You can do this before you connect, or after you approved the code, and you can change the set there later.
+1. Under **Settings > Accounts and connections > GitHub**, select **Connect GitHub**. The card displays a device code, **Copy code and open GitHub** (`github.com/login/device`), and a QR code (`github/qr.svg`, served behind Home Assistant login only while sign-in waits, and collapsed under **Show QR code** on phone-sized windows).
+2. Open the link or scan the QR code, enter the code, and approve the App. The card checks every 5 seconds. The code lasts 15 minutes; select **Cancel** to stop or **Get a new code** if it expires.
+3. Install the **Codex for Home Assistant** GitHub App on the repositories you want on GitHub (either before or after approving the code).
 
-If the App is on no repository when you approve the code, the card says **Not connected yet**. Press **Choose on GitHub** and pick a repository. The app keeps the approval in memory and tries again every few seconds, so the sign-in then completes by itself; **Test again** checks at once. The app waits until the code's 15 minutes are over, and at least 2 minutes after the approval. After that, or when the app restarts, start again with a new code.
+If the App isn't installed on any repository when you approve the code, the card shows **Not connected yet**. Select **Choose on GitHub** and pick at least one repository. The app keeps the approval in memory and retries automatically until the 15-minute code window ends (and for at least 2 minutes after approval), or you can select **Test again** right away. After that window or an app restart, start over with a new code.
 
-The App asks for Contents read and write only (GitHub adds Metadata read). The sign-in reaches only what you can reach and what the App was installed on. An App sign-in does not expire. It lasts until you revoke it on GitHub or uninstall the App.
-
-The code appears only on the page. The app does not write it to a log, and the page does not keep it in browser storage.
+The App requests **Contents: Read and write** (GitHub adds **Metadata: Read**). It can reach only what your account can reach and only the repositories you install it on. An App sign-in doesn't expire and stays active until you revoke it or uninstall the App. Codes aren't logged or kept in browser storage.
 
 ### Use a token instead
 
-If you cannot install the App (for example, an organization forbids third-party Apps), open **Use a token instead**. Make a token on github.com under **Settings > Developer settings > Personal access tokens**: a fine-grained token with **Contents: Read and write** on at least one repository, or a classic token with the `repo` scope (`public_repo` is enough for public repositories). Paste it and press **Use this token**. The page clears the field at once and never shows the token again.
+If you can't install the GitHub App (for instance, in an organization that blocks third-party Apps), open **Use a token instead**. Create either a fine-grained token with **Contents: Read and write** on at least one repository, or a classic token with the `repo` scope (`public_repo` for public repositories), paste it, and select **Use this token**. The field clears right away and never shows the token again.
 
-One repository with read and write access is all that is needed. A token with more repositories or more permissions is no error. The app lists the repositories the token opens, up to 1,000, plus previously chosen repositories checked by name. The repository name is optional:
+The app lists up to 1,000 repositories the token can reach, plus any previously chosen repositories checked by name. The repository name field is optional:
 
-- **With a name**, you choose that repository. Codex can use it if the token allows it. You can choose additional repositories with **Clone** or **Link**.
-- **Without a name**, with one writable repository, Codex may use it at once. With several, you choose: **Clone** or **Link** a repository on the card, and Codex may use that one from then on.
+- **With a name:** selects that repository if the token can reach it; add others with **Clone** or **Link**.
+- **Without a name:** if only one repository is writable, Codex can use it right away. With several, choose which ones Codex may use with **Clone** or **Link**.
 
-A token that can write to no repository is kept too, and the card names the one step that corrects it. Only when a working sign-in is saved does the app refuse such a token, so the working one stays.
+A token with no writable repositories is still saved (unless a working sign-in is already saved, in which case the old one stays) and the card shows the step needed to fix it.
 
-**What the app knows about a token's access.** For a classic token, GitHub reports the scopes (`X-OAuth-Scopes`), so each repository shows **Read and write** or **Read only**. For a fine-grained token, GitHub reports only what your account may do, not what the token may do. A repository your account can push to therefore shows **Not tested**. The first push decides: it then shows **Read and write**, or **Read only** when GitHub refused the push. A refused repository can still be pulled, and the next push tests it again, for example after you changed the token's permissions on GitHub.
+**Token access display.** For classic tokens, GitHub reports scopes (`X-OAuth-Scopes`), so each repository shows **Read and write** or **Read only**. For fine-grained tokens, GitHub reports only what your account can do, not the token's permissions, so writable repositories start as **Not tested**. The first push decides: it updates to **Read and write**, or **Read only** if GitHub refuses the push. A refused repository can still be pulled, and the next push tests it again.
 
 ### The card
 
-The headline says what the last check showed, not only that a sign-in is saved:
+The card headline reflects the latest check:
 
-- **Connected and working:** the last check was good, and at least one repository can be read and written. For the App and a classic token, "written" is what GitHub allows; the check itself writes nothing.
-- **Reading works:** the last check was good, but no repository is known to accept a write. This is usual for a new fine-grained token: the first push shows whether it may write.
-- **Not connected yet:** GitHub approved you, but shared no repository that Codex can write to. Press **Choose on GitHub**.
-- **Not tested yet:** the sign-in is saved, and no check has run. Press **Test again**.
-- **The test failed:** the last check was not good, or it did not reach GitHub. The text under the headline says which.
-- **Not reached:** the page does not reach the app now. The card then shows the state it read last, with the time. When the app answers but its last check did not reach GitHub, the **GitHub** row at the foot of the side bar says **Not reached**, and the card says **The test failed**.
+- **Connected and working:** check passed and at least one repository can be read and written (for the App and classic tokens, based on GitHub-reported permissions; the check writes nothing).
+- **Reading works:** check passed, but no repository is confirmed writable yet (common for a new fine-grained token before its first push).
+- **Not connected yet:** GitHub approved you, but shared no writable repository. Select **Choose on GitHub**.
+- **Not tested yet:** sign-in is saved, no check has run yet. Select **Test again**.
+- **The test failed:** the check failed or couldn't reach GitHub; details appear below the headline.
+- **Not reached:** the page can't reach the app right now; the card shows the last cached state and timestamp. (When the app is reachable but couldn't reach GitHub, the sidebar row says **Not reached** and the card says **The test failed**.)
 
-The parts of the card:
+Card sections and actions:
 
-- **The repository list** starts with the repositories the app works with: the one named with a token, and each repository that a clone, link, fetch, pull or push used through the app. The others that the sign-in opens follow: 20 at once, and the rest under **Show more**. Each line says what works there: **Read and write**, **Read only** or **Not tested**. **not chosen** marks one that Codex may not use yet, **new** one that was added on GitHub since you signed in. One last line gives the number, for example "This token opens 14 repositories."
-- **Choosing repositories.** With several writable repositories in a new sign-in, Codex may use only those you choose: **Clone** or **Link** one on the card. The assistant cannot choose one itself. A new sign-in keeps the ones you chose before. A connection made before 0.6 keeps every repository it had.
-- **The access check** (at start and every hour) judges each repository on its own. A repository that is gone or read only gets its own line, and the others go on. The sign-in as a whole needs attention only when the sign-in can write to no repository. More permissions or more repositories are never a problem: they raise no Home Assistant notice or repair and do not stop GitHub work.
-- **Add a repository**, under the list of repositories, opens the App installation's **Configure** page on GitHub. The sign-in reaches only the repositories that the App is installed on, so the header can say **1 repository** (the header counts the repositories the app works with). Add a repository on that page, then press **Accept this access** when it appears. The link is the address GitHub gives for the installation, and the card shows it only for an App sign-in on `github.com`. A token has no such link; change its repositories in GitHub's token settings.
-- **Sign in** starts a new GitHub App sign-in while one is saved; the saved one stays until the new one finishes. The button is hidden while the saved sign-in works.
-- **Accept this access** appears when the sign-in reaches new repositories, or a repository you chose is gone or read only, and the sign-in can still write to at least one. It makes the current set the one the check expects: a new repository becomes usable by Codex only after you accept it, and a gone or read-only one is no longer watched. If the sign-in can write to no repository, change its access on GitHub instead. A new sign-in keeps watching only the repositories it can still write to.
-- **Sign out** forgets the sign-in on this box. It cannot revoke it on GitHub, because that needs a secret the app does not carry. So the card then shows the link to revoke it: `https://github.com/settings/apps/authorizations` for the App, `https://github.com/settings/tokens` for a token. Sign out waits while a task runs.
-- **Repositories on this box**: **Clone** copies a connected repository into a new folder directly under `/share`; the folder name starts as the repository's name, so a clone goes to `/share/<repository>`. **Link** points an existing git folder under `/share` or `/homeassistant` at a connected repository (it sets `origin`). Release 0.3 maps Home Assistant's `/share` folder read-write into the app for this. Neither writes a credential into the repository, so git on this box reaches GitHub with the sign-in only through the app. When you open **Repositories on this box**, the page reads the git folders the app finds: `/homeassistant` itself and each folder directly under `/share` or `/homeassistant` that has its own `.git` folder, not a link and not a protected folder. The **Link** path field suggests them, each with its origin's GitHub repository and "(linked)" when that repository is already a connected one; picking a linked folder picks its repository too. You can still type any path. The list (`GET /github/repos/local`, Ingress and an administrator only) reads each folder's own git settings file and returns the origin as a host and an owner/repository pair, never the URL, so a user name or token written into an origin URL never reaches the page. It shows at most 100 folders.
+- **The repository list** shows the repositories the app works with first (named token repository plus anything cloned, linked, fetched, pulled, or pushed), followed by 20 other accessible repositories (**Show more** reveals the rest). Labels show **Read and write**, **Read only**, **Not tested**, **not chosen**, and **new**.
+- **Choosing repositories.** On a new sign-in with multiple writable repositories, Codex can use only the ones you choose via **Clone** or **Link** (an older saved connection without a per-repository list keeps all its repositories). A new sign-in preserves your previous picks.
+- **The access check** runs at startup and every hour, checking each repository individually. Extra permissions or extra repositories never cause errors or repairs; the sign-in needs attention only when no repository is writable.
+- **Add a repository** opens the GitHub App installation's **Configure** page on `github.com` (not shown for tokens or non-`github.com` setups). After adding repositories, select **Accept this access**.
+- **Sign in** starts a new GitHub App sign-in while keeping the working one until the new one finishes (hidden while the saved sign-in works).
+- **Accept this access** appears when new repositories become available, or a chosen repository becomes missing or read-only while at least one writable repository remains. Accepting makes new repositories usable by Codex and stops watching lost or read-only ones.
+- **Sign out** deletes the local sign-in (waits if a task is running) and links to `https://github.com/settings/apps/authorizations` or `https://github.com/settings/tokens` so you can revoke access on GitHub.
+- **Repositories on this box:** **Clone** copies a connected repository into `/share/<repository>`. **Link** sets `origin` on an existing git folder under `/share` or `/homeassistant` without storing credentials in the repo. Opening this section lists `/homeassistant` and direct subfolders of `/share` and `/homeassistant` that have their own `.git` directory (not symlinks or protected folders, up to 100 entries) via `GET /github/repos/local` (Ingress + admin only), returning only the host and `owner/repository` (never full URLs that might hold credentials).
 
-You can also ask the assistant in chat to clone or link a connected repository that you have chosen. It uses the same `github_git` tool.
+You can also ask Codex in chat to clone or link a chosen repository using `github_git`.
 
-### The `github_git` tool
+### GitHub tools
 
-Codex can call `repos`, `fetch`, `pull`, `push`, `clone` and `link`, for connected repositories only and only during a chat or scheduled run. The same tool also reads and writes on GitHub itself: `pr_list` and `issue_list` list the newest open pull requests and issues, `pr_view` and `issue_view` give one of them with its text and its newest comments (`pr_view` also the files it changed), `checks` gives the state, the result and the link of each Actions run of one commit, and `pr_open`, `pr_comment`, `issue_open` and `issue_comment` write a text there. Nothing merges, closes, edits or deletes.
+The GitHub MCP server (`codex_github`) gives Codex three tools during chats and scheduled runs (never the raw token):
 
-`repos` and the five git operations need no switch. Each of the nine others needs one of the owner's three switches, and a switch is off until an administrator turns it on:
+- **`github_git`** (auto-approved): `repos`, `fetch`, `pull`, `clone`, and `link`, plus read operations when enabled (`pr_list`, `pr_view`, `issue_list`, `issue_view`, `checks`).
+- **`github_push`** (asks per the chat's permission mode; supports **Allow for this chat**): `push`.
+- **`github_write`** (listed only when the Pull requests or Issues switch is on; asks per the chat's permission mode; supports **Allow for this chat**): `pr_open`, `pr_comment`, `issue_open`, `issue_comment`.
 
-- **Pull requests** for `pr_list`, `pr_view`, `pr_open` and `pr_comment`.
-- **Issues** for `issue_list`, `issue_view`, `issue_open` and `issue_comment`.
-- **Actions** for `checks`.
+Nothing merges, closes, edits, or deletes on GitHub.
 
-A switch that is off refuses the operation before any request goes to GitHub. The GitHub card has no control for the three switches in this version: only the app's route `POST /github/options`, an administrator through Ingress, turns one, and the refusal names no setting: it says that the option is off in this app and that its page has no control that turns it on. With an App sign-in the App must also hold that permission on the repository (Pull requests write, Issues write and Actions read); when it does not, the refusal says to allow it in the App's settings on GitHub, and the next check sees the change. GitHub does not list a token's permissions, so with a token the app checks only the switch beforehand; the token still needs the permission for the operation, or GitHub refuses it. Every writing operation reads what it writes with the push guard first (the title and the text of `pr_open` and `issue_open`, the text of a comment) and refuses it when the guard finds something.
+`repos` and the five git operations (`fetch`, `pull`, `clone`, `link`, `push`) work without extra switches. The nine pull request, issue, and Actions operations require an administrator's switch (all off by default, toggled via `POST /github/options` through Ingress; the GitHub card has no controls for them):
 
-A chat whose turn runs in the read-only sandbox can call `repos`, `fetch` and the five reads only. `pull`, `push`, `clone`, `link` and the four writing operations are refused there, and the answer says to switch the chat to Ask for approval. That is the Read only mode, and also Ask for approval or Approve for me while the app's `codex_sandbox` option is `read-only`. In every other turn the mode refuses nothing, and the three switches above still apply.
+- **Pull requests:** `pr_list`, `pr_view`, `pr_open`, `pr_comment`.
+- **Issues:** `issue_list`, `issue_view`, `issue_open`, `issue_comment`.
+- **Actions:** `checks`.
 
-A pull fetches only; the assistant then fast-forwards the work tree in its own shell (`git merge --ff-only`), so the app never checks files out into a folder a task can change. A push never forces, deletes or pushes tags. `fetch`, `pull`, `push` and `link` take the full path of the work tree, starting with `/` (for example `/share/house_repo` or `/homeassistant`); the app refuses a relative path such as `.`, because Codex starts in `/media/.agents/codex` and a relative path could name a different repository than the one Codex means. The **Link** form under **Settings** > **GitHub** uses the same check.
+If a switch is off, the operation is refused locally before contacting GitHub. With a GitHub App sign-in, the App must also hold **Pull requests: write**, **Issues: write**, and **Actions: read** on the repository. For tokens, GitHub doesn't expose per-permission metadata, so unauthorized calls fail when sent to GitHub.
 
-Limits of a push:
+In Read only turns (Read only chat mode, or Ask for approval / Approve for me while **Sandbox mode** is `read-only`), Codex can call only `repos`, `fetch`, `pr_list`, `pr_view`, `issue_list`, `issue_view`, and `checks`. Writes (`pull`, `push`, `clone`, `link`, `pr_open`, `pr_comment`, `issue_open`, `issue_comment`) are refused and tell Codex to have you switch the chat to Ask for approval.
 
-- **Workflow files.** GitHub refuses a push that changes `.github/workflows/*` with Contents-only access. Change workflow files on GitHub or from another computer.
-- **Allow marks.** When the push guard refuses a push, a line can be marked `guard: allow <reason>` to pass it. That mark needs the owner. The app refuses a push that adds such a mark, so a task cannot undo a refusal by itself. Add the mark yourself, outside the assistant; the page has no button for it.
-- **Names check.** The guard's household names check is off in 0.3.
+`pull` fetches only; Codex fast-forwards the work tree in its own shell (`git merge --ff-only`), so the worker never checks files out into a folder a task can edit. `fetch`, `pull`, `push`, and `link` require an absolute work tree path starting with `/` (like `/share/house_repo` or `/homeassistant`), because Codex starts in `/media/.agents/codex` and relative paths could target the wrong repo.
+
+**Push and write limits:**
+
+- **Push guard:** Every `github_push` and every `pr_open`, `pr_comment`, `issue_open`, and `issue_comment` (title and body) runs through the push guard first and is refused if it finds a secret or forbidden path.
+- **No force/delete/tags:** `github_push` never force-pushes, deletes branches, or pushes tags.
+- **Workflow files:** GitHub refuses pushes touching `.github/workflows/*` with Contents-only access; edit workflow files on GitHub or from another machine.
+- **Names:** The push guard doesn't look for people's names, so check your files for those yourself.
+- **Allow marks:** Pushes that add `guard: allow <reason>` are refused so a task can't bypass the push guard; add those marks yourself outside the app if needed.
 
 ### Monitoring
 
-The app checks the sign-in at start, and every hour. The states are: OK, expires within 7 days, expired, revoked, access changed (no repository can be read and written), and cannot be checked (GitHub unreachable three times in a row).
+The app checks the GitHub sign-in at startup and every hour. Possible states: `ok`, `near_expiry` (expires within 7 days), `expired`, `revoked`, `access_changed` (no writable repository), and `failed` (GitHub unreachable 3 times in a row).
 
-When the state changes, and only then:
+When the state changes:
 
-- The app fires the Home Assistant event `codex_cli_github_access` with the state, the previous state, the reason, the account login, the missing and added repositories, the permission problem and the expiry. It never sends a token or a code. The integration fires the same event, with `source: integration`, when it sees the change, so an automation still works if the app's own call failed. An automation can route it to your notify service.
-- The app sends one notification through its `notify_service` option, or a persistent notification (`codex_cli_github`) without one.
-- The integration raises one repair (`github_access_lost`). It is an error for expired, revoked and cannot be checked, and a warning for expires soon and access changed. Its text fits the state and the kind of sign-in: for expires soon it says that GitHub still works and gives the date, and for a token it names **Use a token instead**, because **Sign in** starts an App sign-in. It clears when the check is OK or you disconnect. If you never connected, there is no repair.
+- The worker fires `codex_cli_github_access` with the current and previous state, reason, account login, missing/added repositories, permission problem, and expiry (never tokens or codes). The integration fires the same event with `source: integration` if it observes the change independently.
+- The worker sends one notification via `notify_service`, or a persistent notification (`codex_cli_github`) if `notify_service` is unset.
+- The integration raises one repair (`github_access_lost`): error severity for `expired`, `revoked`, and `failed`; warning severity for `near_expiry` and `access_changed`. Token connections point you to **Use a token instead** instead of **Sign in**. The repair clears when the check returns `ok` or you disconnect.
 - A banner above the chat offers **Open GitHub settings**.
 
 ### When GitHub stops working
 
-Open **Settings > Accounts and connections > GitHub** in the app page. The card shows the state and, when available, the last check's reason.
+Open **Settings > Accounts and connections > GitHub** to view the state and last check reason:
 
-- **Not connected to GitHub:** No sign-in is saved, or the app was restored from a backup. Press **Connect GitHub** to connect the App. If you use a token, open **Use a token instead**.
-- **Connecting:** The App is waiting for you to finish on GitHub. Follow the link on the card. If the code expires, press **Get a new code**. To start over while it is waiting, press **Cancel**, then **Connect GitHub**.
-- **Not connected yet:** GitHub approved the App, but shared no repository that Codex can write to. Press **Choose on GitHub** and pick one ([Connect](#connect)).
-- **Connected and working** or **Reading works:** The access check is OK. If a repository operation still fails, check that the repository is in the list on the card.
-- **Not reached:** The page does not reach the app. It tries again every 30 seconds; check that the app runs.
-- **GitHub still works, but this sign-in (or token) expires within 7 days:** The assistant can still use GitHub. Before the date, press **Sign in** for the App, or create a new token and open **Use a token instead** for a token.
-- **The GitHub sign-in expired** or **This GitHub token expired:** The saved sign-in is past its expiry. For the App, press **Sign in**. For a token, create a new one on GitHub, then open **Use a token instead**.
-- **GitHub no longer accepts this sign-in (or token):** GitHub refused the saved sign-in (revoked). For the App, press **Sign in**; if GitHub still refuses it, restore the App's repository access on GitHub. For a token, create a new one, then open **Use a token instead**.
-- **The new GitHub sign-in failed:** A new **Sign in** did not finish. The card gives GitHub's reason, and the previous sign-in stays as it was.
-- **The GitHub sign-in has no repository that it can read and write:** the sign-in can write to none of the listed repositories. Added repositories, more permissions and one lost repository among several never raise this. The sentence after it names the one step that corrects it, for example adding the `repo` scope to a classic token. The next hourly check sees a change you make on GitHub.
-- **The GitHub sign-in cannot be checked:** GitHub could not be reached repeatedly, or the check found another error. Check the last-check reason and your connection. The app tries again every hour; **Sign in** makes a new sign-in at once.
+- **Not connected to GitHub:** no sign-in saved, or the app was restored from a backup. Select **Connect GitHub** or open **Use a token instead**.
+- **Connecting:** waiting for you to finish on GitHub. Follow the link, select **Get a new code** if expired, or **Cancel** then **Connect GitHub** to restart.
+- **Not connected yet:** App approved, but no writable repository was shared. Select **Choose on GitHub**.
+- **Connected and working** or **Reading works:** access check passed. If an operation still fails, verify the repository is in the card's chosen list.
+- **Not reached:** the page can't reach the app (retries every 30 seconds); check that the app is running.
+- **Expires within 7 days:** GitHub still works; select **Sign in** (App) or enter a new token under **Use a token instead** before expiry.
+- **Expired** or **Revoked:** select **Sign in** (and restore repository access on GitHub if needed) or replace the token under **Use a token instead**.
+- **The new GitHub sign-in failed:** the new sign-in didn't finish; the previous sign-in stays intact.
+- **No repository that it can read and write:** none of the listed repositories are writable; follow the single fix step shown under the message (detected on the next hourly check).
+- **Cannot be checked:** GitHub was unreachable repeatedly or returned another error. Check your network and the last-check reason (retries hourly, or select **Sign in** to reconnect now).
 
 ### Backups
 
-`/data/github` is not in the app backup. After a restore, the card shows **Not connected**; press **Connect GitHub** again.
+`/data/github` is excluded from app backups. After restoring a backup, connect GitHub again.
 
 ## AGENTS.md and HA_TOKEN
 
-The app web UI includes an editor for the app's `AGENTS.md` (in its own `addon_config` folder, not in `/homeassistant`) under **Settings** > **Workspace instructions** > **Workspace rules**. This file remains the source of truth for shared Codex project instructions. When the file does not exist, the task prompt does not mention it, and the page shows a setup hint above the message box until you write the file or choose **Dismiss** (the choice is kept in that browser).
+The web UI includes an editor for the app's `AGENTS.md` under **Settings > Workspace instructions > Workspace rules**. This file lives in the app's own `addon_config` folder (not `/homeassistant`) and is the source of truth for your shared Codex instructions. If the file doesn't exist, the task prompt doesn't mention it, and a hint appears above the message box until you create the file or select **Dismiss** (saved per browser).
 
-**Built-in instructions (0.6).** The app sends its own instructions with every chat of the page: they end the
-developer instructions of each new thread (and the rules that `exchange_info` returns to a chat told older rules). From
-**0.7**, a chat that starts in the ChatGPT app gets them too, from Codex's `config.toml`, and Codex reads your
-`AGENTS.md` there as well. The text is `builtin_instructions.md` in the app's source: the folders and how `/config` maps
-to `/homeassistant`, the Home Assistant tools and shell commands, how to change automations, and the rules for secrets
-and Git. It ships in the image, so an update of the app updates it, and nobody edits it. Settings >
-Workspace instructions shows it read-only, in muted italic text on a tinted ground, above the `AGENTS.md` editor; the
-editor never saves it into your file. Your `AGENTS.md` takes priority: the built-in text says so in its first line,
-it comes last in the developer instructions, and Codex reads your file after them, as its global instructions. The
-app does not copy your file into the developer instructions.
+**Built-in instructions.** The app ships read-only built-in instructions (`builtin_instructions.md` in the image) covering folder mappings (`/config` -> `/homeassistant`), Home Assistant MCP and shell tools, automation editing, secrets, and Git. They're appended to developer instructions for new chat threads (and sent via `exchange_info` when rules update), and written to `/data/codex-home/config.toml` for Remote Control chats. **Settings > Workspace instructions** shows them read-only in italic text above the editor without saving them into your file. Your `AGENTS.md` takes priority over built-in instructions.
 
-**Starter instructions.** On its first start, the app writes a short starter `AGENTS.md` in the app's own folder when the home has
-none. The text is `starter_agents.md` in the app's source. It says that its rules take priority over the built-in
-instructions, tells Codex how to keep a memory across chats (one fact per file in `/homeassistant/.codex/memory/`, with
-an index `MEMORY.md` it reads at the start of each chat, never a secret, never committed), tells Codex to run the
-configuration check after it changes a YAML file and to save a storage dashboard it edited, and tells Codex to rename or
-delete a chat only with the app's tools or on the chat page, never by changing files under `/data`. The app never
-replaces a file that is already there, a link included. It writes the starter once: when you delete the file, it
-stays deleted while the app keeps its data, and an update of an app that has started before writes nothing. The rules
-are instructions to Codex and not a safeguard; the sandbox and the approval cards work the same
-with or without them. To get the starter on an older install, choose **Load starter** in **Settings** > **Workspace instructions** > **Workspace rules**, which puts the text of `starter_agents.md` into the editor; **Save instructions** writes it to your file.
+**Starter instructions.** On first start (when no `AGENTS.md` exists yet), the app writes `starter_agents.md` to `/addon_config/AGENTS.md`. It tells Codex that your rules override built-in instructions, explains how to keep memory in `/homeassistant/.codex/memory/`, reminds Codex to run `ha core check` after YAML changes and save storage dashboards via MCP, and forbids editing `/data` to rename or delete chats. The app never overwrites an existing file or symlink, and if you delete it, it stays deleted across restarts and updates. These rules are guidance for Codex, not a security boundary; the sandbox and permission prompts work the same with or without them. To load the starter text on an existing setup, select **Load starter** in **Settings > Workspace instructions > Workspace rules**, then **Save instructions**.
 
-**The memory folder (0.6).** The app makes `/homeassistant/.codex/memory/` at start, and Codex writes there without a
-question in Ask for approval and Approve for me. Only that folder is open: Codex's settings beside it in `.codex` stay
-read-only. Notes from before 0.6 move there once, from `memory/` in the configuration folder (when it holds a
-`MEMORY.md`) and from `memory/` in the working folder. The app copies each note, compares the copies, renames the old
-folder to `memory.moved-0.6` and puts a link in its place, so old instructions still work. It deletes nothing. An
-ignore file in the new and in the kept folder keeps the notes out of a git repository. When a note has other text in both places, both are kept, the second as `<name>.from-media.md`; a notice names them.
+**The memory folder.** At startup, the app creates `/homeassistant/.codex/memory/`, which Codex can write to without prompting in Ask for approval and Approve for me (`.codex` settings beside it stay read-only). If an older `memory/` folder exists in `/homeassistant` (with a `MEMORY.md`) or in the working folder, the app copies its notes once, verifies the copies, renames the old folder to `memory.moved-0.6`, and leaves a symlink in its place. Conflicts are kept as `<name>.from-media.md` with a notice, and ignore files keep notes out of git.
 
-**From 0.5 to 0.6.** Most of the secrets rules and the Git and GitHub rules of the 0.5 starter now ship with the app
-as built-in instructions. Two do not: "Open secret files only when the owner asks" (rule 2), and never to stage
-personal or location data (the Git section). An `AGENTS.md` from 0.5 keeps working. You may remove its secrets and
-Git and GitHub lines and paste the Memory section of the new `starter_agents.md`; keep those two rules in your file if
-you want them. No other rule of the 0.5 starter is in the new texts either: rules 1 and 3 to 7 (change the home only
-on the owner's word, keep the old version, check before a restart, leave `.storage` to Home Assistant, one small
-change at a time, stop and ask when not sure), the safeguard defaults (ask before touching the protected places or
-changing another app's files under `/share` or `/media`), the section on this app's sensors, and "About this home".
-Keep any of them in your file if you want them. A chat from before the update gets the built-in instructions with its
-next message: the app records which rules each chat was told, and points a chat with older rules to the new ones once.
+If you still have an older `AGENTS.md`, built-in instructions now cover most of the old secrets and Git/GitHub rules except two: opening `secrets.yaml` only when asked, and never staging personal or location data. Keep those (or any rules on device changes, backups, or your home) in your `AGENTS.md` if you want them.
 
-**Where the file lives (0.4).** The file is `AGENTS.md` in the app's own `addon_config` folder: `/addon_configs/<app folder>/AGENTS.md` on the host and `/addon_config/AGENTS.md` inside the app. It is not in the top level of `/homeassistant`. Codex loads it as its global instructions through a link the app keeps at `$CODEX_HOME/AGENTS.md` (`/data/codex-home/AGENTS.md`), where Codex looks for global instructions ([Codex: AGENTS.md guide](https://developers.openai.com/codex/guides/agents-md)). On a start, the starter `AGENTS.md` that a version before 0.4 wrote in `/homeassistant` is **moved** into the app's folder, after a backup copy at `/data/agents_before_move.md`. The app knows its own file by the sentence "The app wrote this starter text once", which every one of those starter texts has. It is moved and not copied because Codex reads both when it works from `/homeassistant`. Any other `/homeassistant/AGENTS.md`, for example one that another agent tool keeps in git, stays where it is. If both places already hold a file, the app moves nothing, logs a line, and leaves the one in `/homeassistant` for you to merge or delete. In each of these cases, a notice above the chat names the file in `/homeassistant`, and after a move it names the backup copy; **Dismiss** hides that notice in the browser. The folder is part of the app's backup like its other data.
+**Where the file lives.** The file is `/addon_config/AGENTS.md` (`/addon_configs/<app folder>/AGENTS.md` on the host), included in app backups. Codex reads it as global instructions through a symlink at `/data/codex-home/AGENTS.md` ([Codex: AGENTS.md guide](https://developers.openai.com/codex/guides/agents-md)). If an old starter `AGENTS.md` containing `"The app wrote this starter text once"` is still in `/homeassistant`, the app backs it up to `/data/agents_before_move.md` and moves it to `/addon_config/AGENTS.md`. Custom `/homeassistant/AGENTS.md` files stay untouched; if both files exist, the app leaves `/homeassistant/AGENTS.md` for you to merge or delete and shows a dismissible banner above the chat.
 
-**A second file in the working folder.** Codex also reads an `AGENTS.md` in its working folder, `/media/.agents/codex/AGENTS.md`,
-when one is there; the app neither writes nor moves that file. Codex reads the app's file first and the working
-folder's file after it, so where the two disagree, the working folder's file wins. An `AGENTS.md` left in `/homeassistant`
-is not read while Codex works from `/media/.agents/codex`. The working folder's file is in `/media`, which is
-writable, so Codex or another app with `/media` access can change it without an approval card, and the automatic
-backup does not keep it.
+**A second file in the working folder.** Codex also reads `/media/.agents/codex/AGENTS.md` if present (the app neither creates nor moves it). Because Codex reads the working folder's file after the app's file, the working folder's file wins on conflicts. An `AGENTS.md` left in `/homeassistant` isn't read while Codex runs from `/media/.agents/codex`. Note that `/media` is writable without an approval card and isn't included in automatic backups.
 
-The editor under **Settings** writes the file without a question. The app's folder is also one of the places Codex may write on its own in `workspace-write`, as the Claude Code add-on writes its own folder: when you ask a chat to change the file, Codex changes it without an approval card. In Read only mode a change still asks you first.
+The **Settings** editor saves `AGENTS.md` without prompting. In `workspace-write`, Codex can also edit `/addon_config/AGENTS.md` without an approval card when you ask it to in chat (in Read only mode it prompts first).
 
-From **0.3.4**, Codex no longer looks for the file in every message. Codex loads the file when a chat
-starts, and the page's rules tell it never to look for the file with a command. When Codex calls `exchange_info`
-in a message, the worker tells it whether the file exists and its revision (a hash of its content, so an edit within
-the same second is a new revision), and Codex reads it again only after a change. A change you make to the file still reaches a chat that is already open, on its next message that
-runs a command, changes a file or calls a tool; a message that Codex answers directly uses the copy it has.
+Codex loads `AGENTS.md` when a chat starts and avoids re-reading it with shell commands. `exchange_info` returns whether the file exists and its content-hash revision, so edits made in **Settings** reach an already-open chat on its next message that runs a command, changes a file, or calls a tool.
 
-Codex uses the Home Assistant MCP server first. For unsupported operations, commands authenticate to
-`http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The `HA_TOKEN` and `ha_url` options have
-no effect. The worker sets `HA_URL` to `http://supervisor/core` and gives the environment variable `HA_TOKEN` the same
-value as `SUPERVISOR_TOKEN`. From 0.7 the key is in the environment as in the Claude Code add-on, for a chat on the
-page, a scheduled run, the ChatGPT app and the terminal. The sandbox has no network, so in Ask for approval a user is
-asked before a command that uses the key: each such command shows a card with the full command. The add-on's own
-Home Assistant tools are gone: Codex uses the MCP server and the shell, with `ha`, `curl` and `ha-ws`, and edits an
-automation in its YAML file, checks it with `ha core check` and reloads it.
+Codex uses the Home Assistant MCP server first. For operations MCP doesn't cover, the worker sets `HA_URL` to `http://supervisor/core`, passes `SUPERVISOR_TOKEN`, and gives `HA_TOKEN` the same value in the environment of every page chat, scheduled run, ChatGPT app chat, and terminal session (`HA_TOKEN` and `ha_url` options have no effect). Because the sandbox has no network access, in Ask for approval you get a permission card showing the full command before any command that uses the network runs. Codex uses `ha`, `curl`, and `ha-ws`, edits automations in YAML, validates with `ha core check`, and reloads them.
 
-This route needs no certificate. A script of your own that calls Home Assistant at an `https` address must use the
-certificate hostname in that address, not an IP address or another name. Never disable TLS verification to get past a
-certificate error.
+This Supervisor route needs no certificate. Any custom script calling Home Assistant over `https` must use the certificate hostname in the URL, not an IP address or alternate name. Never disable TLS verification to get past a certificate error.
 
-The add-on's Supervisor role is `manager`. Commands that need networking in `workspace-write` or `read-only`
-require approval under the current permission mode. Review commands before allowing them, including which Home
-Assistant service or Supervisor operation they call.
+The app's Supervisor role is `manager`. Commands needing network access in `workspace-write` or `read-only` require approval under the current permission mode; review the full command, including which Home Assistant service or Supervisor operation it calls, before allowing it.
 
 ## SSH connections
 
-The image includes the OpenSSH client so Codex can use an existing SSH server, such as a Home Assistant SSH app, a NAS, or another Linux machine. There are no SSH app options or connection-management screens. Set up each connection through the existing chat and standard SSH files. No `HA_TOKEN` is needed for SSH authentication, and SSH does not mount remote folders inside the worker.
+The image includes the OpenSSH client so Codex can connect to an existing SSH server, such as a Home Assistant SSH app, a NAS, or another Linux host. There are no SSH options or UI screens; set up each connection through chat using standard SSH files. SSH doesn't use `HA_TOKEN`, and it doesn't mount remote folders inside the app.
 
 ### Set up a connection through chat
 
@@ -815,15 +544,15 @@ Ask Codex, for example:
 
 > Set up a connection named `ha-terminal` to my SSH server at `ssh-host.example`, port `22`, username `hassio`. Generate a dedicated Ed25519 connection key under `/data/.ssh`. Keep the private key out of chat and logs, show me only its public key, and preserve any existing connections. Use `/data/.ssh/config` and `/data/.ssh/known_hosts` explicitly. Wait for me to verify the server fingerprint before trusting it. Save the connection name and invocation in the app's `AGENTS.md` (`/addon_config/AGENTS.md`), without credentials.
 
-Replace the example host, port, and username with those of the remote SSH server. For a Home Assistant SSH app, enable its SSH network port and use the Home Assistant host's address and that port. The web terminal's Ingress address is not an SSH endpoint.
+Replace the example host, port, and username with your server's values. For a Home Assistant SSH app, enable its SSH network port and use the Home Assistant host address and that port (the web terminal's Ingress address isn't an SSH endpoint).
 
-Ask Codex to create the directory with mode `700`, private keys and configuration with mode `600`, and a connection-specific key without overwriting an existing key. Check the permissions after setup; the app does not enforce these file modes. Setup writes outside `/homeassistant` and network checks require approval in sandboxed modes. Public-key authentication is intended for these non-interactive tasks; this setup does not save passwords or provide an interactive passphrase agent. A dedicated unattended key can be generated without a passphrase. Anyone able to read that private key can use the remote permissions granted to it.
+Tell Codex to create `/data/.ssh` with mode `700`, private keys and config with mode `600`, and a dedicated key without overwriting existing keys. Check permissions afterward, as the app doesn't enforce these modes. Setup writes outside `/homeassistant` and network checks require approval in sandboxed modes. Use public-key auth without a passphrase for unattended tasks (no passwords are saved and there's no interactive passphrase agent). Anyone who can read the private key has whatever remote access that key grants.
 
-Add the generated **public** key to the remote server's authorized keys. In Advanced SSH & Web Terminal, use its `ssh.authorized_keys` option. Keep the remote server's existing credentials and other authorized keys intact. Do not copy the server's Git key into the worker.
+Add the generated **public** key to the remote server's authorized keys (in Advanced SSH & Web Terminal, use `ssh.authorized_keys`). Keep existing credentials and keys intact, and don't copy the server's Git key into the app.
 
-Verify the server's host-key fingerprint against a trusted source, such as its local console or administrator, before adding the matching public host key to `/data/.ssh/known_hosts`. `ssh-keyscan` can collect a host key but does not prove the server's identity. For a non-default port, the known-hosts entry uses `[host]:port`. Keep strict host-key checking enabled; investigate a changed key rather than disabling the check.
+Verify the server's host-key fingerprint against a trusted source (like its local console or admin) before adding it to `/data/.ssh/known_hosts`. `ssh-keyscan` can fetch a key, but it doesn't verify the server's identity. For non-default ports, format the entry as `[host]:port`. Keep strict host-key checking on and investigate any changed key instead of bypassing it.
 
-An example `/data/.ssh/config` connection is:
+Example `/data/.ssh/config`:
 
 ```sshconfig
 Host ha-terminal
@@ -846,119 +575,100 @@ Host ha-terminal
     RequestTTY no
 ```
 
-Use `ssh -F /data/.ssh/config -n ha-terminal '<remote-command>'`, replacing the quoted command with the intended operation. The explicit `-F` is important: OpenSSH can use the account's home directory for its default configuration even though Codex receives `HOME=/data`. Absolute identity and known-hosts paths also avoid that ambiguity. Add another `Host` entry and dedicated key for each additional server.
+Run commands with `ssh -F /data/.ssh/config -n ha-terminal '<remote-command>'`. Always pass `-F` explicitly (OpenSSH can look up the account's system home directory even though Codex receives `HOME=/data`) and use absolute paths for keys and `known_hosts`. Add a separate `Host` entry and key for each server.
 
 ### Permissions and approvals
 
-The remote SSH server controls what the account and key can do. A normal login may expose everything that account can read or execute, including credentials. To permit only fixed operations, configure a dedicated public key on the **server** with OpenSSH's `restrict` and `command="..."` authorized-key options. The forced command can dispatch a small set of exact operation names to existing scripts and reject everything else. Do not evaluate the requested string as shell code or accept arbitrary executable paths. Keep that dispatcher, the scripts it runs, and their executable configuration outside folders Codex can modify.
+The remote SSH server controls what each key can do. A normal login may expose everything that account can read or run, including credentials. To allow only specific operations, restrict the public key on the **server** with OpenSSH's `restrict` and `command="..."` options in `authorized_keys`. Have the forced command dispatch exact operation names to existing scripts rather than running arbitrary shell code or paths, and keep the dispatcher and scripts outside folders Codex can modify.
 
-Advanced SSH & Web Terminal 24.2.0 was tested with a restricted key for both `root` and the default `hassio` username: fixed dummy operations worked, while shell access, command injection, credential-file reads, SCP/SFTP, terminal allocation, and local/remote port forwarding were denied. Root-protected scripts also worked with a fixed `sudo -n` command for `hassio`. These checks used dummy files, not a real backup repository. Other versions and custom dispatchers need their own checks. See [OpenSSH key restrictions](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) and the [SSH app documentation](https://github.com/hassio-addons/app-ssh/blob/main/ssh/DOCS.md).
+Advanced SSH & Web Terminal 24.2.0 was tested with a restricted key for both `root` and `hassio`: fixed dummy operations worked, while shell access, command injection, credential reads, SCP/SFTP, PTY allocation, and port forwarding were blocked (`sudo -n` for fixed root scripts also worked for `hassio`). Those checks used dummy files rather than a live backup repo; verify your own version and dispatcher. See [OpenSSH key restrictions](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) and the [SSH app documentation](https://github.com/hassio-addons/app-ssh/blob/main/ssh/DOCS.md).
 
-In `workspace-write` and `read-only`, shell networking is disabled until a specific command receives **Allow once** through the existing chat approval flow. Run each remote operation as a separate, short-lived SSH command. The configuration above disables connection sharing and forwarding so later operations do not reuse a connection opened by an earlier approved command. Review the full command: approval permits that command outside the sandbox with the app's available access. Preview and audit commands need network approval too. **Deny** must leave the remote operation unexecuted. See [permission requests](#permission-requests).
+In `workspace-write` and `read-only`, network access stays blocked until you approve a specific command with **Allow once**. Run each remote step as its own short-lived command (the config above disables connection sharing and forwarding so later commands can't reuse an earlier session). Review the full command before allowing it, including preview and audit commands. **Deny** leaves the remote command unexecuted. See [Permission requests](#permission-requests).
 
-This feature does not add a per-operation policy engine or a preview transaction: the remote scripts remain responsible for ensuring a later operation uses exactly the contents the user reviewed. A separate unrestricted SSH login or administrator API token retains its own broader access.
+This setup doesn't enforce per-operation server policies or atomic preview transactions; your remote scripts must make sure an execution step matches what you reviewed. A separate unrestricted SSH login or administrator API token keeps its own broader access.
 
 ### Storage, backups, and removal
 
-`/data/.ssh` is private to this worker app and persists across restarts and updates, but Codex tasks can read it. Never print private keys or paste them into chat, task prompts, logs, or `/homeassistant`. The app excludes the entire `.ssh` directory from Home Assistant app backups, including keys, connection configuration, and trusted host keys. The GitHub sign-in folder, `/data/github`, is excluded too (see [GitHub sign-in](#github-sign-in)). After restoring a backup, set up connections again and revoke replaced public keys on the remote servers. These exclusions do not remove credentials already copied elsewhere or included in older backups.
+`/data/.ssh` persists across restarts and updates, and Codex tasks can read it. Never print private keys or paste them into chat, prompts, logs, or `/homeassistant`. The app excludes `/data/.ssh` (along with `/data/github`) from Home Assistant app backups. After restoring a backup, recreate your SSH connections and revoke the old public keys on remote servers. Leaving these folders out of backups doesn't remove credentials that were already copied elsewhere or that are in older backups.
 
-To remove a connection, revoke its dedicated public key on the remote server, then remove its `Host` entry, local key files, and unused known-hosts entry through chat. Connections use only an SSH client; this feature does not start an SSH server or open an inbound worker port.
+To remove a connection, revoke its public key on the remote server, then delete its `Host` entry, key files, and unused `known_hosts` line through chat. This only uses an SSH client; no SSH server or inbound port is opened.
 
 ## Usage Status
 
-The worker reads usage from Codex's own account read: it starts `codex app-server`, asks `account/rateLimits/read`, and places each window by its length (up to a day is the 5-hour window, a week or more the weekly one), showing the percentage left and the reset time. Some accounts report both windows, while others currently report only a weekly window. If that read fails or names no window, usage is unavailable: the figures are empty, the usage sensors' `usage_status` attribute is `unavailable`, their `error` attribute and the chat sidebar say why (for example, Codex is not signed in), and `source` is empty (`rate_limits` otherwise). The worker no longer reads Codex's `/status` screen. The model that **Account default** runs is the one the app server's model list marks as the account's default.
+The worker reads usage directly from `codex app-server` (`account/rateLimits/read`), sorting each window by duration (`<= 24 hours` for the 5-hour window, `>= 7 days` for the weekly window) and showing percentage remaining and reset time. Some accounts return both windows; others return only the weekly window. If the read fails or returns no window, usage is unavailable: the figures are blank, the usage sensors' `usage_status` attribute is `unavailable`, the `error` attribute and chat sidebar show a fixed status reason (such as not signed in, without leaking raw upstream errors), and `source` is empty (`rate_limits` when available). **Account default** uses whichever model `model/list` marks as the account's default.
 
-The worker disables Codex update checks at startup. Codex CLI is installed and verified as part of the app image, so it must be updated by installing a newer app image rather than from an interactive Codex update prompt.
+The worker turns off Codex's startup update checks (`check_for_update_on_startup = false`). Codex is pinned in the app image, so update it by updating the app.
 
-A missing window has an `unknown` sensor state and a `reported: false` attribute. The existing 5-hour entities and worker fields remain in place so upgrades do not break automations on accounts that still report or reference them. The `raw_excerpt` field names only the windows the read returned, with no account or session identifiers.
+A missing window reports an `unknown` sensor state with `reported: false`, keeping the 5-hour entities and fields intact for automations that reference them. `raw_excerpt` lists only the returned window metadata, with no account or session identifiers.
 
 ## Reporting a bug
 
-A report with logs is much easier to fix. On Home Assistant 2026.11:
+Logs make bugs much easier to fix:
 
-1. Note the date and time of the failed interaction, with your time zone.
-2. Open the worker app log: Settings, Apps, Codex for Home Assistant, Log tab. Copy the lines around that time.
-3. Download the integration diagnostics: Settings, Devices & services, Codex, three-dot menu, Download diagnostics. Attach the file to the issue.
-4. For problems that may involve Home Assistant Core, open Settings, System, Logs, type `codex` in the filter box, and copy the matching lines.
-5. Remove secrets, tokens, device codes, private URLs, and personal configuration before posting, then [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose).
+1. Note the date and time of the failed run, including your time zone.
+2. Open the app log: **Settings > Apps > Codex for Home Assistant > Log**, and copy the lines around that time.
+3. Download integration diagnostics: **Settings > Devices & services > Codex > three-dot menu > Download diagnostics**, and attach the file to the issue.
+4. For Home Assistant Core logs, open **Settings > System > Logs**, filter for `codex`, and copy matching lines.
+5. Remove any secrets, tokens, device codes, private URLs, or personal details, then [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose).
 
 ## Notifications
 
-A notification about a chat goes out only while the chat waits for you: a question to answer, or a permission request to decide. A completed answer and a failure send nothing; read both in the chat. The one exception is a block by OpenAI's safety filter: it sends one notification, with the id `codex_safety_block_<task_id>`, and that notification stays until you dismiss it (see [When OpenAI's safety filter blocks a task](#when-openais-safety-filter-blocks-a-task)). A chat has one notification at a time, with the id `codex_cli_wait_<task_id>`. The app dismisses the persistent notification as soon as the chat no longer waits: you answer, you stop the chat, you delete it, the request expires, or the app restarts. With a companion app service (`notify.mobile_app_...`), the push carries the same id as its `tag`, and the app clears it from your phone at the same time. Any other notify service cannot clear a push, so that push stays until you clear it; a tap on it after the wait ended does nothing. An answer that waits in the queue behind another chat keeps the notification until the answer starts. A dismissal that Home Assistant does not take is not tried again.
+Chat notifications are sent only when a chat is waiting on you for an answer or a permission decision (and once at the end of a scheduled run that stopped early on a refusal or question). Completed answers and failures send nothing; read those in chat. The only exception is an OpenAI safety filter block, which sends one notification (`codex_safety_block_<task_id>`) that stays until dismissed (see [When OpenAI's safety filter blocks a task](#when-openais-safety-filter-blocks-a-task)).
 
-Some notifications are not about a chat. **Codex CLI is not signed in** and the sign-in code (id `codex_cli_login`) go away when you sign in or stop the sign-in. **Codex sign-in complete**, **Codex sign-in failed** and **Codex signed out** (id `codex_cli_worker`) and the GitHub notice (id `codex_cli_github`) stay until you dismiss them. Leave `notify_service` unset or empty to use Home Assistant persistent notifications. If you want push notifications, set it to a Home Assistant notify service such as `notify.mobile_app_your_phone`.
+Each waiting chat keeps one notification (`codex_cli_wait_<task_id>`). The app dismisses the persistent notification as soon as you answer, stop or delete the chat, the request expires, or the app restarts. With a companion app service (`notify.mobile_app_...`), the push carries the same ID as its `tag` so it clears from your phone too; other notify services leave the push until you clear it manually (tapping it later does nothing). Queued replies keep the notification active until the turn starts. Failed dismissals aren't retried.
 
-From **0.1.69**, a question sent to a mobile app notify service has a button for each answer Codex offers. See [Human Input](#human-input).
+Non-chat notifications: **Codex CLI is not signed in** and the sign-in code (`codex_cli_login`) clear when you sign in or cancel; **Codex sign-in complete**, **Codex sign-in failed**, **Codex signed out** (`codex_cli_worker`), and GitHub notices (`codex_cli_github`) stay until dismissed.
 
-Home Assistant app configuration schemas do not currently provide a Home Assistant service autocomplete selector, so this option remains a plain text field.
+Leave `notify_service` empty to use Home Assistant persistent notifications, or enter a notify service such as `notify.mobile_app_your_phone`. (App configuration schemas don't support a service selector, so this stays a plain text field.) Questions sent to a mobile app notify service include action buttons for any choices Codex offers (see [Human Input](#human-input)).
 
 ## Human Input
 
-Tasks run without an interactive terminal. If Codex needs a decision, it calls the `ask_owner` tool with a question, ends its turn and writes the same question as its answer. The task is marked `waiting_for_input`, and your answer continues it as the next message. If the task cannot be done, Codex calls `report_failure` with the reason, and the task is marked failed with that reason. Up to 0.3.2, Codex returned the status `needs_input` or `failed` in a JSON answer instead; the page still reads that answer from an older thread. Sandbox permission requests use the separate [approval flow](#permission-requests) during the running exchange.
+Because tasks run without an interactive terminal, Codex calls `ask_owner` when it needs a decision, ends its turn, and writes the same question in its reply. The task enters `waiting_for_input`, and your answer resumes it as the next message. If a task can't finish because of a fault, Codex calls `report_failure` with the reason, marking the task `failed`. (Older saved threads that stored `needs_input` or `failed` in a JSON answer still load.) Sandbox permission prompts use the separate [permission requests](#permission-requests) flow during the running turn.
 
 ### When OpenAI's safety filter blocks a task
 
-The worker stops the exchange when Codex reports its typed cybersecurity safety block.
-The task fails, and you get one notice with the task id: through the notify service when one is set, or as a
-persistent notification otherwise. Its id is `codex_safety_block_<task_id>`, and it stays until you dismiss it.
-Rephrase the request or retry it yourself. Normal use needs no special access.
-The worker does not retry this block automatically or change any permission.
-Any file changes made before the block keep their per-file copies.
+The worker stops the turn if Codex reports a typed cybersecurity safety block. The task fails, and you get one notification (`codex_safety_block_<task_id>`) via `notify_service` or as a persistent notification, which stays until dismissed (a repeat block in the same task replaces it). Rephrase the request or retry it yourself; normal use needs no special access. The worker doesn't auto-retry or change permissions, and any edits made before the block keep their per-file backups.
 
-The worker also fires `codex_cli_safety_blocked`, with `task_id` and `turn_id` only.
-These are the worker's ids, as in `codex_cli_task_result`.
-The notification and event do not copy the prompt, chat title, or provider error text.
-The notification stays until you dismiss it; another block in the same task replaces it.
+The worker also fires `codex_cli_safety_blocked` with `task_id` and `turn_id` only. Neither the notification nor the event copies the prompt, chat title, or provider error text.
 
-Detection uses `codexErrorInfo: "cyberPolicy"` from the pinned Codex 0.166.0 app-server.
-It accepts an `error` notification or a failed `turn/completed` notification for the current thread and turn.
-It does not guess from an assistant's answer, a screenshot, a generic error or an exit code.
-It covers tasks the worker launches, including scheduled tasks.
-The paired ChatGPT app's own remote threads are not observed through this transport.
-Other filter errors without this typed signal keep the normal error path.
+Detection checks `codexErrorInfo: "cyberPolicy"` from the Codex app-server in an `error` notification or failed `turn/completed` event for the current thread and turn. It doesn't guess from model prose, screenshots, generic errors, or exit codes. It covers worker-launched tasks (including scheduled runs), not remote threads started in the paired ChatGPT app. Other filter errors without this typed signal follow the normal failure path. Protocol contract links: [TurnError](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L439), [ErrorNotification](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/notification.rs#L62), and [CyberPolicy translation](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/shared.rs#L86). Automated tests simulate these typed notifications without sending prompts to a live model.
 
-The source contract is Codex's [TurnError](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L439),
-[ErrorNotification](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/notification.rs#L62),
-and [CyberPolicy translation](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server-protocol/src/protocol/v2/shared.rs#L86).
-The worker reads this type from the app server notification. Earlier versions could also start `codex exec`, whose JSONL output drops the type and has only a message.
-No test sends a request to a model to cause a block. Tests simulate the source-defined notifications.
+The worker resolves each turn's outcome in this order:
 
-The worker reads these calls from the exchange's events and decides the status in this order:
-
-1. A failure that the worker finds itself: no answer, an exit with an error, a timeout or a stall.
-2. A `report_failure` call.
-3. An `ask_owner` call.
+1. Worker-detected failure (no answer, non-zero exit, timeout, or stall).
+2. `report_failure`.
+3. `ask_owner`.
 4. Completed.
 
-Of several calls to one tool, the last counts. Only a call that finished counts, and only one within the limits: a question or reason of 1 to 2,000 characters, and at most three choices of up to 200 characters each. Neither tool asks you for permission. With no output format, a question that Codex writes in its answer without calling `ask_owner` gives a completed exchange with no choice buttons; you can still answer it in the chat.
+If a tool is called more than once, the last finished call counts. Limits: 1 to 2,000 characters for a question or reason, and up to 3 choices of 1 to 200 characters each. Neither tool prompts for permission. If Codex writes a question in plain text without calling `ask_owner`, the turn completes with no choice buttons, though you can still reply in chat.
 
-From **0.1.69**, Codex can offer up to three short answers with its question, for example **Go ahead** and **Don't change anything**. When it asks whether to go ahead with a change, it is told to say in its answer exactly what it would change.
+Codex can offer up to three short choices with a question (such as **Go ahead** and **Don't change anything**). When asking whether to proceed with a change, instructions tell it to state what it plans to change.
 
-- **In the chat**, the choices are buttons under the question. Picking one sends it as your next message. You can still type a different answer in the message box, and a draft there stays as it is. Once the question is answered the buttons are gone, and the question stays in the history.
-- **In a notification**, a mobile app notify service (`notify.mobile_app_...`) shows a button for each choice, and tapping one sends that answer. The **Codex** integration receives the tap, so it has to be installed and at **0.1.69** or later. Any other notify service, and the persistent notification, lists the choices in the text instead.
-- **In automations**, the `codex_cli_task_result` event carries `choices` (a list, empty when Codex offered none) and `turn_id`, and the **Last task** sensor has the same two attributes. Answer with `codex_cli.reply_task`. Its reply is free text, so to pick a choice, send that choice's text.
+- **In chat:** choices appear as buttons under the question. Selecting one sends it as your reply without clearing any draft in the message box; once answered, the buttons disappear while the question stays in history.
+- **In notifications:** mobile app notify services (`notify.mobile_app_...`) show a button per choice (handled by the **Codex** integration). Other notify services and persistent notifications list the choices in the message text.
+- **In automations:** `codex_cli_task_result` and the **Last task** sensor include `choices` (empty list if none) and `turn_id`. Reply with `codex_cli.reply_task` (send the choice's text as the reply).
 
-An answer goes to the question it was given for. `codex_cli.reply_task` accepts an optional `turn_id`. When it is set, the worker takes the reply only while that turn's question is the one waiting, and refuses it otherwise. The buttons in the chat and in notifications always send it, so a button on an old notification cannot answer a newer question in the same chat. A tap the worker refuses makes no notification; the integration writes the reason to the Home Assistant log. A reply without `turn_id` works as before.
+`codex_cli.reply_task` takes an optional `turn_id`; when set, the worker accepts the reply only if that turn is still the one waiting. Chat and notification buttons always include `turn_id`, so tapping an old notification can't answer a newer question in the same chat (refused taps log the reason in Home Assistant without sending a notification). Replies without `turn_id` continue to work without that check.
 
-If another chat is working when you pick a choice, the answer waits in the [queue](#queueing-messages-while-another-chat-works) and is sent when that chat finishes. Until then the chat takes no other message, and the answer is sent only if its question is still the one waiting.
+If another chat is busy when you pick a choice, the reply waits in the [queue](#queueing-messages-while-another-chat-works) and is sent only if that question is still waiting when the slot opens (other messages are blocked in that chat meanwhile).
 
-The choices are a convenience and not a safeguard. Codex decides when to ask, and nothing stops it from changing files without asking. Use the app's `AGENTS.md` to tell it when you want to be asked first.
+Choices are a convenience, not a safeguard; Codex decides when to ask and can still edit files without asking unless constrained by the sandbox or your `AGENTS.md`.
 
-API: `POST /tasks/<task_id>/reply` and `POST /tasks/<task_id>/continue` accept `turn_id`, and `choice` in place of the text: the position of one of that turn's choices, counted from 0. `choice` needs `turn_id`, because a position means nothing without its question. A `turn_id` that is not the waiting turn returns HTTP 409. A `choice` without `turn_id`, or one the question does not offer, returns HTTP 400. Each turn in `GET /tasks/<task_id>` has `choices`, and `latest_task` in `GET /status` has `choices` and `current_turn_id`. The action of a notification button is `CODEX_CLI_CHOICE_<position>_<turn_id>_<task_id>`, which Home Assistant delivers in the `mobile_app_notification_action` event.
+**API:** `POST /tasks/<task_id>/reply` and `POST /tasks/<task_id>/continue` accept `turn_id` and a 0-based `choice` index instead of text (`choice` requires `turn_id`; stale `turn_id` returns HTTP 409; missing `turn_id` with `choice` or an out-of-range `choice` returns HTTP 400). `GET /tasks/<task_id>` includes `choices` on each turn, and `GET /status` includes `choices` and `current_turn_id` on `latest_task`. Mobile app notification buttons send `CODEX_CLI_CHOICE_<position>_<turn_id>_<task_id>` in `mobile_app_notification_action`.
 
 ## Saved conversations
 
-The web UI lists recent chats in a resizable sidebar and opens their messages on the right. On mobile, the sidebar becomes a drawer. A tap on a chat keeps the drawer open, so you can look at several chats; tap the page beside the drawer, or the close button, to shut it. Select a saved chat and send a message to continue, or choose **New chat** for a fresh session. Settings contains account controls and workspace instructions.
+The chat page lists recent conversations in a resizable sidebar and opens their messages on the right. On a phone, the sidebar turns into a drawer. Tapping a chat keeps the drawer open so you can look through several chats; tap outside the drawer or tap the close button to shut it. Pick a saved chat and send a message to continue it, or choose **New chat** to start fresh. **Settings** holds your account connections, Full access switch, and workspace instructions.
 
-To make the text easier to read, open **Settings** > **Text size** and choose **Normal**, **Larger** or **Largest**. The choice applies to the whole page and is saved in that browser only, so a phone and a tablet can each keep their own size.
+To change text size, open **Settings** > **Text size** and pick **Normal**, **Larger**, or **Largest** (touch screens default to **Larger** until you pick one). That setting applies to the whole page and stays in that browser only, so a phone and a tablet can each keep their own size.
 
-In the foot of the side bar, under the **Codex**, **GitHub** and **Remote** rows, the page shows how much of the account's 5-hour and 7-day quota is left. From **0.1.67**, each has a bar next to the percentage. The filled part is the quota left: green, and red when less than 5% is left. Hover over a bar to see when the quota resets. The worker checks the quota every few minutes, and not while a task is running. Until it has a value, the bar is an empty outline.
+At the bottom of the sidebar, below the **Codex**, **GitHub**, and **Remote** rows, the page shows how much of your account's 5-hour and 7-day quota is left. Each row has a bar next to the percentage: green normally, and red when less than 5% remains. Hover over a bar to see when that quota resets. The worker checks quota every few minutes when no task is running; until the first check finishes, the bar shows as an empty outline.
 
-From **0.1.54**, the web UI reopens the chat you left open the next time it loads, for example after the Home Assistant app on a phone reloads the panel. Choosing **New chat** is remembered as well. The chat id is kept in the browser's local storage under the Home Assistant origin, so it applies to that browser only. Opening the chat requests it from the worker as usual, but the worker does not record which chat you had open. If the remembered chat was deleted from another tab or device, the UI starts with a new chat instead.
+The page remembers which chat (or **New chat**) you had open and reopens it the next time the panel loads, such as when the Home Assistant mobile app reloads. It stores that chat ID in your browser's local storage under the Home Assistant origin, so it applies to that browser only. The worker doesn't track which chat you're viewing. If that chat was deleted from another tab or device, the page opens a new chat instead.
 
 ### Formatted messages
 
-From **0.1.66**, the chat formats Markdown in the messages you send and in Codex's answers. Wrap code in triple backticks to get a code block, with an optional language name after the opening backticks:
+The chat formats Markdown in both your messages and Codex's answers. Wrap code in triple backticks to make a code block, with an optional language name after the opening backticks:
 
 ````text
 Why does this trigger never fire?
@@ -970,444 +680,279 @@ trigger:
 ```
 ````
 
-Single backticks mark inline code, such as an entity id. Headings, bold and italic text, strikethrough, bulleted and numbered lists, task lists, quotes, tables, horizontal rules, and links are formatted as well. Code blocks keep their indentation and scroll sideways when a line is too long, and so do wide tables. Each code block has a **Copy** button at its top left that copies the code; where the clipboard is not available, as in some phone apps, it selects the code so you can copy it by hand. A single Enter stays a line break, and `<br>` breaks a line inside a table cell. The preview of each chat in the sidebar shows the answer without the symbols.
+Single backticks format inline code, such as an entity ID. Headings, bold and italic text, strikethrough, bulleted and numbered lists, task lists, quotes, tables, horizontal rules, and links are all formatted. Code blocks keep their indentation and scroll sideways on long lines, as do wide tables. Each code block has a **Copy** button at its top left. Where clipboard access isn't available (such as in some phone web views), **Copy** selects the code so you can copy it manually. A single Enter stays a line break, and `<br>` breaks a line inside a table cell. The sidebar preview shows the answer without Markdown symbols.
 
-Your own messages follow the same rules, so a line that starts with `#`, `-`, or `1.` becomes a heading or a list item, and text between asterisks or underscores is emphasized. Put configuration, templates, and logs in a code block to show them exactly as written.
+Your own messages follow the same formatting rules. A line starting with `#`, `-`, or `1.` becomes a heading or list item, and text between asterisks or underscores becomes italic or bold. Put configuration snippets, templates, and logs inside code blocks so they display exactly as written.
 
-Only the display changes. Codex receives your message exactly as you typed it, the saved conversation keeps the original text, and Home Assistant actions and the `codex_cli_task_result` event return `summary`, `question`, and `details` unchanged. The steps in the activity list are not formatted.
+Formatting only affects how messages look on screen. Codex receives your exact text, the saved chat keeps the original text, and Home Assistant actions and the `codex_cli_task_result` event return `summary`, `question`, and `details` unchanged. Steps in the live activity list aren't Markdown-formatted.
 
 Messages are treated as untrusted text:
 
-- HTML is shown as typed and is never interpreted. The one exception is `<br>` inside a table cell, which breaks the line.
-- Links open in a new tab and are limited to `http`, `https`, and `mailto` addresses. Any other target, such as a file path or a script address, shows its label as plain text. Five Home Assistant screens are the exception: the page links them and opens them in the top window, because the chat runs in a frame of Home Assistant. The path must be the whole target: `/config/integrations/dashboard`, `/config/integrations/dashboard/add?domain=<domain>`, `/config/devices/dashboard`, `/config/automation/dashboard` and `/config/automation/edit/<id>`. Another Home Assistant path stays plain text, and a picture never links to one of them.
-- Images are never loaded from a message, because a remote image would tell its server that the message was read. They appear as links. Images that Codex generates or that you attach are shown as before.
-- A message longer than 50,000 characters, or one that takes unusually long to format, is shown as plain text.
+- Raw HTML displays as typed and is never interpreted. The only exception is `<br>` inside a table cell.
+- Links open in a new tab and are limited to `http`, `https`, and `mailto` addresses. Any other target (such as a file path or script URI) displays as plain text. Five exact Home Assistant paths are also linked and open in the top window, since the chat runs inside a Home Assistant frame: `/config/integrations/dashboard`, `/config/integrations/dashboard/add?domain=<domain>`, `/config/devices/dashboard`, `/config/automation/dashboard`, and `/config/automation/edit/<id>`. Other Home Assistant paths stay plain text, and images never link to them.
+- Remote images inside messages never load automatically, because loading one would notify its server that you read the message; they appear as links instead. Images that Codex generates or that you attach still display inline.
+- Any message longer than 50,000 characters, or one that takes unusually long to format, falls back to plain text.
 
 #### Math
 
-From **0.6.0**, math in a message is typeset. Codex writes an equation in LaTeX between `\( ... \)` inside a sentence, or between `\[ ... \]` or `$$ ... $$` on its own line, and the page shows it as a formula with fractions, roots and matrices, as the ChatGPT app does. A formula on its own line is centered and scrolls sideways when it is wider than the message. A single dollar sign is never math, so prices such as "$5 and $10" stay as written.
+Math inside messages is typeset as formulas. Codex writes LaTeX between `\( ... \)` inline, or between `\[ ... \]` or `$$ ... $$` on its own line, and the page renders fractions, roots, and matrices. Display formulas on their own line are centered and scroll sideways if wider than the message. A single dollar sign is never treated as math, so prices like "$5 and $10" stay plain text.
 
-The page shows the LaTeX source as code instead, as it did before 0.6.0, when:
+The page falls back to showing the raw LaTeX source as code when:
 
-- the formula uses a command that the typesetter does not know;
+- the formula uses a command the typesetter doesn't recognize;
 - the formula is longer than 2,000 characters;
-- the formulas of one message take more than 300 ms to typeset; the ones that did not get their turn are typeset the next time the chat is drawn;
-- the browser cannot draw math (MathML), as in some old phone web views.
+- the formulas in one message take more than 300 ms total to typeset (the remaining ones are typeset on the next redraw);
+- the browser lacks MathML support, such as older phone web views.
 
-Math is untrusted text too: a command that would make a link, load an image or set a style (`\href`, `\url`, `\includegraphics`, `\htmlClass` and the like) shows as its source in the text color, and sizes and macro expansion are limited so that a formula cannot freeze the page. Share keeps the LaTeX source, and the chat preview in the sidebar shows it too.
+Math is also treated as untrusted text. Commands that create links, load images, or set styles (`\href`, `\url`, `\includegraphics`, `\htmlClass`, and similar) display as source text. Sizes and macro expansion are capped so a formula can't freeze the page. Shared Markdown exports and sidebar previews keep the LaTeX source.
 
-The math is typeset by [KaTeX](https://katex.org/) 0.19.1 (MIT) as MathML, which the browser draws in the text color of the theme. The page bundles one math font, [Noto Sans Math](https://fonts.google.com/noto/specimen/Noto+Sans+Math) (SIL Open Font License 1.1), so that brackets and roots stretch to the height of what they enclose on every device; the browser downloads it only when a message has math. Both files are under `web/assets/vendor/` with their licenses, and `tests/test_fork_pins.py` pins their checksums.
+[KaTeX](https://katex.org/) 0.19.1 (MIT) typesets math to MathML, which the browser draws in your theme's text color. The app bundles [Noto Sans Math](https://fonts.google.com/noto/specimen/Noto+Sans+Math) (SIL Open Font License 1.1) so brackets and roots stretch properly on every device; the browser only downloads the font when a message contains math. Both files live under `web/assets/vendor/` with their licenses, and `tests/test_fork_pins.py` checks their checksums.
 
-The Markdown parser, [marked](https://github.com/markedjs/marked) 18.0.14, is bundled with the app under `web/assets/vendor/` with its MIT license, so the chat does not load scripts from another server. The arrows are two Material Design Icons paths (`mdiChevronRight` and `mdiChevronDown` from [@mdi/js](https://github.com/Templarian/MaterialDesign-JS) 7.4.47, Apache-2.0, the icon set Home Assistant uses), inlined in `web/assets/chat.css` and `web/index.html`; `web/NOTICE` keeps the license note and goes into the image with the page. Codex decides how it writes its answers; to ask for Markdown, add an instruction to the app's `AGENTS.md` (**Settings** > **Workspace instructions**) as described under [Task output](../custom_components/codex_cli/README.md#task-output).
+The Markdown parser, [marked](https://github.com/markedjs/marked) 18.0.14 (MIT), is bundled under `web/assets/vendor/` so the chat never loads scripts from external servers. The collapse arrows are two Material Design Icons paths (`mdiChevronRight` and `mdiChevronDown` from [@mdi/js](https://github.com/Templarian/MaterialDesign-JS) 7.4.47, Apache-2.0) inlined in `web/assets/chat.css` and `web/index.html`, with license details in `web/NOTICE`. Codex chooses how to format its answers; to ask it for Markdown, add an instruction in **Settings** > **Workspace instructions** (`AGENTS.md`), as described under [Task output](../custom_components/codex_cli/README.md#task-output).
 
 ### Queueing messages while another chat works
 
-From **0.1.69**, you can send the next request without waiting for a working chat to finish. The worker runs as many chats at once as **Chats at the same time** on the Configuration tab allows (1 to 3), because runs can edit the same files, reload automations, or restart Home Assistant under each other. While that many chats work, a message sent in a new chat or in another saved chat is placed in a queue instead of being refused. The note above the message box says so before you send, and the send button has a dashed outline.
+You can send your next message without waiting for running chats to finish. The worker runs up to the limit set by **Chats at the same time** (`simultaneous_chats`, 1 to 3) on the Configuration tab, which keeps parallel runs from editing the same files or restarting Home Assistant under each other. Once that many chats are active, any message sent in a new chat or another saved chat waits in a queue instead of being rejected. A note above the message box warns you before you send, and the send button shows a dashed outline.
 
-Queued messages are listed under **In queue** at the top of the sidebar, in the order they will start, with their place in line. Opening one shows the message with a dashed outline and an **In queue · not sent yet** label. Until it starts, choose **Edit** to change its text (Enter saves, Escape cancels) or **Remove** to take it out of the queue. Removing the message of a chat that has not started removes that chat. Attached images wait with the message and are removed with it.
+Queued messages appear under **In queue** at the top of the sidebar in the order they'll run, with their place in line. Opening one shows the message with a dashed outline and an **In queue · not sent yet** label. Before it starts, you can click **Edit** to change the text (Enter saves, Escape cancels) or **Remove** to cancel it. Removing the message for a chat that hasn't started yet removes that chat too. Any attached photos or files wait with the message and are deleted if you remove it.
 
-Up to 50 messages can wait at once. Each chat can have one waiting message. From **0.6.0**, this includes the chat that is working: the worker takes one follow-up for it, also in the first seconds of a new chat. The follow-up keeps the model, reasoning level, Fast choice and permission mode it was sent with, and the turn that runs does not change. The model and reasoning pickers are locked for a chat while its message waits. The queue keeps the chat's selected overrides; inherited app defaults are resolved when the message starts.
+The queue holds up to 50 waiting messages, and each chat can have one waiting message at a time. That includes a chat that's already working: the worker accepts one follow-up for it, even during the first seconds of a new chat. A queued message keeps the model, reasoning level, Fast choice, and permission mode you selected when sending it, and doesn't change the turn currently running. Model and reasoning pickers stay locked for that chat while its message waits. Inherited app defaults are resolved when the queued message actually starts.
 
-What happens to a message that waits for its own working chat depends on how the running turn ends:
+What happens to a follow-up waiting on its own working chat depends on how the running turn ends:
 
-- **The turn completed or failed:** the message goes out in its place in the line.
-- **Codex asks a question:** the message was sent before the question, so it is not used as the answer. It stays in the queue, messages for other chats go ahead of it, and it goes out after you answered the question and that turn ended. You can answer as usual while it waits. A message you send after the question is the answer.
-- **You pressed Stop:** the message leaves the queue unsent and its attached files are deleted. The worker returns its text, and nothing starts in the chat you stopped.
+- If the turn finishes or fails, the queued message runs next in its place in line.
+- If Codex asks a question, your earlier queued message isn't treated as the answer. It stays in the queue while other chats' queued messages run ahead of it, and goes out only after you answer the question and that turn finishes. Any message you send after the question appears answers the question as usual.
+- If you click **Stop**, the waiting follow-up leaves the queue unsent and its attached files are deleted. Nothing else starts in that chat.
 
-When the running task ends, whether it completed, failed, was stopped, or needs your reply, the oldest queued message that no question holds starts on its own. A schedule's run waits while its own chat works, while as many chats work as **Chats at the same time** allows, and while a queued message is ready to start. This also happens when the web UI is closed. The queue is stored in `/data/message_queue.json` and continues after a worker restart. A message leaves the stored queue only after its chat or exchange is saved, so if the worker stops at that moment the message is either still waiting or recorded as an interrupted exchange, never lost. If a queued follow-up can no longer start, for example because its saved session was removed, it is recorded as a failed exchange in its chat and the next message starts. Deleting a chat removes its waiting message.
+Whenever a running task ends (completes, fails, stops, or pauses for a reply), the oldest queued message not held by a question starts automatically, even if the chat page is closed. Scheduled runs also wait while their own chat is busy, while active chats are at the **Chats at the same time** limit, or while an earlier queued message is ready to start. The queue lives in `/data/message_queue.json` and survives worker restarts. A message only leaves the stored queue once its chat or exchange is saved, so a crash right at handoff leaves it either queued or saved as an interrupted exchange, never lost. If a queued follow-up can no longer run (for example, its saved session disappeared), the worker records a failed exchange in that chat and moves on to the next queued item. Deleting a chat also removes its waiting message.
 
-API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` accept `"queue": true`. With it, a request made while another task is active returns HTTP 202 with `status: "in_queue"`, `task_id`, `queue_id`, `position`, and `active_task_id` instead of HTTP 409. A request made while messages are still waiting joins the queue behind them in the same way. When nothing is running and no message is ready to start, the task starts as usual. `/continue` with `"queue": true` also takes a message for the chat that is itself queued or running; its queue entry has `sent_during_turn_id`, the turn that ran when it was sent. `POST /tasks/<task_id>/cancel` returns the text of a message that waited for the stopped chat as `returned_message`; the field is absent when none waited. Without `queue` the endpoints behave as before, so automations and the Home Assistant actions are unchanged. `GET /queue` and the `queue` list in `GET /tasks` return the waiting messages in order, each with `queue_id`, `task_id`, `new_chat`, `title`, `message`, `chat_settings`, `prompt_attachments`, `position`, `created_at`, and `updated_at`. `POST /queue/<queue_id>` with `{"message": "..."}` replaces the text, and `DELETE /queue/<queue_id>` removes the message. Both return HTTP 404 once the message has started. `GET /tasks/<task_id>` includes `queued_message` for a chat with a waiting message. For a chat that has not started, it returns a placeholder with `status: "in_queue"` and no turns; that chat joins the `tasks` list under the same `task_id` when its message starts. `GET /status` reports `queued_message_count`. A second message for a chat that has one waiting, whether it asks for the queue or not (except the answer to a question that holds the waiting message), a full queue, and a settings change for a chat with a waiting message return HTTP 409.
+API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` accept `"queue": true`. When all slots are full or messages are already waiting, they return HTTP 202 with `status: "in_queue"`, `task_id`, `queue_id`, `position`, and `active_task_id` instead of HTTP 409. When a slot is free and no queued message is ready, the task starts immediately as usual. `/continue` with `"queue": true` also accepts a follow-up for a chat that's already queued or running; its queue entry records `sent_during_turn_id`. `POST /tasks/<task_id>/cancel` returns any waiting follow-up text as `returned_message` (omitted if none was waiting). Without `"queue": true`, those endpoints behave as before, so Home Assistant automations and actions stay unchanged.
+
+`GET /queue` and the `queue` list in `GET /tasks` return waiting messages in order, each with `queue_id`, `task_id`, `new_chat`, `title`, `message`, `chat_settings`, `prompt_attachments`, `position`, `created_at`, and `updated_at`. `POST /queue/<queue_id>` with `{"message": "..."}` updates the queued text, and `DELETE /queue/<queue_id>` removes it; both return HTTP 404 once the message has started. `GET /tasks/<task_id>` includes `queued_message` when a chat has a waiting message. For a queued new chat that hasn't started yet, it returns a placeholder with `status: "in_queue"` and no turns; once started, that chat moves into `tasks` under the same `task_id`. `GET /status` reports `queued_message_count`. Sending a second waiting message to a chat (except to answer a question holding the queued one), hitting the 50-message queue limit, or trying to change settings for a chat with a waiting message returns HTTP 409.
 
 ### Per-conversation model and reasoning
 
-One chip below the message box shows the model name and then the reasoning level in grey. Select it, or press Ctrl+Shift+M, to open one panel, **Model for this chat and new chats**; on a phone it opens as a sheet at the bottom. From top to bottom the panel holds:
+A chip below the message box displays the current model name and reasoning level in gray. Click it (or press Ctrl+Shift+M) to open **Model for this chat and new chats** (on phones, a bottom sheet). From top to bottom it holds:
 
-- **The models**, one row each, with the chat's model checked. Choosing a model saves it, and the panel stays open.
-- **How long it thinks**, a slider from **Faster** to **Deeper** with one stop for each reasoning level that the model offers. The name of the level is under the slider.
-- **Fast**, a switch. Codex then runs the model on its Fast service tier: quicker answers, and it uses more of your ChatGPT plan. While Fast is on, the chip shows a small lightning bolt. For a model with no Fast tier, the switch is disabled and reads **Not available for this model.**
-- **Use the default**, which returns the chat to the default model, its default reasoning level and the model's own Fast setting, whatever the chat had selected.
+- The model list, one row per model, with the active model checked. Picking a model saves it and keeps the panel open.
+- **How long it thinks**, a slider from **Faster** to **Deeper** with one stop for each reasoning level the model supports, labeled below the slider.
+- A **Fast** switch. Turning it on runs the model on Codex's Fast service tier for quicker replies while using more of your ChatGPT plan, and shows a small lightning bolt on the chip. For models without a Fast tier, the switch is disabled and says **Not available for this model.**
+- **Use the default**, which resets the chat to the default model, its default reasoning level, and the model's own Fast setting.
 
-Esc or a press outside the panel closes it.
+Press Esc or click outside the panel to close it.
 
-A chat that never chose follows the model: GPT-6 Sol and GPT-6 Luna run on Fast by default in the bundled CLI's catalog, the other models do not. A chat keeps its choice when you change its model. Selecting a value in a saved chat saves it immediately; selections for a new chat are saved with its first message. Both persist across worker restarts. From **0.6.0**, a new chat starts on the model, reasoning level and Fast choice you made last in the picker, in a saved chat or a new one, as in the ChatGPT desktop app. The worker keeps that choice in `/data`, so every browser and device that opens the page starts new chats on it. **Use the default** returns new chats to the defaults. While `model_pin` or the **Model** option sets the model, new chats start on the defaults as before; while the **Reasoning effort** option sets the level, new chats take that level. Chats that Home Assistant actions or the API start do not change the remembered choice. Changes apply to the next message and preserve the saved session. While the chat works you can still choose: the choice goes with the next message, a line above the message box names it, and the running answer keeps its own. The panel is locked while a message of that chat waits in the queue.
+If a chat doesn't set Fast explicitly, it follows the model: GPT-6 Sol and GPT-6 Luna run on Fast by default in the bundled catalog, while the other models don't. Each chat keeps its reasoning and Fast settings when you switch models. Picking values in a saved chat saves them right away; choices for a new chat are saved when you send its first message. Both survive worker restarts. New chats start with whichever model, reasoning level, and Fast setting you picked last in the picker (saved in `/data` so all browsers and devices share it). Choosing **Use the default** resets new chats to the app defaults. While `model_pin` or the **Model** option sets a model, new chats start on the configured defaults instead; while the **Reasoning effort** option sets a level, new chats use that level. Chats started by Home Assistant actions or the API don't change the remembered picker choice. Changes take effect on the next message without breaking the saved session. You can still change the picker while a chat is running: the new choice applies to your next message (shown in a note above the composer), while the active turn finishes with its own settings. The picker locks while that chat has a message in the queue.
 
-A chat without a model of its own follows the app's model setting. From **0.1.67**, the pill names that model instead of showing **Default**: the model set in the app options or, when that option is `default`, the model Codex picks for the signed-in account. The worker takes the latter from the model Codex's model list (`model/list`) marks as the account's default; before that list is read, from Codex's own status report when it checks the quota; then from the newest Sol model in the account's list; and last from the first model of the built-in list (GPT-6.2 Sol). Choosing that model in the panel makes the chat follow the app setting again. **Use the default** sets the model, the level and Fast mode back to these defaults. New and older chats without saved overrides inherit both defaults. When an exchange starts, it records its resolved `execution_settings`; changing defaults later does not change that running exchange. Queued messages resolve inherited defaults when they start.
+When a chat doesn't override its model, it follows the app setting and the chip displays that model's name instead of "Default." With **Model** set to `Account default` (`codex_model: default`), the worker resolves the model in this order: the account default marked in Codex's `model/list`, the model reported during Codex's quota check, the newest Sol model in the account's list, and finally the first model in the built-in list (GPT-6.2 Sol). Picking that resolved model in the panel returns the chat to following the app setting. Older and new chats without overrides inherit both defaults. Once an exchange starts, it saves its resolved `execution_settings`, so changing defaults later doesn't alter a running exchange.
 
-With a pin set, the picker offers only the pinned model; clear `model_pin` in the app configuration to use the other choices. With no pin (the default), the picker shows the models Codex lists for the signed-in account, with the levels each one supports. The worker asks Codex for this list (`model/list`) when the page first needs it and again after an hour, so a new model appears with no app update. Until the first answer, or when Codex cannot answer, the picker shows the built-in list below. The retired GPT-5.5, GPT-5.6 Sol and GPT-5.6 Terra are never offered. The built-in list follows the bundled CLI 0.179.0 catalog, with GPT-6.2 Sol first: Low, Medium, High, Extra High, Max and Ultra for GPT-6.2 Sol, GPT-6.3 Astra, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Sol; through Max for GPT-6 Luna and GPT-5.6 Luna. Ultra enables automatic task delegation. With the app model on `default`, the levels are those of the model Codex picks; a model the worker has no entry for gets the common Low through Extra High choices. If switching models makes a saved reasoning choice incompatible, the UI resets reasoning to the app default. An inherited reasoning level that the model does not support falls back to Medium. So does a level saved in a chat that follows the app model, when that model changes to one without the level; the saved level applies again once the model has it. A chat that had GPT-5.5 or GPT-5.6 Sol selected continues on GPT-6.2 Sol, and one on GPT-5.6 Terra continues on GPT-6.1 Terra; each keeps its reasoning level. Model availability still depends on the account; unavailable-model errors are reported by the CLI.
+If `model_pin` is set, the picker offers only that pinned model; clear `model_pin` in Configuration to unlock other models. Without a pin, the picker shows the models Codex returns for your signed-in account (`model/list`) with each model's supported reasoning levels. The worker fetches this list when the page first needs it and refreshes it after an hour, so new models show up without an app update. Before the first response, or if Codex can't answer, the picker uses the built-in list from bundled Codex CLI 0.179.0: Low, Medium, High, Extra High, Max, and Ultra for GPT-6.2 Sol, GPT-6.3 Astra, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6 Sol; Low through Max for GPT-6 Luna and GPT-5.6 Luna. Ultra enables automatic task delegation. Retired models (GPT-5.5, GPT-5.6 Sol, and GPT-5.6 Terra) are never offered; existing chats saved with GPT-5.5 or GPT-5.6 Sol continue on GPT-6.2 Sol, and GPT-5.6 Terra continues on GPT-6.1 Terra, keeping their reasoning level. For an unlisted model, the picker offers Low through Extra High. If switching models makes a saved reasoning level invalid, the UI resets reasoning to the app default; an inherited or followed-model level that the active model doesn't support falls back to Medium until you switch back to a model that has it. Model availability still depends on your ChatGPT account, and the CLI reports an error if your account can't use a chosen model.
 
-The authenticated worker API exposes `GET /chat-options` for choices and defaults, with `default_model` naming the model a chat without its own selection runs on and `models_source` saying where the list came from (`codex` or `built-in`), and `POST /tasks/<task_id>/settings` with `{"chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "xhigh", "fast": true}}` to save selections for an idle chat; a choice saved this way is also the one new chats in the page start on. `POST /chat-options/new-chat` with the same `chat_settings` object keeps a choice made for a chat not sent yet, and `GET /chat-options` returns the remembered choice as `new_chat_settings` (`null` while `model_pin` or the Model option sets the model). Both `POST` routes also take `permission_mode` (`default`, `auto-review`, `read-only` or `full-access`), alone or with `chat_settings`; `GET /chat-options` returns the mode for a new chat as `new_chat_permission_mode`, also while an option sets the model ([Permission modes](#permission-modes)). Each value can be `null` to inherit the add-on default (for `fast`, the model's own default); `fast` is otherwise `true` or `false`. Each model in `GET /chat-options` has `fast`: `null` when it has no Fast tier, else whether Codex runs it on Fast by default; `default_fast` says the same of `default_model`. `POST /tasks`, `/tasks/<task_id>/continue`, and `/tasks/<task_id>/reply` also accept the optional `chat_settings` object. Omitting the object preserves existing selections. Invalid models and reasoning levels, and a level the selected model lacks, return HTTP 400; changes to active chats return HTTP 409. `GET /tasks/<task_id>` includes the saved `chat_settings`. Home Assistant actions continue using their existing parameters and honor settings already saved for the conversation.
+API: `GET /chat-options` returns available choices and defaults, including `default_model`, `models_source` (`"codex"` or `"built-in"`), `new_chat_settings` (`null` while `model_pin` or the **Model** option sets the model), and `new_chat_permission_mode`. Each model entry includes `fast` (`null` if unsupported, otherwise whether Fast is the model's default), and `default_fast` reports the same for `default_model`. `POST /tasks/<task_id>/settings` accepts `{"chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "xhigh", "fast": true}}` for an idle chat and also updates the remembered choice for new chats on the page. `POST /chat-options/new-chat` saves `chat_settings` for a new chat before its first message. Both `POST` endpoints also accept `permission_mode` (`"default"`, `"auto-review"`, `"read-only"`, or `"full-access"`), alone or alongside `chat_settings`. Setting any field to `null` inherits the app default (or the model's default for `fast`). `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` also take an optional `chat_settings` object and keep existing settings when omitted. Invalid models, invalid reasoning levels, or unsupported levels return HTTP 400; modifying an active or queued chat returns HTTP 409. `GET /tasks/<task_id>` includes saved `chat_settings`. Home Assistant actions continue to use their own parameters and honor settings already saved on the chat.
 
 ### Live activity
 
-From **0.1.53**, the chat shows what Codex is doing while it works on your latest message. Steps appear under the message as Codex reports them: reasoning headlines, progress notes, the commands it runs, the files it edits, web searches, and tool calls. A failed command or an error is highlighted. When a run is stopped or fails, the list ends with a **Stopped** or **Failed** row. The list is expanded while the run lasts. When it finishes, it closes to one gray line above the answer, **Worked for** and the exchange's total time, which opens the steps and the answer's checks. The text Codex writes along the way ("I'll look for …") shows above the list while Codex works; when the exchange ends, it moves into the list, between the groups of steps, so the answer starts right under the closed line. From **0.4.0**, each run of two or more steps between those texts folds under one heading that sums it up, such as **Ran 3 commands, edited a file** (with **· 1 failed** when a step failed); a tap opens it. The groups start open while Codex works and closed once the exchange is over. A command shows on one line; hover over it to read all of it, or open its output. The checks always stay outside the groups. An earlier exchange keeps the same closed line: it opens that exchange's saved steps, then its checks. Its steps load from the worker the first time you open the line; a chat from before **0.4.0** that saved no steps for an exchange says so. When a check failed, a short red **1 check failed** line stays under the answer and opens the checks. A check that could not confirm anything reads **Not confirmed** instead, counted apart (**1 check not confirmed**) and not red; when an exchange has both, the line gives both counts (**1 check failed, 2 not confirmed**); rows read **Passed**, **Failed**, **Readback** or **Not confirmed**. A permission request you have answered shrinks to one line, such as **Allowed once: ls /homeassistant**, that opens to its details. Codex's plan shows as one to-do step that is updated in place as Codex works through it; a plan update that does not have the expected form, or that has more than 50 entries, is ignored. While Codex works, one gray **Thinking:** line under the steps shows its newest reasoning summary and is replaced as the summary streams in; the line goes away when the exchange ends. With `reasoning_summary` set to `none`, Codex sends no summaries and the line does not appear.
+While Codex works on your message, the chat shows live steps underneath it: reasoning headlines, progress notes, shell commands, edited files, web searches, and tool calls. Failed commands and errors are highlighted. If a run stops or fails, the list ends with a **Stopped** or **Failed** row. The list stays open while Codex works. When the exchange finishes, it collapses into a single gray line above the answer, **Worked for** plus the total time, which expands the steps and checks on click. Any progress notes Codex wrote along the way ("I'll look for ...") appear above the list while it runs, then move inside the list between step groups once finished so the answer sits right below **Worked for**. Runs of two or more steps between notes fold under a summary heading such as **Ran 3 commands, edited a file** (adding **· 1 failed** if any step failed); tap to expand. Groups start open while running and collapse when done. Commands show on one line; hover to read the full command or click to view its output. Answer checks always stay outside the groups.
 
-From **0.1.63**, the list starts as soon as a message is accepted. The worker reports its own steps alongside those of Codex: saving a full snapshot when that option is on, starting Codex, waiting for its first response, and, when the answer ends, a closing step named **Checking the changes**, which only deletes copies of secret files from the exchange's backup folder. The heading shows how long the exchange has been running, and its dot pulses for as long as the run lasts.
+Earlier exchanges keep the same collapsed **Worked for** line and load their saved steps from the worker the first time you open them (older chats saved without steps say so). If a check failed, a red **1 check failed** line stays below the answer and opens the checks. Checks that couldn't confirm anything show as **Not confirmed** instead, counted separately (**1 check not confirmed**) and not in red; if an exchange has both, the line shows both counts (**1 check failed, 2 not confirmed**). Individual check rows read **Passed**, **Failed**, **Readback**, or **Not confirmed**. Answered permission requests shrink to one expandable line, such as **Allowed once: ls /homeassistant**. Codex's plan appears as a single to-do step that updates in place (plan updates with invalid structure or more than 50 entries are ignored). While Codex works, a gray **Thinking:** line at the bottom shows its latest reasoning summary and disappears when the turn finishes (with `reasoning_summary` set to `none`, no summaries appear).
 
-Command output is not shown by default because it can contain configuration secrets. Each command offers **Show output**, which reveals up to 2,048 characters after the same redaction as the task log and marks output that was cut. File edits list paths only. Reasoning summaries and other activity text are limited to 4,000 characters per field, and at most 500 steps are kept per exchange. The task's `codex.log` retains the underlying redacted event stream.
+The activity list starts as soon as the worker accepts your message. The worker adds its own steps alongside Codex's: saving a full backup if enabled, starting Codex, waiting for the first response, and a closing step named **Checking the changes** that deletes any copies of secret files from the exchange's backup folder. While running, the heading shows elapsed time and a pulsing dot.
 
-The worker keeps the steps of the running exchange in memory and writes them to `/data/codex_tasks/<task_id>/turns/<turn_id>/activity.json` once when the run ends, so each exchange's steps survive a page reload and a worker restart. They stay in the chat's folder and are removed with the chat; each exchange keeps at most 500 steps, with long text and command output cut short. The authenticated worker API exposes `GET /tasks/<task_id>/activity?after=<seq>`, which returns `turn_id`, `running`, `seq`, `total`, the `steps` whose sequence number is above `after`, and `elapsed_ms` while the exchange runs. Add `turn=<turn_id>` to read an earlier exchange of the same chat instead of the latest one; a turn id that is not one of that chat's exchanges gets 404. A step that changes, such as a command that finishes, is returned again with a new sequence number and the same `index`. The web UI polls this endpoint once a second while a chat is working and pauses when the tab is hidden. The Home Assistant integration does not use it.
+Command output stays hidden by default because it can hold configuration secrets. Each command has a **Show output** toggle that reveals up to 2,048 characters after the same redaction used for task logs, marking cut output. File edits show paths only. Reasoning summaries and other activity text are capped at 4,000 characters per field, with at most 500 steps saved per exchange. The task's `codex.log` keeps the full redacted event stream.
+
+The worker holds active steps in memory and writes `/data/codex_tasks/<task_id>/turns/<turn_id>/activity.json` when the exchange finishes, so steps survive page reloads and restarts and are deleted with the chat. API: `GET /tasks/<task_id>/activity?after=<seq>` returns `turn_id`, `running`, `seq`, `total`, any `steps` with sequence numbers above `after`, and `elapsed_ms` while running. Pass `turn=<turn_id>` to fetch an earlier exchange in that chat (an unknown turn ID returns HTTP 404). Updated steps (such as a command finishing) return again with a higher sequence number and the same `index`. The web UI polls this endpoint once per second while a chat is running and pauses when the tab is hidden; the Home Assistant integration doesn't use it.
 
 ### Generated images
 
-From **0.1.49**, images that Codex generates during a conversation appear in the chat under the response that produced them. Click an image to open it at full size, or use **Download** to save it. Images stay with their exchange across reloads, worker restarts, and continued conversations.
+Images Codex generates during a chat appear under the response that created them. Click an image to open it full size, or click **Download** to save it. Generated images stay with their exchange across reloads, worker restarts, and continued conversations.
 
-Image generation uses Codex's built-in `image_gen` tool with the signed-in ChatGPT account. It needs no separate OpenAI API key. Tool availability and usage limits depend on the account. The app currently bundles Codex CLI 0.179.0.
+Image generation uses Codex's built-in `image_gen` tool with your signed-in ChatGPT account and needs no separate OpenAI API key. Tool availability and usage limits depend on your account. The app bundles Codex CLI 0.179.0.
 
-After each run, the worker reads the session's rollout file under `/data/codex-home/sessions` and looks for completed `image_gen.generation` items that were not already present before the exchange. This works for app-server turns, including images absent from the live event stream. Codex saves each result under `/data/codex-home/generated_images/<session_id>/`. The worker copies the file into `/data/codex_tasks/<task_id>/turns/<turn_id>/attachments/` and records metadata on that exchange. If the saved file is missing, the worker decodes the inline result from the rollout instead. The original stays where Codex saved it so follow-up edits in the same conversation keep working.
+After each turn, the worker reads the session rollout file under `/data/codex-home/sessions` for new completed `image_gen.generation` items, including ones absent from the live event stream. Codex saves its original output under `/data/codex-home/generated_images/<session_id>/`. The worker copies each image into `<working folder>/files/<YYYY-MM-DD>/<task_id>/<attachment_id><suffix>` (by default `/media/.agents/codex/files/...`, recorded with `store: "media"`) and records its metadata on the exchange. If the working folder is missing or not writable, the worker falls back to `/data/codex_tasks/<task_id>/turns/<turn_id>/attachments/`. If Codex's saved file is missing, the worker decodes the inline image from the rollout instead. Codex's original file stays in place so follow-up image edits in the same conversation continue to work. Images stored in `<working folder>/files/` stay even if you delete the chat.
 
-The page's rules tell Codex that generated images are attached automatically and that it should leave them at the default save location unless the user asks for a file at a specific path, for example under `/homeassistant/www` for use on a dashboard.
+The app's instructions tell Codex that generated images attach automatically, so it should leave them at its default save path unless you ask for a specific file path such as `/homeassistant/www` for a dashboard.
 
-Limits and retention: only PNG, JPEG, GIF, and WebP content is accepted, checked by inspecting the file rather than trusting its name. Files larger than 25 MiB and images beyond the first 12 per exchange are skipped and noted in the task log. Generated images are retained with the task history and are removed when the task directory is deleted; there is no automatic expiry for them. Files and images that you attach to a message are kept in `/data/chat_uploads`, outside the backup, and removed after 7 days (the chat then shows "Attachment removed after 7 days"; the attachment API returns HTTP 410). The worker serves them through its authenticated attachment API and does not publish them under `/homeassistant/www`; Codex can copy an image there if you request it.
+Limits and retention: only PNG, JPEG, GIF, and WebP images are accepted, verified by reading the file bytes rather than the extension. Files over 25 MiB and images beyond 12 per exchange are skipped and logged in the task log. Generated images have no automatic expiry: copies in `/media` stay until you remove them (or until the chat's fallback folder under `/data/codex_tasks` is deleted). Files you attach to messages live in `/data/chat_uploads` outside backups and expire after 7 days (the chat shows "Attachment removed after 7 days" and the API returns HTTP 410). Generated images are served through the worker's authenticated attachment API and aren't published under `/homeassistant/www` unless you ask Codex to copy them there.
 
-API: `GET /tasks/<task_id>/attachments/<attachment_id>` returns the image with its recorded content type and `X-Content-Type-Options: nosniff`. Add `?download=1` for a download disposition. The endpoint requires the worker API token or an authenticated Home Assistant Ingress session. Before sending, it re-checks the stored file's size, SHA-256, and image signature against the recorded metadata, and returns HTTP 404 for unknown, missing, oversized, or altered files. `GET /tasks/<task_id>` and `codex_cli.get_task` include an `attachments` list on each turn and on the task-level result for the latest exchange. Each entry has `attachment_id`, `kind` (`image`), `name`, `mime_type`, `size`, `sha256`, `created_at`, `revised_prompt`, `generation_id`, `path` (relative to the task directory, or to `/data/chat_uploads/<task_id>` when `store` is `data`), `store` (`data` for an upload kept in `/data/chat_uploads`; absent for files kept with the task), and `url` (relative to the worker). The `codex_cli_task_result` event includes the same `attachments` list; it is empty for cancelled and failed launches.
+API: `GET /tasks/<task_id>/attachments/<attachment_id>` serves an image with its recorded MIME type, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`. Add `?download=1` to force a download. The endpoint requires the worker API token or an authenticated Home Assistant Ingress session. Before serving, it re-verifies the file's size, SHA-256 hash, and image signature against recorded metadata, returning HTTP 404 if missing, altered, or oversized. `GET /tasks/<task_id>` and `codex_cli.get_task` include an `attachments` list on each turn and on the task-level result for the latest turn. Each entry has `attachment_id`, `kind` (`"image"`), `name`, `mime_type`, `size`, `sha256`, `created_at`, `revised_prompt`, `generation_id`, `path` (relative to the task folder, `/data/chat_uploads/<task_id>` when `store` is `"data"`, or `<working folder>/files` when `store` is `"media"`), optional `store` (`"media"` or `"data"`), and `url` (relative to the worker). The `codex_cli_task_result` event carries the same `attachments` list (empty for cancelled or failed launches).
 
-If an image does not appear, open the task log and look for `Skipped image generation` or `Could not attach image generation` lines, which explain why the worker did not attach the file.
+If a generated image doesn't appear, check the task log for `Skipped image generation` or `Could not attach image generation` lines.
 
 ### Attaching images
 
-From **0.1.51**, you can attach images to a message: a screenshot of a dashboard problem, a photo of a device, or a design mockup. Use the plus button (**Add to message**) next to the model pill, paste an image from the clipboard into the message box, or drop image files onto the composer. Pending images appear above the message box with a remove button and go out with the next message, in a new chat or when continuing a saved one. They then appear with your message in the conversation and stay with it across reloads and worker restarts.
+You can attach images or passive documents to a message, such as dashboard screenshots, device photos, or configuration files. Click the plus button (**Add to message**) next to the model chip, paste an image from your clipboard into the message box, or drag and drop files onto the composer. Pending attachments appear above the message box with a remove button and go out with your next message in a new or saved chat.
 
-Codex receives each image with the message as a `localImage` input in sandboxed app-server turns. The `exchange_info` tool also names the attached files. Images become part of the saved session and can contribute to the context of later turns, so the UI resizes images whose longest edge exceeds 2048 pixels before uploading.
+Codex receives attached images as `localImage` inputs in sandboxed app-server turns, and `exchange_info` also lists attached files. Images stay in the saved session and count toward later turns' context, so the page resizes photos whose longest edge is over 2,048 pixels before uploading.
 
-In the Home Assistant Android app, the plus button picks one file at a time; use it again to add more. The app's file chooser returns nothing when a multi-select picker is used, so the web UI asks Android WebViews for a single selection. Paste and drag-and-drop still accept several images at once.
+In the Home Assistant Android app, the plus button only lets you pick one file at a time because Android WebViews return nothing for multi-select file pickers; click it again to add more. Paste and drag-and-drop still accept multiple files at once.
 
-Limits: PNG, JPEG, GIF, and WebP only, checked by inspecting the bytes rather than the file name; at most 6 images per message and 10 MiB per image after resizing. The worker stores attached images and files under `/data/chat_uploads/<task_id>/<turn_id>/`, which the app's backup leaves out, serves them through its authenticated API, and removes them after 7 days or with the chat, whichever comes first. It does not publish uploads under `/homeassistant/www`.
+Limits and storage: a message accepts up to 6 attachments total (photos and files combined), each up to 10 MiB after resizing. Images must be PNG, JPEG, GIF, or WebP, checked by file bytes rather than extension. Supported passive file types are UTF-8 text (`.txt`, `.md`, `.yaml`, `.yml`, `.json`, `.csv`, `.log`, `.py`, `.js`, `.html`, `.css`, `.xml`) and PDF (`.pdf`, verified by `%PDF-` header). Binary files, non-UTF-8 text, and other extensions are rejected. Uploads are saved under `/data/chat_uploads/<task_id>/<turn_id>/` (excluded from app backups and never published under `/homeassistant/www`), served only through the authenticated API, and deleted after 7 days or when the chat is deleted, whichever comes first.
 
-API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` accept an optional `attachments` list of `{"name": "shot.png", "data": "<base64>"}` objects; a `data:` URL prefix is tolerated. Invalid entries return HTTP 400 and no task or turn is created, and requests over roughly 81 MiB return HTTP 413. Each turn in `GET /tasks/<task_id>` and `codex_cli.get_task` lists its uploads under `prompt_attachments` with the same fields as generated images plus `origin: "user"`; generated images carry `origin: "codex"`. `GET /tasks/<task_id>/attachments/<attachment_id>` serves both kinds with the same checks. The `attachments` list on the task result and in the `codex_cli_task_result` event contains only images generated by Codex.
+API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` accept an optional `attachments` list of `{"name": "shot.png", "data": "<base64>"}` objects (a `data:` URL prefix is allowed; add `"kind": "file"` for document uploads). Invalid entries return HTTP 400 without creating a task or turn, and payloads over roughly 81 MiB return HTTP 413. Each turn in `GET /tasks/<task_id>` and `codex_cli.get_task` lists user uploads under `prompt_attachments` with the same fields as generated images plus `origin: "user"` (generated images carry `origin: "codex"`, and user uploads include `kind: "image"` or `"file"`). `GET /tasks/<task_id>/attachments/<attachment_id>` serves both images and documents; documents always download (`Content-Disposition: attachment`) with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. The `attachments` list on the task result and in `codex_cli_task_result` includes only images generated by Codex.
 
 ### Files Codex makes for you
 
-When you ask for a file, such as a spreadsheet, a report or an export, Codex saves it in the chat's own files
-folder, `/data/codex_tasks/<task_id>/files/`, and links to it in its answer. The chat page shows that link as a card
-with the file's name and size; select it to download the file. The page and the worker offer only files in that
-folder: a link to any other path, to a hidden file (a name that starts with a dot) or to a symbolic link stays plain
-text. Codex can write in this folder in the **Ask for approval**, **Approve for me** and **Full access** modes; in **Read only**
-it asks you first, and the file is saved only after your **Allow once**. The folder is not under `/homeassistant`, so its files are not part of the change review, the
-configuration check or the backups of `/homeassistant`. It is deleted with the chat. Up to 200 files are listed for the page.
+When you ask Codex to create a file (like a spreadsheet, report, or export), it saves the file in that chat's files folder, `/data/codex_tasks/<task_id>/files/`, and links to it in its answer. The chat displays that link as a card with the file name and size; click it to download. Only files inside that folder work as download cards: links to any other path, hidden files (names starting with a dot), or symbolic links stay plain text. Codex can write to this folder in **Ask for approval**, **Approve for me**, and **Full access**; in **Read only** it asks first and saves only if you click **Allow once**. Because this folder is outside `/homeassistant`, its files aren't part of change reviews, configuration checks, or `/homeassistant` backups, and they're deleted with the chat. Up to 200 files are listed per chat.
 
-The remote connection in the ChatGPT app runs in OpenAI's app and cannot reach files on your Home Assistant system,
-so a file link in an answer read there does not download. Open the chat on the app's page to download it.
+Remote Control chats inside the ChatGPT app run on OpenAI's side and can't reach files stored on your Home Assistant system, so a download link read there won't work. Open the chat in Home Assistant to download the file.
 
-API: `GET /tasks/<task_id>` includes `chat_files`: `{"folder": "/data/codex_tasks/<task_id>/files", "files":
-[{"path": "2025/visits.xlsx", "size": 11}]}`, or `null` when the chat has no folder yet.
-`GET /tasks/<task_id>/files/<path>` returns one of those files as a download (`application/octet-stream`,
-`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`), never shown inside the page. It requires the
-worker API token or an authenticated Home Assistant Ingress session, opens the file without following a symbolic
-link, and returns HTTP 404 for a path outside the folder, a hidden name, a folder, a missing file or an unknown chat.
+API: `GET /tasks/<task_id>` includes `chat_files`: `{"folder": "/data/codex_tasks/<task_id>/files", "files": [{"path": "2025/visits.xlsx", "size": 11}]}`, or `null` if the chat has no files folder yet. `GET /tasks/<task_id>/files/<path>` serves a file as a download (`application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`), never inline. It requires the worker API token or an authenticated Home Assistant Ingress session, refuses symbolic links, and returns HTTP 404 for unknown chats, missing files, folders, hidden names, or paths outside the chat's files folder.
 
 ### Managing chats
 
-From **0.1.50**, each chat in the sidebar has an actions menu. On desktop, hover over a chat and choose the **⋯** button, or right-click the row. On phones, the selected chat shows a **⋯** button where its date was, and a long-press on any chat opens the same bottom sheet. With a keyboard, focus a chat and press Shift+F10; arrow keys move between items and Escape closes the menu.
+Every chat in the sidebar has an actions menu. On desktop, hover over a chat and click **⋯**, or right-click the row. On phones, the open chat shows **⋯** in place of its date, and long-pressing any chat opens the menu as a bottom sheet. With a keyboard, focus a chat and press Shift+F10 (arrow keys move between items, Escape closes). The **⋯** button in the chat header opens the same menu for the active chat.
 
-The menu lists, in this order: **Rename**, **Pin chat**, **Share**, **Schedule**, **Select chats**, **Archive** and **Delete**;
-the sheet on a phone ends with **Cancel**. The **⋯**
-button in the title row opens the same menu for the open chat.
+The menu lists **Rename**, **Pin chat**, **Share**, **Schedule**, **Select chats**, **Archive**, and **Delete** (plus **Cancel** at the bottom of the phone sheet).
 
-**Share** downloads the chat as a Markdown file: the whole chat, or only its last lines (a number from 1 to
-100,000). The file has each of your messages, the steps Codex printed for it (thinking, commands, file changes and
-tool calls, with the marks the page shows) and Codex's answer. The file masks what the task log masks, and also a
-JSON Web Token (the form of a Home Assistant long-lived access token), an `sk-` API key, a value after a key such
-as `password`, `passwd`, `secret` or `pin`, and the password in a URL; each one becomes `[redacted]`. A quoted value
-is masked inside its quotes, also when it runs on to the next line; a value with no quotes is masked to the end of
-its line, so the rest of that line is hidden too. The mask cannot know names, addresses, or a secret that has no label and no known form. Nothing is sent anywhere; read the
-file before you give it to anyone. API: `GET /tasks/<task_id>/share` returns the file, and `?lines=<n>` keeps only the last `n` lines.
-
-**Pin chat** keeps the conversation at the top of the list under a **Pinned** heading, ahead of the recently active chats; **Unpin chat** returns it to the recent list. **Rename** opens a dialog for a new title, which appears in the sidebar and the conversation header. Neither action changes the chat's `updated_at` time or its saved messages. **Delete** asks for confirmation, then removes the conversation and its saved history. The delete action is unavailable while that chat is running; stop the task first.
-
-Deleting a chat removes `/data/codex_tasks/<task_id>/`, including prompts, output, backups, and generated images, and `/data/chat_uploads/<task_id>/` with the files you attached, and the entry from the task index. The worker also attempts to remove the Codex session rollout file under `/data/codex-home/sessions` and generated images under `/data/codex-home/generated_images/<session_id>/`. Failures to remove those session files are logged. Deletion cannot be undone in the chat UI and does not erase copies in separate Home Assistant backups.
+- **Share** downloads the chat as a Markdown file: either the whole conversation or its last lines (1 to 100,000). The export includes your messages, Codex's steps (thinking, commands, file edits, and tool calls with status marks), and Codex's answers. It masks the same secrets as task logs, plus JSON Web Tokens (the format of Home Assistant long-lived access tokens), `sk-` API keys, values after keys like `password`, `passwd`, `secret`, or `pin`, and passwords in URLs, replacing each with `[redacted]`. Quoted values stay masked inside their quotes even across lines; unquoted values are masked to the end of their line. Masking can't catch names, addresses, or unlabeled secrets, and nothing is sent anywhere, so review the file before sharing it. API: `GET /tasks/<task_id>/share` returns the file, with optional `?lines=<n>`.
+- **Pin chat** keeps a chat at the top under **Pinned** ahead of recent chats; **Unpin chat** moves it back.
+- **Rename** opens a dialog to change the title in the sidebar and header. Neither renaming nor pinning changes `updated_at` or saved messages.
+- **Select chats** lets you select multiple chats to archive or delete together.
+- **Archive** hides a chat from recent conversations without deleting its session or attachments; open **Archived chats** to view or restore it.
+- **Delete** asks for confirmation and permanently removes the chat (unavailable while a chat is running; stop the task first). Deleting removes `/data/codex_tasks/<task_id>/` (prompts, logs, per-turn backups, chat files, and any fallback attachments), `/data/chat_uploads/<task_id>/`, and the task index entry. The worker also attempts to remove the Codex session rollout under `/data/codex-home/sessions` and `/data/codex-home/generated_images/<session_id>/`, logging any cleanup error. Generated images stored in `<working folder>/files/` stay behind. Deletion can't be undone in the UI and doesn't remove copies inside Home Assistant backups.
 
 ### Where the app keeps its working files
 
-Every chat's files are in the app's private folder, `/data/codex_tasks/<task_id>/`: the prompts, `codex.log`, `task.json`, the per-turn backups and the generated images. The folder `auth/` in `/data/codex_tasks` holds the log of the ChatGPT sign-in: the `codex login` output, which includes the sign-in link and the one-time code (a code works for 15 minutes only), with token-like values redacted. The files you attach to a message are in `/data/chat_uploads/<task_id>/` for 7 days. None of this is in Home Assistant's configuration folder, so the file editor, Samba and a backup of that folder do not hold it. The app's own backup holds all of it except the files you attached: it leaves out `/data/chat_uploads`. The app writes nothing under `/homeassistant/www`. In `/homeassistant` it writes only the files Codex changes for you, the integration's folder `custom_components/codex_cli` with its work folder `.codex_cli_install` (which must be on the same file system for the swap to be atomic, and which Home Assistant never loads from), and `AGENTS.md` when you edit it on the page.
+Each chat's private files live in `/data/codex_tasks/<task_id>/`: prompts, `codex.log`, `task.json`, per-turn backups, chat files, and fallback attachments. `/data/codex_tasks/auth/` holds the ChatGPT sign-in log (`codex login` output with sign-in links and 15-minute one-time codes, token values redacted). User uploads live in `/data/chat_uploads/<task_id>/` for 7 days. None of these are inside Home Assistant's configuration folder, so the file editor, Samba, and `/homeassistant` backups don't include them.
 
-Versions before 0.4 kept the chats in `/config/codex_tasks` (or the folder the removed `task_root` option named) and wrote the sign-in QR images to `/config/www/codex_cli_auth`. On the first start of 0.4 the app moves each chat from `/config/codex_tasks` to `/data/codex_tasks` and then removes the old folder. If the app still finds a saved **Task root** value in its options, it takes from that folder only the chat folders (each holds a `task.json`) and the sign-in log folder `auth`; every other file stays, and the folder is removed only when it is then empty. A folder the app cannot read is left as it is, with a line in the app log, and the app starts. It moves, never copies: a chat is renamed, or copied whole to a staging folder in `/data` and renamed into place, and only then deleted from the old place. A chat that cannot be moved stays where it was, with a line in the app log, and is tried again at the next start. The same start deletes the `codex_login_*.svg` images and their folder; a file in that folder that the app did not write stays.
+The app's own backup keeps `/data/codex_tasks` and Codex session files, while excluding `/data/chat_uploads`, `/data/codex-home/generated_images`, and `/media` (where generated image copies live). Under `/homeassistant`, the app writes only the files Codex edits for you, `custom_components/codex_cli` with its swap folder `.codex_cli_install` (kept on the same filesystem for atomic swaps and ignored by Home Assistant), and `AGENTS.md` if present. It never writes under `/homeassistant/www`.
 
-API: `POST /tasks/<task_id>/pin` with `{"pinned": true}` or `{"pinned": false}` returns the saved state. `POST /tasks/<task_id>/title` with `{"title": "Porch lights"}` trims and collapses whitespace, rejects empty titles and titles longer than 200 characters with HTTP 400, and returns the stored title. Both work on running chats and return HTTP 404 for unknown tasks and HTTP 500 if the metadata could not be written, in which case the previous values are kept. `DELETE /tasks/<task_id>` returns HTTP 409 for queued or running tasks, HTTP 404 for unknown tasks, and HTTP 500 if the task files could not be removed, in which case the chat stays listed. Summary entries from `GET /tasks?summary=true` include a `pinned` flag, and `order=pinned_first` lists pinned chats before the others while keeping the most recently updated first within each group. The `codex_cli.list_tasks` action keeps its existing `created_asc` and `updated_desc` orders.
+If an older install left chats in `/config/codex_tasks` or in a saved `task_root` option folder, or left sign-in QR SVGs in `/config/www/codex_cli_auth`, the app moves the chat folders (containing `task.json`) and `auth/` into `/data/codex_tasks` at startup and deletes the old `codex_login_*.svg` files. Unreadable folders or unrelated files are left untouched and logged.
+
+API: `POST /tasks/<task_id>/pin` takes `{"pinned": true}` or `{"pinned": false}`. `POST /tasks/<task_id>/title` takes `{"title": "Porch lights"}`, trims and collapses whitespace, and rejects empty titles or titles over 200 characters with HTTP 400. Both work on running chats, return HTTP 404 for unknown tasks, and return HTTP 500 without altering saved values if writing fails. `DELETE /tasks/<task_id>` returns HTTP 409 for queued or running tasks, HTTP 404 for unknown tasks, and HTTP 500 if deleting files fails (leaving the chat listed). `GET /tasks?summary=true` includes a `pinned` flag, and `order=pinned_first` groups pinned chats first, sorted by most recently updated within each group. `codex_cli.list_tasks` keeps `created_asc` and `updated_desc`.
 
 ### Continuing and browsing chats
 
-`codex_cli.continue_task` accepts `task_id` and `message` and resumes completed, waiting, failed, or cancelled tasks. The old `reply_task` action remains restricted to tasks waiting for input. Both use the same resume implementation. Continuation requires a saved session under `/data/codex-home/sessions`; the worker does not fall back to a fresh chat if it is missing.
+`codex_cli.continue_task` takes `task_id` and `message` to resume completed, waiting, failed, or cancelled tasks. The older `reply_task` action only works on tasks waiting for input, and uses the same resume path. Resuming requires a saved session file under `/data/codex-home/sessions`; if it's missing, the worker doesn't start a fresh chat silently.
 
-`GET /tasks` and `codex_cli.list_tasks` accept optional `limit` (1–500), `offset`, `status`, `order` (`created_asc` or `updated_desc`; the worker API also accepts `pinned_first`), and `summary` parameters. `summary: true` returns compact entries for the sidebar. Without filters, all tasks are returned in their original creation order. `GET /tasks/<task_id>` includes `turns`, `history_incomplete`, and `can_continue`. The latter indicates an eligible task with a recorded session ID; availability of its session file is checked when continuing. `POST /tasks/<task_id>/continue` accepts a JSON `message`.
+`GET /tasks` and `codex_cli.list_tasks` accept optional `limit` (1 to 500), `offset`, `status`, `order` (`created_asc` or `updated_desc`; the worker API also supports `pinned_first`), and `summary`. With `summary: true`, entries are compact for the sidebar. Without filters, tasks return in original creation order. `GET /tasks/<task_id>` includes `turns`, `history_incomplete`, and `can_continue` (`can_continue` checks that the task is eligible and has a recorded session ID; the session file itself is checked when resuming). `POST /tasks/<task_id>/continue` takes a JSON `message`.
 
-Each new exchange stores its user message, timestamps, status, and response in the task's `turns` list. Prompts, final output, backups, and the list of changed files are stored separately under `/data/codex_tasks/<task_id>/turns/<turn_id>/`. The task-level result and existing result events continue to describe the latest exchange. Old tasks are adapted from their available prompt, replies, and last result, with a notice that earlier responses may be missing. When a chat's `task.json` is lost and the chat is rebuilt from the task index, its latest exchange keeps its turn id, so the steps saved for that exchange stay linked to it after you continue the chat. History stays until its files are removed. See [old chats](#backups), [scheduled runs](#scheduled-runs), and [backups](#backups).
+Each exchange saves its user message, timestamps, status, and answer in the task's `turns` list, with prompts, output, backups, and changed file lists under `/data/codex_tasks/<task_id>/turns/<turn_id>/`. The top-level task result and events still reflect the latest exchange. Older single-turn tasks are adapted from their available prompt, replies, and last result with an incomplete-history note. If a chat's `task.json` is lost and rebuilt from the task index, its latest exchange keeps its turn ID so saved steps remain linked when you continue the chat. See [Backups](#backups) and [Scheduled runs](#scheduled-runs) for retention rules.
 
-For local browser checks, run `python codex-cli-worker/tests/web_fixture.py` from the repository root, then `node codex-cli-worker/tests/browser_smoke.cjs` with Playwright available. The fixture uses temporary storage and simulated responses, and never launches Codex or contacts Home Assistant. Set `CODEX_CHAT_BROWSER=msedge` to use installed Edge, and optionally `CODEX_CHAT_QA_DIR` to choose a screenshot directory outside the repository.
-
+For local browser testing, run `python codex-cli-worker/tests/web_fixture.py` from the repository root, then `node codex-cli-worker/tests/browser_smoke.cjs` with Playwright installed. The fixture uses temporary storage and simulated replies without calling Codex or Home Assistant. Set `CODEX_CHAT_BROWSER=msedge` to use Edge, and `CODEX_CHAT_QA_DIR` to put screenshots outside the repository.
 
 ### AppArmor ABI acceptance (N8/N9)
 
-The AppArmor ABI declaration enables domain/stack and network_v8 mediation on HAOS; ptrace was already mediated. The sandbox's label keeps its Unix/raw-netlink socket permissions, so sandboxed AF_INET/AF_INET6/packet socket creation is denied. Approved escalations keep the policy of the app's own profile. The maintainer must run an ordinary chat-page shell read and a Home Assistant MCP history read after loading the updated HAOS profile; CI's Ubuntu kernel is not that acceptance. See [sandbox checks](../codex-cli-worker/SANDBOX_TESTING.md#abi-socket-family-change).
+The AppArmor ABI declaration turns on `domain/stack` and `network_v8` mediation on HAOS (`ptrace` was already mediated). The sandbox keeps Unix and raw-netlink socket permissions while denying `AF_INET`, `AF_INET6`, and `packet` socket creation. Approved escalations use the app profile's own permissions. After loading an updated HAOS profile, verify an ordinary chat-page shell read and a Home Assistant MCP history read on HAOS directly, since CI's Ubuntu kernel doesn't cover that check. See [sandbox checks](../codex-cli-worker/SANDBOX_TESTING.md#abi-socket-family-change).
 
-The scratch-folder proposal is in [the core address design note](../docs/design/core-address.md#scratch-folder-proposal-do-not-build); this change creates no notes folder or sandbox bind.
+The scratch-folder proposal is documented in [the core address design note](../docs/design/core-address.md#scratch-folder-proposal-do-not-build); no notes folder or sandbox bind is created for it.
 
 ## Scheduled runs
 
-To schedule a chat, open its menu (the **⋯** button in the title row or in the chat list) and choose **Schedule**. The schedule editor opens:
+To schedule a chat, open its **⋯** menu (in the header or sidebar) and choose **Schedule**. That opens the schedule editor:
 
-1. **What should it do?** holds the message that each run sends. It starts with the chat's first message.
-2. **When?** has four choices: **Every day**, **Weekdays**, **Every week** (with a **Day**) and **Once** (with a **Date**). Each has a **Time**. A new schedule starts at every day, 7:00 AM. A line under the time says when the next run is. For a schedule that is paused or waits for your approval it says **After you save**, because nothing runs before that.
-3. Two lines say where the answers come (this chat, another chat, or a new chat for each run) and that a run never waits for you.
-4. **Done** saves the schedule and turns it on, with the exact message and timing you entered. For a proposal from Codex the button reads **Save and approve**.
+1. **What should it do?** holds the prompt sent on each run, starting with the chat's first message.
+2. **When?** offers **Every day**, **Weekdays**, **Every week** (with a **Day**), and **Once** (with a **Date**), each with a **Time**. New schedules default to every day at 7:00 AM. A line below the time shows when the next run will fire, or **After you save** for paused or unapproved schedules.
+3. Two status lines show which chat receives the answers and note that scheduled runs never wait for your input.
+4. **Done** saves and enables the schedule (for a Codex proposal, the button reads **Save and approve**).
 
-**More options**, under **Done**, holds the rest:
+Under **More options** below **Done**:
 
-- **Name** starts with the chat's title.
-- **Model**: choose one, or leave **Add-on default**. Each run uses that model at the app's reasoning level, the one a new chat starts with, never the chat's own level.
-- **Runs in** names the chat the runs continue, **This chat** with its name, or **A new chat each run**. The line under it says what happens when that chat cannot go on.
-- **Permissions** is one of the four [permission modes](#permission-modes). Ask for approval and Approve for me follow the app's configured sandbox. A run saved with Full access uses Ask for approval while the **Full access** switch is off.
-- **Other timing** has **Every N minutes**, **Every N hours** and **Cron line**. It replaces the choice under **When?**, and a choice there replaces it.
+- **Name** defaults to the chat's title.
+- **Model** picks a model or leaves **Add-on default**. Scheduled runs always use the app's default reasoning level for new chats, not the chat's own level.
+- **Runs in** chooses **This chat** (naming the chat) or **A new chat each run**, and explains what happens if that chat can't continue.
+- **Permissions** picks one of the four [permission modes](#permission-modes). **Ask for approval** and **Approve for me** follow the app's configured sandbox; a schedule set to **Full access** falls back to **Ask for approval** whenever the **Full access** switch in Settings is off.
+- **Other timing** offers **Every N minutes**, **Every N hours**, and **Cron line**. Using it replaces the **When?** choice, and picking a **When?** choice replaces **Other timing**.
 
-If the `model_pin` option later names a different model than the schedule, its runs fail and each one says so in the run list; edit the schedule and choose the pinned model or **Add-on default**.
+If `model_pin` later pins a different model than a schedule specifies, its runs fail and explain why in the run list; edit the schedule to pick the pinned model or **Add-on default**.
 
-Each run wakes the chat you scheduled: the run is its next message, Codex continues the same conversation with everything said before, and the chat moves to the top of the list with a dot until you open it. A repeating schedule uses that chat every time. A run waits while its own chat works, while as many chats work as **Chats at the same time** allows, and while a queued message is ready to start. The run uses the schedule's permissions and model, not the chat's. One exception: in a chat set to Read only, a run with Ask for approval is Read only too. Your next message in the chat uses the chat's own settings again. If the chat was deleted or archived, or its conversation can no longer continue, the run starts a new chat named for the schedule, and later runs continue that new chat. A schedule set to **A new chat each run** belongs to no chat, so each of its runs starts a new chat. **Schedule** in the menu of the chat you scheduled, or of any chat a run started, opens that schedule again. **Runs in** then offers the chat whose menu you used, so a schedule that starts a new chat for each run can be moved into one chat. There, **More options** also shows its state, its recent runs, **Pause** or **Resume**, and **Delete schedule**. A chat's menu opens one schedule: the newest one made from that chat.
+Each scheduled run posts its prompt into the target chat so Codex continues with that conversation's history, and moves the chat to the top of the sidebar with an unread dot until you open it. Repeating schedules reuse that chat each time. A due run waits if its own chat is already working, if active chats are at **Chats at the same time**, or if a queued message is ready to start. Scheduled runs use the schedule's model and permissions rather than the chat's (except that in a **Read only** chat, an **Ask for approval** schedule runs as **Read only** too). Your own next message in the chat goes back to the chat's saved settings. If the target chat was deleted, archived, or lost its session, the run opens a new chat named after the schedule and future runs continue there. Schedules set to **A new chat each run** belong to no chat, so each run opens a fresh chat. Choosing **Schedule** from the original chat or any chat a run opened edits that schedule (a chat's menu opens the newest schedule created from it), and **Runs in** then lets you switch a new-chat-each-run schedule into that chat. **More options** there also shows the schedule's status, recent runs, **Pause** / **Resume**, and **Delete schedule**.
 
-**Settings → Scheduled runs** lists every schedule, also one whose chat was deleted and one saved by an earlier version, which belongs to no chat. You cannot make a schedule there; use a chat's menu. Each schedule shows:
+**Settings** > **Scheduled runs** lists all schedules, including ones whose chat was deleted. You can't create a schedule from Settings; use a chat's menu instead. Each entry shows:
 
-- its name, a link that closes Settings and opens its chat, or the chat of its last run when each run starts a new one;
-- its timing, for example **Every day at 7:00 AM**;
-- **Last run**, with the time and how it ended, or **No runs yet**;
-- **Next run**, with the time, or **Paused**, **Needs your approval** or **No next run**;
-- a line that its chat was not found and that the next run opens a new chat, when the chat is gone;
-- the buttons **Edit**, **Pause** or **Resume** (**Approve this proposal** for a proposal) and **Delete**.
+- its name (clicking it closes Settings and opens its chat, or its latest run's chat);
+- its timing, such as **Every day at 7:00 AM**;
+- **Last run** with its time and outcome, or **No runs yet**;
+- **Next run** with its time, or **Paused**, **Needs your approval**, or **No next run**;
+- a note if its chat is missing and the next run will open a new one;
+- **Edit**, **Pause** / **Resume** (or **Approve this proposal** for proposals), and **Delete** buttons.
 
-**Edit** opens the same editor. **Run log**, under the list, has the recent runs of all schedules, each with a link to its chat.
+**Edit** opens the same editor. **Run log** below the list shows recent runs across all schedules with links to their chats.
 
-Codex can propose a schedule; it belongs to the chat Codex proposed it in, as a schedule made from that chat's menu does. Codex can name only Ask for approval or Read only in it. A repeating proposal (an interval or a cron line) stays off until an administrator reviews and approves it there, with **Approve this proposal** or by saving it in the editor. A one-time wakeup (a single time) that Codex proposes is saved on and approved: it runs one time, as the next message in the chat it came from, and a step of that run that needs a permission is refused, as in any scheduled run. It counts against the 100 approved schedules, not the 20 proposals, until it has run: a one-time schedule that ran is off with no next run and no longer counts. The list shows **Set by Codex** on it. Pause or delete it like any schedule. A scheduled run, a wakeup's run included, cannot set a further wakeup: the worker refuses it and tells Codex to say in its answer what should run later. Codex cannot edit or delete a saved schedule, its own proposals included; only an administrator can. If a proposal changes while you review it, refresh before approving it. Proposals whose prompt contains masked credentials cannot be approved or prefilled for editing; create a replacement with a complete prompt.
+Codex can propose a schedule tied to the chat it's working in, using only **Ask for approval** or **Read only** permissions. Repeating proposals (intervals or cron lines) stay disabled until an administrator clicks **Approve this proposal** or saves them in the editor. A one-time wakeup proposal (a single date/time) is saved enabled and approved: it runs once in that chat, refuses any step needing human permission, and counts toward the 100 approved schedules limit until it fires (after firing, it disables with no next run and stops counting). The list labels Codex-created schedules **Set by Codex**, and you can pause or delete them like any schedule. A scheduled run (including a wakeup) can't schedule another wakeup; the worker refuses it and tells Codex to write what should run later in its reply. Codex can't edit or delete saved schedules, including its own proposals; only an administrator can. If a proposal changes while you're reviewing it, refresh before approving. Proposals whose prompt contains masked credentials can't be approved or prefilled for editing; create a new schedule with the full prompt instead.
 
-Intervals accept whole minutes or hours, with a minimum of one minute. An interval counts from the time you save. **Every day**, **Weekdays** and **Every week** are cron lines at the time you chose. One-off entry and displayed dates use Home Assistant’s configured IANA time zone, named in **Settings → Scheduled runs**. Cron follows that local wall time across daylight-saving changes: missing minutes are skipped and repeated minutes run once, at the first occurrence. One-off nonexistent local times are refused; repeated times use their first occurrence. Entry and scheduled dispatch pause if the Home Assistant time zone is unavailable. Explicit API timestamps with an offset remain absolute instants. Cron uses five numeric local fields: minute, hour, day of month, month and weekday. Lists, ranges and steps are supported. Sunday is 0 or 7. When neither day field starts with a wildcard, either can match. A leading wildcard, including a step such as `*/2`, keeps the other day field restrictive. The next occurrence of a cron line must be within 40 years; an interval and a one-off time can be at most 366 days. A cron schedule disables after its last occurrence if no next occurrence lies within those 40 years; edit it to enable it again. One-off schedules disable after their occurrence is reserved. Pause, resume, edit or delete schedules from the editor or the list; deleting a schedule stops future runs, not a task already in progress. Cancel a running task in its chat.
+Intervals accept whole minutes or hours (minimum 1 minute) counted from when you save. **Every day**, **Weekdays**, and **Every week** store standard cron rules at your chosen time. One-time entries and displayed times use Home Assistant's configured IANA time zone (shown in **Settings** > **Scheduled runs**). Cron rules follow local wall time across daylight-saving shifts: skipped minutes are skipped, and repeated minutes fire once on their first occurrence. One-time dates in a nonexistent local hour are rejected, and repeated times use their first occurrence. Schedule entry and dispatch pause if Home Assistant's time zone isn't available; API requests with an explicit UTC offset stay absolute instants. Cron uses five numeric local fields (minute, hour, day of month, month, weekday, where Sunday is 0 or 7) and supports lists, ranges, and steps. When neither day field starts with a wildcard, either field can match; a leading wildcard (including steps like `*/2`) keeps the other day field restrictive. Cron rules must have a next match within 40 years, and intervals or one-time runs at most 366 days ahead. A cron schedule disables after its last match if no match falls within 40 years (edit it to re-enable), and one-time schedules disable as soon as their run is reserved. Deleting a schedule stops future runs without cancelling a task already running; cancel a running task in its chat.
 
-The worker checks due schedules every five seconds. It uses the ordinary task launcher, backups and permission checks, and starts at most one scheduled task per check. Due work waits while no more chats can work. A missed interval coalesces into one run, without a burst of catch-up tasks. Limits are 100 approved schedules plus 20 unapproved proposals, 24 runs per schedule per day, and 64 scheduled runs in all per day. The day is the day in Home Assistant's time zone. A run that reaches a limit waits until a later day. The list shows the latest five runs for each schedule, including failed runs. It gives active runs priority. The worker keeps extra rows for the current and previous day so a clock correction cannot reset either daily limit. The limit of 500 finished records still applies across all schedules. Schedules, occurrence reservations and run history live in `/data/schedules.sqlite3` and survive app restarts and updates. Reservation and launch share the normal chat-slot lock; a busy launch restores the due occurrence without overwriting a concurrent owner edit. A crash after reservation but before saving the ordinary task records an interrupted run and does not retry it automatically. A run log written before version 0.4 is copied once into the new shape when the app starts, so that several runs can name one chat; an earlier version still reads it after a rollback.
+The worker checks due schedules every 5 seconds using the regular task launcher, backups, and permission checks, starting at most one scheduled task per check. Missed intervals coalesce into one run instead of firing a burst. Limits (using days in Home Assistant's time zone): 100 approved schedules, 20 unapproved proposals, 24 runs per schedule per day, and 64 total scheduled runs per day. A run hitting a daily limit waits for a later day. The run list keeps the latest 5 runs per schedule (including failed runs, prioritizing active runs) and 500 finished records overall, while keeping extra rows for today and yesterday so clock adjustments can't reset daily caps. Schedules, occurrence reservations, and run logs live in `/data/schedules.sqlite3` and survive restarts and updates. Reservation and launch share the chat-slot lock, so a busy slot restores the due occurrence without overwriting concurrent edits; a crash after reservation but before task creation logs an interrupted run without retrying it automatically. Older pre-0.4 run logs are copied into the current format at startup so multiple runs can reference one chat while remaining readable if you roll back.
 
-A schedule also keeps its five most recent chat openings. Only chats opened since the first start of 0.6 count: a chat that a schedule opened before that update stays. The worker deletes an older chat only when the schedule opened it and its only message came from that schedule. Chats that a person started or replied to stay. Chats that a schedule continues, pinned chats, and chats in use also stay. The usual age limit still applies.
+Each schedule keeps at most its 5 most recent auto-created chats (chats opened before this limit first took effect on your install stay). The worker deletes an older chat only if that schedule opened it and it contains only that schedule's message; chats you started or replied to, chats a schedule continues, pinned chats, and active chats stay. Normal chat age limits still apply.
 
-**Permission requests remain human decisions.** A scheduled run has the tools of a chat on the page, and the schedule's mode decides who answers. In Approve for me Codex's reviewer decides, and in Full access nothing asks. In Ask for approval and Read only Codex asks about Home Assistant MCP writes and shell commands that need approval, as it does in a chat. But nobody attends a scheduled run, so it never waits for an answer: the worker records each request that reaches it and refuses it at once, and nothing can allow it later. Codex is told to try no other way to the same end, to finish what it can and to say what is left. The run then ends, and the run log shows **Stopped early: it needed a yes**. It does not hold back other chats, other schedules or its own next run. The run's chat shows the card **This run stopped early** with the first five refused steps: what each one wanted, where, and its effect. **Do it now** sends that step as your own next message in the chat. It allows nothing by itself: the message runs in the chat's own permission mode, and that mode decides who answers. In **Ask for approval** and **Read only** a permission card shows the command, diff or Home Assistant action, and you choose **Allow once** or **Deny** as an administrator. In **Approve for me** Codex's reviewer decides and no card comes. In **Full access** nothing asks. A chat that a schedule opened is **Read only** when the schedule is, and otherwise **Ask for approval**, so there Codex asks you until you pick another mode. **Leave it** hides the card on that device. In the scheduled run itself, nothing that needs a person's yes is done. A run that ends with a question and no refused step shows **Waiting for your answer**. Scheduled tasks report completion, failure, cancellation and questions in the run log and chat without pushes. Only a run that stopped early sends a notification, one when it ends, with the schedule's name, through `notify_service` (or persistent Home Assistant notifications).
+**Permission requests remain human decisions.** Scheduled runs have the same tools as page chats, and the schedule's permission mode picks who answers. In **Approve for me**, Codex's reviewer decides; in **Full access**, nothing asks. In **Ask for approval** and **Read only**, Codex asks about Home Assistant MCP writes and shell commands needing approval, just like in a live chat. Because nobody attends a scheduled run, the worker logs each request that reaches it and refuses it right away so nothing waits or gets approved later. Codex is told not to try workarounds, to finish what else it can, and to report what was skipped. The run ends and shows **Stopped early: it needed a yes** in the run log without blocking other chats, other schedules, or its own next run. That chat shows a **This run stopped early** card listing up to five refused steps (what each wanted, where, and its effect). Clicking **Do it now** sends that step as your own message in the chat; it grants nothing by itself and runs under the chat's permission mode (**Read only** if the schedule was **Read only**, otherwise **Ask for approval** until you switch it). **Leave it** hides the card on that browser. Scheduled runs that finish, fail, cancel, or ask a regular question post in the run log and chat without sending notifications; only a run that stopped early sends one notification when it ends (naming the schedule) via `notify_service` or persistent Home Assistant notifications.
 
-Codex on the worker receives the `codex_scheduling` tools `propose_schedule` and `list_schedules`. Each request names its chat by the thread id that Codex adds to the call, and the worker answers only while that chat's exchange runs. Proposal tools cannot approve schedules or grant native permissions. Schedule summaries are paginated in groups of 10 by default (`limit` can select 1–20; a larger number returns 20 with `next_offset` to read the rest, not an error). Schedules that are on, paused or waiting for approval come first, then one-time wakeups that already ran, newest first in each; the list stops after 120 rows (`offset` 0–120), which always holds every schedule that is not spent; prompt excerpts are limited to 512 characters. A refused call says why in plain words, for example that `offset` is out of range or that the exchange has ended. The answer to `propose_schedule` gives `next_run`, the next run written out in Home Assistant's time zone (for example `Tuesday, November 24, 2026 at 6:50 PM CST`), and `timezone`; Codex's rules tell it to give the owner times in that zone, never in UTC. Read the complete proposed prompt on the page before approving. They run without a permission card because these limits already bound them. Which tool requests get a card in a chat is in [permission requests](#permission-requests); in a scheduled run each request that would need a person is refused. These tools are for page tasks; a chat of the ChatGPT app does not have them.
+Codex receives the `codex_scheduling` tools `propose_schedule` and `list_schedules` on page chats (not in the ChatGPT app). Each call passes Codex's thread ID and only succeeds while that chat's exchange is running. Proposal tools can't approve schedules or grant permissions. `list_schedules` paginates 10 rows by default (`limit` 1 to 20; larger values cap at 20 with `next_offset`), ordering active, paused, and pending-approval schedules first, then spent one-time wakeups, newest first in each group, up to 120 rows (`offset` 0 to 120), with prompts truncated to 512 characters. Refused calls explain why in plain text (for example, out-of-range offset or finished turn). `propose_schedule` returns `next_run` formatted in Home Assistant's time zone (such as `Tuesday, November 24, 2026 at 6:50 PM CST`) and `timezone`, and Codex's rules tell it never to show times in UTC. Read the full proposed prompt on the page before approving.
 
-A build-time switch, `SCHEDULED_RUNS` in `scheduling.py`, can hide all of this again; saved schedules stay in the database while it is off.
+A build-time flag, `SCHEDULED_RUNS` in `scheduling.py`, can turn all scheduling off; saved schedules stay in the database while it's off.
 
 ## Interaction logs for a bug report
 
-Home Assistant's integration **Download diagnostics** button (Settings, Devices
-& services, Codex, three-dot menu) downloads the anonymized interaction logs
-inside Home Assistant's own diagnostics envelope, with system information,
-including the time zone, component information and the integration manifest.
-Review the entire downloaded file before sharing it. The button does not send a
-report to another service. The add-on page no longer has its own Export logs
-button (removed in 0.3.6); `GET /diagnostics/export` still returns the same data
-to an administrator.
+Home Assistant's **Download diagnostics** button (**Settings** > **Devices & services** > **Codex** > three-dot menu) downloads anonymized interaction logs inside Home Assistant's standard diagnostics envelope along with system info (including time zone), component info, and the integration manifest. Review the whole file before sharing it; clicking the button doesn't upload anything. Administrators can also fetch the same worker data directly from `GET /diagnostics/export`.
 
-The worker's data excludes connection settings, accounts, task titles, prompts,
-answers and raw tool output. The former integration entry/coordinator snapshot
-was removed for this privacy boundary. Error descriptions and tool/model
-categories come from fixed allowlists. Numeric release strings are retained;
-ambiguous address-shaped four-part values are rejected. Unknown values remain
-unknown. A test ties the bundled CLI version to its Dockerfile pin.
+The worker leaves out connection settings, accounts, task titles, prompts, answers, and raw tool output. Error descriptions and tool or model categories come from fixed allowlists. Numeric release strings are kept, ambiguous four-part address-like values are rejected, and unknown values stay `unknown`. A test ties the bundled CLI version to its Dockerfile pin.
 
-The **Interactions to keep** option (`interactions_to_keep`, 10–100) on the app's
-Configuration tab sets how many interactions are kept. Left empty, the app keeps the
-number it has: **25** on a new install, or the number saved on the page before 0.3.5,
-when Settings had the field. The byte cap scales from 128 KiB at ten to 1,280 KiB at 100. Completed
-records are removed before still-running interactions; reducing retention also
-preserves running work. Per record, retain at most 48 events, 64 entity
-references, 32 file categories and 64 operation/domain counters. Raw paths under
-`/homeassistant` become only an allowlisted folder category and extension. Entity IDs
-become HMAC-SHA256 references using a random installation key in private add-on
-data, mode 0600. The key is never included in either export. Each download adds
-a fresh, unexported salt, keeping an entity's public reference consistent within
-one file while changing it between downloads. Legacy unkeyed references are
-dropped during migration because their original IDs cannot safely be recovered.
-Add-on backups carry the private key and the diagnostic store together; keyed references protect a
-store copied on its own, not a backup containing both files. The key, retention settings and set-aside
-stores are outside the sandbox's writable folders; a command or file change you allow once runs outside the sandbox and can change them.
-If the key is unsafe or unreadable, the worker logs a recovery instruction and continues collecting
-other metadata without new entity references. Delete `/data/interaction-diagnostics.key` to let the
-worker create a fresh private key; old and new entity references will no longer link.
+**Interactions to keep** (`interactions_to_keep`, 10 to 100) on the app's Configuration tab sets how many interactions are stored. When left empty, it keeps the existing count (default **25** on a fresh install). The byte cap scales from 128 KiB at 10 to 1,280 KiB at 100. Completed interactions drop before running ones, including when you reduce the limit. Each record stores up to 48 events, 64 entity references, 32 file categories, and 64 operation/domain counters. Paths under `/homeassistant` are reduced to an allowlisted folder category and file extension. Entity IDs become HMAC-SHA256 references keyed with a random installation key stored privately (`0600`) and never exported. Each download adds a fresh unexported salt, so entity references match within one file while changing between downloads. Legacy unkeyed references are dropped on migration because the original IDs can't be recovered safely. Keep in mind that app backups include both the private key and the diagnostic store together; keyed references protect a store copied alone, not a backup containing both. The key, retention settings, and set-aside corrupt stores live outside the sandbox's writable folders, though a command or file edit you allow once runs outside the sandbox and could touch them. If the key is unsafe or unreadable, the worker logs recovery steps and keeps collecting other metadata without entity references; delete `/data/interaction-diagnostics.key` so the worker generates a new key (old and new entity references won't match).
 
-Diagnostic writes are coalesced every eight metadata changes and flushed at
-begin, finish and export. Abrupt termination can lose the buffered tail; an
-unfinished record is closed at the next worker startup as **unknown (restart)**. Its end time is the
-observed restart time, not a claim about when the interrupted action ended; its result remains unknown.
-Only this process's still-running records receive priority over completed tasks. A corrupt,
-too-deep or wrong-shaped store is set aside privately with a content-free note,
-and a fresh store is started. Only the newest set-aside corrupt store is kept. Non-object rows are
-dropped with a count. Failures
-of diagnostic collection never decide whether an action runs or a queue advances.
+Diagnostic writes batch every 8 metadata changes and flush on start, finish, and export. A sudden crash can lose the unflushed buffer; any unfinished record is closed on the next startup as **unknown (restart)** using the startup time (not guessing when the interrupted action ended). Only the current process's running records take priority over completed ones. Corrupt, overly deep, or malformed stores are moved aside privately with a content-free note and a fresh store starts (only the latest corrupt store is kept). Non-object rows are dropped and counted. Failures in diagnostic logging never block an action or stall the queue.
 
-**Remote ChatGPT thread events are not recorded.** Every
-export includes `remote ChatGPT threads: not recorded`. No diagnostic connection,
-subscription, resume, attachment or remote history read is added. Add-on page
-and scheduled tasks are recorded by their worker lifecycle. Records of relay
-reads can only come from an earlier version; nothing writes them now.
-Only worker-visible approval events are included. The export
-requires an administrator for Ingress requests; the integration's worker token
-remains able to fetch it. Retention changes only on the Configuration tab.
-An unavailable worker returns an unavailable data section without its exception
-message or connection address.
-
+**Remote ChatGPT thread events aren't recorded.** Every export includes `remote ChatGPT threads: not recorded`; no remote connection, subscription, resume, attachment, or remote history reads are added. Only page chats and scheduled tasks are recorded through the worker lifecycle, along with worker-visible approval events. Ingress requests to `GET /diagnostics/export` require an administrator (the integration's worker token can still fetch it). Retention only changes via Configuration. If the worker is unreachable, the diagnostics section reports unavailable without leaking exception messages or connection addresses.
 
 ### Chat page and attachments
 
-The page follows Home Assistant colors in light and dark when its host exposes them; otherwise it follows
-the device appearance. Recent conversations stay alongside the writing canvas on tablets and desktop.
-Above the messages is one thin row with the chat's title and its menu. The foot of the side bar holds, top to
-bottom: **Codex** (the ChatGPT sign-in), **GitHub** and **Remote** (the ChatGPT app connection), each with a word
-or two such as Ready, Off or Not signed in; the 5-hour and weekly quota with a line for the plan type and the reset
-times; and **Settings**. Select Codex, GitHub or Remote to open Settings at that part of Accounts and connections;
-**Manage remote connection** there opens the window that pairs the ChatGPT app. A row that needs you shows an amber
-dot, and a row whose state could not be read shows a red dot and Unavailable. The ChatGPT account part shows a line about
-Codex access only when you must sign in. While signed in, it also lists the sign-in method, the
-plan, when OpenAI last accepted the sign-in and the weekly quota left, each only when the app knows it, and it shows
-**Sign out** instead of **Sign in**. It shows no account name or email.
+The chat page matches Home Assistant's light and dark theme colors when available, and otherwise follows your device appearance. A thin bar above the messages shows the chat title and its menu. Below the sidebar's **Codex** (ChatGPT sign-in), **GitHub**, and **Remote** (ChatGPT app connection) rows, each row shows a short status such as Ready, Off, or Not signed in, followed by the 5-hour and weekly quota bars, plan type, reset times, and **Settings**. Clicking **Codex**, **GitHub**, or **Remote** jumps directly to that section in **Settings** (**Manage remote connection** opens the ChatGPT app pairing window). A row needing your attention shows an amber dot; one that couldn't be read shows a red dot and Unavailable. The ChatGPT account section only asks you to sign in when needed. While signed in, it shows the sign-in method, plan, when OpenAI last accepted the sign-in, and weekly quota left (when known), plus **Sign out**, without displaying your account name or email.
 
-While something needs you, the Settings cog becomes a warning symbol, and on a phone the conversations button
-shows the same symbol. It is yellow while an approval or a schedule proposal waits. It is red when ChatGPT is not
-signed in or its status cannot be read, when the GitHub sign-in expired or was revoked, or when Remote is on and
-lost its connection. Red wins over yellow. A GitHub account that was never connected, or that you disconnected, and
-Remote turned off show nothing. **Dismiss the warning**, under Settings, hides the warnings shown at that moment
-until something new happens, such as another approval or a new sign-out; the waiting item itself stays. A
-reload of the page brings a dismissed warning back. The
-ChatGPT warning cannot be dismissed, because no chat runs without that sign-in. A screen reader reads the warning
-as the description of the Settings and conversations buttons. The page notices a ChatGPT or GitHub sign-out at its
-next status check, within five minutes, and a schedule proposal within a minute.
+When something needs attention, the Settings cog (and the conversations button on phones) turns into a warning icon:
 
-The integration's state shows only when it needs you, as
-a line at the top of the chat. While a task
-runs, **Stop** stands in the running answer's line and the send button adds a message to the queue, even with a draft or a file in the message box. On a phone, a slim row holds the
-conversations button, the title and the thread menu; the foot rows are at the bottom of the
-conversations drawer. The composer stays at the bottom, with no hint line under it. Its bottom row holds the plus
-menu, the Permissions button, the model and reasoning controls and the send button; the Permissions button's chevron
-and the send button's arrow are icons centered on their buttons. The model and reasoning controls show the saved chat
-choice or configured default, rather than a sample selection.
+- **Yellow** when an approval or schedule proposal is waiting.
+- **Red** when ChatGPT isn't signed in or can't be read, when GitHub sign-in expired or was revoked, or when Remote is turned on and lost its connection (red overrides yellow). A disconnected or never-connected GitHub account and a turned-off Remote connection show no warning.
+- **Dismiss the warning** under **Settings** hides current warnings until something new happens (like a new approval or a new sign-out), without dismissing the underlying item. Reloading the page brings dismissed warnings back. The ChatGPT sign-in warning can't be dismissed because chats can't run without it.
 
-The plus menu uploads photos or files. A message accepts at most six attachments, up to 10 MB each.
-Photos retain their existing resizing and image checks. File uploads support UTF-8 text, Markdown, YAML,
-JSON, CSV, logs, Python/JavaScript source, HTML/CSS/XML source, and PDF headers. Binary text and unsupported
-extensions are refused. Documents remain passive files: they are never executed or rendered in the page,
-and downloads use attachment disposition, no-sniff and a sandboxed content policy. They are stored privately
-with the message; Codex receives their validated paths and may read relevant contents as part of that task.
-PDF acceptance does not promise a particular extraction tool. Draft attachments stay in the browser until
-Send. Archiving a chat hides it from recent conversations without deleting its session or attachments;
-Archived chats can restore it. Delete remains a separate action.
+Screen readers announce the active warning on the Settings and conversations buttons. The page catches ChatGPT or GitHub sign-outs on the next status poll (within 5 minutes) and schedule proposals within 1 minute.
+
+The integration's status only shows as a banner at the top of the chat when it needs you. While a task runs, **Stop** replaces the running indicator on that turn, and the send button queues messages even if you already have text or attachments in the composer. On phones, a slim top bar holds the conversations button, title, and chat menu, with the status rows at the bottom of the drawer. The composer stays pinned at the bottom with no hint line underneath; its bottom row holds the plus menu, **Permissions** button, model/reasoning chip, and send button (showing saved or default settings rather than placeholders).
+
+Draft attachments stay in the browser until you click Send. See [Attaching images](#attaching-images) for upload limits, photo resizing, supported document types, and storage. Documents remain passive files: they are never executed or rendered in the page, and downloads use attachment disposition, no-sniff, and a sandboxed content policy. Codex receives their validated paths and can read them during that turn; PDF acceptance doesn't guarantee a specific PDF extraction tool. Archiving a chat hides it from recent chats without deleting its session or attachments, and you can restore it from **Archived chats** anytime.
 
 ### Permission modes
 
-The Permissions button offers the three modes of the ChatGPT desktop app, and Read only. Each mode is only
-Codex's own settings, passed when the app starts Codex for the chat's next turn. The app adds no rule of its
-own to any of them.
+The **Permissions** button offers the three modes from the ChatGPT desktop app plus **Read only**. Each mode passes Codex's own settings when starting a turn; the app adds no extra rules of its own.
 
 | Mode | Codex settings | A change that needs permission |
 |---|---|---|
 | Ask for approval | sandbox `workspace-write`, `approval_policy = "on-request"`, `approvals_reviewer = "user"` | Codex asks you |
-| Approve for me | as Ask for approval, with `approvals_reviewer = "auto_review"` | Codex's reviewer allows or denies it; it does not ask you |
+| Approve for me | as Ask for approval, with `approvals_reviewer = "auto_review"` | Codex's reviewer allows or denies it; it doesn't ask you |
 | Read only | sandbox `read-only`, `on-request`, `user` | Codex asks you |
-| Full access | sandbox `danger-full-access`, `approval_policy = "never"` | runs without a question |
+| Full access | sandbox `danger-full-access`, `approval_policy = "never"` | runs without asking |
 
-- The app's `codex_sandbox` option stays the limit: when it is `read-only`, Ask for approval and Approve for me chats run in
-  the read-only sandbox too. Full access does not follow that option: an administrator confirmed its warning, so
-  it runs without the sandbox. A Full access chat saves per-file backups with every value of the option.
-- Read only limits files and commands. A Home Assistant tool call is not a file or a command, so a device change
-  in a Read only chat still happens only after you answer yes on Codex's request.
-- In Approve for me the chat shows each review: "Auto-review is checking a command", then whether it allowed it, the
-  risk level and the reviewer's reason. The reviewer also answers for locks and messages; that is Codex's model.
-- **Full access** is off until an administrator turns it on in **Settings > Full access** and confirms a warning.
-  While it is on, **Full access** shows in bold in a chat's Permissions menu, and a schedule can have it too. Turning it off returns every chat set to Full access to Ask for approval. While Full
-  access is on, a ChatGPT app thread can also ask for it; the app never sees those threads, so such a thread can
-  mix the settings (for example "never ask" with `workspace-write`). No mix reaches further than Full access itself.
-  A turn that is running when the switch goes off finishes in Full access; the chat's next turn runs in Ask for approval.
-- From **0.6.0**, a new chat on the page starts in the mode picked last, in a saved chat or a new one. The worker keeps
-  it in `/data` next to the last model, so it is the same in every browser, also while an option sets the model. Full
-  access is never kept: after it, a new chat starts in the mode picked before it. With no pick yet, or a kept value
-  that cannot be read, a new chat starts in Ask for approval. Existing chats, scheduled runs, the ChatGPT app, and
-  Home Assistant actions or API calls that send no mode do not follow the kept mode.
-- A scheduled run uses its schedule's own mode, any of the four ([Scheduled runs](#scheduled-runs)). While the Full
-  access switch is off, a Full access schedule runs in Ask for approval.
-- A queued message keeps the choice submitted with it. Camera and Plan mode are not offered in this build.
+- The app's `codex_sandbox` option still caps **Ask for approval** and **Approve for me**: when `codex_sandbox` is `read-only`, those two modes also run in the `read-only` sandbox. **Full access** ignores `codex_sandbox` because an administrator confirmed its warning, and it still saves per-file backups in `/homeassistant` regardless of `codex_sandbox`.
+- **Read only** restricts files and shell commands, not Home Assistant MCP tool calls. Device or service changes in a **Read only** chat still require you to allow Codex's permission request.
+- In **Approve for me**, the chat prints each review ("Auto-review is checking a command", whether it allowed it, risk level, and reason). Codex's reviewer model also decides on locks and messages.
+- **Full access** stays off until an administrator enables it in **Settings** > **Full access** and confirms the warning. While on, **Full access** appears in bold in the chat's Permissions menu and can be chosen for schedules. Turning it off reverts every chat set to **Full access** back to **Ask for approval** (a turn already running finishes in **Full access**, and the next turn uses **Ask for approval**). While **Full access** is on, a Remote Control thread in the ChatGPT app can also ask for it; because the worker doesn't see remote threads, such a thread can mix settings (like `"never"` approval with `workspace-write`), though never beyond **Full access** itself.
+- New chats on the page start in whichever permission mode you picked last (saved in `/data` next to the last model so every browser shares it, even when an app option pins the model). **Full access** is never remembered for new chats: after using it, the next new chat goes back to the mode picked before it (or **Ask for approval** if none was saved or the saved file can't be read). Existing chats, scheduled runs, ChatGPT app threads, and Home Assistant actions or API calls that omit a mode don't use this remembered mode.
+- Scheduled runs use the schedule's own mode ([Scheduled runs](#scheduled-runs)), falling back to **Ask for approval** if set to **Full access** while the Settings switch is off.
+- Queued messages keep the permission mode sent with them. Camera and Plan mode aren't offered in this build.
 
-A chat's menu holds Rename, Pin chat, Share, Schedule, Select chats, Archive and Delete ([Managing chats](#managing-chats)). The **/status**
-command in the message box puts a Status table below the last message: the model, its thinking time and its Fast
-setting, the permissions, how full this chat is, the plan, the working folder and the instructions file.
+Typing `/status` in the message box inserts a status table below the last message showing the model, reasoning level, Fast setting, permissions, context usage, plan, working folder, and instructions file.
 
-Remote connection opens a separate view for Off, Starting, Ready and Error. Pairing uses two
-different protocol fields: the manual code for typing, and the opaque code for the Continue in ChatGPT URL
-and its QR. The manual code is never substituted into the URL. If only a manual code is available, the QR holds
-that code and there is no app link. The QR has a four-module quiet zone at every width. Codes,
-URLs and QR images remain limited to verified Ingress administrators; API tokens alone cannot read them
-or start pairing. No live account enrollment or device handoff is implied by local rendering tests.
+Remote connection opens a separate view for Off, Starting, Ready, and Error states. Pairing uses two separate protocol fields: a manual code for typing, and an opaque code for the Continue in ChatGPT URL and QR code (never substituting the manual code into the URL). If only a manual code is available, the QR code holds that code and no app link is shown. The QR code always keeps a four-module quiet zone. Codes, URLs, and QR images are restricted to verified Ingress administrators; API tokens alone can't read them or start pairing. Local rendering tests don't enroll an account or hand off a live device.
 
-Settings → Workspace instructions → Workspace rules opens a separate editor. The file is read only when that editor
-opens, and Save remains an explicit action. Existing account, diagnostic and scheduling controls remain in
-Settings. Version 0.4.0 removed **Advanced** with its **Browser permissions** part, with the dashboard browser. The
-**Add-on configuration** row at the foot of Settings opens the app's Configuration tab in Home Assistant
-(`/config/app/<slug>/config`), where the plain options are set. When Supervisor cannot name the app, the row
-is not a link and says to open the Configuration tab from the Home Assistant settings.
-
+**Settings** > **Workspace instructions** > **Workspace rules** opens a separate editor that reads `AGENTS.md` only when opened and writes only when you click **Save**. The **Add-on configuration** row at the bottom of **Settings** links to Home Assistant's Configuration tab (`/config/app/<slug>/config`) for app options; if Supervisor can't identify the app slug, it stays plain text telling you to open Configuration from Home Assistant settings.
 
 ### Checking Codex account access
 
-You need a ChatGPT account with Codex access. The app cannot confirm access from a passive check; it warns
-when the sign-in is missing or explicitly expired, and a successful task confirms access for that sign-in.
+You need a ChatGPT account with Codex access. The app can't confirm Codex entitlement passively: it warns when sign-in is missing or explicitly rejected, and a successful turn confirms access for that sign-in.
 
-A ChatGPT account with Codex access is required. OpenAI's [availability page](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan),
-read November 13, 2026, includes Codex across ChatGPT plans, including Free and Go; usage limits and workspace
-settings still apply. Codex Cloud eligibility is separate from the local CLI used by this app.
+According to OpenAI's [availability page](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) (checked November 13, 2026), Codex is included across ChatGPT plans including Free and Go, subject to plan limits and workspace settings. Codex Cloud eligibility is separate from the local CLI used by this app.
 
-The pinned CLI does not expose a documented boolean for account entitlement in `account/read`.
-Its rate-limit reader reports ordinary usage eligibility, which may also reflect exhausted allowance,
-and converts backend failures into a generic RPC error. A denied usage read cannot establish that the
-account lacks Codex access. The worker checks sign-in state on every status read and passively refreshes it at startup and at least
-daily while idle. Busy checks retry on the next minute; signing in also forces the existing passive usage
-read, whose plan enum supplies informational Status text. No task is submitted to check an account.
+The bundled CLI doesn't provide an entitlement boolean in `account/read`. Its rate-limit reader only reports usage eligibility (which can fail when allowance is exhausted) and turns backend failures into generic RPC errors, so a denied usage read doesn't prove the account lacks Codex access. The worker checks sign-in state on every status read and runs a passive refresh at startup and at least daily while idle (retrying every minute if busy; signing in also triggers the passive usage read to populate informational Status text). No model task is ever run just to check an account.
 
-The existing Home Assistant sign-in Repair appears only for signed-out or known expired/rejected sign-in
-state, and clears on a good sign-in or a successful task using the same credentials. Unknown state raises
-nothing. The passive readers recognize explicit revoked-token markers and the pinned refresh-token expired, reused and invalidated codes and their exact user-facing messages; generic HTTP errors, quota exhaustion and plan names do not imply missing access. No distinct
-task-level entitlement error was verified, so no entitlement mapping is added. Task sign-in failures now use
-the same explicit rejection signals as passive checks, plus the exact observed revocation phrase
-`workspace routing discovery unauthorized (401)`; generic task HTTP failures do not raise the Repair. The page shows no line about confirmed or unconfirmed access; it names only a sign-in to do.
+The Home Assistant sign-in Repair only appears when signed out or when Codex reports an explicit expired, reused, invalidated, or revoked token signal, and clears upon a new sign-in or successful task with the same credentials. Unknown states never raise the Repair. Passive checks recognize explicit revoked-token markers and pinned refresh-token expired/reused/invalidated codes and messages; generic HTTP 401/403 errors, quota exhaustion, network errors, and plan names don't mean missing access. Task failures use the same explicit rejection signals plus the observed revocation phrase `workspace routing discovery unauthorized (401)`; generic task HTTP failures don't raise the Repair. The chat page shows no confirmed/unconfirmed line and only prompts when you need to sign in.
 
-Passive usage failures treat generic HTTP 401/403, rate exhaustion and network errors as unknown, not expired sign-in. Only explicit Codex sign-in rejection signals can raise the sign-in Repair. Status exposes fixed usage-error messages with `rate_limits_error_category` (`unavailable`, `sign_in_rejected` or `missing_window`); raw upstream errors and failed-read excerpts are omitted, including older cached failures.
-A real successful turn can confirm access for its current sign-in; changing credentials invalidates that
-confirmation and cached plan information. The new metadata cache retains no account email, token or raw error.
+Status exposes fixed usage-error messages with `rate_limits_error_category` (`unavailable`, `sign_in_rejected`, or `missing_window`), omitting raw upstream errors and failed-read excerpts (including older cached ones). A successful turn confirms access for the current sign-in; changing credentials clears that confirmation and cached plan info. The metadata cache stores no email address, token, or raw error.
 
-Source: [account type at rust-v0.166.0](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L18-L38),
-[rate-limit errors](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/app-server/src/request_processors/account_processor.rs#L1171-L1218),
-and [usage eligibility](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/backend-client/src/client/rate_limit_resets.rs#L34-L66).
-
-The daily reader's refresh-code mapping follows
-[login/src/auth/manager.rs:1760](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1760-L1772).
-Plan labels follow [protocol/src/account.rs](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/protocol/src/account.rs#L10-L50).
-The [task error enum](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/protocol/src/protocol.rs#L2052-L2090)
-separates authentication and limits but supplies no verified, distinct missing-Codex-entitlement signal.
-
-The exact user-facing refresh messages are pinned at
-[login/src/auth/manager.rs:224-226](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L224-L226).
-The new daily reader never clears a remembered rejection; a new sign-in or successful matching turn does.
+Source: [account type at rust-v0.166.0](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L18-L38), [rate-limit errors](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/app-server/src/request_processors/account_processor.rs#L1171-L1218), [usage eligibility](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/backend-client/src/client/rate_limit_resets.rs#L34-L66), [refresh-code mapping](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1760-L1772), [plan labels](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/protocol/src/account.rs#L10-L50), [task error enum](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/protocol/src/protocol.rs#L2052-L2090), and [exact refresh messages](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L224-L226). The daily reader never clears a remembered rejection; only a fresh sign-in or a successful matching turn does.
 
 #### Sign-in expiry notices
 
-The pinned Codex CLI does not provide a reliable end time for the ChatGPT sign-in. An access token's
-`exp` claim is the expiry of a refreshable access token, not the end of the sign-in. At
-[rust-v0.166.0, `token_data.rs:157-161`](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/token_data.rs#L157-L161),
-Codex parses that claim; its
-[proactive refresh check](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L3333-L3351)
-requests renewal near that expiry. If no usable expiry is present, `last_refresh` instead schedules
-a refresh after eight days, using the
-[refresh interval constants](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L221-L222).
-Neither value tells us when the owner must sign in again.
+The bundled Codex CLI provides no reliable expiration time for a ChatGPT sign-in. An access token's `exp` claim is only the expiry of a refreshable access token, not when the user must sign in again. At [rust-v0.166.0, `token_data.rs:157-161`](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/token_data.rs#L157-L161), Codex reads `exp` and its [proactive refresh check](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L3333-L3351) refreshes near that expiry; without a usable expiry, `last_refresh` schedules a refresh after 8 days using [refresh interval constants](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L221-L222).
 
-The stored [token record](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/token_data.rs#L10-L34),
-[auth record](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/storage.rs#L48-L61)
-and [refresh response](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1786-L1791)
-expose no refresh-token lifetime or guaranteed sign-in deadline. A successful refresh
-[persists the renewed tokens](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L3417-L3455).
-An expired, reused or revoked refresh grant is learned from the
-[refresh rejection](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1735-L1783),
-not from an advance end time.
+Neither the stored [token record](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/token_data.rs#L10-L34), [auth record](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/storage.rs#L48-L61), nor [refresh response](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1786-L1791) exposes a refresh-token lifetime or sign-in deadline. A successful refresh [saves the renewed tokens](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L3417-L3455), and expired, reused, or revoked grants are only discovered from a [refresh rejection](https://github.com/openai/codex/blob/6ff1e1ca3b30/codex-rs/login/src/auth/manager.rs#L1735-L1783).
 
-For that reason, Status has no sign-in expiry timestamp, and the integration provides no expiry
-sensor or guessed 72-hour, 24-hour or 6-hour warning tiers. It retains the existing signed-out or
-explicitly rejected sign-in Repair described above, clearing after renewal is confirmed. The add-on
-sends no advance-expiry push. Expiry estimation adds no credential-file reader, token decoder
-or model task.
+Because no advance deadline exists, Status has no sign-in expiry timestamp, the integration offers no expiry sensor or guessed 72-hour/24-hour/6-hour warning tiers, and the app sends no advance-expiry push notification. It keeps the sign-in Repair described above without adding a credential-file reader, token decoder, or model task.

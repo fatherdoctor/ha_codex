@@ -15,20 +15,22 @@ import json
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
+import hass_mcp
 import policy
 import scheduling
 import test_backups as whole_runs
-import test_ha_call as ha_calls
 import tool_threads
+from app_folders import isolated_app_folders
 from app_server_fixture import StubAppServer
 from approvals import COMMAND_APPROVAL, FILE_APPROVAL, AppServerSession, decision_result
-from ha_call import HomeAssistantCall
+from ha_data import DataError
 from test_approvals import Transport
 from test_scheduling import NOW, proposal
 from test_tool_card import QUESTION, tool_params
@@ -56,10 +58,52 @@ def page_task(**fields):
             **fields}
 
 
+class Launched(BaseException):
+    """Stops run_task at the moment it starts Codex, so the test can read what it would have started."""
+
+
 class LaunchParityTests(unittest.TestCase):
     """run_task starts a scheduled run with the command line of a chat on the page."""
 
-    launch = ha_calls.RunTaskLaunchTests.launch
+    def launch(self, task_source):
+        """Run run_task up to the moment it starts Codex; return the command line, the environment and the exchange."""
+        task = {"task_id": "t", "turns": [], "status": "queued", "task_source": task_source,
+                "chat_settings": server.DEFAULT_CHAT_SETTINGS}
+        started = {}
+
+        def popen(args, env, **_):
+            started.update(args=args, env=env)
+            raise Launched
+
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        replaced = {
+            "tasks": {"t": task}, "get_run_dir": temp,
+            "read_options": {}, "task_options": {}, "codex_backup_dir": None, "model_pin_error": "",
+            "sandbox_readiness": {"required": False, "ready": True},
+        }
+        quiet = ("record_diagnostic", "write_task_log", "update_task", "note_task_sign_in", "start_activity",
+                 "start_phase")
+        with ExitStack() as stack:
+            # Beginning an exchange saves the chat through the store, so the store's folders are the test's own.
+            stack.enter_context(isolated_app_folders(server, temp))
+            for name, value in replaced.items():
+                if name == "tasks":
+                    stack.enter_context(patch.dict(server.tasks, value, clear=True))
+                else:
+                    stack.enter_context(patch.object(server, name, return_value=value))
+            for name in quiet:
+                stack.enter_context(patch.object(server, name))
+            # Switching the documentation copy is one method of the worker's documentation object.
+            stack.enter_context(patch.object(server.ha_docs, "prepare"))
+            stack.enter_context(patch.object(server.ha_data, "set_exchange_info"))
+            stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=popen))
+            with self.assertRaises(Launched):
+                server.run_task("t", "Turn off the kitchen ceiling.")
+            # run_task began this chat's data exchange before it started Codex.
+            started["begun"] = "t" in server.ha_data.capabilities
+        # The worker's data service is one instance for every chat, so this exchange ends with the test.
+        self.addCleanup(server.ha_data.end, task["task_id"])
+        return started
 
     def test_a_scheduled_run_starts_with_the_page_chats_command_line(self):
         self.assertEqual(self.launch("schedule")["args"], self.launch("page")["args"])
@@ -70,36 +114,41 @@ class LaunchParityTests(unittest.TestCase):
         self.assertNotIn("HA_CALL_CAPABILITY", started["env"])
         self.assertNotIn("CAPABILITY", " ".join(started["args"]))
 
-class WorkerGateTests(ha_calls.CallTestCase):
-    """Behind the socket, the worker sends a scheduled run's call under the same conditions as a page chat's."""
+
+class WorkerGateTests(unittest.TestCase):
+    """The data socket serves a scheduled run's exchange_info under the same conditions as a page chat's."""
 
     def setUp(self):
-        super().setUp()
-        self.store.tasks["run"] = scheduled_task(task_id="run")
+        patcher = patch.dict(server.tasks, {"run": scheduled_task(task_id="run", current_turn_id="turn")}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server.ha_data.begin("run")
+        self.addCleanup(server.ha_data.end, "run")
+        server.ha_data.set_exchange_info("run", {"backup_folder": "example-folder"})
         tool_threads.CHATS.bind("run", THREAD)
         self.addCleanup(tool_threads.CHATS.release, "run")
-        self.addCleanup(tool_threads.CHATS.release, "t1")
 
-    def call(self):
-        return self.calls.dispatch({"thread_id": THREAD, "arguments": tool_params()})
+    def exchange(self):
+        """One exchange_info request of a scheduled run. The worker's data socket answers a request of a chat with no
+        running exchange (ha_data.HomeAssistantData.serve) with one "unavailable" line."""
+        try:
+            return server.ha_data.dispatch({"operation": "exchange_info", "thread_id": THREAD})
+        except DataError as error:
+            self.assertEqual(str(error), "No running exchange for this chat")
+            return {"status": "unavailable", "message": "Invalid or expired data request"}
 
-    def test_a_running_scheduled_run_sends_its_call(self):
-        self.calls.begin("run")
-        self.assertEqual(self.call()["status"], "ok")
-        self.assertEqual(len(self.fake.requests), 1)
-        self.assertTrue(self.fake.requests[0]["url"].endswith("/light/turn_off"))
+    def test_a_running_scheduled_run_reads_its_exchange_info(self):
+        answer = self.exchange()
+        self.assertEqual((answer["status"], answer["operation"]), ("observed", "exchange_info"))
+        self.assertEqual(answer["backup_folder"], "example-folder")
 
-    def test_a_scheduled_run_that_ended_sends_nothing(self):
-        self.calls.begin("run")
-        self.calls.end("run")
-        self.assertEqual(self.call()["status"], "unavailable")
-        self.assertEqual(self.fake.requests, [])
+    def test_a_scheduled_run_that_ended_reads_nothing(self):
+        server.ha_data.end("run")
+        self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
-    def test_a_cancelled_scheduled_run_sends_nothing(self):
-        self.calls.begin("run")
-        self.store.tasks["run"]["cancellation_requested"] = True
-        self.assertEqual(self.call()["status"], "unavailable")
-        self.assertEqual(self.fake.requests, [])
+    def test_a_cancelled_scheduled_run_reads_nothing(self):
+        server.tasks["run"]["cancellation_requested"] = True
+        self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
 
 class ModeTestCase(unittest.TestCase):
@@ -172,10 +221,10 @@ def codex_requests(thread, turn):
     context = {"threadId": thread, "turnId": turn}
     return {
         "tool": [{"id": 71, "method": "mcpServer/elicitation/request", "params": {
-            **context, "serverName": "home_assistant_call", "mode": "form",
+            **context, "serverName": hass_mcp.SERVER_NAME, "mode": "form",
             "message": QUESTION, "requestedSchema": {"type": "object", "properties": {}},
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
-                      "tool_params": tool_params()}}}],
+            # A write tool is in the approval mode "prompt", so Codex offers no session answer.
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": tool_params()}}}],
         "command": [{"id": 72, "method": COMMAND_APPROVAL, "params": {
             **context, "itemId": "command", "startedAtMs": 1, "command": "touch /other/file", "cwd": "/homeassistant",
             "reason": "Make a file"}}],
@@ -201,8 +250,8 @@ def tool_meta(arguments, **fields):
     return {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments, **fields}
 
 
-# Codex's question before a call of the tool that changes an app (add-on).
-APP_QUESTION = 'Allow the home_assistant_call MCP server to run tool "app"?'
+# Codex's question before a call of a write tool of the bundled Home Assistant MCP server.
+RESTART_QUESTION = f'Allow the {hass_mcp.SERVER_NAME} MCP server to run tool "restart_ha"?'
 
 
 # Each refused step: Codex's messages, the texts its words hold, and the texts they do not hold.
@@ -217,17 +266,17 @@ REFUSED_STEPS = {
         asking("command", command="curl -H 'Authorization: Bearer invented-token' https://example.test"),
         ["curl", "[redacted]"], ["invented-token"]),
     "a missing command": (asking("command", command=None), ["command"], ["shown below", "`"]),
-    "a tool with no service": (
+    "a service call with no domain or service": (
         asking("tool", _meta=tool_meta({"note": "Porch", "level": 4})),
-        ["home_assistant_call.call", '"note": "Porch"', '"level": 4'], ["shown below"]),
-    "a change of an app": (
-        asking("tool", message=APP_QUESTION, _meta=tool_meta({"action": "update", "slug": "example_app"})),
-        ["Update the app example_app."], ["shown below"]),
+        [f"{hass_mcp.SERVER_NAME}.call_service_tool", '"note": "Porch"', '"level": 4'], ["shown below"]),
+    "a restart of the host": (
+        asking("tool", message=RESTART_QUESTION, _meta=tool_meta({})),
+        ["Restart Home Assistant."], ["shown below"]),
     "a dashboard tool": (
-        asking("tool", serverName="home_assistant_mcp",
-               message='Allow the home_assistant_mcp MCP server to run tool "add_card"?',
+        asking("tool", serverName=hass_mcp.SERVER_NAME,
+               message=f'Allow the {hass_mcp.SERVER_NAME} MCP server to run tool "add_card"?',
                _meta=tool_meta({"url_path": "dashboard-test", "card": {"type": "markdown"}})),
-        ["home_assistant_mcp.add_card", '"type": "markdown"'], ["shown below"]),
+        [f"{hass_mcp.SERVER_NAME}.add_card", '"type": "markdown"'], ["shown below"]),
     "a tool of a ChatGPT app": (
         asking("tool", serverName="codex_apps", message='Allow GitHub to run tool "create_issue"?',
                _meta=tool_meta({"title": "Porch"}, connector_name="GitHub")),
@@ -317,11 +366,10 @@ class NeedsYesTests(ModeTestCase):
                         session.decide(record["approval_id"], "allow")
             self.assertEqual(len(self.answers()), 3)
 
-    def test_a_scheduled_run_is_refused_an_app_change_at_once(self):
-        """A question of the app tool that reaches the worker is refused like the call tool's: nobody answers."""
+    def test_a_scheduled_run_is_refused_a_restart_at_once(self):
+        """A question about another write tool that reaches the worker is refused like the service call's."""
         self.full_access.return_value = True
-        message = asking("tool", message=APP_QUESTION,
-                         _meta=tool_meta({"action": "install", "slug": "example_app"}))[-1]
+        message = asking("tool", message=RESTART_QUESTION, _meta=tool_meta({}))[-1]
         for name, background_mode in SCHEDULE_MODES.items():
             with self.subTest(mode=name):
                 saved = []
@@ -330,8 +378,8 @@ class NeedsYesTests(ModeTestCase):
                 self.assertEqual(self.answers(), [{"id": message["id"], "result": decision_result("tool", "deny")}])
                 self.assertFalse(session.waiting_for_user())
                 record = saved[-1][-1]
-                self.assertEqual((record["tool"], record["status"]), ("home_assistant_call.app", "needs_yes"))
-                self.assertEqual(record["confirmation"]["what"], "Install the app example_app.")
+                self.assertEqual((record["tool"], record["status"]), (f"{hass_mcp.SERVER_NAME}.restart_ha", "needs_yes"))
+                self.assertEqual(record["confirmation"]["what"], "Restart Home Assistant.")
                 with self.assertRaises(LookupError):
                     session.decide(record["approval_id"], "allow")
 

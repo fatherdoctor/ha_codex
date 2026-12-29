@@ -161,7 +161,7 @@ class BubblewrapCompatibilityTests(unittest.TestCase):
         for path in private_files:
             masks += ["--ro-bind", "/dev/null", str(path)]
         self.assertEqual(record["args"], ["--cap-drop", "ALL", *args[:6], *masks, *args[6:]])
-        # The owner's secrets.yaml and Home Assistant's sign-in files stay readable, as in the Claude add-on.
+        # The owner's secrets.yaml and Home Assistant's sign-in files stay readable.
         for path in config_files:
             with self.subTest(path=path.name):
                 self.assertNotIn(str(path), record["args"])

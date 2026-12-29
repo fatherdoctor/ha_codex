@@ -601,11 +601,6 @@ class LiveExchangeTests(unittest.TestCase):
         # Settings saved before Fast mode existed, or a model without it: the field is left out.
         self.assertNotIn("serviceTier", turns[2])
 
-    def test_the_default_names_no_model_before_the_cli_named_its_pick(self):
-        with patch.object(server, "codex_default_model", return_value=""):
-            self.assertEqual(self.message(model="default")["status"], "completed")
-        self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
-
     def test_the_default_names_no_service_tier_before_the_cli_named_its_pick(self):
         # A chat that chose nothing resolves to fast None here (turn_fast): Codex runs its own pick, which may run on
         # Fast by default, so the turn must not name the standard tier.

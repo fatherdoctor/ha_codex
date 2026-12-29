@@ -1,74 +1,47 @@
 # Updates and rollback
 
-How a release reaches a Home Assistant install, how it is tested before it is tagged, and how a bad release is
-undone with no action on the install.
+How a release reaches your Home Assistant, how it's tested before tagging, and how a bad release is undone without manual steps on your install.
 
 ## How an update reaches an install
 
-This repository is a Home Assistant app (add-on) repository: `repository.yaml` at the root and the app in
-`codex-cli-worker/`. An install subscribes to it once (**Settings** > **Apps** > **Install app** > menu >
-**Repositories**, add `https://github.com/fatherdoctor/ha_codex`). From then on the Supervisor reads
-`codex-cli-worker/config.yaml` on the default branch, and when its `version` is newer than the installed one, offers
-the update. The app is not built on the install: `config.yaml` names an image (`ghcr.io/fatherdoctor/codex-cli-worker`)
-and the Supervisor pulls the tag equal to the version, which the release workflow builds and publishes when a
-`v<version>` tag is pushed.
+This repository is a Home Assistant app (add-on) repository: `repository.yaml` sits at the root and the app lives in `codex-cli-worker/`. Once you add `https://github.com/fatherdoctor/ha_codex` under **Settings** > **Apps** > **Install app** > menu > **Repositories**, Supervisor watches `codex-cli-worker/config.yaml` on the default branch. When its `version` is newer than the installed one, Supervisor offers the update.
 
-So the order of a release is fixed: the version change merges to `main`, the tag is pushed, the workflow publishes the
-images and the HACS ZIP. Until the images exist, an install that sees the new version cannot pull it; publish the tag
-soon after the merge. The app image and the GitHub release with the HACS ZIP are separate results of that workflow:
-a version can have its image and no release. The app's own install of the integration needs only the image.
+The app isn't built on your Home Assistant machine. `config.yaml` points to `ghcr.io/fatherdoctor/codex-cli-worker`, and Supervisor pulls the image tag matching the version. Pushing a `v<version>` tag triggers the release workflow, which builds and publishes both the container images and the HACS/Marketplace ZIP (`codex_cli.zip`).
 
-The integration (`custom_components/codex_cli`) carries the same version and updates through HACS from the release's
-`codex_cli.zip`.
+Because of that, releases follow a fixed order: merge the version change to `main`, push the tag, and wait for the workflow to publish the images and release ZIP. Until the image exists, Home Assistant can see the new version number but can't pull it, so push the tag soon after merging. The app image and the GitHub release with `codex_cli.zip` are separate outputs: a version can have a published image without a GitHub release, and the app's built-in integration install only needs the image.
+
+The integration (`custom_components/codex_cli`) uses the same version number and updates through the Marketplace or HACS from the release's `codex_cli.zip` (or automatically from the app image when **Install the integration** is on).
 
 ## Versions
 
-A stable version has three numbers: `0.4.0`. The first two versions had four (`0.1.81.2`), and the release script
-still accepts that form. A beta version has three numbers, then `-beta.` and a number: `0.4.0-beta.1`. A beta never
-has four numbers, because Home Assistant cannot compare `0.1.81.3-beta.1` with `0.1.81.3`. A beta comes before the
-stable version with the same numbers: `0.4.0-beta.2` is older than `0.4.0`.
+A stable version has three numbers, such as `0.4.0`. Four-number versions (`0.1.81.2`) were used on the earliest fork builds and are still accepted by the release script. A beta version has three numbers followed by `-beta.` and a number, such as `0.4.0-beta.1`. Betas never use four numbers, because Home Assistant can't compare `0.1.81.3-beta.1` against `0.1.81.3`. A beta sorts before the stable version with the same numbers (`0.4.0-beta.2` is older than `0.4.0`).
 
-`fork_release.py` refuses a stable version that is not newer than every stable tag. It refuses a beta that is not
-newer than every tag, stable or beta. So a stable fix can be released while a newer beta is out. A rollback is
-always a stable version.
+`scripts/fork_release.py` refuses any stable version that isn't newer than every stable tag, and refuses any beta that isn't newer than every tag (stable or beta). That lets you ship a stable fix while a newer beta is out. A rollback is always a stable version.
 
-The release workflow publishes the app image under the version. A stable tag also moves the `latest` image tag, and
-a beta tag moves `beta`. Any other build, also a manual build of a tag, gets `branch-<name>` and never moves
-`latest` or `beta`. So a manual rebuild of an older beta cannot move `beta` back.
+The release workflow tags every app image with its version. A stable tag also moves the `latest` image tag, and a beta tag moves `beta`. Any other build, including a manual build of a tag, uses `branch-<name>` and never moves `latest` or `beta`, so rebuilding an older beta won't move `beta` backward.
 
 ## Beta builds: for the maintainer only
 
-There is no public beta. A beta build is for the maintainer only, who may try it before a stable release. A stable
-release does not need one. Do not point users to the beta address.
+There is no public beta. Beta builds are only for the maintainer to test before a stable release. A stable release doesn't require one. Never point users to the beta repository URL.
 
-A beta is released from the `beta` branch. Its address is `https://github.com/fatherdoctor/ha_codex#beta`. The
-Supervisor treats that address as a different repository from the stable one, so the beta is a separate app:
+Betas are released from the `beta` branch at `https://github.com/fatherdoctor/ha_codex#beta`. Supervisor treats that URL as a separate repository, so the beta is a separate app:
 
-- It has its own entry in the app store. On the `beta` branch, `repository.yaml` names it
-  `Codex for Home Assistant (beta)`.
-- It has its own data. It starts with no sign-in, no conversations and no settings.
-- Never install it next to the stable app. The integration then cannot tell which app to talk to.
-- To go back, uninstall the beta app, remove the `#beta` repository, and install the stable app. The stable app
-  starts empty too.
+- It has its own store entry (`Codex for Home Assistant (beta)` from `repository.yaml` on `beta`).
+- It has its own data folder and starts empty, with no sign-in, chats, or settings.
+- Never install it alongside the stable app, or the integration won't know which app to talk to.
+- To switch back, uninstall the beta app, remove the `#beta` repository, and install the stable app (which also starts empty).
 
-The integration's beta is a GitHub pre-release. The Marketplace shows it only when beta versions are turned on for
-**Codex**, and only while it is newer than the newest stable release. Use the beta app with the beta integration of
-the same version.
+The integration's beta is a GitHub pre-release. The Marketplace or HACS shows it only when beta versions are turned on for **Codex for Home Assistant**, and only while it's newer than the latest stable release. Always pair the beta app with the matching beta integration.
 
 ### How `beta` and `main` relate
 
-- Every code and text change merges to `main` first.
-- The `beta` branch is `main` plus four differences: the beta version in `config.yaml` and `manifest.json`, its
-  changelog heading, the `(beta)` name in `repository.yaml`, and the beta's record.
-- To make the next beta, merge `main` into `beta`. Where they conflict, keep the beta's version lines, its changelog
-  entry, the `(beta)` name and its records. Then set the new beta version.
-- A stable fix while a beta is out is released from `main` as usual. A beta install gets it with the next beta,
-  because its own version is newer.
-- The stable release that follows a beta (`0.4.0` after `0.4.0-beta.2`) is made on `main`, which already has every
-  change. `fork_release.py` refuses a stable version whose commit is not on `origin/main`.
+- Every code and documentation change merges to `main` first.
+- The `beta` branch is `main` plus four differences: the beta version in `codex-cli-worker/config.yaml` and `custom_components/codex_cli/manifest.json`, its changelog heading, the `(beta)` name in `repository.yaml`, and the beta's release record.
+- To cut the next beta, merge `main` into `beta`. On conflicts, keep the beta's version lines, changelog entry, `(beta)` name, and records, then set the new beta version.
+- A stable fix while a beta is out ships from `main` as usual. Beta installs pick it up in the next beta, since their version is newer.
+- The stable release after a beta (`0.4.0` after `0.4.0-beta.2`) ships from `main`, which already has every change. `fork_release.py` refuses a stable version whose commit isn't on `origin/main`.
 
-A beta needs a record too, but only for green CI. Its record is on `beta`,
-`release/canary-passes/v<beta version>.json`, and the tag is made from a checkout of `beta`:
+A beta still needs a release record, though only for green CI. Put it on `beta` at `release/canary-passes/v<beta version>.json`, and tag from a checkout of `beta`:
 
 ```json
 {
@@ -82,26 +55,18 @@ A beta needs a record too, but only for green CI. Its record is on `beta`,
 
 ## On the install: auto-update and a backup first
 
-- **Auto-update:** on the app's page, turn on **Auto update**. The Supervisor then installs a new version by itself.
-- **Backup before updating:** a manual update in Home Assistant offers to back up the app first; leave it on. Whether an
-  *automatic* update also takes that backup depends on the Supervisor version in use, so check it for the
-  version you run before relying on it. The backup is the second way back (below), not the first.
-- The app's backup holds its data folder, including the Codex sign-in (`/data/codex-home`), and leaves out the
-  documentation cache, the data cache, `.ssh`, the GitHub sign-in and the files you attached to a message (`/data/chat_uploads`, kept 7 days) (`backup_exclude` in `config.yaml`). Since 0.4 it also holds the
-  chats and their logs (`/data/codex_tasks`). A version before 0.4 looks for them in `/config/codex_tasks`: after a
-  rollback to one, the chats come back only with the app backup taken before the update.
+- **Auto-update:** Turn on **Auto update** on the app's page in Home Assistant so Supervisor installs new versions automatically.
+- **Backup before updating:** A manual update in Home Assistant offers to back up the app first. Leave that on. Whether an *automatic* update also makes a backup depends on your Supervisor version, so check your version before relying on it. Restoring a backup is the fallback if a roll-forward update can't be used.
+- The app backup saves its `/data` folder, including the Codex sign-in (`/data/codex-home`), chats and logs (`/data/codex_tasks`), and schedules (`/data/schedules.sqlite3`). It skips (`backup_exclude` in `config.yaml`) the documentation cache, data cache, `.ssh`, the GitHub sign-in and socket, files attached to messages (`/data/chat_uploads`, kept 7 days), Codex's generated image copies, and `app-server-daemon`. (Releases before 0.4 stored chats under `/config/codex_tasks`, so rolling back to one of those brings chats back only from a pre-update backup.)
 
 ## Before a tag: CI and the update test
 
-A stable release is tagged when two things passed on its commit:
+Before tagging a stable release, two checks must pass on its commit:
 
-- **CI:** every workflow of the release commit is green. The script asks GitHub for the results of that commit, so the
-  commit must be the last one of a push to `main`; GitHub runs nothing for the commits before it.
-- **The update test:** `codex-cli-worker/tests/test_upgrades.py` starts the new version on the data folder of the last
-  release, and the chats, schedules, options and sign-in file are still there. It is part of CI. For a new release,
-  check that its fixture is from the last stable version.
+- **CI:** Every workflow on the release commit is green. `fork_release.py` queries GitHub for that commit's check runs, so the release commit must be the tip of a push to `main` (GitHub doesn't run workflows on earlier commits in a push).
+- **The update test:** `codex-cli-worker/tests/test_upgrades.py` starts the new version on the last release's data folder and checks that chats, schedules, options, and sign-in survive. It runs in CI; before a new release, make sure its fixture matches the last stable version.
 
-Then add the record on `main`, `release/canary-passes/v<version>.json`:
+Next, add `release/canary-passes/v<version>.json` on `main`:
 
 ```json
 {
@@ -113,20 +78,18 @@ Then add the record on `main`, `release/canary-passes/v<version>.json`:
 }
 ```
 
-Then tag:
+Then check and push the tag:
 
 ```bash
-python3 scripts/fork_release.py check-tag 0.6.0   # what would be tagged, and why; changes nothing
+python3 scripts/fork_release.py check-tag 0.6.0   # shows what would be tagged and why; changes nothing
 python3 scripts/fork_release.py tag 0.6.0 --push
 ```
 
-The update test uses invented data. It does not cover the Supervisor's own update, a real ChatGPT or GitHub account,
-or Home Assistant's restart. The next step does.
+The update test uses synthetic data and doesn't cover Supervisor's own update, a real ChatGPT or GitHub account, or Home Assistant's restart. The next step checks those.
 
 ## After the release: the maintainer's update
 
-The maintainer backs up the app, updates it from the app store on their own Home Assistant, restarts Home Assistant
-and checks each of these once. There is no waiting time.
+Back up the app, update it from the app store on your own Home Assistant, restart Home Assistant, and check all eight items once (there's no waiting period):
 
 - sign in;
 - change the model;
@@ -134,10 +97,10 @@ and checks each of these once. There is no waiting time.
 - open and continue a chat from before the update;
 - a schedule runs;
 - GitHub works;
-- the sandbox starts (Codex reads a file with no question);
+- the sandbox starts (Codex reads a file without asking);
 - turn one light on and off.
 
-Then add the result to the same record:
+Add the result to the same release record:
 
 ```json
   "after_update": {
@@ -155,64 +118,49 @@ Then add the result to the same record:
   }
 ```
 
-Write down only what a person did and saw. A check that failed is recorded as `fail`, and one that nobody ran is left
-out. If a check fails, release a fix or [roll back](#rollback-roll-forward-to-the-last-good-code). A later rollback can
-go back to this version only when all eight passed.
+Record only what a person actually ran and observed. Mark any failed check as `fail`, and leave out any check nobody ran. If a check fails, release a fix or [roll back](#rollback-roll-forward-to-the-last-good-code). A future rollback can only target a version where all eight checks passed.
 
-Versions up to 0.5.1 were tested on a separate test machine instead. Their lab records in `release/lab-passes/` stay
-valid as the target of a rollback, but a lab record is not enough for a new release. One version has one record: the
-script refuses a version that has a record in both folders.
+Lab records in `release/lab-passes/` (used up through `0.5.1`) remain valid rollback targets, though they aren't enough for a new release. Each version can have only one record: `fork_release.py` refuses a version present in both folders.
 
 ## What the script refuses
 
-The script refuses a tag when there is no release record or it does not say `pass`; when a check is missing or is not
-`pass`; when the record already holds `after_update`, because nobody can have updated to a version that is not released;
-when GitHub shows a red, running or
-missing check for the commit of a stable release, or does not answer; when the commit is not on the checked-out
-branch, or a stable version's commit is not on `origin/main`; when the app, the integration and the changelog do not
-all say that version at that commit; when the tag already exists; or when the version is not newer than the tags
-named in [Versions](#versions) (the Supervisor only offers a newer version). The tag goes on the
-recorded commit, not on the later commit that added the record.
+`fork_release.py` refuses to tag a version if any of these are true:
+
+- There is no release record, or `result` isn't `"pass"`.
+- A required check is missing or isn't `"pass"`.
+- The record already contains `after_update` (nobody can have updated to a version before it's released).
+- GitHub shows a red, running, or missing required check for a stable commit, or GitHub doesn't answer.
+- The recorded commit isn't on the checked-out branch, or a stable commit isn't on `origin/main`.
+- The app (`config.yaml`), integration (`manifest.json`), and changelog (`CHANGELOG.md`) don't all match that version at that commit, or the changelog still says `(unreleased)` or holds more than one version.
+- The tag already exists.
+- The version isn't newer than the existing tags (see [Versions](#versions)), because Supervisor only offers newer versions.
+
+The tag is placed on the recorded commit, not on the later commit that added the release record.
 
 ## Rollback: roll forward to the last good code
 
-The Supervisor never offers an older version, so a rollback is a new release whose code is the last good one:
+Supervisor never offers an older version, so a rollback is a new release whose code is the last known-good version:
 
 ```bash
 git checkout -b rollback-0.3.8 origin/main
-python3 scripts/fork_release.py rollback 0.3.6 --to 0.3.8   # the version to go back to, and the new version
+python3 scripts/fork_release.py rollback 0.3.6 --to 0.3.8   # version to restore, and the new version
 git commit -m "Roll back to 0.3.6 as 0.3.8"
 # open a pull request titled "Release 0.3.8: roll back to 0.3.6", merge it, then on main:
 python3 scripts/fork_release.py tag 0.3.8 --push
 ```
 
-`rollback` puts `codex-cli-worker/` and `custom_components/` back exactly as they were at `v0.3.6` (files added
-since are removed), sets the new version (without `--to`, the next four-number build: `next_version('0.3.7')` is `0.3.7.1`; `--to` sets a three-number version such as `0.3.8`), adds a changelog entry above the
-existing history, and writes a rollback record. The install takes it as an ordinary update, with no action there.
+`rollback` restores `codex-cli-worker/` and `custom_components/` to how they were at `v0.3.6` (removing files added since then), sets the new version (without `--to`, it picks the next four-number build, e.g. `0.3.7` becomes `0.3.7.1`; `--to` sets a three-number version like `0.3.8`), puts a single rollback entry in the changelog, and writes a rollback record in `release/lab-passes/`. Home Assistant installs it like any normal update, with no steps needed on the device.
 
-A rollback needs no new checks, because its code already ran well: `tag` checks that the version it restores has
-its own record with every check after its update passed (or an old lab record) and its tag, and that the rollback differs from that tag only in the version
-fields and the changelog. Any other change, however small, is refused; that would be a new release and needs its own
-checks. The rollback's own record, which the script writes, stays in `release/lab-passes/`.
+A rollback needs no new tests because its code already ran well on a real Home Assistant. `tag` checks that the target version has its tag and either all eight `after_update` checks or a lab record, and that the rollback differs from that tag only in the version fields and changelog. Any other change is refused as a new release that needs its own checks.
 
-The image is rebuilt from the restored files. The base image and the Codex CLI are pinned by digest and checksum, so
-they are the same; Alpine packages installed in the image are not pinned and can be newer than in the original build.
+The container image is rebuilt from the restored files. The base image and Codex CLI are pinned by digest and checksum so they stay identical; Alpine packages installed during the build aren't pinned and can be newer than in the original build.
 
 ### Stored data
 
-A rollback runs the old code on the data the newer release left behind. A release that changes how the app stores
-anything (conversations, queue, settings, sign-in) must say so in its changelog with a bullet that starts
-`Stored data:`, and say whether older builds still read it. `rollback` stops when a release newer than the target has
-such a bullet; check by hand that the older build copes, then run it again with `--accept-stored-data`. If it does
-not, use the second way.
+A rollback runs older code against data left behind by the newer release. Any release that changes how the app stores data (conversations, queue, settings, or sign-in) must note it in the changelog with a bullet starting with `Stored data:` and say whether older builds can still read it. `rollback` stops if any release newer than the target has that bullet; check by hand that the older build handles the data, then re-run with `--accept-stored-data`. If it doesn't, use the backup method below.
 
-From 0.6 the app maps Home Assistant's configuration folder at `/homeassistant` instead of `/config`. A rollback to
-0.5 maps `/config` again and works: the chats, backups and the change review keep paths relative to the folder, and
-0.5 ignores the marker of the one-time path scan (`/data/config-path-scan.json`). Text that the owner changed to
-`/homeassistant/...` (workspace instructions, the working folder's notes, scheduled prompts) does not work in 0.5;
-change it back to `/config/...` after the rollback.
+From `0.6` onward, the app mounts Home Assistant's configuration folder at `/homeassistant` instead of `/config`. Rolling back to `0.5` mounts `/config` again and works: chats, backups, and the change review use paths relative to that folder, and `0.5` ignores `/data/config-path-scan.json`. However, any text you manually changed to `/homeassistant/...` (in workspace instructions, working folder notes, or scheduled prompts) won't work in `0.5`; change those paths back to `/config/...` after rolling back.
 
 ### The second way: restore the backup
 
-If the roll-forward cannot be used (the stored data changed, or the install cannot reach the update), restore the
-app's pre-update backup from **Settings** > **System** > **Backups**. That needs someone with access to the install.
+If rolling forward isn't possible (because stored data changed incompatibly, or the install can't reach the update), restore the app's pre-update backup under **Settings** > **System** > **Backups**. Someone with access to that Home Assistant install must do this step.
