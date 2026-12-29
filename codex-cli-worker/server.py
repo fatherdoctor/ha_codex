@@ -9,7 +9,6 @@ import binascii
 import copy
 import errno
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -28,7 +27,6 @@ import uuid
 import xml.etree.ElementTree as ET
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-from functools import wraps
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple, TextIO
@@ -63,6 +61,12 @@ import scheduling
 import github_access
 import github_mcp
 from account_access import AccountAccess, rejected_sign_in_error
+# The masks and the door checks (masking.py, request_access.py). The fixed texts come back by name: server.py and the
+# tests keep every moved name reachable as a name of this module.
+from masking import (SENSITIVE_REPLACEMENTS, SHARE_DOUBLE_QUOTED, SHARE_MAX_LINES, SHARE_QUOTED_BODY,  # noqa: F401
+                     SHARE_SECRET_KEY, SHARE_SECRET_REPLACEMENTS, SHARE_SECRET_SEPARATOR, SHARE_SINGLE_QUOTED,
+                     SHARE_STEP_MARKS, Masking)
+from request_access import UNVERIFIED_ACCOUNT, RequestAccess  # noqa: F401 (the tests read UNVERIFIED_ACCOUNT here)
 import safety_block
 import media_files
 import memory_home
@@ -355,13 +359,6 @@ EXCLUDED_SUFFIXES = {
     ".pkl",
     ".ttf",
 }
-SENSITIVE_REPLACEMENTS = [
-    (re.compile(r"(?i)(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[redacted]"),
-    (re.compile(r"(?i)(api[_-]?key['\"\s:=]+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[redacted]"),
-    (re.compile(r"(?i)(token['\"\s:=]+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[redacted]"),
-    # GitHub tokens: classic and App user tokens, and fine-grained personal access tokens.
-    (github_access.GITHUB_TOKEN_RE, "[redacted]"),
-]
 # The labelled-password rule of a chat's steps, log and permission cards (create_approval_session). A value is a quoted
 # text or one word; a !secret reference names an entry of secrets.yaml and holds no value, so it stays readable.
 PASSWORD_LABELS = r"(?:password|passwd|passphrase|client[_-]secret)"
@@ -446,6 +443,30 @@ usage_state: dict[str, Any] = {
 # When the worker started, and when the Codex integration last called it with the API
 # token (None until it has), both on the monotonic clock.
 integration_state: dict[str, float | None] = {"started": time.monotonic(), "seen": None}
+
+# The masks (masking.py) and the door checks (request_access.py). Each holds one class and takes the server names it
+# uses as small functions that read the name at the moment of the call, so a test that replaces a name on server
+# reaches them. The methods are bound here, before their first use below, including use as a decorator.
+masking_engine = Masking(read_options=lambda: read_options(), api_token=lambda: api_token(),
+                         ha_data=lambda: ha_data, known_secret_values=lambda options: known_secret_values(options),
+                         redact=lambda text: redact(text))
+known_secret_values = masking_engine.known_secret_values
+redact = masking_engine.redact
+share_redact = masking_engine.share_redact
+share_step_line = masking_engine.share_step_line
+share_transcript = masking_engine.share_transcript
+access = RequestAccess(
+    ingress_proxy_ip=lambda: INGRESS_PROXY_IP, api_token=lambda: api_token(), ha_token=lambda: ha_token(),
+    admin_cache=lambda: admin_cache, admin_cache_lock=lambda: admin_cache_lock,
+    lookup_ha_users=lambda: lookup_ha_users(), is_ingress_request=lambda: is_ingress_request(),
+    integration_state=lambda: integration_state, admin_cache_seconds=lambda: ADMIN_CACHE_SECONDS,
+    monotonic=lambda: time.monotonic(),
+)
+require_auth = access.require_auth
+is_ingress_request = access.is_ingress_request
+lookup_ha_users = access.lookup_ha_users
+ingress_admin = access.ingress_admin
+require_ingress = access.require_ingress
 
 
 @app.before_request
@@ -1664,34 +1685,6 @@ def expire_saved_approvals(task: dict[str, Any]) -> None:
         for approval in record.get("approvals") or []:
             if approval.get("status") == "pending":
                 approval["status"] = "expired"
-
-
-def known_secret_values(options: dict[str, Any]) -> list[str]:
-    """Return the credentials the app itself holds, the longest first, so one that contains another is hidden whole."""
-    values = {str(options.get("HA_TOKEN") or "").strip(), api_token().strip(),
-              *(str(os.environ.get(name) or "").strip() for name in ("HA_TOKEN", "SUPERVISOR_TOKEN", "HASSIO_TOKEN"))}
-    return sorted(values - {""}, key=len, reverse=True)
-
-
-def redact(text: str, options: dict[str, Any] | None = None) -> str:
-    """Replace the app's own credentials, tool capabilities, and values that look like keys or tokens with [redacted].
-
-    options are the app options that a chat started with; without them the saved options are read.
-    """
-    # No code makes a remote control key (harc_) since 0.4.0, but chat history and logs saved by an earlier version
-    # can hold one. Such a key no longer works; it is still hidden, because a shared file should not show key shapes.
-    redacted = re.sub(r"harc_[A-Za-z0-9_-]{43}", "[redacted]", text)
-    # 0.4.0 removed the lead channel, but its token hash stays in the settings table so that a rollback to 0.3 works,
-    # and a rollback makes an old lead token valid again. Keep hiding it until a later version deletes the hash.
-    redacted = re.sub(r"cxlead_[A-Za-z0-9_-]{64}", "[redacted]", redacted)
-    for value in known_secret_values(read_options() if options is None else options):
-        redacted = redacted.replace(value, "[redacted]")
-    with ha_data.lock:
-        for value in ha_data.capabilities.values():
-            redacted = redacted.replace(value, "[redacted]")
-    for pattern, replacement in SENSITIVE_REPLACEMENTS:
-        redacted = pattern.sub(replacement, redacted)
-    return redacted
 
 
 def clean_cli_text(text: str) -> str:
@@ -3330,37 +3323,6 @@ def integration_status() -> dict[str, str]:
         else:
             state = "not_connected"
     return {"state": state, "version": version or "", "minimum_version": MIN_INTEGRATION_VERSION}
-
-
-def require_auth(func):
-    """Make a route require the worker API token, except for requests that come through Home Assistant Ingress."""
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        """Run the route only for an Ingress request or one that carries the worker API token."""
-        if is_ingress_request():
-            return func(*args, **kwargs)
-        expected = api_token()
-        if not expected:
-            return jsonify({"ok": False, "error": "worker API token is not available"}), 503
-        supplied = request.headers.get("X-Codex-Worker-Token", "")
-        auth = request.headers.get("Authorization", "")
-        if auth.lower().startswith("bearer "):
-            supplied = auth[7:].strip()
-        if not hmac.compare_digest(supplied, expected):
-            return jsonify({"ok": False, "error": "unauthorized"}), 401
-        # Only the Codex integration holds the token; the web UI comes through Ingress.
-        integration_state["seen"] = time.monotonic()
-        return func(*args, **kwargs)
-
-    return wrapper
-
-
-def is_ingress_request() -> bool:
-    """Return true for requests proxied through Home Assistant Ingress."""
-    if not request.headers.get("X-Ingress-Path"):
-        return False
-    remote_addr = request.remote_addr or ""
-    return remote_addr == INGRESS_PROXY_IP
 
 
 def handle_stdin_message(message: dict[str, Any]) -> None:
@@ -7705,92 +7667,6 @@ def get_activity(task_id: str) -> Response:
     return jsonify(stored_activity_payload(task_id, turn_id, after))
 
 
-# The marks the chat page shows in front of each kind of step, so a shared
-# transcript reads like the page.
-SHARE_STEP_MARKS = {
-    "reasoning": "✦", "message": "❝", "command": "›", "file_change": "✎", "web_search": "⌕",
-    "tool_call": "⚙", "plan": "☰", "error": "!", "outcome": "■", "notice": "…", "phase": "◦",
-}
-SHARE_MAX_LINES = 100_000
-# The Share file is made to be sent to another person, so it gets these rules on top of redact(). They mask
-# secrets that carry no "token" or "api_key" label. The cases they must hold are SHARE_MASK_CORPUS in
-# tests/test_share_chat.py; add a new shape there first.
-# A key is at most eight words of at most 32 letters or digits around the secret word, and a URL scheme at most
-# 32 characters, so each start in a long run of words joined by "-" scans a fixed length, not the rest of the run.
-# The words after the secret word are taken whole (possessive "+"): a key ends only where its run of letters,
-# digits, "_" and "-" ends, so a shorter choice of words could never be followed by ":" or "=". Without it a long
-# run of the secret word itself ("password-password-...") tried every split of the run into words at each start.
-SHARE_SECRET_KEY = (
-    r"\b(?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:password|passwd|secret|pin)(?:[_-][A-Za-z0-9]{1,32}){0,8}+\b"
-)
-# Between a key and its value: an optional closing quote (escaped, as in JSON inside a command line), ":" or "=",
-# and at most one line break, so a YAML value on the next line is masked but the next paragraph is not.
-SHARE_SECRET_SEPARATOR = r"\\?[\"']?[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?"
-# The inside of a quoted value ({q} is its quote): any character but the quote or a backslash, or a backslash and the
-# next character, with at most one line break. With no closing quote by the end of the next line, the rule for an
-# unquoted value masks the first line.
-SHARE_QUOTED_BODY = r"(?:[^{q}\\\r\n]|\\.)*(?:\r?\n(?:[^{q}\\\r\n]|\\.)*)?"
-SHARE_DOUBLE_QUOTED = SHARE_QUOTED_BODY.format(q='"')
-SHARE_SINGLE_QUOTED = SHARE_QUOTED_BODY.format(q="'")
-SHARE_SECRET_REPLACEMENTS = [
-    # A JSON Web Token, such as a Home Assistant long-lived access token: three base64url parts, the first
-    # starting with eyJ (the encoding of '{"').
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[redacted]"),
-    # An API key of the sk- form (OpenAI, Anthropic and others).
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "[redacted]"),
-    # A quoted value after a password, passwd, secret or pin key, spaces and escaped quotes (\") and all. It may hold
-    # one line break, as the separator may, so a value folded over two lines is masked whole.
-    (re.compile(rf"(?i)({SHARE_SECRET_KEY}{SHARE_SECRET_SEPARATOR})\"{SHARE_DOUBLE_QUOTED}\""),
-     r'\1"[redacted]"'),
-    (re.compile(rf"(?i)({SHARE_SECRET_KEY}{SHARE_SECRET_SEPARATOR})'{SHARE_SINGLE_QUOTED}'"),
-     r"\1'[redacted]'"),
-    # An unquoted value after the same keys runs to the end of its line: a password may hold spaces, ";" or "&",
-    # and masking the rest of a line costs only its readability. A YAML !secret reference names a secret without
-    # holding it, so it stays readable. A quoted value the rules above masked is not masked again, but an unquoted
-    # value whose first word another rule masked (an sk- key, a token) is masked to the end of its line all the same.
-    (re.compile(rf"(?i)({SHARE_SECRET_KEY}{SHARE_SECRET_SEPARATOR})(?!!secret\b|([\"'])\[redacted\]\2)\S[^\r\n]*"),
-     r"\1[redacted]"),
-    # The password of a URL: scheme://user:password@host, where the user name may be empty (redis://:password@).
-    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,31}://[^\s/:@]*:)[^\s/@]+(@)"), r"\1[redacted]\2"),
-]
-
-
-def share_redact(text: str) -> str:
-    """Mask a Share file: everything redact() masks, then the secrets of SHARE_SECRET_REPLACEMENTS."""
-    redacted = redact(text)
-    for pattern, replacement in SHARE_SECRET_REPLACEMENTS:
-        redacted = pattern.sub(replacement, redacted)
-    return redacted
-
-
-def share_step_line(step: dict[str, Any]) -> str:
-    """Write one step as the page lists it: its mark and text, and a failed command's exit code."""
-    text = str(step.get("text") or "").strip()
-    if step.get("kind") == "command" and step.get("exit_code"):
-        text += f" (exit {step['exit_code']})"
-    # Later lines of a long step are indented so they stay under their mark.
-    return f"{SHARE_STEP_MARKS.get(step.get('kind'), '•')} " + text.replace("\n", "\n  ")
-
-
-def share_transcript(title: str, turns: list[dict[str, Any]], steps_by_turn: dict[str, list[dict[str, Any]]]) -> str:
-    """Write a chat as Markdown: each message, the steps Codex printed for it, and its answer."""
-    parts = [f"# {title or 'Untitled chat'}"]
-    for turn in turns:
-        parts.append(f"## You · {turn.get('created_at') or ''}".rstrip(" ·"))
-        if turn.get("message"):
-            parts.append(str(turn["message"]).strip())
-        steps = steps_by_turn.get(str(turn.get("turn_id") or ""), [])
-        if steps:
-            parts.append("### Steps")
-            parts.append("\n".join(share_step_line(step) for step in steps))
-        answer = [str(turn.get(key) or "").strip() for key in ("summary", "details", "question")]
-        answer = [text for index, text in enumerate(answer) if text and text not in answer[:index]]
-        if answer:
-            parts.append("## Codex")
-            parts.extend(answer)
-    return "\n\n".join(parts) + "\n"
-
-
 @app.get("/tasks/<task_id>/share")
 @require_auth
 def share_task(task_id: str) -> Response:
@@ -7930,62 +7806,6 @@ admin_cache: dict[str, tuple[float, dict[str, str]]] = {}
 admin_cache_lock = threading.Lock()
 
 
-def lookup_ha_users() -> list[dict[str, Any]]:
-    """Return Home Assistant's user list over its WebSocket API (config/auth/list); raise RuntimeError when it fails."""
-    token = ha_token()
-    if not token:
-        raise RuntimeError("no Home Assistant credential")
-    try:
-        users = ha_client.ws(token, [{"type": "config/auth/list"}], ha_client.WsLimits(timeout=10))[0]
-    except ha_client.WsError as exc:
-        if exc.kind == "auth":
-            raise RuntimeError("Home Assistant refused the credential") from None
-        raise RuntimeError("Home Assistant did not return its user list") from None
-    except Exception as exc:
-        raise RuntimeError(str(exc)) from None
-    if not isinstance(users, list):
-        raise RuntimeError("Home Assistant did not return its user list")
-    return users
-
-
-UNVERIFIED_ACCOUNT = "Home Assistant could not verify your account. Reopen Codex through Home Assistant, then try again."
-
-
-def ingress_admin(action: str = "answer permission requests") -> tuple[dict[str, str] | None, str]:
-    """Return the Home Assistant administrator behind this Ingress request, or None and the reason it is refused.
-
-    action names what the person tried to do, for the refusal text only; it never changes who passes.
-
-    Ingress names the signed-in user in X-Remote-User-Id; the worker then asks
-    Home Assistant whether that user is an active administrator. The worker API
-    token names nobody, so it can never answer a permission request. Any lookup
-    failure refuses: nothing is allowed on an identity the worker could not check.
-    """
-    if not is_ingress_request():
-        return None, f"Open Codex through Home Assistant and sign in as an administrator to {action}."
-    user_id = request.headers.get("X-Remote-User-Id", "").strip()
-    if not user_id:
-        return None, UNVERIFIED_ACCOUNT
-    now = time.monotonic()
-    with admin_cache_lock:
-        cached = admin_cache.get(user_id)
-        if cached and now - cached[0] < ADMIN_CACHE_SECONDS:
-            return dict(cached[1]), ""
-    try:
-        users = lookup_ha_users()
-    except RuntimeError as exc:
-        print(f"Could not check the Home Assistant user for a permission answer: {exc}", flush=True)
-        return None, UNVERIFIED_ACCOUNT
-    user = next((item for item in users if isinstance(item, dict) and item.get("id") == user_id), None)
-    if (not user or not user.get("is_active") or user.get("system_generated")
-            or "system-admin" not in (user.get("group_ids") or [])):
-        return None, f"Only a Home Assistant administrator can {action}."
-    identity = {"user_id": user_id, "name": str(user.get("name") or request.headers.get("X-Remote-User-Display-Name") or "")}
-    with admin_cache_lock:
-        admin_cache[user_id] = (now, identity)
-    return dict(identity), ""
-
-
 @app.post("/tasks/<task_id>/approvals/<approval_id>")
 @require_auth
 def decide_approval(task_id: str, approval_id: str) -> Response:
@@ -8016,21 +7836,6 @@ def decide_approval(task_id: str, approval_id: str) -> Response:
         except OSError:
             return jsonify({"ok": False, "error": "Could not deliver the decision. The exchange was stopped."}), 503
     return jsonify({"ok": True, "approval_id": approval_id, "decision": payload["decision"]})
-
-
-def require_ingress(func):
-    """Let only the human Ingress UI use a route; the worker API token is refused.
-
-    Stack it under require_auth, which answers requests with no credentials.
-    """
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        """Run the route only for an Ingress request."""
-        if not is_ingress_request():
-            return jsonify({"ok": False, "error": "Open Codex through Home Assistant to make this change."}), 403
-        return func(*args, **kwargs)
-
-    return wrapper
 
 
 def relay_writable_roots() -> list[str]:

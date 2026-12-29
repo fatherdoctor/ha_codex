@@ -31,7 +31,7 @@ OPTIONS = {
     "warm_start": ("keep Codex running between messages", "server.py", "test_live_exchange.py"),
     # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
     "ha_url": ("none: Codex gets the Supervisor's address", None, "test_ha_url_review.py"),
-    "HA_TOKEN": ("only the mask of a value that is still saved", "server.py", "test_ha_data.py"),
+    "HA_TOKEN": ("only the mask of a value that is still saved", "masking.py", "test_ha_data.py"),
     "remote_control_name": ("machine name in the ChatGPT app", "server.py", "test_remote_name_and_first_reply.py"),
     "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
