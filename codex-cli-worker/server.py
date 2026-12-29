@@ -102,6 +102,10 @@ from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
 from task_records import TaskRecords  # noqa: F401
 from data_keeping import DataKeeping  # noqa: F401
 from activity_events import ACTIVITY_PHASE_TRANSITIONS, ActivityEvents, ActivityPhaseClock  # noqa: F401
+from routes_chats_parts import ChatRoutesParts  # noqa: F401
+from routes_chats import ChatRoutes  # noqa: F401
+from routes_control import ControlRoutes  # noqa: F401
+from routes_worker import WorkerRoutes  # noqa: F401
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -1086,56 +1090,6 @@ REVIEW_READ_ONLY = ("Codex cannot run a review in a Read only chat, because this
 
 
 task_turns = task_store.task_turns
-
-
-def version_tuple(value: Any) -> tuple[int, ...] | None:
-    """Return a dotted version such as 0.1.69 as a tuple of numbers, or None for anything else."""
-    text = value.strip() if isinstance(value, str) else ""
-    if not re.fullmatch(r"\d+(?:\.\d+)*", text, re.ASCII):
-        return None
-    return tuple(int(part) for part in text.split("."))
-
-
-def installed_integration_version() -> str | None:
-    """Return the version in the Codex integration's manifest under CONFIG_ROOT, or None when it is not installed.
-
-    A manifest that cannot be read, or that names no version, gives an empty string.
-    """
-    try:
-        manifest = json.loads(INTEGRATION_MANIFEST_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except (OSError, ValueError):
-        return ""
-    version = manifest.get("version") if isinstance(manifest, dict) else None
-    return version if isinstance(version, str) else ""
-
-
-def integration_status() -> dict[str, str]:
-    """Report whether the Codex integration is installed, recent enough, and in touch with this worker.
-
-    The state is "not_installed" without the integration's files in CONFIG_ROOT, "outdated" when their
-    version is below MIN_INTEGRATION_VERSION, "not_connected" when the integration has not called
-    within INTEGRATION_CONTACT_SECONDS, and "ok" otherwise. A worker that has only just started
-    reports "starting" in place of "not_connected", because the integration may still be finding it.
-    A version that cannot be read is not counted as outdated.
-    """
-    version = installed_integration_version()
-    if version is None:
-        state = "not_installed"
-    else:
-        installed = version_tuple(version)
-        now = time.monotonic()
-        seen = integration_state["seen"]
-        if installed is not None and installed < version_tuple(MIN_INTEGRATION_VERSION):
-            state = "outdated"
-        elif seen is not None and now - seen < INTEGRATION_CONTACT_SECONDS:
-            state = "ok"
-        elif now - integration_state["started"] < INTEGRATION_CONTACT_SECONDS:
-            state = "starting"
-        else:
-            state = "not_connected"
-    return {"state": state, "version": version or "", "minimum_version": MIN_INTEGRATION_VERSION}
 
 
 def handle_stdin_message(message: dict[str, Any]) -> None:
@@ -3691,911 +3645,16 @@ def start_next_queued(release: str | None = None) -> None:
 
 
 SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduling:end -->[ \t]*\n?", re.DOTALL)
-
-
-def render_index() -> str:
-    """Render the chat page."""
-    page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
-    if scheduling.SCHEDULED_RUNS:
-        return page.replace("<!-- scheduling:begin -->", "").replace("<!-- scheduling:end -->", "")
-    return SCHEDULING_MARKUP.sub("", page)
-
-
-@app.get("/")
-def index() -> Response:
-    """Serve the page of the chat web UI."""
-    return Response(render_index(), mimetype="text/html")
-
-
 # The mailbox is gone. The integration's unread-mail sensor still reads this key from /status, so it stays as
 # "not available" (the sensor then shows unknown) until the integration drops the sensor.
 MAILBOX_GONE = {'available': False, 'unread': {'lead': None, 'owner': None}}
-
-
-@app.get("/health")
-@require_auth
-def health() -> Response:
-    """Report whether the worker can run Codex: binary, version, login, sign-in flow, and sandbox readiness."""
-    version = codex_version_status()
-    sandbox = sandbox_readiness()
-    return jsonify(
-        {
-            "ok": True,
-            "api_token_configured": bool(api_token()),
-            "codex_binary": codex_binary_path() or "",
-            "codex_version": version["version"],
-            "codex_version_error": version["error"],
-            "codex_login": codex_login_status(),
-            "auth_flow": auth_status_payload(),
-            "task_root": str(task_root()),
-            "sandbox_readiness": sandbox,
-            "local_docs": ha_docs.status(),
-        }
-    )
-
-
-@app.get("/status")
-@require_auth
-def status() -> Response:
-    """Return the active and latest task, the login state, the Codex usage, and the state of the Codex integration.
-
-    Also starts a usage refresh if one is due.
-    """
-    refresh_usage_status_async(force=False)
-    login = codex_login_status()
-    with lock:
-        task_values = sorted(tasks.values(), key=lambda task: task.get("updated_at") or task.get("created_at", ""))
-        latest = {key: copy.deepcopy(value) for key, value in task_values[-1].items()
-                  if key not in ("turns", "token_usage")} if task_values else None
-        if latest is not None and not is_ingress_request() and isinstance(latest.get("verification"), list):
-            latest["verification"] = [public_check(check) for check in latest["verification"]]
-        queued = len(message_queue)
-        working = working_chats_locked()
-        active_count = len(working["active_task_ids"])
-    return jsonify(
-        {
-            "ok": True,
-            **working,
-            "active_task_count": active_count,
-            "queued_message_count": queued,
-            "mailbox": copy.deepcopy(MAILBOX_GONE),
-            "task_count": active_count,
-            "total_task_count": len(task_values),
-            "latest_task": latest,
-            "codex_login": login,
-            "account_access": account_access.snapshot(login),
-            "auth_flow": auth_status_payload(),
-            "model_pin": model_pin(read_options()),
-            "codex_usage": usage_status_payload(),
-            "integration": integration_status(),
-            "remote_control": remote_control_summary(),
-            "github": github_service.status(),
-            "full_access": full_access_payload(),
-        }
-    )
-
-
-def apply_interaction_limit(options: dict[str, Any]) -> None:
-    """Keep as many interactions as the interactions_to_keep option says.
-
-    The option has no default in config.yaml, so an install that never set it keeps the number it has: the one
-    saved from the page before 0.3.5, or 25. A value out of range leaves that number and is reported in the log.
-    """
-    limit = options.get("interactions_to_keep")
-    if limit is None:
-        return
-    try:
-        interaction_logs.configure(limit, persist=False)
-    except ValueError as exc:
-        print(f"Ignoring interactions_to_keep: {exc}", flush=True)
-
-
-@app.get("/diagnostics/settings")
-@require_auth
-def get_diagnostic_settings():
-    if is_ingress_request():
-        admin, refusal = ingress_admin()
-        if admin is None:
-            return jsonify({"ok": False, "error": refusal}), 403
-    return jsonify({"ok": True, "capacity": interaction_logs.capacity})
-
-
-@app.get("/diagnostics/export")
-@require_auth
-def export_interaction_logs() -> Response:
-    """Download metadata only; no task histories, accounts or configuration are exported."""
-    if is_ingress_request():
-        admin, refusal = ingress_admin()
-        if admin is None:
-            return jsonify({"ok": False, "error": refusal}), 403
-    record_diagnostic("flush")
-    response = jsonify(interaction_logs.export())
-    response.headers["Content-Disposition"] = 'attachment; filename="codex-interactions.json"'
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-@app.get("/agents")
-@require_auth
-def get_agents() -> Response:
-    """Return the content of the workspace instructions file."""
-    try:
-        content = read_agents_file()
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc), "path": str(AGENTS_PATH)}), 500
-    return jsonify(
-        {
-            "ok": True,
-            "path": str(AGENTS_PATH),
-            "exists": AGENTS_PATH.exists(),
-            "content": content,
-            # Shown read-only above the editor; the editor never saves it into AGENTS.md.
-            "builtin": builtin_instructions(),
-            "notice": legacy_agents_notice(),
-        }
-    )
-
-
-@app.get("/agents/starter")
-@require_auth
-def get_starter_agents() -> Response:
-    """Return the shipped starter text for the editor; this writes nothing."""
-    try:
-        content = STARTER_AGENTS_PATH.read_text(encoding="utf-8")
-    except (OSError, ValueError) as exc:
-        return jsonify({"ok": False, "error": f"The starter text could not be read: {exc}"}), 500
-    return jsonify({"ok": True, "content": content})
-
-
-@app.post("/agents")
-@require_auth
-def save_agents() -> Response:
-    """Replace the content of the workspace instructions file."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or "content" not in payload:
-        return jsonify({"ok": False, "error": "content is required"}), 400
-    try:
-        size = write_agents_file(str(payload.get("content") or ""))
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc), "path": str(AGENTS_PATH)}), 400
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc), "path": str(AGENTS_PATH)}), 500
-    return jsonify({"ok": True, "path": str(AGENTS_PATH), "bytes": size})
-
-
-@app.post("/auth/start")
-@require_auth
-def start_auth() -> Response:
-    """Start the Codex sign-in flow and return its state; with "force" also when Codex is already logged in."""
-    raw_payload = request.get_json(silent=True)
-    payload = raw_payload if isinstance(raw_payload, dict) else {}
-    if active_task_id():
-        return jsonify({"ok": False, "error": "Wait for the working chats to finish before signing in."}), 409
-    return jsonify({"ok": True, "auth": start_codex_login_flow(bool(payload.get("force")))})
-
-
-@app.get("/auth/status")
-@require_auth
-def get_auth_status() -> Response:
-    """Return the state of the Codex sign-in flow."""
-    return jsonify({"ok": True, "auth": auth_status_payload()})
-
-
-@app.post("/auth/cancel")
-@require_auth
-def cancel_auth() -> Response:
-    """Stop a running sign-in and clear its code."""
-    return jsonify({"ok": True, "auth": cancel_codex_login()})
-
-
-@app.get("/auth/qr.svg")
-@require_auth
-def auth_qr() -> Response:
-    """Return the QR code of the current sign-in link, or 404 when no sign-in is waiting."""
-    with auth_lock:
-        url = str(auth_state.get("verification_url") or "")
-    if not url.startswith("https://"):
-        return jsonify({"ok": False, "error": "no sign-in is waiting"}), 404
-    response = Response(login_qr_svg(url), mimetype="image/svg+xml")
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-@app.post("/auth/logout")
-@require_auth
-def logout_auth() -> Response:
-    """Sign Codex out; refused with 409 while a task is active."""
-    result = logout_codex()
-    status_code = 200 if result.get("ok") else 409 if active_task_id() else 500
-    return jsonify(result), status_code
-
-
-@app.get("/tasks")
-@require_auth
-def list_tasks() -> Response:
-    """List the tasks, optionally filtered by status, in the requested order, one page at a time, or as summaries."""
-    try:
-        limit = int(request.args["limit"]) if "limit" in request.args else None
-        offset = int(request.args.get("offset", "0"))
-        if (limit is not None and not 1 <= limit <= 500) or offset < 0:
-            raise ValueError
-    except ValueError:
-        return jsonify({"ok": False, "error": "limit must be 1-500 and offset must be non-negative"}), 400
-    status = request.args.get("status")
-    order = request.args.get("order", "created_asc")
-    if status and status not in TASK_STATUSES:
-        return jsonify({"ok": False, "error": "invalid task status"}), 400
-    if order not in TASK_ORDERS:
-        return jsonify({"ok": False, "error": "invalid task order"}), 400
-    deletion = retention_context()
-    with lock:
-        filtered = [task for task in tasks.values() if not status or task.get("status") == status]
-        if request.args.get('archived') in {'true', 'false'}:
-            show_archived = request.args['archived'] == 'true'
-            filtered = [task for task in filtered if bool(task.get('archived')) == show_archived]
-        key = "created_at" if order == "created_asc" else "updated_at"
-        ordered = sorted(filtered, key=lambda item: (item.get(key) or item.get("created_at", ""), item["task_id"]), reverse=order != "created_asc")
-        if order == "pinned_first":
-            # Stable sort keeps the recent-activity order inside each group.
-            ordered.sort(key=lambda item: not item.get("pinned"))
-        page = ordered[offset:offset + limit] if limit is not None else ordered[offset:]
-        # Preserve the original unfiltered response shape for existing automations.
-        summaries = request.args.get("summary") == "true"
-        private = is_ingress_request()
-        result = [task_payload(task, summary=summaries, private=private, deletion=deletion) for task in page]
-        working = working_chats_locked()
-        waiting = queue_payload_locked()
-    next_offset = offset + len(page)
-    return jsonify({"ok": True, "tasks": result, "total": len(ordered),
-                    "next_offset": next_offset if next_offset < len(ordered) else None,
-                    **working, "queue": waiting})
-
-
-@app.get("/chat-options")
-@require_auth
-def chat_options() -> Response:
-    """Return the models, defaults, and settings the web UI needs."""
-    options = read_options()
-    pin = model_pin(options)
-    default = resolve_chat_settings(DEFAULT_CHAT_SETTINGS, options)
-    default_id = default_model(options)
-    # default_effort is the level a chat on that model runs at while it chose none (resolve_chat_settings).
-    models = [{"id": model.id, "label": model.label, "efforts": model.efforts, "fast": model.fast,
-               "default_effort": default_effort(options, model.id, model.efforts)} for model in chat_models()]
-    if pin:
-        models = [entry for entry in models if entry["id"] == pin]
-    return jsonify({
-        "ok": True,
-        "model_pin": pin,
-        "model_error": "",
-        "defaults": default,
-        # The defaults' model by name, also when the add-on leaves the choice to the CLI.
-        "default_model": default_id,
-        "models": models,
-        "default_efforts": model_efforts(default_id) or ("low", "medium", "high", "xhigh"),
-        # The add-on model's ChatModel.fast: null without Fast, else whether Codex runs it on Fast by default.
-        "default_fast": model_fast(default_id),
-        # "codex" when the list is the account's own from Codex, "built-in" while the worker uses its fallback.
-        "models_source": "codex" if live_models() is not None else "built-in",
-        "backup_retention_days": backup_retention_days(options),
-        # The last picker choice for a new chat; None while model_pin or the Model option sets the model.
-        "new_chat_settings": new_chat_settings(options),
-        # A field of its own: no add-on option sets the mode, so it is there also while one sets the model.
-        "new_chat_permission_mode": new_chat_permission_mode(),
-    })
-
-
-@app.post("/chat-options/new-chat")
-@require_auth
-def save_new_chat_settings() -> Response:
-    """Keep the model or mode picked for a message not sent yet, so the next new chat starts on it."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not ({"chat_settings", "permission_mode"} & payload.keys()):
-        return jsonify({"ok": False, "error": "chat_settings or permission_mode is required"}), 400
-    chosen: dict[str, Any] = {}
-    try:
-        if "chat_settings" in payload:
-            chosen["chat_settings"] = parse_chat_settings(payload)
-        if "permission_mode" in payload:
-            chosen["permission_mode"] = parse_permission_mode(payload, choosing=True)
-        remember_chat_settings(chosen.get("chat_settings"), chosen.get("permission_mode"))
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    except OSError:
-        return jsonify({"ok": False, "error": "Could not save the choice for new chats. Try again."}), 500
-    return jsonify({"ok": True, **chosen})
-
-
-@app.post("/tasks/<task_id>/settings")
-@require_auth
-def save_chat_settings(task_id: str) -> Response:
-    """Save the model and reasoning level a chat uses for its next message; refused while its task is active.
-
-    A mode change on a chat the shared host holds goes to the host first: the page reports the choice as saved
-    only after the host acknowledged it, and an unsuccessful or uncertain update is reported instead. A running
-    turn keeps its own policy either way; this route refuses while the task is active.
-    """
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not ({"chat_settings", "permission_mode"} & payload.keys()):
-        return jsonify({"ok": False, "error": "chat_settings is required"}), 400
-    host = live_codex
-    thread_id = ""
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        if task.get("status") in {"queued", "running"} or task_id in _active_task_ids_locked():
-            return jsonify({"ok": False, "error": "Wait for this task to finish before changing its settings."}), 409
-        if queue_payload_locked(task_id):
-            # The waiting message carries the settings it was sent with.
-            return jsonify({"ok": False, "error": "This chat has a message in the queue. Remove it before changing the settings."}), 409
-        try:
-            settings = parse_chat_settings(payload, task)
-            permission_mode = parse_permission_mode(payload, task, choosing="permission_mode" in payload)
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        if "permission_mode" in payload and task.get("session_id"):
-            if shared_handoff:
-                # The page is between two hosts: a choice saved now would not reach the phone's next turn.
-                return jsonify({"ok": False, "error": MODE_WAITS_FOR_HOST}), 409
-            if isinstance(host, remote_host.SharedHost):
-                # The chat's thread: the host carries the choice to the chat's next turn.
-                thread_id = str(task["session_id"])
-    if thread_id:
-        mode = protected_policy.mode_settings(
-            permission_mode, str(read_options().get("codex_sandbox") or "workspace-write"))
-        if not host.apply_settings(thread_id, turn_policy(task_id, mode), thread_load_params(mode)):
-            # The host did not acknowledge the update: nothing is saved, and the last saved mode stays the chat's.
-            return jsonify({"ok": False, "error": MODE_NOT_APPLIED}), 502
-    with lock:
-        # Changing the next run's settings must not rewrite the previous turn or
-        # move a conversation to the top of the recently active list.
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        if task.get("status") in {"queued", "running"} or task_id in _active_task_ids_locked():
-            # A message started while the host's update was in the air: the turn keeps its own policy, and the
-            # page hears the refusal instead of a saved mode that no next turn will read.
-            return jsonify({"ok": False, "error": "Wait for this task to finish before changing its settings."}), 409
-        if queue_payload_locked(task_id):
-            return jsonify({"ok": False, "error": "This chat has a message in the queue. Remove it before changing the settings."}), 409
-        updated = {**task, "chat_settings": settings, "permission_mode": permission_mode}
-        try:
-            task_dir = get_task_dir(task_id)
-            task_dir.mkdir(parents=True, exist_ok=True)
-            task_store.atomic_json_write(task_dir / "task.json", updated)
-        except OSError:
-            return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
-        tasks[task_id] = updated
-        save_task_index()
-    try:
-        remember_chat_settings(settings if "chat_settings" in payload else None,
-                               permission_mode if "permission_mode" in payload else None)
-    except OSError as exc:
-        # The chat keeps its choice; only the next new chat does not start on it.
-        print(f"Could not keep the choice for new chats: {exc.strerror or exc}", flush=True)
-    return jsonify({"ok": True, "chat_settings": settings, "permission_mode": permission_mode})
-
-
-@app.post("/tasks/<task_id>/archive")
-@require_auth
-def archive_task(task_id):
-    """Hide or restore an inactive conversation; never delete its session or files."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or type(payload.get('archived')) is not bool:
-        return jsonify({'ok': False, 'error': 'archived must be true or false'}), 400
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({'ok': False, 'error': 'task not found'}), 404
-        if task.get('status') in {'queued', 'running'} or task_id in _active_task_ids_locked() or queue_payload_locked(task_id):
-            return jsonify({'ok': False, 'error': 'Wait for this task and its queued message to finish.'}), 409
-        updated = {**task, 'archived': payload['archived']}
-        try:
-            task_dir = get_task_dir(task_id)
-            task_dir.mkdir(parents=True, exist_ok=True)
-            task_store.atomic_json_write(task_dir / 'task.json', updated)
-        except OSError:
-            return jsonify({'ok': False, 'error': 'Could not save the archive choice.'}), 500
-        tasks[task_id] = updated
-        save_task_index()
-    return jsonify({'ok': True, 'archived': updated['archived']})
-
-
-@app.post("/tasks/<task_id>/pin")
-@require_auth
-def pin_task(task_id: str) -> Response:
-    """Pin or unpin a chat without moving it in the recent list."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("pinned"), bool):
-        return jsonify({"ok": False, "error": "pinned must be true or false"}), 400
-    task, error = save_task_fields(task_id, pinned=payload["pinned"])
-    if task is None:
-        return jsonify({"ok": False, "error": error}), 404 if error == "task not found" else 500
-    return jsonify({"ok": True, "task_id": task_id, "pinned": bool(task.get("pinned"))})
-
-
-@app.post("/tasks/<task_id>/read")
-@require_auth
-def read_task(task_id: str) -> Response:
-    """Clear the unread mark a scheduled run left on a chat, without moving it in the recent list."""
-    task, error = save_task_fields(task_id, unread=False)
-    if task is None:
-        return jsonify({"ok": False, "error": error}), 404 if error == "task not found" else 500
-    return jsonify({"ok": True, "task_id": task_id, "unread": False})
-
-
-@app.post("/tasks/<task_id>/title")
-@require_auth
-def rename_task(task_id: str) -> Response:
-    """Rename a chat; the title is normalized and the recent order is kept."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify({"ok": False, "error": "title is required"}), 400
-    try:
-        title = normalize_title(payload.get("title"))
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    task, error = save_task_fields(task_id, title=title)
-    if task is None:
-        return jsonify({"ok": False, "error": error}), 404 if error == "task not found" else 500
-    return jsonify({"ok": True, "task_id": task_id, "title": task["title"]})
-
-
-def delete_chat(task_id: str, still_due: Callable[[str], bool] | None = None) -> tuple[str, str]:
-    """Delete a finished chat with its files, Codex session and index entry; return (outcome, error text).
-
-    The outcome is "deleted", "missing", "active" (stop it first) or "failed" (the chat stays listed).
-    The retention pass gives `still_due`, which is asked under the lock; a chat that is no longer due stays ("active").
-    """
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return "missing", "task not found"
-        if task.get("status") in {"queued", "running"} or task_id in _active_task_ids_locked():
-            return "active", "Stop this task before deleting it."
-        if still_due is not None and not still_due(task_id):
-            return "active", "The chat is no longer due for deletion."
-        task_dir = get_task_dir(task_id)
-        try:
-            if task_dir.exists():
-                shutil.rmtree(task_dir)
-            shutil.rmtree(ATTACHMENTS_ROOT / task_id, ignore_errors=True)
-        except OSError:
-            # The chat stays listed so the user can retry instead of losing track of it.
-            return "failed", "Could not delete the conversation files. Try again."
-        tasks.pop(task_id, None)
-        task_activity.pop(task_id, None)
-        helper_tracker.clear(task_id)  # The runtime rows of the helpers of this chat go with its files.
-        save_task_index()
-        if task_waits_on_owner(task):
-            dismiss_wait_notice_async(task_id)
-        if queue_payload_locked(task_id):
-            # Its waiting message went with the chat's files.
-            message_queue[:] = [entry for entry in message_queue if entry["task_id"] != task_id]
-            sync_message_queue()
-        session_id = str(task.get("session_id") or "")
-        clear_exchange_info_cache(task_id)
-    try:
-        live_codex.pause(task_id)
-    except codex_host.HostError:
-        live_codex.request_restart("a deleted chat could not unload")
-    remove_session_files(session_id)
-    return "deleted", ""
-
-
 DELETE_STATUS_CODES = {"missing": 404, "active": 409, "failed": 500}
-
-
-@app.delete("/tasks/<task_id>")
-@require_auth
-def delete_task(task_id: str) -> Response:
-    """Delete a finished chat with its files, Codex session, and index entry."""
-    outcome, error = delete_chat(task_id)
-    if outcome != "deleted":
-        return jsonify({"ok": False, "error": error}), DELETE_STATUS_CODES[outcome]
-    return jsonify({"ok": True, "task_id": task_id, "deleted": True})
-
-
-@app.post("/tasks")
-@require_auth
-def create_task() -> Response:
-    """Start a new chat from a prompt, with its settings and attached images.
-
-    When every place is taken (full_locked), the message waits with `queue` and is refused without it.
-    """
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
-        return jsonify({"ok": False, "error": "prompt must be text"}), 400
-    prompt = payload["prompt"].strip()
-    if not prompt:
-        return jsonify({"ok": False, "error": "prompt is required"}), 400
-    try:
-        if parse_command(payload):
-            raise ValueError(NOTHING_TO_SHORTEN)
-        settings = parse_chat_settings(payload)
-        permission_mode = parse_permission_mode(payload)
-        execution = resolve_chat_settings(settings, read_options())
-        uploads = parse_uploads(payload)
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    task_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
-    title = str(payload.get("title") or prompt[:80])
-    turn = new_turn(prompt)
-    turn["permission_mode"] = permission_mode
-    turn["execution_settings"] = execution
-    check_host_restart()
-    with lock:
-        full = full_locked(task_id)
-        # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
-        # from the shared host holds the new chat's first message in the queue too.
-        if shared_handoff or (payload.get("queue") is True and (full or message_ready_locked())):
-            return enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
-        if full:
-            return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
-        active_task_runners.add(task_id)
-    try:
-        turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
-    except Exception as exc:
-        print(f"Could not save the files attached to a message for {task_id}: {redact(str(exc))}", flush=True)
-        shutil.rmtree(upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
-        try:
-            (ATTACHMENTS_ROOT / task_id).rmdir()
-        except OSError:
-            pass
-        with lock:
-            active_task_runners.discard(task_id)
-        start_next_queued()
-        return jsonify(
-            {
-                "ok": False,
-                "error": "could not start the Codex task worker",
-                "task_id": task_id,
-            }
-        ), 500
-    try:
-        open_task(task_id, title, prompt, settings, turn)
-        start_background_task(task_id, prompt)
-    except Exception as exc:
-        record_background_start_failure(task_id, exc)
-        start_next_queued()
-        return jsonify(
-            {
-                "ok": False,
-                "error": "could not start the Codex task worker",
-                "task_id": task_id,
-            }
-        ), 500
-    return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
-
-
-@app.get("/tasks/<task_id>")
-@require_auth
-def get_task(task_id: str) -> Response:
-    """Return one task in full, with its turns."""
-    deletion = retention_context()
-    with lock:
-        task = tasks.get(task_id)
-        queued = next(iter(queue_payload_locked(task_id)), None)
-        result = task_payload(task, private=is_ingress_request(), deletion=deletion) if task else None
-        helpers = helper_tracker.snapshot(task_id)
-        if result is not None:
-            result["queued_message"] = queued
-            result["helpers"] = helpers
-        elif queued and queued.get("new_chat"):
-            # A chat that is still waiting for its first message to start.
-            result = {
-                "task_id": task_id, "title": queued["title"], "status": IN_QUEUE_STATUS,
-                "created_at": queued["created_at"], "updated_at": queued["updated_at"],
-                "chat_settings": queued["chat_settings"], "turns": [],
-                "history_incomplete": False, "can_continue": False, "queued_message": queued,
-                "helpers": helpers,
-            }
-    if result is None:
-        return jsonify({"ok": False, "error": "task not found"}), 404
-    if task:
-        # Read outside the lock: the folder is on disk, and the page needs it to turn file links into downloads.
-        result["chat_files"] = chat_files(task_id)
-    return jsonify({"ok": True, "task": result})
-
-
 # The names the chat page uses: studio.js for the permission modes, chat-core.js for the levels it does not just
 # capitalize, index.html for the two usage windows.
 PERMISSION_NAMES = {"default": "Ask for approval", "auto-review": "Approve for me", "read-only": "Read only",
                     "full-access": "Full access"}
 EFFORT_NAMES = {"xhigh": "Extra High"}
 USAGE_WINDOW_NAMES = (("five_hour", "5h"), ("weekly", "7d"))
-
-
-def context_fill_text(usage: dict[str, Any] | None) -> str:
-    """Say how full a chat is, from the token numbers of its last answer (token_usage), or that there are none."""
-    if not usage:
-        return "No answer yet"
-    used, window = usage["last_tokens"], usage["context_window"]
-    if not window:
-        return f"{used:,} tokens"
-    return f"{min(100, round(100 * used / window))}% full ({used:,} of {window:,} tokens)"
-
-
-def plan_usage_text() -> str:
-    """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason."""
-    usage = usage_status_payload()
-    parts = []
-    for key, name in USAGE_WINDOW_NAMES:
-        if usage.get(f"{key}_percent"):
-            reset = usage.get(f"{key}_reset")
-            parts.append(f"{name} {usage[f'{key}_percent']}% left" + (f", resets {reset}" if reset else ""))
-    return " · ".join(parts) or str(usage.get("error") or USAGE_UNAVAILABLE)
-
-
-def model_rows(task: dict[str, Any], options: dict[str, Any]) -> list[tuple[str, str]]:
-    """Return the card's rows on the model, the level and Fast that the chat's next message runs with."""
-    settings = task.get("chat_settings") or DEFAULT_CHAT_SETTINGS
-    try:
-        execution = resolve_chat_settings(settings, options)
-    except ValueError:
-        # The saved choice breaks the model pin or names a level the model lacks: show it as it is saved.
-        execution = current_chat_settings(settings)
-    model = execution.get("model") or "default"
-    model = default_model(options) if model == "default" else model
-    labels = {entry.id: entry.label for entry in (*RETIRED_CHAT_MODELS.values(), *CHAT_MODELS, *chat_models())}
-    effort = str(execution.get("reasoning_effort") or "")
-    fast = run_fast(execution.get("fast"), model_fast(model))
-    return [("Model", labels.get(model, model)),
-            ("Thinking time", EFFORT_NAMES.get(effort, effort.capitalize()) or "Default"),
-            ("Fast", "Not available for this model" if fast is None else "On" if fast else "Off")]
-
-
-def status_card_rows(task: dict[str, Any]) -> list[tuple[str, str]]:
-    """Return the label and value of each row of a chat's status card."""
-    rows = [*model_rows(task, read_options()),
-            ("Permissions", PERMISSION_NAMES[parse_permission_mode({}, task)]),
-            ("This chat", context_fill_text(task.get("token_usage"))),
-            ("Your plan", plan_usage_text()),
-            ("Working folder", codex_workdir())]
-    if AGENTS_PATH.is_file():
-        rows.append(("Instructions", str(AGENTS_PATH)))
-    return rows
-
-
-@app.get("/tasks/<task_id>/status-card")
-@require_auth
-def get_status_card(task_id: str) -> Response:
-    """Return what a chat runs on and how full it is, from what the worker already knows: Codex is asked nothing."""
-    with lock:
-        task = copy.deepcopy(tasks.get(task_id))
-    if task is None:
-        return jsonify({"ok": False, "error": "task not found"}), 404
-    as_is = model_list_as_is.set(True)
-    try:
-        rows = status_card_rows(task)
-    finally:
-        model_list_as_is.reset(as_is)
-    return jsonify({"ok": True, "task_id": task_id,
-                    "rows": [{"label": label, "value": redact(value)} for label, value in rows]})
-
-
-@app.get("/tasks/<task_id>/files/<path:relative>")
-@require_auth
-def get_chat_file(task_id: str, relative: str) -> Response:
-    """Download a file Codex made for the person in this chat's files folder; no other file is served here."""
-    with lock:
-        known = TASK_ID_RE.fullmatch(task_id) is not None and task_id in tasks
-    opened = open_chat_file(task_id, relative) if known else None
-    if opened is None:
-        return jsonify({"ok": False, "error": "file not found"}), 404
-    handle, name = opened
-    # Always a download with a neutral type, never shown inside the page: the file is Codex's output, not the app's.
-    response = send_file(handle, mimetype="application/octet-stream", as_attachment=True, download_name=name,
-                         conditional=False, etag=False, max_age=0)
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
-
-
-@app.get("/tasks/<task_id>/log")
-@require_auth
-def get_log(task_id: str) -> Response:
-    """Return the end of a task's codex.log as plain text."""
-    # Only a saved task has a log to give out: the sign-in log and any other
-    # folder that holds a codex.log are not tasks.
-    if TASK_ID_RE.fullmatch(task_id) is None:
-        return jsonify({"ok": False, "error": "task not found"}), 404
-    with lock:
-        if task_id not in tasks:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-    path = get_task_dir(task_id) / "codex.log"
-    if not path.exists():
-        return Response("", mimetype="text/plain")
-    with path.open("rb") as handle:
-        handle.seek(0, os.SEEK_END)
-        size = handle.tell()
-        handle.seek(max(0, size - LOG_TAIL_BYTES), os.SEEK_SET)
-        data = handle.read().decode("utf-8", errors="replace")
-    return Response(data, mimetype="text/plain")
-
-
-def stored_activity_payload(task_id: str, turn_id: str, after: int) -> dict[str, Any]:
-    """The saved steps of a finished exchange after a sequence number, or an empty list when none were saved."""
-    stored = load_stored_activity(task_id, turn_id)
-    if stored is None:
-        return {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": []}
-    steps = [step for step in stored["steps"] if isinstance(step, dict) and int(step.get("seq") or 0) > after]
-    return {
-        "ok": True, "turn_id": str(stored.get("turn_id") or turn_id), "seq": int(stored.get("seq") or 0),
-        "running": False, "total": len(stored["steps"]), "steps": steps,
-    }
-
-
-@app.get("/tasks/<task_id>/activity")
-@require_auth
-def get_activity(task_id: str) -> Response:
-    """Return the steps Codex reported for an exchange, after a sequence number.
-
-    Without `turn` it is the latest exchange. With `turn`, an earlier answer's
-    "Worked for" line asks for that exchange's saved steps; the id must have
-    the turn id form and belong to this chat, so it never names another path.
-    """
-    if TASK_ID_RE.fullmatch(task_id) is None:
-        return jsonify({"ok": False, "error": "task not found"}), 404
-    try:
-        after = int(request.args.get("after", "0"))
-    except ValueError:
-        return jsonify({"ok": False, "error": "after must be a number"}), 400
-    wanted = request.args.get("turn")
-    if wanted is not None and TURN_ID_RE.fullmatch(wanted) is None:
-        return jsonify({"ok": False, "error": "turn not found"}), 404
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        known = {turn.get("turn_id") for turn in task.get("turns") or []} | {task.get("current_turn_id")}
-        if wanted is not None and wanted not in known:
-            return jsonify({"ok": False, "error": "turn not found"}), 404
-        record = task_activity.get(task_id)
-        # The helper rows are the runtime's full snapshot for this chat, at response time: saved turns hold none.
-        helpers = helper_tracker.snapshot(task_id)
-        if record is not None and wanted in (None, record["turn_id"]):
-            return jsonify({"ok": True, **activity_payload_locked(record, after), "helpers": helpers})
-        turn_id = wanted or str(task.get("current_turn_id") or "")
-    return jsonify({**stored_activity_payload(task_id, turn_id, after), "helpers": helpers})
-
-
-@app.get("/tasks/<task_id>/share")
-@require_auth
-def share_task(task_id: str) -> Response:
-    """Download a chat as Markdown, whole or its last `lines` lines, with the steps of every exchange."""
-    if TASK_ID_RE.fullmatch(task_id) is None:
-        return jsonify({"ok": False, "error": "task not found"}), 404
-    raw_lines = request.args.get("lines")
-    try:
-        lines = 0 if raw_lines is None else int(raw_lines)
-    except ValueError:
-        lines = -1
-    if raw_lines is not None and not 1 <= lines <= SHARE_MAX_LINES:
-        return jsonify({"ok": False, "error": f"lines must be a whole number from 1 to {SHARE_MAX_LINES}"}), 400
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        payload = task_payload(task, private=is_ingress_request())
-        record = task_activity.get(task_id)
-        live = {record["turn_id"]: [public_activity_step(step) for step in record["steps"]]} if record else {}
-    steps_by_turn = {}
-    for turn in payload["turns"]:
-        turn_id = str(turn.get("turn_id") or "")
-        if turn_id in live:
-            steps_by_turn[turn_id] = live[turn_id]
-        elif not turn.get("legacy"):
-            stored = load_stored_activity(task_id, turn_id)
-            if stored is not None:
-                steps_by_turn[turn_id] = [step for step in stored["steps"] if isinstance(step, dict)]
-    # The file is meant to be passed on, so it gets the codex.log mask and the Share rules on top.
-    text = share_redact(share_transcript(str(payload.get("title") or ""), payload["turns"], steps_by_turn))
-    if lines:
-        text = "\n".join(text.rstrip("\n").split("\n")[-lines:]) + "\n"
-    response = Response(text, mimetype="text/markdown")
-    response.headers["Content-Disposition"] = f'attachment; filename="codex-chat-{task_id}.md"'
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-@app.get("/tasks/<task_id>/attachments/<attachment_id>")
-@require_auth
-def get_attachment(task_id: str, attachment_id: str) -> Response:
-    """Serve an image recorded for this conversation, generated by Codex or attached by the user."""
-    if TASK_ID_RE.fullmatch(task_id) is None or ATTACHMENT_ID_RE.fullmatch(attachment_id) is None:
-        return jsonify({"ok": False, "error": "attachment not found"}), 404
-    with lock:
-        task = tasks.get(task_id)
-        attachment = find_attachment(task, attachment_id) if task else None
-        if attachment is None:
-            attachment = find_queued_attachment(task_id, attachment_id)
-    if attachment is None:
-        return jsonify({"ok": False, "error": "attachment not found"}), 404
-    if attachment.get("origin") == "verification" and attachment.get("expires_at", 0) <= time.time():
-        return jsonify({"ok": False, "error": "verification screenshot expired"}), 410
-    base = attachment_base(task_id, attachment).resolve()
-    relative = str(attachment.get("path") or "")
-    path = (base / relative).resolve()
-    try:
-        inside = bool(relative) and not Path(relative).is_absolute() and path.is_relative_to(base)
-        if not inside or not path.is_file():
-            if attachment.get("store") == "data":
-                # The daily cleanup removes uploads after ATTACHMENT_KEEP_DAYS.
-                return jsonify({"ok": False, "error": ATTACHMENT_REMOVED_MESSAGE}), 410
-            return jsonify({"ok": False, "error": "attachment file is missing"}), 404
-        size = path.stat().st_size
-        with path.open("rb") as handle:
-            sniffed = sniff_image(handle.read(16))
-        # Serve only the bytes that were recorded when the image was captured.
-        intact = (
-            0 < size <= ATTACHMENT_MAX_BYTES
-            and size == attachment.get("size")
-            and file_hash(path) == str(attachment.get("sha256") or "")
-        )
-    except OSError:
-        return jsonify({"ok": False, "error": "attachment file is missing"}), 404
-    mime_type = str(attachment.get("mime_type") or "")
-    is_document = attachment.get('kind') == 'file' and mime_type in {'text/plain', 'application/pdf'}
-    if (not is_document and (sniffed is None or sniffed[0] != mime_type)) or not intact:
-        return jsonify({"ok": False, "error": "attachment content is not the recorded image"}), 404
-    response = send_file(
-        path,
-        mimetype=mime_type,
-        as_attachment=is_document or request.args.get("download") == "1",
-        download_name=str(attachment.get("name") or f"{attachment_id}{path.suffix}"),
-        conditional=True,
-        max_age=0,
-    )
-    response.headers["Cache-Control"] = "private, max-age=3600"
-    if attachment.get("origin") == "verification":
-        response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
-    return response
-
-
-@app.post("/tasks/<task_id>/cancel")
-@require_auth
-def cancel_task(task_id: str) -> Response:
-    """Cancel a queued or running task, stop its Codex process, and publish the cancelled result.
-
-    A message that waited for this chat goes back to the person as `returned_message` instead of starting.
-    """
-    with lock:
-        # A repeated Stop on a chat that no longer works leaves a message sent after the first one alone.
-        working = task_id in _active_task_ids_locked()
-        accepted, proc, error = request_task_cancellation(task_id)
-        returned_message = take_back_messages(task_id) if accepted and working else ""
-    if not accepted:
-        status_code = 404 if error == "task not found" else 409
-        return jsonify({"ok": False, "error": error}), status_code
-    with lock:
-        session = approval_sessions.get(task_id)
-    on_live_process = session is not None and not session.owns_connection
-    if proc is not None:
-        if session is not None:
-            reaped = reap_approval_process(proc)
-        else:
-            reaped = terminate_and_reap_process(proc)
-        if reaped:
-            helper_tracker.teardown(task_id, connection=session)
-    if not on_live_process:
-        # run_task returns early for a stopped exchange, so the copies of secret files go here, once Codex has
-        # stopped. On the live process the turn can run on after the interrupt: end_live_turn removes them then.
-        try:
-            drop_credential_backups(get_run_dir(task_id))
-        except OSError as exc:
-            write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
-    publish_cancelled_task_outcome(task_id, proc.returncode if proc is not None else None)
-    start_next_queued()
-    result = {"ok": True, "task_id": task_id, "status": "cancelled"}
-    if returned_message:
-        result["returned_message"] = returned_message
-    return jsonify(result)
-
-
 # The stop of one helper, which is another thing than the whole-chat Stop above: this one names one child run, and the
 # chat's status, its pending approvals, its queue, its parent turn, its other helpers and the other chats go on. The
 # press names the run by the revision of its row, so a press that arrives after the helper moved on is stale, and a
@@ -4610,924 +3669,464 @@ HELPER_STOP_REFUSALS = {helper_activity.STOP_MISSING: HELPER_STOP_MISSING,
                         helper_activity.STOP_IDLE: HELPER_STOP_IDLE,
                         helper_activity.STOP_STALE: HELPER_STOP_STALE,
                         helper_activity.STOP_PENDING: HELPER_STOP_PENDING}
-
-
-def child_turn_now(connection: Any, chat_id: str, child_id: str) -> str:
-    """The turn this helper runs now, from the child map of the connection that owns it, or "" when it holds none.
-
-    Only the host keeps such a map: it records the turn of each helper of each of its chats, and gives that map to the
-    session of a shared exchange. A session on a process of its own owns its connection and is never attached, so it
-    holds no map and its row's own notice is the source of the turn (stop_one_helper falls back to it).
-    Call with the worker lock held: the map is read while that connection's reader updates it.
-    """
-    if isinstance(connection, codex_host.CodexHost):
-        chat = connection.chats.get(chat_id)
-        return str(chat.child_turns.get(child_id) or "") if chat is not None else ""
-    return ""  # A session on a process of its own holds no child map.
-
-
-def stop_one_helper(task_id: str, child_id: str, revision: int) -> tuple[int, dict[str, Any]]:
-    """Stop the turn one helper of one chat runs now, and return (status, body). Call with the worker lock held.
-
-    Four things are checked under the lock: the chat, the connection of the helper (a process of its own generation
-    that can still take a request), that the child is a helper of this chat, and that its turn is the one it runs.
-    A successful dispatch is not a result: the helper shows Stopped only when Codex ends its turn as interrupted.
-    """
-    row = helper_tracker.run(task_id, child_id)
-    if row is None:
-        return 404, {"ok": False, "error": HELPER_STOP_MISSING}
-    connection = row.connection
-    if connection is None or getattr(connection, "generation", -1) < 0:
-        # The connection writes to no process, so an interrupt could not go out and a retry could never work.
-        return 409, {"ok": False, "error": HELPER_STOP_GONE}
-    # The shared map is authoritative; a session on its own has no map and uses the row's notice.
-    turn_id = child_turn_now(connection, task_id, child_id)
-    if isinstance(connection, codex_host.CodexHost) and not turn_id:
-        return 409, {"ok": False, "error": HELPER_STOP_IDLE}
-    turn_id = turn_id or row.turn
-    # The id of this one interrupt on the wire. The tracker holds it with the mark, so the reply still resolves after
-    # the message that started the helper detached, and a late reply to an earlier press does not touch this one.
-    request_id = f"{helper_activity.STOP_REQUEST}{uuid.uuid4().hex}"
-    outcome = helper_tracker.ask_stop(task_id, child_id, revision, turn_id, request_id)
-    if outcome != helper_activity.STOP_ASKED:
-        return 409, {"ok": False, "error": HELPER_STOP_REFUSALS[outcome]}
-    # The one-turn write of the connection that owns the helper: the shared host's own writer on its connection, and
-    # the one-turn write of a session on a process of its own. The payload names this helper's thread and its turn
-    # alone, and no other request has its id. When Codex refuses it, the row gets a retryable stop_error (snapshot).
-    if not connection.interrupt_turn(child_id, turn_id, request_id):
-        helper_tracker.end_stop(task_id, child_id)  # Nothing went out: the page may press again.
-        return 502, {"ok": False, "error": HELPER_STOP_TRY_AGAIN, "retryable": True}
-    return 200, {"ok": True, "task_id": task_id, "child_id": child_id, "status": helper_activity.STOPPING,
-                 "request_id": request_id, "helpers": helper_tracker.snapshot(task_id)}
-
-
-@app.post("/tasks/<task_id>/helpers/<child_id>/stop")
-@require_auth
-def stop_helper(task_id: str, child_id: str) -> Response:
-    """Stop the turn one helper of this chat runs now, and leave the rest of the chat alone.
-
-    The press carries the revision of the helper's row, so a press that arrived after the helper moved on is refused.
-    Done, Failed or Ended are the statuses of the outcomes that come instead of an interrupted turn. The whole chat
-    keeps its own Stop (cancel_task).
-    """
-    payload = request.get_json(silent=True)
-    revision = payload.get("revision") if isinstance(payload, dict) else None
-    if type(revision) is not int or revision < 0:
-        return jsonify({"ok": False, "error": "revision is required"}), 400
-    with lock:
-        if tasks.get(task_id) is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        status, body = stop_one_helper(task_id, child_id, revision)
-    return jsonify(body), status
-
-
 ADMIN_CACHE_SECONDS = 60
 # Home Assistant user IDs confirmed as active administrators, with when, on the monotonic clock.
 admin_cache: dict[str, tuple[float, dict[str, str]]] = {}
 admin_cache_lock = threading.Lock()
-
-
-@app.post("/tasks/<task_id>/approvals/<approval_id>")
-@require_auth
-def decide_approval(task_id: str, approval_id: str) -> Response:
-    """Answer a native permission request for the current exchange, once only, as a Home Assistant administrator.
-
-    The page sends a word (DECISIONS); the session maps it to Codex's decision, so the page never names a scope.
-    With "answer" the body's content holds the values for a tool's form, which the session checks.
-    """
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("decision"), str) or payload["decision"] not in DECISIONS:
-        return jsonify({"ok": False, "error": "decision must be allow, allow_chat, answer or deny"}), 400
-    admin, refusal = ingress_admin()
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        session = approval_sessions.get(task_id)
-        if not session or payload.get("turn_id") != task.get("current_turn_id"):
-            return jsonify({"ok": False, "error": APPROVAL_GONE}), 409
-        try:
-            session.decide(approval_id, payload["decision"], decided_by=admin, content=payload.get("content"))
-        except LookupError:
-            return jsonify({"ok": False, "error": APPROVAL_GONE}), 409
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        except OSError:
-            return jsonify({"ok": False, "error": "Could not deliver the decision. The exchange was stopped."}), 503
-    return jsonify({"ok": True, "approval_id": approval_id, "decision": payload["decision"]})
-
-
-def relay_writable_roots() -> list[str]:
-    """Return the chat page's writable folders for a chat from the ChatGPT app, the memory folder last.
-
-    The page sends task_writable_roots() with each turn; a chat from the app has only the process's config. Without
-    these folders it may write only its start folder (codex_workdir) and asks before each change in CONFIG_ROOT.
-    """
-    return [*task_writable_roots(), *memory_home.root(CONFIG_ROOT)]
-
-
-def relay_writable_roots_args() -> list[str]:
-    """Return relay_writable_roots() as command line options; the terminal's Codex takes them at its start."""
-    return ["--config", "sandbox_workspace_write.writable_roots=" + json.dumps(relay_writable_roots())]
-
-
-def remote_host_env() -> dict[str, str]:
-    """Return the environment of the host's commands: the same as a chat's, the key to Home Assistant included.
-
-    A command from the ChatGPT app inherits it.
-    """
-    return codex_env()
-
-
-def house_zone() -> ZoneInfo | None:
-    """Return Home Assistant's time zone, or None while it is not known."""
-    name = schedule_timezone()
-    return ZoneInfo(name) if name else None
-
-
-def make_remote_host() -> remote_host.RemoteHost:
-    """Return the Remote Control host with this worker's folders and options; making it runs and writes nothing."""
-    return remote_host.RemoteHost(
-        run=remote_host.command_runner(CODEX_BINARY, lambda: remote_host_env()),
-        codex_home=CODEX_HOME,
-        state_path=DATA_ROOT / "remote_control.json",
-        name_factory=lambda: read_options().get("remote_control_name"),
-        signed_in=lambda: bool(codex_login_status().get("status_ok")),
-        workdir_factory=codex_workdir,
-        keep_folders=lambda: memory_home.keep_folders(CONFIG_ROOT, working_folder_choice["folder"], make_chosen_folder),
-        zone=lambda: house_zone(),
-    )
-
-
-remote_control_supervisor = make_remote_host()
 REMOTE_NEEDS_WRITE = ('Remote Control does not run while the app option "Sandbox mode" is read-only. To use it, set the '
                       "option to workspace-write on the app's Configuration tab and restart the app.")
-
-
-def remote_control_refusal() -> str:
-    """Return why the host may not run: the app option codex_sandbox is read-only; an empty text when it may.
-
-    A session over the host's socket chooses its own sandbox within the managed requirements, and a command that a
-    user allows in the ChatGPT app runs outside the sandbox. So only a host that does not run keeps to read-only.
-    """
-    return REMOTE_NEEDS_WRITE if read_options().get("codex_sandbox") == "read-only" else ""
-
-
-def resume_remote_control() -> None:
-    """At the add-on's start, start the host if the owner left it on and Codex is signed in, then watch it.
-
-    The watch also runs with the choice off: it keeps the writable folders of config.toml, and it looks at the host
-    once the owner turns it on. With the read-only option the host stays down and the saved choice stays.
-    """
-    refusal = remote_control_refusal()
-    if refusal and remote_control_supervisor.enabled():
-        print(refusal, flush=True)
-    elif remote_control_supervisor.enabled() and remote_control_supervisor.signed_in():
-        write_host_inputs()
-        remote_control_supervisor.resume()
-        # The choice is on and the host starts: the page's sends wait while it drains and joins the socket.
-        begin_shared_handoff()
-    threading.Thread(target=remote_control_supervisor.watch, daemon=True, name="remote-host-watch").start()
-
-
-def stop_remote_control_for_sign_out() -> None:
-    """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in.
-
-    The page's attached line closes before the existing stop path; the waiting messages use the local path only
-    after a confirmed stop, when the host is meant to stay off.
-    """
-    try:
-        if remote_control_supervisor.enabled():
-            hold_for_remote_stop()
-            state = remote_control_supervisor.stop_keeping_choice()
-            finish_shared_host(state.get("state") == "off")
-    except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
-        finish_shared_host(False)
-        print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
-
-
-def remote_control_summary() -> dict[str, Any]:
-    """Return what the integration needs: whether remote control is on, its state, and why the app cannot reach it."""
-    state = remote_control_supervisor.snapshot()
-    return {key: state.get(key) for key in ("enabled", "state", "down_reason")}
-
-
 REMOTE_CHAT_TOOLS = ("A chat from the ChatGPT app works on files and runs commands. When the option Enable Home "
                      "Assistant MCP is on, it also has the Home Assistant tools: reads run, and each write asks in the "
                      "app; no Core API token is needed.")
-
-
-@app.get("/remote-control")
-@require_auth
-def get_remote_control() -> Response:
-    """Return the remote-control state: on or off, connected or not, machine name, pairing code, recent log.
-
-    can_change says whether this person may turn it on or off: only an administrator on the page, never the API
-    token. Nobody else gets the pairing code.
-    """
-    state = dict(remote_control_supervisor.snapshot())
-    state["read_tools"] = REMOTE_CHAT_TOOLS
-    if state.get("enabled") and shared_handoff_error:
-        state["message"] = shared_handoff_error  # Why the page's messages wait in the queue.
-    state["policy_warning"] = remote_control_refusal()
-    if state["policy_warning"] and state["enabled"]:
-        # The watch finds no host and advises off and on; on is refused, and off drops the saved choice.
-        state["message"] = "Remote Control is not running."
-    state["can_change"] = is_ingress_request() and ingress_admin()[0] is not None
-    if not state["can_change"]:
-        state.pop("pairing_code", None)
-        state.pop("pairing_qr", None)
-        state.pop("pairing_url", None)
-    return jsonify({"ok": True, "remote_control": state})
-
-
 SUPERVISOR_SELF_URL = "http://supervisor/addons/self"
-
-
-def save_remote_control_name(value: Any) -> bool:
-    """Save the remote_control_name option, as the app's Configuration tab would; True when the worker's own copy has it too.
-
-    Supervisor replaces every option on a save, so the saved options are read from Supervisor first and only the
-    name changes. Those are the options as written, with any !secret reference kept; options.json holds resolved
-    values and must not be sent back. Supervisor rewrites options.json only when the app starts, so the worker's
-    copy gets the new name as well. Raises ValueError for a value that is not a name and RuntimeError when
-    Supervisor cannot be reached or refuses. Returns False when Supervisor saved the name but the worker's copy could
-    not be updated; the name then shows after the app restarts.
-
-    One limit: the name the app shows is cut to remote_host.MAX_NAME_BYTES, so a longer value is refused rather
-    than cut without a word. Other characters are not refused; remote_host.machine_name turns them into spaces.
-    """
-    if not isinstance(value, str) or len(value.strip()) > remote_host.MAX_NAME_BYTES:
-        raise ValueError(f"Enter a name of up to {remote_host.MAX_NAME_BYTES} characters.")
-    name = value.strip()
-    headers = {"Authorization": f"Bearer {ha_token()}"}
-    try:
-        info = requests.get(f"{SUPERVISOR_SELF_URL}/info", headers=headers, timeout=15)
-        info.raise_for_status()
-        options = dict(info.json()["data"]["options"])
-        options["remote_control_name"] = name
-        saved = requests.post(f"{SUPERVISOR_SELF_URL}/options", headers=headers, json={"options": options}, timeout=15)
-        saved.raise_for_status()
-    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError("Home Assistant did not save the name. Try again, or change it in the app's "
-                           "Configuration tab.") from exc
-    try:
-        write_local_option("remote_control_name", name)
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-def write_local_option(key: str, value: Any) -> None:
-    """Change one value in the worker's options.json, which only the worker's user can read; it can hold a token.
-
-    The new text is written in the private GitHub folder, which codex-bwrap hides (HIDDEN_DIRS) and which is on the
-    same file system, and then takes the name in one step. A write that fails leaves no file there.
-    """
-    current = json.loads(OPTIONS_PATH.read_text(encoding="utf-8")) if OPTIONS_PATH.exists() else {}
-    current[key] = value
-    private = github_access.Store(OPTIONS_PATH.parent / "github")
-    private.ensure()
-    descriptor, temporary = tempfile.mkstemp(prefix="options-", suffix=".tmp", dir=private.root)  # Mode 0600.
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(current, handle)
-        os.replace(temporary, OPTIONS_PATH)
-    finally:
-        Path(temporary).unlink(missing_ok=True)  # Already gone after the replace.
-
-
-def rename_remote_control() -> Response | tuple[Response, int]:
-    """Save a new machine name from the app page; refused while remote control is on, since Codex reads it at start."""
-    if remote_control_supervisor.enabled():
-        return jsonify({"ok": False, "error": "Turn remote control off before you rename it."}), 409
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or set(payload) != {"name"}:
-        return jsonify({"ok": False, "error": "Enter a name."}), 400
-    try:
-        applied = save_remote_control_name(payload["name"])
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    except RuntimeError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
-    notice = ("The name is saved. The ChatGPT app may show this house under another name." if applied
-              else "The name is saved. It shows here after the app restarts.")
-    return jsonify({"ok": True, "remote_control": remote_control_supervisor.snapshot(), "notice": notice})
-
-
 # A Supervisor slug: the repository's prefix, an underscore, then the app's own slug.
 ADDON_SLUG_RE = re.compile(r"[a-z0-9_]{1,64}")
 _addon_slug: str | None = None
-
-
-def addon_slug() -> str | None:
-    """Return this app's slug as Supervisor knows it, with its repository prefix, or None when Supervisor cannot say.
-
-    The page links to the app's Configuration tab at /config/app/<slug>/config, and the prefix differs from one
-    install to the next. Only a successful answer is kept, so a later call tries Supervisor again.
-    """
-    global _addon_slug
-    if _addon_slug is None:
-        try:
-            info = requests.get(f"{SUPERVISOR_SELF_URL}/info", headers={"Authorization": f"Bearer {ha_token()}"},
-                                timeout=15)
-            info.raise_for_status()
-            slug = info.json()["data"]["slug"]
-        except (requests.RequestException, ValueError, KeyError, TypeError):
-            return None
-        if isinstance(slug, str) and ADDON_SLUG_RE.fullmatch(slug):
-            _addon_slug = slug
-    return _addon_slug
-
-
-@app.get("/addon-configuration")
-@require_auth
-def addon_configuration() -> Response:
-    """Return the Home Assistant path of this app's Configuration tab, or null when Supervisor cannot say."""
-    # The worker token is enough here on purpose: unlike the routes that change
-    # settings, this one changes nothing and its reply holds only the slug path,
-    # which is no secret, so it needs no Ingress administrator.
-    slug = addon_slug()
-    # Home Assistant 2026.2 moved an app's pages to /config/app/<slug>/, and 2026.5 removed the old
-    # /hassio/addon/<slug>/ panel, so that path opens a page that does not exist.
-    return jsonify({"ok": True, "url": f"/config/app/{slug}/config" if slug else None})
-
-
-@app.get("/update-status")
-@require_auth
-def get_update_status() -> Response:
-    """Return the versions the page's update banners name: a restart to finish, an app update; null for none.
-
-    It changes nothing and holds only version numbers and the slug path, so the worker token is enough.
-    """
-    status = update_status.read(ha_token())
-    slug = addon_slug() if status.update_version else None
-    return jsonify({"ok": True, **status.as_json(), "info_url": f"/config/app/{slug}/info" if slug else None})
-
-
-@app.post("/remote-control/<action>")
-@require_auth
-@require_ingress
-def change_remote_control(action: str) -> Response | tuple[Response, int]:
-    """Turn remote control on or off, ask for a new pairing code, or save its machine name.
-
-    Only from an administrator on the app page, never with the API token. Remote Control is part of every version;
-    the owner's choice and the read-only app option decide. Failures and disallowed actions answer 409.
-    """
-    admin, refusal = ingress_admin()
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    if action == "name":
-        return rename_remote_control()
-    if action in ("start", "pair") and (refusal := remote_control_refusal()):
-        return jsonify({"ok": False, "error": refusal, "remote_control": remote_control_supervisor.snapshot()}), 409
-    if action == "start":
-        with lock:
-            if shared_handoff in ("stopping", "stop failed"):
-                return jsonify({"ok": False, "error": shared_handoff_error or remote_host.STOP_FAILED}), 409
-        was_enabled = remote_control_supervisor.enabled()
-        if not was_enabled or host_state() != "ready":  # A host that runs keeps what it started with.
-            write_host_inputs()
-        state = remote_control_supervisor.start()
-        if remote_control_supervisor.enabled():
-            if not was_enabled:
-                for task_id in live_codex.live_chats():
-                    release_live_chat(task_id)
-            # Once Turn on is accepted, the page's sends wait while the local turns drain and the local process
-            # stops; the socket joins and initializes before the sends resume. Also when the choice was saved as on
-            # already: the page can still be on its own process then, and one that has joined stays as it is.
-            begin_shared_handoff()
-    elif action == "stop":
-        # The page's attached line closes before the existing stop path; the local process becomes eligible only
-        # after the host confirms stop.
-        hold_for_remote_stop()
-        state = remote_control_supervisor.stop()
-        finish_shared_host(state.get("state") == "off")
-    elif action == "pair":
-        ok, state = remote_control_supervisor.pair()
-        if not ok:
-            return jsonify({"ok": False, "error": state.get("error") or "No pairing code.", "remote_control": state}), 409
-    else:
-        return jsonify({"ok": False, "error": "unknown action"}), 404
-    # A failed stop has the state "error" with its line in `message`; only pair() writes an `error` of its own.
-    problem = state.get("error") or (state.get("state") == "error" and state.get("message"))
-    if problem:
-        return jsonify({"ok": False, "error": problem, "remote_control": state}), 409
-    return jsonify({"ok": True, "remote_control": state})
-
-
 # The chats whose Take back is under way: the host stays down until the last of them has its answer.
 taken_back: set[str] = set()
-
-
-def start_host_after_take_back(task_id: str) -> None:
-    """Start the host again once the chat that was taken back is done, if the saved choice is still on.
-
-    The page joins the host again once it is up, so the chat the phone took back goes on shared.
-    """
-    global shared_handoff
-    with lock:
-        if task_id not in taken_back:
-            return
-        taken_back.discard(task_id)
-        if taken_back or shared_handoff == "stop failed":
-            return
-        shared_handoff = ""
-        if remote_control_allowed():
-            write_host_inputs()
-            remote_control_supervisor.resume()
-            begin_shared_handoff()
-            return
-    start_next_queued()
-
-
-def send_held_message(task_id: str) -> None:
-    """Run the message that the phone's hold stopped, in its own place, with its files, mode and command."""
-    with lock:
-        task = tasks[task_id]
-        turns = task_turns(task)
-        held = turns.pop()
-        kept = {key: value for key, value in held.items()
-                if key not in TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
-        # open_turn adds the exchange and its reply again, so both leave the record it starts from.
-        before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
-        prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")
-        open_turn(task_id, before, {**new_turn(held["message"]), **kept},
-                  task.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS))
-    start_background_task(task_id, prompt, session_id=session_id, reply=held["message"])
-
-
-@app.post("/tasks/<task_id>/take-back")
-@require_auth
-@require_ingress
-def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
-    """Take this chat back from the phone: stop the host, send the kept message, and start the host after its answer.
-
-    Only an administrator on the page may press it, as for Turn off. The order matters: a host that stops in good
-    order saves its loaded chats and loads them again at its start, so a host that started first could take the chat
-    again. The worker does all of it, so the host comes back also when the page is closed (_run_background_task).
-    While the phone's turn runs, the host may wait up to 60 seconds for it, but the stop has
-    remote_host.STOP_SECONDS. When the host does not stop in time the cause is not seen: the page says so, the
-    message stays and the host starts again.
-    """
-    admin, refusal = ingress_admin("take this chat back from Remote Control")
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return jsonify({"ok": False, "error": "This chat does not exist."}), 404
-        if not task.get("phone_holds_chat") or task.get("status") != "failed":
-            return jsonify({"ok": False, "error": "Remote Control does not have this chat now."}), 409
-        if full_locked(task_id):
-            return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
-        # The place is taken before the stop, so no other message can take it and a second press is refused.
-        active_task_runners.add(task_id)
-        taken_back.add(task_id)
-    global live_codex
-    error, code = PHONE_NOT_STOPPED, 409
-    confirmed = False
-    try:
-        # The page's attached line closes before the existing stop path; the host serves the other client on.
-        hold_for_remote_stop()
-        confirmed = remote_control_supervisor.stop_keeping_choice()["state"] == "off"
-        if confirmed:
-            if isinstance(live_codex, remote_host.SharedHost):
-                # The kept message sends locally while the host is down; the page joins again after its answer.
-                live_codex.leave()
-                live_codex = make_live_codex(local_only=True)
-            send_held_message(task_id)
-            return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
-    except Exception as exc:
-        record_background_start_failure(task_id, exc)
-        error, code = "Could not send the message. Try again.", 500
-    if confirmed:
-        start_host_after_take_back(task_id)
-    else:
-        with lock:
-            taken_back.discard(task_id)
-        finish_shared_host(False)
-    start_next_queued(release=task_id)
-    return jsonify({"ok": False, "error": error}), code
-
-
-def full_access_payload() -> dict[str, Any]:
-    """The Full access switch as the page shows it: on or off, when and by whom, and the warning to confirm."""
-    setting = full_access.read_setting()
-    return {"enabled": setting["enabled"], "changed_at": setting["changed_at"], "changed_by": setting["changed_by"],
-            "warning": full_access.WARNING, "warning_id": full_access.WARNING_ID}
-
-
-def return_full_access_chats_to_default() -> None:
-    """Set each chat and each waiting message that asks for Full access back to Ask for approval.
-
-    Runs when Full access is turned off, so turning it on again later starts
-    every chat at Ask for approval. The turns already run keep the mode they ran with.
-    """
-    tasks_changed = False
-    queue_changed = False
-    with lock:
-        for task_id, task in tasks.items():
-            if task.get("permission_mode") != protected_policy.FULL_ACCESS_MODE:
-                continue
-            task["permission_mode"] = protected_policy.DEFAULT_MODE
-            tasks_changed = True
-            try:
-                task_dir = get_task_dir(task_id)
-                task_dir.mkdir(parents=True, exist_ok=True)
-                task_store.atomic_json_write(task_dir / "task.json", task)
-            except OSError as exc:
-                print(f"Could not save chat {task_id} in Ask for approval: {exc}", flush=True)
-        for entry in message_queue:
-            if entry.get("permission_mode") == protected_policy.FULL_ACCESS_MODE:
-                entry["permission_mode"] = protected_policy.DEFAULT_MODE
-                queue_changed = True
-    if tasks_changed:
-        try:
-            save_task_index()
-        except OSError as exc:
-            print(f"Could not save the chats returned to Ask for approval: {exc}", flush=True)
-    if queue_changed:
-        try:
-            save_message_queue()
-        except OSError as exc:
-            print(f"Could not save the queued messages returned to Ask for approval: {exc}", flush=True)
-
-
-@app.get("/full-access")
-@require_auth
-def get_full_access() -> Response:
-    return jsonify({"ok": True, "full_access": full_access_payload()})
-
-
-@app.post("/full-access")
-@require_auth
-@require_ingress
-def change_full_access() -> Response | tuple[Response, int]:
-    """Turn the Full access switch on or off: an administrator on the app page, and on only with the warning confirmed.
-
-    The managed requirements are written again for the new setting, and remote
-    control, if on, restarts so its Codex reads them. A chat's Codex reads them
-    at its next turn.
-    """
-    admin, refusal = ingress_admin()
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
-        return jsonify({"ok": False, "error": "enabled must be true or false"}), 400
-    if payload["enabled"] and payload.get("confirm") != full_access.WARNING_ID:
-        return jsonify({"ok": False, "error": "Read and confirm the Full access warning first."}), 400
-    try:
-        full_access.set_enabled(payload["enabled"], admin["user_id"])
-        full_access.write_requirements()
-    except (OSError, ValueError) as exc:
-        print(f"Could not change Full access: {exc}", flush=True)
-        restored = turn_full_access_off_after_failure(admin["user_id"])
-        return_full_access_chats_to_default()
-        restart_remote_control(now=True)
-        if not restored:
-            return jsonify({"ok": False, "error": FULL_ACCESS_STILL_ALLOWED}), 503
-        return jsonify({"ok": False, "error": "Could not change Full access. It is off."}), 503
-    if not payload["enabled"]:
-        return_full_access_chats_to_default()
-    print(f"Full access turned {'on' if payload['enabled'] else 'off'} by an administrator.", flush=True)
-    # Off takes Full access away from the host's turns at once; on can wait until they end.
-    restart_remote_control(now=not payload["enabled"])
-    return jsonify({"ok": True, "full_access": full_access_payload()})
-
-
 # Said when the switch could not be saved off, or Codex's requirements could not be written back to the shipped copy.
 FULL_ACCESS_STILL_ALLOWED = ("Could not turn Full access off completely. Chats on this page run in Ask for "
                              "approval, but the ChatGPT app can still use Full access. Restart the app to turn it off.")
-
-
-def turn_full_access_off_after_failure(changed_by: str) -> bool:
-    """Turn the switch off and write the shipped requirements again; return True only when both worked.
-
-    Called when a change of the switch failed half way. While the requirements
-    file still allows danger-full-access, the ChatGPT app's Codex can use Full
-    access, so the caller must not say it is off. A start of the app writes
-    the file again from the saved setting (main).
-    """
-    try:
-        full_access.set_enabled(False, changed_by)
-        full_access.write_requirements()
-    except (OSError, ValueError) as exc:
-        print(f"{FULL_ACCESS_STILL_ALLOWED} ({exc})", flush=True)
-        return False
-    return True
-
-
-def restart_remote_control(*, now: bool = False) -> None:
-    """Restart remote control, if it is on and may run, so its Codex reads what it takes at its start again.
-
-    The restart waits for the page's work and for the work the host reports on its loaded threads, the chats the page
-    never opened included; the page's sends wait in the queue meanwhile. With `now` it waits for nothing: Full
-    access was taken away, and a turn that still has it must end.
-    """
-    global shared_handoff
-    if not remote_control_supervisor.enabled() or remote_control_refusal():
-        return
-    with lock:
-        # A stop under way is left alone. After a failed one the host may hold old rules, so `now` asks again.
-        if shared_handoff == "stopping" or (shared_handoff in ("restarting", "stop failed") and not now):
-            return
-        shared_handoff = "restarting"
-    if not restart_host_when_idle(now=now):
-        print("Remote Control restart waits for work on the page or on the host.", flush=True)
-        threading.Thread(target=await_host_restart, daemon=True, name="remote-host-restart").start()
-
-
-def await_host_restart() -> None:
-    """Keep a due restart until nothing works, and do it then."""
-    while not restart_host_when_idle():
-        time.sleep(RESTART_POLL_SECONDS)
-
-
-def host_listens() -> bool:
-    """Whether a process listens on the host's socket; when none does, no host runs and no work can be lost."""
-    with socket.socket(socket.AF_UNIX) as probe:
-        probe.settimeout(5)
-        try:
-            probe.connect(str(remote_host.host_socket_path(CODEX_HOME)))
-        except (FileNotFoundError, ConnectionRefusedError):
-            return False
-        except OSError:
-            return True
-    return True
-
-
-def host_works() -> bool:
-    """Whether the host reports work on any thread it has loaded; also True when it runs and cannot be asked."""
-    host = live_codex
-    if isinstance(host, remote_host.SharedHost) and host.running():
-        return host.host_reports_work()
-    if not host_listens():
-        return False
-    client = _joined_host()  # The page is not on the host now, so a client of its own asks.
-    if client is None:
-        return True
-    try:
-        return client.host_reports_work()
-    finally:
-        client.close()
-
-
-def restart_host_when_idle(*, now: bool = False) -> bool:
-    """Do a due restart when nothing works; return False when it has to wait. The caller does not hold the lock."""
-    global shared_handoff
-    with lock:
-        if shared_handoff != "restarting":
-            return True  # A stop took its place.
-        if not now and (active_task_runners or running_processes):
-            return False
-    if not now and host_works():
-        return False
-    with lock:
-        if shared_handoff != "restarting":
-            return True
-        shared_handoff = "stopping"
-    close_shared_line()
-    try:
-        stopped = remote_control_supervisor.stop_keeping_choice().get("state") == "off"
-    except Exception as exc:  # noqa: BLE001 - a stop that broke is a stop that failed.
-        print(f"Remote Control could not be stopped for its restart: {type(exc).__name__}", flush=True)
-        stopped = False
-    if not stopped:
-        finish_shared_host(False)
-        return True
-    with lock:
-        if taken_back or not remote_control_supervisor.enabled():
-            return True  # Take back starts the host after its answer; Turn off keeps it stopped.
-        host = live_codex
-        shared_handoff = "retry"
-    if isinstance(host, remote_host.SharedHost):
-        host.leave()
-    write_host_inputs()
-    remote_control_supervisor.resume()
-    begin_shared_handoff(restart=True)
-    return True
-
-
-@app.post("/tasks/<task_id>/reply")
-@require_auth
-def reply_task(task_id: str) -> Response:
-    """Answer the question of a task that is waiting for input, as a new exchange."""
-    return continue_task_request(task_id, "reply", waiting_only=True)
-
-
-@app.post("/tasks/<task_id>/continue")
-@require_auth
-def continue_task(task_id: str) -> Response:
-    """Send a new message to a chat as a new exchange; with `queue`, a chat that still works takes one to wait."""
-    return continue_task_request(task_id, "message")
-
-
-def continue_task_request(task_id: str, field: str, *, waiting_only: bool = False) -> Response:
-    """Add a message to a saved chat as a new exchange and start it.
-
-    `choice` sends one of the answers the waiting question offered, by its
-    position counted from 0, in place of typed text. `turn_id` names the
-    question being answered: the request is refused once that question is no
-    longer the one waiting, so a late answer cannot land on a newer question.
-    A position means nothing without its question, so `choice` needs `turn_id`;
-    typed text may come without it, as before. `command` ("compact" or "review")
-    runs Codex's own command as the exchange; the text is what the person typed.
-    """
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify({"ok": False, "error": f"{field} must be non-empty text"}), 400
-    choice = payload.get("choice")
-    turn_id = payload.get("turn_id")
-    if choice is None and (not isinstance(payload.get(field), str) or not payload[field].strip()):
-        return jsonify({"ok": False, "error": f"{field} must be non-empty text"}), 400
-    if choice is not None and (isinstance(choice, bool) or not isinstance(choice, int)):
-        return jsonify({"ok": False, "error": "choice must be the position of an offered choice, counted from 0"}), 400
-    if turn_id is not None and not isinstance(turn_id, str):
-        return jsonify({"ok": False, "error": "turn_id must be text"}), 400
-    if choice is not None and not turn_id:
-        return jsonify({"ok": False, "error": "choice needs the turn_id of the question it answers"}), 400
-    try:
-        command = parse_command(payload)
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    message = "" if choice is not None else payload[field].strip()
-    check_host_restart()
-    with lock:
-        task = tasks.get(task_id)
-        if not task:
-            return jsonify({"ok": False, "error": "task not found"}), 404
-        waiting = task.get("status") == "waiting_for_input"
-        if turn_id and (not waiting or task.get("current_turn_id") != turn_id):
-            return jsonify({"ok": False, "error": QUESTION_NOT_WAITING}), 409
-        if waiting_only and not waiting:
-            return jsonify({"ok": False, "error": "task is not waiting for input"}), 409
-        if choice is not None:
-            choices = task.get("choices") or []
-            if not 0 <= choice < len(choices):
-                return jsonify({"ok": False, "error": "choice is not one of the choices this question offers"}), 400
-            message = choices[choice]
-        working = task.get("status") not in CONTINUABLE_STATUSES
-        held = bool(shared_handoff)
-        if working and payload.get("queue") is not True and not held:
-            return jsonify({"ok": False, "error": "task is still active"}), 409
-        session_id = str(task.get("session_id") or "")
-        # A new chat has no session in its first seconds; start_queued_message checks it when the message starts.
-        if not working and (not session_id or not session_available(session_id)):
-            return jsonify({"ok": False, "error": SESSION_UNAVAILABLE}), 409
-        full = full_locked(task_id)
-        # A handoff holds every send in the queue, whether or not the chat is free; a queued message waits while
-        # the page is full or an older message waits for its session.
-        wait = held or (payload.get("queue") is True and (full or message_ready_locked()))
-        if full and not wait:
-            return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
-        # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.
-        # Only the answer to a question goes ahead of a message that the question holds.
-        if any(entry["task_id"] == task_id and not held_by_question(entry) for entry in message_queue):
-            return jsonify({"ok": False, "error": "This chat already has a message in the queue. Edit or remove it first."}), 409
-        try:
-            settings = parse_chat_settings(payload, task)
-            permission_mode = parse_permission_mode(payload, task)
-            options = read_options()
-            if command == "review" and protected_policy.mode_settings(
-                    permission_mode, str(options.get("codex_sandbox") or "workspace-write"))["sandbox"] == "read-only":
-                raise ValueError(REVIEW_READ_ONLY)
-            execution = resolve_chat_settings(settings, options)
-            uploads = parse_uploads(payload)
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        if wait:
-            return enqueue_message(
-                task_id, str(task.get("title") or ""), message, settings, uploads,
-                new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
-                sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "", command=command,
-            )
-        turn = new_turn(message)
-        turn["permission_mode"] = permission_mode
-        turn["execution_settings"] = execution
-        if command:
-            turn["command"] = command
-        active_task_runners.add(task_id)
-        try:
-            turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
-        except Exception as exc:
-            # The new exchange is not open yet, so a failure recorded now would replace the result of the one before it.
-            print(f"Could not save the files attached to a message for {task_id}: {redact(str(exc))}", flush=True)
-            shutil.rmtree(upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
-            active_task_runners.discard(task_id)
-            start_next_queued()
-            return jsonify({"ok": False, "task_id": task_id,
-                            "error": "Could not save the attached files, so the message was not sent. Try again."}), 500
-        try:
-            open_turn(task_id, task, turn, settings)
-        except Exception as exc:
-            record_background_start_failure(task_id, exc)
-            start_next_queued()  # The question no longer holds the chat's older message.
-            return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
-    try:
-        start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
-    except Exception as exc:
-        record_background_start_failure(task_id, exc)
-        start_next_queued()
-        return jsonify({"ok": False, "task_id": task_id, "error": "Could not start the task worker"}), 500
-    return jsonify({"ok": True, "task_id": task_id, "turn_id": turn["turn_id"], "status": "queued"})
-
-
-@app.get("/queue")
-@require_auth
-def list_queue() -> Response:
-    """Return the waiting messages, the oldest first, and the chats that work."""
-    with lock:
-        return jsonify({"ok": True, "queue": queue_payload_locked(), **working_chats_locked()})
-
-
-@app.post("/queue/<queue_id>")
-@require_auth
-def edit_queued_message(queue_id: str) -> Response:
-    """Replace the text of a message that is still waiting in the queue."""
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("message"), str) or not payload["message"].strip():
-        return jsonify({"ok": False, "error": "message must be non-empty text"}), 400
-    message = payload["message"].strip()
-    with lock:
-        entry = next((item for item in message_queue if item["queue_id"] == queue_id), None)
-        if entry is None:
-            return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
-        previous = dict(entry)
-        # A new chat is named after its message unless the request set a title.
-        if entry.get("new_chat") and entry.get("title") == entry["message"][:80]:
-            entry["title"] = message[:80]
-        entry.update(message=message, updated_at=utc_now())
-        if entry.get("command") and message.split()[0] != f"/{entry['command']}":
-            # The person took the command out, so the new text goes to Codex as a message.
-            del entry["command"]
-        try:
-            save_message_queue()
-        except OSError:
-            entry.update(previous)
-            return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
-        # A chat can have two entries: a message its question holds, and the answer to that question.
-        result = next(item for item in queue_payload_locked() if item["queue_id"] == queue_id)
-    return jsonify({"ok": True, "queued_message": result})
-
-
-@app.delete("/queue/<queue_id>")
-@require_auth
-def delete_queued_message(queue_id: str) -> Response:
-    """Take a waiting message out of the queue and remove its attached images."""
-    with lock:
-        index = next((index for index, item in enumerate(message_queue) if item["queue_id"] == queue_id), None)
-        if index is None:
-            return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
-        entry = message_queue.pop(index)
-        try:
-            save_message_queue()
-        except OSError:
-            message_queue.insert(index, entry)
-            return jsonify({"ok": False, "error": "Could not update the queue. Try again."}), 500
-        discard_queued_files(entry)
-    return jsonify({"ok": True, "queue_id": queue_id, "task_id": entry["task_id"], "deleted": True})
-
-
-
 _schedule_timezone_cache = {'name': None, 'until': 0.0}
 _schedule_timezone_lock = threading.Lock()
 
 
-def schedule_timezone():
-    """Read the Home Assistant IANA time zone; unavailable metadata stays unavailable."""
-    now = time.monotonic()
-    with _schedule_timezone_lock:
-        if now < _schedule_timezone_cache['until']:
-            return _schedule_timezone_cache['name']
-    name = None
-    token = ha_token()
-    if token:
-        try:
-            with requests.Session() as client:
-                client.trust_env = False
-                with client.get(ha_client.api_url('config'), headers={'Authorization': 'Bearer ' + token},
-                                timeout=(3, 5), allow_redirects=False, stream=True) as response:
-                    if response.status_code != 200:
-                        raise ValueError()
-                    raw = bytearray()
-                    for chunk in response.iter_content(4096):
-                        raw.extend(chunk)
-                        if len(raw) > 262144:
-                            raise ValueError()
-                    candidate = json.loads(raw)['time_zone']
-                    if not isinstance(candidate, str):
-                        raise ValueError()
-                    ZoneInfo(candidate)
-                    name = candidate
-        except Exception:
-            name = None
-    with _schedule_timezone_lock:
-        _schedule_timezone_cache.update(name=name, until=now + (60 if name else 5))
-    return name
+def _get_addon_slug() -> str | None:
+    return _addon_slug
+
+
+def _set_addon_slug(slug: str | None) -> None:
+    global _addon_slug
+    _addon_slug = slug
+
+
+def _set_shared_handoff(value: str) -> None:
+    global shared_handoff
+    shared_handoff = value
+
+
+def _set_live_codex(value: Any) -> None:
+    global live_codex
+    live_codex = value
+
+
+# Worker status, diagnostics, workspace instructions, auth, and update routes (routes_worker.py).
+worker_routes_engine = WorkerRoutes(
+    require_auth=lambda: require_auth,
+    web_root=lambda: WEB_ROOT,
+    scheduling_markup=lambda: SCHEDULING_MARKUP,
+    integration_manifest_path=lambda: INTEGRATION_MANIFEST_PATH,
+    min_integration_version=lambda: MIN_INTEGRATION_VERSION,
+    integration_contact_seconds=lambda: INTEGRATION_CONTACT_SECONDS,
+    integration_state=lambda: integration_state,
+    mailbox_gone=lambda: MAILBOX_GONE,
+    agents_path=lambda: AGENTS_PATH,
+    starter_agents_path=lambda: STARTER_AGENTS_PATH,
+    supervisor_self_url=lambda: SUPERVISOR_SELF_URL,
+    addon_slug_re=lambda: ADDON_SLUG_RE,
+    get_addon_slug=_get_addon_slug,
+    set_addon_slug=_set_addon_slug,
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    message_queue=lambda: message_queue,
+    auth_state=lambda: auth_state,
+    auth_lock=lambda: auth_lock,
+    account_access=lambda: account_access,
+    ha_docs=lambda: ha_docs,
+    github_service=lambda: github_service,
+    interaction_logs=lambda: interaction_logs,
+    time_module=lambda: time,
+    requests_module=lambda: requests,
+    api_token=lambda: api_token(),
+    ha_token=lambda: ha_token(),
+    read_options=lambda: read_options(),
+    is_ingress_request=lambda: is_ingress_request(),
+    ingress_admin=lambda *args: ingress_admin(*args),
+    record_diagnostic=lambda *args, **kwargs: record_diagnostic(*args, **kwargs),
+    codex_version_status=lambda: codex_version_status(),
+    sandbox_readiness=lambda: sandbox_readiness(),
+    codex_binary_path=lambda: codex_binary_path(),
+    codex_login_status=lambda: codex_login_status(),
+    auth_status_payload=lambda: auth_status_payload(),
+    task_root=lambda: task_root(),
+    refresh_usage_status_async=lambda force=False: refresh_usage_status_async(force=force),
+    public_check=lambda entry: public_check(entry),
+    working_chats_locked=lambda: working_chats_locked(),
+    model_pin=lambda options: model_pin(options),
+    usage_status_payload=lambda: usage_status_payload(),
+    remote_control_summary=lambda: remote_control_summary(),
+    full_access_payload=lambda: full_access_payload(),
+    read_agents_file=lambda: read_agents_file(),
+    builtin_instructions=lambda: builtin_instructions(),
+    legacy_agents_notice=lambda: legacy_agents_notice(),
+    write_agents_file=lambda content: write_agents_file(content),
+    active_task_id=lambda: active_task_id(),
+    start_codex_login_flow=lambda force=False: start_codex_login_flow(force),
+    cancel_codex_login=lambda: cancel_codex_login(),
+    login_qr_svg=lambda url: login_qr_svg(url),
+    logout_codex=lambda: logout_codex(),
+    version_tuple_fn=lambda value: version_tuple(value),
+    installed_integration_version_fn=lambda: installed_integration_version(),
+    integration_status_fn=lambda: integration_status(),
+    render_index_fn=lambda: render_index(),
+    addon_slug_fn=lambda: addon_slug(),
+)
+version_tuple = worker_routes_engine.version_tuple
+installed_integration_version = worker_routes_engine.installed_integration_version
+integration_status = worker_routes_engine.integration_status
+render_index = worker_routes_engine.render_index
+index = worker_routes_engine.index
+health = worker_routes_engine.health
+status = worker_routes_engine.status
+apply_interaction_limit = worker_routes_engine.apply_interaction_limit
+get_diagnostic_settings = worker_routes_engine.get_diagnostic_settings
+export_interaction_logs = worker_routes_engine.export_interaction_logs
+get_agents = worker_routes_engine.get_agents
+get_starter_agents = worker_routes_engine.get_starter_agents
+save_agents = worker_routes_engine.save_agents
+start_auth = worker_routes_engine.start_auth
+get_auth_status = worker_routes_engine.get_auth_status
+cancel_auth = worker_routes_engine.cancel_auth
+auth_qr = worker_routes_engine.auth_qr
+logout_auth = worker_routes_engine.logout_auth
+addon_slug = worker_routes_engine.addon_slug
+addon_configuration = worker_routes_engine.addon_configuration
+get_update_status = worker_routes_engine.get_update_status
+worker_routes_engine.register(app)
+
+# Non-route helpers for chats, status cards, stored activity, helper stop, and continue/reply (routes_chats_parts.py).
+chat_routes_parts_engine = ChatRoutesParts(
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    active_task_runners=lambda: active_task_runners,
+    message_queue=lambda: message_queue,
+    task_activity=lambda: task_activity,
+    helper_tracker=lambda: helper_tracker,
+    live_codex=lambda: live_codex,
+    shared_handoff=lambda: shared_handoff,
+    attachments_root=lambda: ATTACHMENTS_ROOT,
+    agents_path=lambda: AGENTS_PATH,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    continuable_statuses=lambda: CONTINUABLE_STATUSES,
+    retired_chat_models=lambda: RETIRED_CHAT_MODELS,
+    chat_models_const=lambda: CHAT_MODELS,
+    permission_names=lambda: PERMISSION_NAMES,
+    effort_names=lambda: EFFORT_NAMES,
+    usage_window_names=lambda: USAGE_WINDOW_NAMES,
+    usage_unavailable=lambda: USAGE_UNAVAILABLE,
+    question_not_waiting=lambda: QUESTION_NOT_WAITING,
+    session_unavailable=lambda: SESSION_UNAVAILABLE,
+    review_read_only=lambda: REVIEW_READ_ONLY,
+    helper_stop_missing=lambda: HELPER_STOP_MISSING,
+    helper_stop_idle=lambda: HELPER_STOP_IDLE,
+    helper_stop_gone=lambda: HELPER_STOP_GONE,
+    helper_stop_refusals=lambda: HELPER_STOP_REFUSALS,
+    helper_stop_try_again=lambda: HELPER_STOP_TRY_AGAIN,
+    shutil_module=lambda: shutil,
+    active_task_ids_locked=lambda: _active_task_ids_locked(),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    save_task_index=lambda: save_task_index(),
+    task_waits_on_owner=lambda task: task_waits_on_owner(task),
+    dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
+    queue_payload_locked=lambda task_id=None: queue_payload_locked(task_id),
+    sync_message_queue=lambda: sync_message_queue(),
+    clear_exchange_info_cache=lambda task_id: clear_exchange_info_cache(task_id),
+    remove_session_files=lambda session_id: remove_session_files(session_id),
+    usage_status_payload=lambda: usage_status_payload(),
+    resolve_chat_settings=lambda settings, options: resolve_chat_settings(settings, options),
+    current_chat_settings=lambda settings: current_chat_settings(settings),
+    default_model=lambda options: default_model(options),
+    chat_models=lambda: chat_models(),
+    run_fast=lambda fast, model_fast_val: run_fast(fast, model_fast_val),
+    model_fast=lambda model: model_fast(model),
+    read_options=lambda: read_options(),
+    parse_permission_mode=lambda *args, **kwargs: parse_permission_mode(*args, **kwargs),
+    codex_workdir=lambda: codex_workdir(),
+    load_stored_activity=lambda task_id, turn_id: load_stored_activity(task_id, turn_id),
+    parse_command=lambda payload: parse_command(payload),
+    check_host_restart=lambda: check_host_restart(),
+    session_available=lambda session_id: session_available(session_id),
+    full_locked=lambda *args, **kwargs: full_locked(*args, **kwargs),
+    message_ready_locked=lambda: message_ready_locked(),
+    working_chats_locked=lambda: working_chats_locked(),
+    held_by_question=lambda entry: held_by_question(entry),
+    parse_chat_settings=lambda *args, **kwargs: parse_chat_settings(*args, **kwargs),
+    parse_uploads=lambda payload: parse_uploads(payload),
+    enqueue_message=lambda *args, **kwargs: enqueue_message(*args, **kwargs),
+    new_turn=lambda message: new_turn(message),
+    store_uploads=lambda task_id, turn_id, uploads: store_uploads(task_id, turn_id, uploads),
+    redact=lambda text: redact(text),
+    upload_dir=lambda task_id, turn_id: upload_dir(task_id, turn_id),
+    start_next_queued=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    open_turn=lambda task_id, task, turn, settings: open_turn(task_id, task, turn, settings),
+    record_background_start_failure=lambda task_id, exc: record_background_start_failure(task_id, exc),
+    start_background_task=lambda *args, **kwargs: start_background_task(*args, **kwargs),
+    context_fill_text_fn=lambda usage: context_fill_text(usage),
+    plan_usage_text_fn=lambda: plan_usage_text(),
+    model_rows_fn=lambda task, options: model_rows(task, options),
+    child_turn_now_fn=lambda connection, chat_id, child_id: child_turn_now(connection, chat_id, child_id),
+)
+delete_chat = chat_routes_parts_engine.delete_chat
+context_fill_text = chat_routes_parts_engine.context_fill_text
+plan_usage_text = chat_routes_parts_engine.plan_usage_text
+model_rows = chat_routes_parts_engine.model_rows
+status_card_rows = chat_routes_parts_engine.status_card_rows
+stored_activity_payload = chat_routes_parts_engine.stored_activity_payload
+child_turn_now = chat_routes_parts_engine.child_turn_now
+stop_one_helper = chat_routes_parts_engine.stop_one_helper
+continue_task_request = chat_routes_parts_engine.continue_task_request
+
+# Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
+chat_routes_engine = ChatRoutes(
+    require_auth=lambda: require_auth,
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    active_task_runners=lambda: active_task_runners,
+    approval_sessions=lambda: approval_sessions,
+    message_queue=lambda: message_queue,
+    task_activity=lambda: task_activity,
+    helper_tracker=lambda: helper_tracker,
+    live_codex=lambda: live_codex,
+    shared_handoff=lambda: shared_handoff,
+    attachments_root=lambda: ATTACHMENTS_ROOT,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    task_statuses=lambda: TASK_STATUSES,
+    task_orders=lambda: TASK_ORDERS,
+    in_queue_status=lambda: IN_QUEUE_STATUS,
+    queued_message_gone=lambda: QUEUED_MESSAGE_GONE,
+    mode_waits_for_host=lambda: MODE_WAITS_FOR_HOST,
+    mode_not_applied=lambda: MODE_NOT_APPLIED,
+    nothing_to_shorten=lambda: NOTHING_TO_SHORTEN,
+    delete_status_codes=lambda: DELETE_STATUS_CODES,
+    task_id_re=lambda: TASK_ID_RE,
+    turn_id_re=lambda: TURN_ID_RE,
+    attachment_id_re=lambda: ATTACHMENT_ID_RE,
+    log_tail_bytes=lambda: LOG_TAIL_BYTES,
+    share_max_lines=lambda: SHARE_MAX_LINES,
+    attachment_max_bytes=lambda: ATTACHMENT_MAX_BYTES,
+    attachment_removed_message=lambda: ATTACHMENT_REMOVED_MESSAGE,
+    decisions=lambda: DECISIONS,
+    approval_gone=lambda: APPROVAL_GONE,
+    model_list_as_is=lambda: model_list_as_is,
+    os_module=lambda: os,
+    shutil_module=lambda: shutil,
+    time_module=lambda: time,
+    reap_approval_process=lambda proc: reap_approval_process(proc),
+    terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
+    retention_context=lambda: retention_context(),
+    is_ingress_request=lambda: is_ingress_request(),
+    task_payload=lambda *args, **kwargs: task_payload(*args, **kwargs),
+    working_chats_locked=lambda: working_chats_locked(),
+    queue_payload_locked=lambda *args, **kwargs: queue_payload_locked(*args, **kwargs),
+    read_options=lambda: read_options(),
+    model_pin=lambda options: model_pin(options),
+    resolve_chat_settings=lambda settings, options: resolve_chat_settings(settings, options),
+    default_model=lambda options: default_model(options),
+    default_effort=lambda options, model_id, efforts: default_effort(options, model_id, efforts),
+    chat_models=lambda: chat_models(),
+    model_efforts=lambda model_id: model_efforts(model_id),
+    model_fast=lambda model_id: model_fast(model_id),
+    live_models=lambda: live_models(),
+    backup_retention_days=lambda options: backup_retention_days(options),
+    new_chat_settings=lambda options: new_chat_settings(options),
+    new_chat_permission_mode=lambda: new_chat_permission_mode(),
+    parse_chat_settings=lambda *args, **kwargs: parse_chat_settings(*args, **kwargs),
+    parse_permission_mode=lambda *args, **kwargs: parse_permission_mode(*args, **kwargs),
+    remember_chat_settings=lambda *args, **kwargs: remember_chat_settings(*args, **kwargs),
+    active_task_ids_locked=lambda: _active_task_ids_locked(),
+    turn_policy=lambda task_id, mode: turn_policy(task_id, mode),
+    thread_load_params=lambda mode: thread_load_params(mode),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    save_task_index=lambda: save_task_index(),
+    save_task_fields=lambda *args, **kwargs: save_task_fields(*args, **kwargs),
+    normalize_title=lambda title: normalize_title(title),
+    delete_chat=lambda *args, **kwargs: delete_chat(*args, **kwargs),
+    parse_command=lambda payload: parse_command(payload),
+    parse_uploads=lambda payload: parse_uploads(payload),
+    new_turn=lambda prompt: new_turn(prompt),
+    check_host_restart=lambda: check_host_restart(),
+    full_locked=lambda *args, **kwargs: full_locked(*args, **kwargs),
+    message_ready_locked=lambda: message_ready_locked(),
+    enqueue_message=lambda *args, **kwargs: enqueue_message(*args, **kwargs),
+    store_uploads=lambda task_id, turn_id, uploads: store_uploads(task_id, turn_id, uploads),
+    redact=lambda text: redact(text),
+    upload_dir=lambda task_id, turn_id: upload_dir(task_id, turn_id),
+    start_next_queued=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    open_task=lambda task_id, title, prompt, settings, turn: open_task(task_id, title, prompt, settings, turn),
+    start_background_task=lambda *args, **kwargs: start_background_task(*args, **kwargs),
+    record_background_start_failure=lambda task_id, exc: record_background_start_failure(task_id, exc),
+    chat_files=lambda task_id: chat_files(task_id),
+    status_card_rows=lambda task: status_card_rows(task),
+    open_chat_file=lambda task_id, relative: open_chat_file(task_id, relative),
+    activity_payload_locked=lambda record, after: activity_payload_locked(record, after),
+    stored_activity_payload=lambda task_id, turn_id, after: stored_activity_payload(task_id, turn_id, after),
+    public_activity_step=lambda step: public_activity_step(step),
+    load_stored_activity=lambda task_id, turn_id: load_stored_activity(task_id, turn_id),
+    share_redact=lambda text: share_redact(text),
+    share_transcript=lambda title, turns, steps_by_turn: share_transcript(title, turns, steps_by_turn),
+    find_attachment=lambda task, attachment_id: find_attachment(task, attachment_id),
+    find_queued_attachment=lambda task_id, attachment_id: find_queued_attachment(task_id, attachment_id),
+    attachment_base=lambda task_id, attachment: attachment_base(task_id, attachment),
+    sniff_image=lambda head: sniff_image(head),
+    file_hash=lambda path: file_hash(path),
+    request_task_cancellation=lambda task_id: request_task_cancellation(task_id),
+    take_back_messages=lambda task_id: take_back_messages(task_id),
+    drop_credential_backups=lambda run_dir: drop_credential_backups(run_dir),
+    get_run_dir=lambda task_id: get_run_dir(task_id),
+    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    publish_cancelled_task_outcome=lambda task_id, rc: publish_cancelled_task_outcome(task_id, rc),
+    stop_one_helper=lambda task_id, child_id, revision: stop_one_helper(task_id, child_id, revision),
+    ingress_admin=lambda *args: ingress_admin(*args),
+    continue_task_request=lambda *args, **kwargs: continue_task_request(*args, **kwargs),
+    utc_now=lambda: utc_now(),
+    save_message_queue=lambda: save_message_queue(),
+    discard_queued_files=lambda entry: discard_queued_files(entry),
+)
+list_tasks = chat_routes_engine.list_tasks
+chat_options = chat_routes_engine.chat_options
+save_new_chat_settings = chat_routes_engine.save_new_chat_settings
+save_chat_settings = chat_routes_engine.save_chat_settings
+archive_task = chat_routes_engine.archive_task
+pin_task = chat_routes_engine.pin_task
+read_task = chat_routes_engine.read_task
+rename_task = chat_routes_engine.rename_task
+delete_task = chat_routes_engine.delete_task
+create_task = chat_routes_engine.create_task
+get_task = chat_routes_engine.get_task
+get_status_card = chat_routes_engine.get_status_card
+get_chat_file = chat_routes_engine.get_chat_file
+get_log = chat_routes_engine.get_log
+get_activity = chat_routes_engine.get_activity
+share_task = chat_routes_engine.share_task
+get_attachment = chat_routes_engine.get_attachment
+cancel_task = chat_routes_engine.cancel_task
+stop_helper = chat_routes_engine.stop_helper
+decide_approval = chat_routes_engine.decide_approval
+reply_task = chat_routes_engine.reply_task
+continue_task = chat_routes_engine.continue_task
+list_queue = chat_routes_engine.list_queue
+edit_queued_message = chat_routes_engine.edit_queued_message
+delete_queued_message = chat_routes_engine.delete_queued_message
+chat_routes_engine.register(app)
+
+# Remote Control, take-back, Full access, schedule timezone, and terminal launch routes/helpers (routes_control.py).
+control_routes_engine = ControlRoutes(
+    require_auth=lambda: require_auth,
+    require_ingress=lambda: require_ingress,
+    codex_binary=lambda: CODEX_BINARY,
+    codex_home=lambda: CODEX_HOME,
+    config_root=lambda: CONFIG_ROOT,
+    data_root=lambda: DATA_ROOT,
+    options_path=lambda: OPTIONS_PATH,
+    supervisor_self_url=lambda: SUPERVISOR_SELF_URL,
+    remote_needs_write=lambda: REMOTE_NEEDS_WRITE,
+    remote_chat_tools=lambda: REMOTE_CHAT_TOOLS,
+    phone_not_stopped=lambda: PHONE_NOT_STOPPED,
+    full_access_still_allowed=lambda: FULL_ACCESS_STILL_ALLOWED,
+    restart_poll_seconds=lambda: RESTART_POLL_SECONDS,
+    turn_result_fields=lambda: TURN_RESULT_FIELDS,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    active_task_runners=lambda: active_task_runners,
+    running_processes=lambda: running_processes,
+    message_queue=lambda: message_queue,
+    taken_back=lambda: taken_back,
+    working_folder_choice=lambda: working_folder_choice,
+    remote_control_supervisor=lambda: remote_control_supervisor,
+    full_access=lambda: full_access,
+    live_codex=lambda: live_codex,
+    set_live_codex=_set_live_codex,
+    shared_handoff=lambda: shared_handoff,
+    set_shared_handoff=_set_shared_handoff,
+    shared_handoff_error=lambda: shared_handoff_error,
+    schedule_timezone_cache=lambda: _schedule_timezone_cache,
+    schedule_timezone_lock=lambda: _schedule_timezone_lock,
+    os_module=lambda: os,
+    requests_module=lambda: requests,
+    socket_module=lambda: socket,
+    time_module=lambda: time,
+    task_writable_roots=lambda: task_writable_roots(),
+    codex_env=lambda: codex_env(),
+    read_options=lambda: read_options(),
+    codex_login_status=lambda: codex_login_status(),
+    codex_workdir=lambda: codex_workdir(),
+    codex_workdir_fn=lambda: codex_workdir,
+    make_chosen_folder_fn=lambda: make_chosen_folder,
+    write_host_inputs=lambda: write_host_inputs(),
+    begin_shared_handoff=lambda *args, **kwargs: begin_shared_handoff(*args, **kwargs),
+    hold_for_remote_stop=lambda: hold_for_remote_stop(),
+    finish_shared_host=lambda confirmed: finish_shared_host(confirmed),
+    is_ingress_request=lambda: is_ingress_request(),
+    ingress_admin=lambda *args: ingress_admin(*args),
+    ha_token=lambda: ha_token(),
+    host_state=lambda: host_state(),
+    release_live_chat=lambda task_id: release_live_chat(task_id),
+    remote_control_allowed=lambda: remote_control_allowed(),
+    start_next_queued=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    task_turns=lambda task: task_turns(task),
+    open_turn=lambda task_id, task, turn, settings: open_turn(task_id, task, turn, settings),
+    new_turn=lambda prompt: new_turn(prompt),
+    start_background_task=lambda *args, **kwargs: start_background_task(*args, **kwargs),
+    full_locked=lambda *args, **kwargs: full_locked(*args, **kwargs),
+    make_live_codex=lambda *args, **kwargs: make_live_codex(*args, **kwargs),
+    record_background_start_failure=lambda task_id, exc: record_background_start_failure(task_id, exc),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    save_task_index=lambda: save_task_index(),
+    save_message_queue=lambda: save_message_queue(),
+    joined_host=lambda: _joined_host(),
+    close_shared_line=lambda: close_shared_line(),
+    relay_writable_roots_fn=lambda: relay_writable_roots(),
+    relay_writable_roots_args_fn=lambda: relay_writable_roots_args(),
+    remote_host_env_fn=lambda: remote_host_env(),
+    house_zone_fn=lambda: house_zone(),
+    remote_control_refusal_fn=lambda: remote_control_refusal(),
+    save_remote_control_name_fn=lambda value: save_remote_control_name(value),
+    write_local_option_fn=lambda key, value: write_local_option(key, value),
+    rename_remote_control_fn=lambda: rename_remote_control(),
+    start_host_after_take_back_fn=lambda task_id: start_host_after_take_back(task_id),
+    send_held_message_fn=lambda task_id: send_held_message(task_id),
+    full_access_payload_fn=lambda: full_access_payload(),
+    return_full_access_chats_to_default_fn=lambda: return_full_access_chats_to_default(),
+    turn_full_access_off_after_failure_fn=lambda changed_by: turn_full_access_off_after_failure(changed_by),
+    restart_remote_control_fn=lambda *args, **kwargs: restart_remote_control(*args, **kwargs),
+    await_host_restart_fn=lambda: await_host_restart,
+    host_listens_fn=lambda: host_listens(),
+    host_works_fn=lambda: host_works(),
+    restart_host_when_idle_fn=lambda *args, **kwargs: restart_host_when_idle(*args, **kwargs),
+    schedule_timezone_fn=lambda: schedule_timezone(),
+)
+relay_writable_roots = control_routes_engine.relay_writable_roots
+relay_writable_roots_args = control_routes_engine.relay_writable_roots_args
+remote_host_env = control_routes_engine.remote_host_env
+house_zone = control_routes_engine.house_zone
+make_remote_host = control_routes_engine.make_remote_host
+remote_control_supervisor = make_remote_host()
+remote_control_refusal = control_routes_engine.remote_control_refusal
+resume_remote_control = control_routes_engine.resume_remote_control
+stop_remote_control_for_sign_out = control_routes_engine.stop_remote_control_for_sign_out
+remote_control_summary = control_routes_engine.remote_control_summary
+get_remote_control = control_routes_engine.get_remote_control
+save_remote_control_name = control_routes_engine.save_remote_control_name
+write_local_option = control_routes_engine.write_local_option
+rename_remote_control = control_routes_engine.rename_remote_control
+change_remote_control = control_routes_engine.change_remote_control
+start_host_after_take_back = control_routes_engine.start_host_after_take_back
+send_held_message = control_routes_engine.send_held_message
+take_back_chat = control_routes_engine.take_back_chat
+full_access_payload = control_routes_engine.full_access_payload
+return_full_access_chats_to_default = control_routes_engine.return_full_access_chats_to_default
+get_full_access = control_routes_engine.get_full_access
+change_full_access = control_routes_engine.change_full_access
+turn_full_access_off_after_failure = control_routes_engine.turn_full_access_off_after_failure
+restart_remote_control = control_routes_engine.restart_remote_control
+await_host_restart = control_routes_engine.await_host_restart
+host_listens = control_routes_engine.host_listens
+host_works = control_routes_engine.host_works
+restart_host_when_idle = control_routes_engine.restart_host_when_idle
+schedule_timezone = control_routes_engine.schedule_timezone
+terminal_launch = control_routes_engine.terminal_launch
+control_routes_engine.register(app)
 
 
 # The worker's data tool. It takes the chat store and the functions it uses, by name, and is built here because
@@ -5568,12 +4167,6 @@ github_service = github_access.register(github_page, github_access.GitHubService
     # The mode cannot change while a turn runs (save_chat_settings), so this is the running turn's.
     may_write=lambda task_id: task_mode_settings(task_id)["sandbox"] != "read-only",
 ))
-
-
-def terminal_launch() -> tuple[dict[str, str], str, list[str]]:
-    """Return the environment, the folder and the command of the terminal's Codex; its mode and model are Codex's own."""
-    return codex_env(), codex_workdir(), [CODEX_BINARY, *relay_writable_roots_args(),
-                                          *hass_mcp.mcp_args(read_options(), sys.executable)]
 
 
 terminal = terminal_door.Terminal(TERMINAL_FOLDER, terminal_launch)
