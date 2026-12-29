@@ -40,9 +40,9 @@ TURN_STATUS = {"completed": DONE, "interrupted": STOPPED, "failed": FAILED}
 PROMPT_FIELDS = ("prompt", "message", "input", "text")
 LABEL_LIMIT = 200  # A label is one line of the prompt, and never longer than this.
 SHORT_ID = 8  # The child id alone, when the spawn carried no prompt to take a line from.
-PENDING_LIMIT = 20  # The notices kept for a thread that no spawn has reserved yet.
+PENDING_SPAWNS_LIMIT = 20  # Early nested spawn items kept per sender.
 PENDING_THREADS_LIMIT = 256  # Distinct unowned threads buffered at once; the oldest goes first past this.
-TURNS_KEPT = 256  # The app-server turns the tracker remembers; the oldest goes first past this.
+TURNS_KEPT = 256  # Parent turn associations without rows; the oldest goes first past this.
 
 
 @dataclass
@@ -66,7 +66,7 @@ class HelperRow:
     ended: float | None = None
     turn: str = ""  # The turn this child runs now, taken from its own notice.
     parent_turn: str = ""  # The app-server turn of the message that started it.
-    revision: int = 1
+    revision: int = 0
     connection: Any = None  # The connection that owns this helper while live.
     seen_turns: set[str] = field(default_factory=set)  # Child turn ids already observed on this row.
 
@@ -91,7 +91,8 @@ class HelperTracker:
         self.open: dict[str, dict[str, str]] = {}  # Chat id -> the exchange that is running now.
         self.turn_of: dict[tuple[str, str], str] = {}  # (chat id, app-server turn id) -> worker turn id.
         self.rows: list[HelperRow] = []
-        self.pending: dict[str, list[dict[str, Any]]] = {}
+        self.pending: dict[Any, dict[str, list[dict[str, Any]]]] = {}
+        self.run_revision = 0
         self.revisions: dict[str, int] = {}
 
     @staticmethod
@@ -186,8 +187,9 @@ class HelperTracker:
             if method == "turn/started" and turn_id and self._same_connection(self.parent_conn.get(chat_id), connection):
                 self.parent_turn(chat_id, turn_id)
             return
-        self._keep(thread_id, {"method": method, "turn_id": turn_id, "status": status,
-                               "connection": connection, "at": at})
+        if turn_id:
+            self._keep(thread_id, {"method": method, "turn_id": turn_id, "status": status,
+                                   "connection": connection, "at": at})
 
     def _closed(self, notes: HelperNotes, thread_id: str, connection: Any = None, *, at: float,
                 owner_of: Callable[[str], str] | None = None) -> None:
@@ -205,7 +207,7 @@ class HelperTracker:
             row.status = ENDED
             row.ended = at
             row.turn = ""
-            row.revision += 1
+            row.revision = self._next_run_revision()
             self._touch(chat_id)
             notes.turns.append((chat_id, thread_id, "thread/closed", ""))
 
@@ -254,18 +256,15 @@ class HelperTracker:
     def _replay(self, notes: HelperNotes, thread_id: str, *, connection: Any = None,
                 owner_of: Callable[[str], str] | None = None) -> None:
         """Replay the notices that arrived before this thread was reserved, in arrival order, for this connection."""
-        kept = self.pending.get(thread_id)
-        if not kept:
-            return
-        if connection is None:
-            to_replay = self.pending.pop(thread_id, [])
-        else:
-            to_replay = [entry for entry in kept if entry.get("connection") == connection]
-            remaining = [entry for entry in kept if entry.get("connection") != connection]
-            if remaining:
-                self.pending[thread_id] = remaining
-            else:
-                del self.pending[thread_id]
+        to_replay = []
+        connections = tuple(self.pending) if connection is None else (connection,)
+        for source in connections:
+            kept = self.pending.get(source)
+            if kept is not None:
+                to_replay.extend(kept.pop(thread_id, ()))
+                if not kept:
+                    del self.pending[source]
+        to_replay.sort(key=lambda entry: entry["at"])
         is_helper = thread_id in self.threads
         parent_chat = "" if is_helper else self._parent_of(thread_id)
         for entry in to_replay:
@@ -288,16 +287,25 @@ class HelperTracker:
                            entry_conn, at=at, owner_of=owner_of)
 
     def _keep(self, thread_id: str, entry: dict[str, Any]) -> None:
-        """Keep a notice of a thread no spawn has reserved yet, in arrival order; a full list keeps no more."""
-        kept = self.pending.get(thread_id)
-        if kept is not None:
-            if len(kept) >= PENDING_LIMIT:
+        """Keep the latest unregistered run and any early nested spawn items in arrival order."""
+        pending = self.pending.setdefault(entry["connection"], {})
+        if thread_id not in pending and len(pending) >= PENDING_THREADS_LIMIT:
+            del pending[next(iter(pending))]
+        kept = pending.setdefault(thread_id, [])
+        method = entry["method"]
+        if method == "turn/started":
+            kept[:] = [notice for notice in kept if "item" in notice]
+        elif method == "turn/completed":
+            if any(notice["method"] == method or
+                   (notice["method"] == "turn/started" and notice["turn_id"] != entry["turn_id"])
+                   for notice in kept):
                 return
-            kept.append(entry)
+        elif method == "thread/closed":
+            if any(notice["method"] == method for notice in kept):
+                return
+        elif sum("item" in notice for notice in kept) >= PENDING_SPAWNS_LIMIT:
             return
-        while len(self.pending) >= PENDING_THREADS_LIMIT:
-            del self.pending[next(iter(self.pending))]
-        self.pending[thread_id] = [entry]
+        kept.append(entry)
 
     def _rows_for(self, chat_id: str, sender: str, reserved: list[str], item: dict[str, Any],
                   parent_turn: str, *, connection: Any = None, at: float) -> None:
@@ -310,11 +318,12 @@ class HelperTracker:
                 existing.started, existing.ended, existing.status = at, None, RUNNING
                 existing.parent_turn, existing.connection = parent_turn, connection
                 existing.seen_turns.clear()
-                existing.revision += 1
+                existing.revision = self._next_run_revision()
                 self._touch(chat_id)
                 continue
             self.rows.append(HelperRow(chat_id=chat_id, child_id=child, label=self._label(item, child),
-                                       turn_id=origin, parent_turn=parent_turn, started=at, connection=connection))
+                                       turn_id=origin, parent_turn=parent_turn, started=at, connection=connection,
+                                       revision=self._next_run_revision()))
             self._touch(chat_id)
 
     def _child_turn(self, notes: HelperNotes, thread_id: str, method: str, turn_id: str, status: str,
@@ -329,8 +338,7 @@ class HelperTracker:
                 return  # The same or an earlier superseded run.
             row.turn, row.started, row.ended, row.status = turn_id, at, None, RUNNING
             row.seen_turns.add(turn_id)
-            self._remember_turn(chat_id, turn_id, row.turn_id)
-            row.revision += 1
+            row.revision = self._next_run_revision()
             self._touch(chat_id)
             notes.turns.append((chat_id, thread_id, method, turn_id))
         else:
@@ -339,7 +347,7 @@ class HelperTracker:
                 return
             row.turn, row.status, row.ended = turn_id, TURN_STATUS.get(status, DONE), at
             row.seen_turns.add(turn_id)
-            row.revision += 1
+            row.revision = self._next_run_revision()
             self._touch(chat_id)
             notes.turns.append((chat_id, thread_id, method, turn_id))
 
@@ -368,8 +376,15 @@ class HelperTracker:
         if key in self.turn_of:
             return
         self.turn_of[key] = worker_turn
-        while len(self.turn_of) > TURNS_KEPT:
-            del self.turn_of[next(iter(self.turn_of))]
+        origins = {(row.chat_id, row.turn_id) for row in self.rows}
+        unbound = [key for key, origin in self.turn_of.items() if (key[0], origin) not in origins]
+        for old in unbound[:-TURNS_KEPT]:
+            del self.turn_of[old]
+
+    def _next_run_revision(self) -> int:
+        """Issue a revision that cannot match an earlier run. Lock held."""
+        self.run_revision += 1
+        return self.run_revision
 
     def _touch(self, chat_id: str) -> None:
         """Advance the revision of a chat, so a change that changed no step still reaches the page. Lock held."""
@@ -415,29 +430,19 @@ class HelperTracker:
 
     def _drop_pending_for(self, thread_ids: set[str], connection: Any) -> None:
         """Drop buffered notices for the named threads (for connection, or all if connection is None). Lock held."""
-        for thread_id in thread_ids:
-            if connection is None:
-                self.pending.pop(thread_id, None)
-            elif thread_id in self.pending:
-                kept = [entry for entry in self.pending[thread_id] if entry.get("connection") != connection]
-                if kept:
-                    self.pending[thread_id] = kept
-                else:
-                    del self.pending[thread_id]
-
-    def _discard_pending(self, connection: Any) -> None:
-        """Discard unmatched notices kept from a connection that ended. Lock held."""
-        for thread_id in list(self.pending):
-            kept = [entry for entry in self.pending[thread_id] if entry.get("connection") != connection]
-            if kept:
-                self.pending[thread_id] = kept
-            else:
-                del self.pending[thread_id]
+        connections = tuple(self.pending) if connection is None else (connection,)
+        for source in connections:
+            kept = self.pending.get(source)
+            if kept is not None:
+                for thread_id in thread_ids:
+                    kept.pop(thread_id, None)
+                if not kept:
+                    del self.pending[source]
 
     def discard_pending(self, connection: Any) -> None:
         """Discard unmatched notices buffered from a connection that ended."""
         with self.lock:
-            self._discard_pending(connection)
+            self.pending.pop(connection, None)
 
     # What the API sends ----------------------------------------------------------------------------------
 
@@ -483,7 +488,7 @@ class HelperTracker:
                     continue
                 if row.status != RUNNING:
                     continue
-                row.status, row.ended, row.turn, row.revision = status, now, "", row.revision + 1
+                row.status, row.ended, row.turn, row.revision = status, now, "", self._next_run_revision()
                 touched.add(row.chat_id)
             for chat_id_done in sorted(touched):
                 self._touch(chat_id_done)
@@ -504,13 +509,12 @@ class HelperTracker:
             self._drop_pending_for(dropped, connection)
 
     def teardown(self, chat_id: str | None = None, *, connection: Any = None) -> None:
-        """End a connection: settle what still runs, then drop every thread, notice and association it kept."""
+        """End a connection: settle what still runs, then drop its thread handles and unmatched notices."""
         with self.lock:
             self.settle(chat_id, connection=connection)
             dropped = self._drop_threads(chat_id, connection)
             if chat_id is None and connection is None:
                 self.pending.clear()
-                self.turn_of.clear()
                 self.open.clear()
                 self.parents.clear()
                 self.parent_conn.clear()
@@ -532,7 +536,7 @@ class HelperTracker:
                         self.parent_conn.pop(chat, None)
                         self.open.pop(chat, None)
             if connection is not None:
-                self._discard_pending(connection)
+                self.pending.pop(connection, None)
 
     def clear(self, chat_id: str) -> None:
         """Drop the rows and revision of a chat that is deleted; nothing of it is shown any more."""

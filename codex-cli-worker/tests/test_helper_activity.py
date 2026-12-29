@@ -107,6 +107,44 @@ def ended(feed: Feed) -> None:
     feed.tracker.teardown()
 
 
+def finish_after_early_starts(feed: Feed) -> None:
+    for run in range(25):
+        feed.send(turn_started("child-1", f"run-{run}"))
+        feed.clock.move(1)
+    feed.clock.move(3)
+    feed.send(turn_completed("child-1", "run-24"))
+    feed.clock.move(5)
+    feed.send(spawn(PARENT, "child-1"))
+    assert feed.children()[0]["elapsed_ms"] == 4000
+
+
+def spawn_after_child_turns(feed: Feed) -> None:
+    feed.tracker.begin(CHAT, "worker-turn-3", PARENT)
+    feed.send(turn_started(PARENT, "parent-without-helpers"))
+    for run in range(300):
+        feed.send(turn_started("child-1", f"run-{run}"))
+    feed.tracker.begin(CHAT, "worker-turn-4", PARENT)
+    feed.send(spawn(PARENT, "child-2", turn="parent-without-helpers"))
+    assert [child["child_id"] for child in feed.children("worker-turn-3")] == ["child-2"]
+
+
+def spawn_after_parent_turns(feed: Feed) -> None:
+    for run in range(257):
+        feed.tracker.begin(CHAT, f"follow-up-{run}", PARENT)
+        feed.send(turn_started(PARENT, f"parent-follow-up-{run}"))
+    feed.send(spawn(PARENT, "child-2"))
+    assert [child["child_id"] for child in feed.children()] == ["child-1", "child-2"]
+
+
+def register_again(feed: Feed) -> None:
+    before = feed.children()[0]["revision"]
+    feed.tracker.teardown()
+    settled = feed.children()[0]["revision"]
+    feed.tracker.begin(CHAT, "worker-turn-3", PARENT)
+    feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "new-run"))
+    assert feed.children("worker-turn-3")[0]["revision"] > max(before, settled)
+
+
 LIFECYCLE = (
     case("a spawn makes a running row, and its turn cannot be addressed until the worker can",
          (spawn(PARENT, "child-1"),), (("child-1", RUNNING, False),)),
@@ -167,6 +205,17 @@ LIFECYCLE = (
          (("child-1", RUNNING, True),)),
     case("the end of the connection settles the rows that still run",
          (spawn(PARENT, "child-1"), turn_started("child-1", "child-turn")), (("child-1", ENDED, False),), ended),
+    case("the latest of many early starts supplies the replayed duration",
+         (), (("child-1", DONE, False),), finish_after_early_starts),
+    case("child runs leave the original parent turn available for a late spawn",
+         (turn_started(PARENT, PARENT_TURN), spawn(PARENT, "child-1")),
+         (("child-1", RUNNING, True), ("child-2", RUNNING, False)), spawn_after_child_turns),
+    case("a parent turn with rows remains available after many follow-ups",
+         (turn_started(PARENT, PARENT_TURN), spawn(PARENT, "child-1")),
+         (("child-1", RUNNING, False), ("child-2", RUNNING, False)), spawn_after_parent_turns),
+    case("registering the same child after teardown issues a fresh run revision",
+         (spawn(PARENT, "child-1"), turn_started("child-1", "first-run")),
+         (("child-1", ENDED, False), ("child-1", RUNNING, True)), register_again),
 )
 
 
@@ -220,10 +269,11 @@ class RowTests(unittest.TestCase):
         """A change that changed no step still reaches the page, so a stale action can be refused."""
         self.feed.send(spawn(PARENT, "child-1"))
         before = self.feed.tracker.snapshot(CHAT)["revision"]
+        before_run = self.feed.children()[0]["revision"]
         self.feed.send(turn_started("child-1", "child-turn"))
         after = self.feed.tracker.snapshot(CHAT)["revision"]
         self.assertGreater(after, before)
-        self.assertEqual([child["revision"] for child in self.feed.children()], [2])
+        self.assertGreater(self.feed.children()[0]["revision"], before_run)
 
     def test_the_rows_are_keyed_by_the_turn_that_started_them(self) -> None:
         """An earlier message keeps its own helpers, even when the chat runs a later message now."""
@@ -265,8 +315,8 @@ class RowTests(unittest.TestCase):
         self.feed.tracker.teardown(CHAT, connection="conn-a")
         self.assertFalse(self.feed.tracker.live(CHAT))
         self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
-        self.assertNotIn("orphan-a", self.feed.tracker.pending)
-        self.assertIn("orphan-b", self.feed.tracker.pending)
+        self.assertNotIn("orphan-a", self.feed.tracker.pending.get("conn-a", {}))
+        self.assertIn("orphan-b", self.feed.tracker.pending.get("conn-b", {}))
         self.assertEqual(self.feed.rows(OTHER), (("child-b", RUNNING, False),))
         self.assertEqual(self.feed.send(turn_started("child-1", "child-turn-2"), connection="conn-a"), [])
         self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
@@ -319,12 +369,12 @@ class RowTests(unittest.TestCase):
         self.feed.send(turn_started("child-1", "ct-other"), connection="conn-b")
         self.feed.send(spawn(PARENT, "child-1"), connection="conn-a")
         self.assertEqual(self.feed.rows(), (("child-1", RUNNING, False),))
-        self.assertIn("child-1", self.feed.tracker.pending)
+        self.assertIn("child-1", self.feed.tracker.pending.get("conn-b", {}))
         self.feed.send(turn_started("child-1", "ct-a"), connection="conn-a")
         # Tearing down an unrelated connection leaves conn-a's live helper intact.
         self.feed.tracker.teardown(CHAT, connection="conn-b")
         self.assertEqual(self.feed.rows(), (("child-1", RUNNING, True),))
-        self.assertNotIn("child-1", self.feed.tracker.pending)
+        self.assertNotIn("child-1", self.feed.tracker.pending.get("conn-b", {}))
 
     def test_duplicate_spawn_does_not_clobber_origin_or_live_turn(self) -> None:
         """Re-naming an already-reserved helper in a later turn keeps its original turn, label and timer."""

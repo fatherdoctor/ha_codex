@@ -658,13 +658,14 @@ class HelperLifecycleHostTests(HostTest):
         parent_b = self.host.chat("chat-b").thread_id
         self.codex.emit({"method": "turn/started", "params": {"threadId": "orphan-child", "turn": {"id": "ct-o"}}})
         self.codex.emit(spawn_item(parent_b, "child-b"))
-        self.assertTrue(wait_until(lambda: self.host.helpers.live("chat-b") and "orphan-child" in self.host.helpers.pending))
+        self.assertTrue(wait_until(lambda: self.host.helpers.live("chat-b")))
+        self.assertIn("orphan-child", self.host.helpers.pending[self.host])
         self.host.detach("chat-b")
         self.host.request_restart("options saved")
         self.assertTrue(self.host.ready_for_message())
         self.assertEqual(len(self.processes), 2)
         self.assertFalse(self.host.helpers.live("chat-b"))
-        self.assertNotIn("orphan-child", self.host.helpers.pending)
+        self.assertNotIn("orphan-child", self.host.helpers.pending.get(self.host, {}))
         (row_b,) = next(iter(self.host.helpers.snapshot("chat-b")["turns"].values()))
         self.assertEqual((row_b["status"], row_b["addressable"]), ("Ended", False))
 
