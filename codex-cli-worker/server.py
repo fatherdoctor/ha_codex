@@ -100,6 +100,7 @@ from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIO
                        RunWords, SessionDetails)
 from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
 from task_records import TaskRecords  # noqa: F401
+from data_keeping import DataKeeping  # noqa: F401
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -3650,125 +3651,47 @@ WORKING_FILES = (BASELINE_FILE, "manifest-after.json")
 BACKUP_ARTIFACTS = (SNAPSHOT_FILE, BACKUP_DIR, RECOVERY_DIR)
 BACKUP_CLEANUP_INTERVAL_SECONDS = 3600
 CHAT_RETENTION_INTERVAL_SECONDS = 3600
-backup_cleanup_lock = threading.Lock()
-
-
-def remove_run_artifacts(run_dir: Path, names: tuple[str, ...]) -> None:
-    """Delete the named files and folders of one exchange, without following links."""
-    for name in names:
-        target = run_dir / name
-        try:
-            if target.is_symlink() or target.is_file():
-                target.unlink()
-            elif target.is_dir():
-                shutil.rmtree(target)
-        except OSError as exc:
-            print(f"Could not remove {target}: {redact(str(exc))}", flush=True)
-
-
-def timestamp_seconds(value: Any) -> float | None:
-    """Read a saved ISO timestamp as seconds since the epoch, or None when it is not one."""
-    try:
-        return datetime.fromisoformat(str(value)).timestamp()
-    except ValueError:
-        return None
-
-
-def ended_before(record: dict[str, Any], cutoff: float) -> bool:
-    """Whether an exchange ended before the given time; one without a readable time did not."""
-    ended = timestamp_seconds(record.get("completed_at") or record.get("updated_at") or record.get("created_at"))
-    return ended is not None and ended <= cutoff
-
-
-def cleanup_backups() -> None:
-    """Delete the backups of exchanges that ended longer ago than the retention setting.
-
-    The age counts from the end of the exchange, not from file dates, which a
-    copy can inherit from its original. The exchange that is running is skipped.
-    """
-    if not backup_cleanup_lock.acquire(blocking=False):
-        return
-    try:
-        cutoff = time.time() - backup_retention_days() * 86400
-        root = task_root()
-        finished: list[tuple[str, str, bool]] = []
-        with lock:
-            active = _active_task_ids_locked()
-            for task_id, task in tasks.items():
-                if TASK_ID_RE.fullmatch(task_id) is None:
-                    continue
-                running = task_id in active or task.get("status") in {"queued", "running"}
-                turns = task["turns"] if "turns" in task else []
-                # A chat from before conversation history keeps the files of its early
-                # exchanges in the chat's own folder, also after it was continued.
-                early = [turn for turn in turns if str(turn.get("turn_id") or "").startswith("legacy")] if "turns" in task else [task]
-                if early and not task.get("backups_removed") and not (running and not task.get("current_turn_id")):
-                    finished.append((task_id, "", ended_before(early[-1], cutoff)))
-                for turn in turns:
-                    turn_id = str(turn.get("turn_id") or "")
-                    if turn.get("backups_removed") or TURN_ID_RE.fullmatch(turn_id) is None:
-                        continue
-                    if running and turn_id == task.get("current_turn_id"):
-                        continue
-                    finished.append((task_id, turn_id, ended_before(turn, cutoff)))
-        expired: dict[str, set[str]] = {}
-        for task_id, turn_id, old in finished:
-            run_dir = root / task_id / "turns" / turn_id if turn_id else root / task_id
-            remove_run_artifacts(run_dir, WORKING_FILES)
-            # A stopped exchange, or one a restart cut off, never reached the deletion in run_task.
-            drop_credential_backups(run_dir)
-            if old:
-                remove_run_artifacts(run_dir, BACKUP_ARTIFACTS)
-                expired.setdefault(task_id, set()).add(turn_id)
-        for task_id, turn_ids in expired.items():
-            with lock:
-                task = tasks.get(task_id)
-                if task is None:
-                    continue
-                # Saved in place: this must not move the chat in the recent list.
-                if "" in turn_ids:
-                    task["backups_removed"] = True
-                for turn in task.get("turns") or []:
-                    if turn.get("turn_id") in turn_ids:
-                        turn["backups_removed"] = True
-                try:
-                    task_store.atomic_json_write(get_task_dir(task_id) / "task.json", task)
-                except OSError as exc:
-                    print(f"Could not record the backup cleanup for {task_id}: {redact(str(exc))}", flush=True)
-    finally:
-        backup_cleanup_lock.release()
-
-
-def chat_retention_days(options: dict[str, Any] | None = None) -> int:
-    """Return after how many days without a message a chat is deleted (the chat_retention_days option)."""
-    return retention.retention_days(read_options() if options is None else options)
-
-
-def scheduled_chat_activity() -> dict[str, float] | None:
-    """Return the chats that schedules keep in use (see retention.scheduled_activity), or None if unreadable.
-
-    The deletion pass skips its run on None: a chat a schedule still uses must never be deleted on a guess.
-    """
-    try:
-        store = schedule_service.engine().store
-        return retention.scheduled_activity(store.schedules(), store.runs())
-    except Exception as exc:
-        print(f"Chat retention could not read the schedules: {redact(str(exc))}", flush=True)
-        return None
-
-
 # When the last deletion pass ran and, during a wait after a long stop, the time before which no chat is deleted.
 RETENTION_TIMES_NAME = "chat_retention.json"
+backup_cleanup_lock = threading.Lock()
 
-
-def retention_times() -> tuple[float, float]:
-    """Return the saved (last_pass, not_before); 0 for a time that is not there, both 0 when the file is damaged."""
-    try:
-        stored = json.loads((DATA_ROOT / RETENTION_TIMES_NAME).read_text(encoding="utf-8"))
-        times = float(stored["last_pass"]), float(stored.get("not_before", 0))
-        return times if all(math.isfinite(value) for value in times) else (0.0, 0.0)
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        return 0.0, 0.0
+# Backup and chat retention rules and background cleanup loops (data_keeping.py).
+data_keeping_engine = DataKeeping(
+    data_root=lambda: DATA_ROOT,
+    task_root=lambda: task_root(),
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    backup_cleanup_lock=lambda: backup_cleanup_lock,
+    task_id_re=lambda: TASK_ID_RE,
+    turn_id_re=lambda: TURN_ID_RE,
+    working_files=lambda: WORKING_FILES,
+    backup_artifacts=lambda: BACKUP_ARTIFACTS,
+    retention_times_name=lambda: RETENTION_TIMES_NAME,
+    backup_cleanup_interval_seconds=lambda: BACKUP_CLEANUP_INTERVAL_SECONDS,
+    attachment_cleanup_interval_seconds=lambda: ATTACHMENT_CLEANUP_INTERVAL_SECONDS,
+    time_module=lambda: time,
+    read_options=lambda: read_options(),
+    redact=lambda text: redact(text),
+    backup_retention_days=lambda: backup_retention_days(),
+    active_task_ids_locked=lambda: _active_task_ids_locked(),
+    drop_credential_backups=lambda run_dir: drop_credential_backups(run_dir),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    schedule_service=lambda: schedule_service,
+    cleanup_attachments=lambda: cleanup_attachments(),
+    timestamp_seconds_fn=lambda value: timestamp_seconds(value),
+    ended_before_fn=lambda record, cutoff: ended_before(record, cutoff),
+    remove_run_artifacts_fn=lambda run_dir, names: remove_run_artifacts(run_dir, names),
+    cleanup_backups_fn=lambda: cleanup_backups(),
+)
+remove_run_artifacts = data_keeping_engine.remove_run_artifacts
+timestamp_seconds = data_keeping_engine.timestamp_seconds
+ended_before = data_keeping_engine.ended_before
+cleanup_backups = data_keeping_engine.cleanup_backups
+chat_retention_days = data_keeping_engine.chat_retention_days
+scheduled_chat_activity = data_keeping_engine.scheduled_chat_activity
+retention_times = data_keeping_engine.retention_times
+attachment_cleanup_loop = data_keeping_engine.attachment_cleanup_loop
+backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 
 
 def delete_expired_chats(now: float | None = None) -> list[str]:
@@ -3827,26 +3750,6 @@ def chat_retention_loop() -> None:
         except Exception as exc:
             print(f"Chat retention failed: {redact(str(exc))}", flush=True)
         time.sleep(CHAT_RETENTION_INTERVAL_SECONDS)
-
-
-def attachment_cleanup_loop() -> None:
-    """Remove old attachments when the worker starts, then once a day."""
-    while True:
-        try:
-            cleanup_attachments()
-        except Exception as exc:
-            print(f"Attachment cleanup failed: {redact(str(exc))}", flush=True)
-        time.sleep(ATTACHMENT_CLEANUP_INTERVAL_SECONDS)
-
-
-def backup_cleanup_loop() -> None:
-    """Clean up when the worker starts, and keep doing so while it sits idle."""
-    while True:
-        try:
-            cleanup_backups()
-        except Exception as exc:
-            print(f"Backup cleanup failed: {redact(str(exc))}", flush=True)
-        time.sleep(BACKUP_CLEANUP_INTERVAL_SECONDS)
 
 
 def _run_background_task(
