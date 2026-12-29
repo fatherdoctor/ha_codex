@@ -30,6 +30,17 @@ class DiesBeforeTheTurn(StubAppServer):
         return len(line)
 
 
+class HeldByThePhone(StubAppServer):
+    """A Codex that cannot load the chat's thread, because the phone's host has it open."""
+
+    def write(self, line: str) -> int:
+        message = json.loads(line)
+        if message.get("method") not in ("thread/start", "thread/resume"):
+            return super().write(line)
+        self.emit(id=message["id"], error={"message": "thread invented already has an active writer"})
+        return len(line)
+
+
 class RunTaskExitTests(unittest.TestCase):
     """One test for each exit of run_task."""
 
@@ -200,6 +211,16 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIn("worker: Codex permission connection failed: ", self.log())
         # No turn ran, so there is nothing to tidy.
         self.assertFalse(self.reviewed())
+
+    def test_a_thread_the_phone_holds_is_failed_with_the_pages_sentence(self):
+        self.run_exchange(HeldByThePhone(SESSION, ANSWER))
+        task = self.task()
+        self.assertEqual((task["status"], task["summary"], task["error"], task["phone_holds_chat"]),
+                         ("failed", server.PHONE_HAS_CHAT, "", True))
+        self.assertEqual([event["summary"] for event in self.result_events()], [server.PHONE_HAS_CHAT])
+        self.assertIn("already has an active writer", self.log())
+        self.assertFalse(self.reviewed())
+        self.assert_left_no_process()
 
     # -- canceled ---------------------------------------------------------------------------------------------
 

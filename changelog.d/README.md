@@ -24,10 +24,22 @@ example:
 name, or **A new chat each run**. A schedule that starts a new chat for each run can be moved to another chat.
 ```
 
+## The changelog holds one version
+
+Home Assistant shows `codex-cli-worker/CHANGELOG.md` whole in its update window. So the file holds only the version
+that is being released, then one line: the link **Earlier versions** to the releases on GitHub. It has at most 60
+lines. The text of an older version stays in Git, at its tag, and in its published release.
+
+- **A beta says only what is new since the beta before.** It does not repeat the "Before you update" lines of that
+  beta. A beta with nothing new to do before the update has no such part.
+- **A full release after betas has one entry for the whole release**, with everything a person does before the update.
+  Its betas are not in the file. If a beta changed the stored data, the full release has that `Stored data:` line too.
+
 ## The commands
 
 - `python scripts/changelog_notes.py check` prints one line for each problem and changes nothing.
 - `python scripts/changelog_notes.py join <version>` is for the release pull request. It puts the bold sentence of
   each note at the end of the entry `## <version> (unreleased)`, in the order of the issue numbers, and deletes the
-  files. Their full text stays in the Git history; take it from there for release notes. This README stays. If the
+  files. Write that heading above the old entry first; the command takes the old entry out and keeps the link line. Run
+  it also when there are no notes. Their full text stays in the Git history; take it from there for release notes. This README stays. If the
   command was stopped in the middle, run it again: no sentence is written twice.

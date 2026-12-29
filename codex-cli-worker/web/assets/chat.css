@@ -806,3 +806,26 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   border-color: var(--accent);
   overflow-wrap: anywhere;
 }
+/* The phone holds the chat: the sentence in place of the raw error, one button that takes it back, and the price
+ * beside the button. */
+.phone-holds {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.phone-holds .phone-holds-sentence {
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.phone-holds-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.phone-holds .phone-holds-price {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.5;
+}
