@@ -98,6 +98,7 @@ from codex_checks import SCHEDULING_TOOLS, CodexChecks  # noqa: F401
 from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIONS_CHANGED,  # noqa: F401
                        RULES_POINTER, SCHEDULING_PARAGRAPH, SESSION_EXCHANGE_KEYS, UNATTENDED_NOTE,
                        RunWords, SessionDetails)
+from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -702,321 +703,63 @@ def read_options() -> dict[str, Any]:
     return options
 
 
-def model_reasoning_effort(options: dict[str, Any]) -> str:
-    """Return the add-on's reasoning effort, falling back to the default.
-
-    The option is free text, so a level a new model adds works with no release. A value that is not
-    a plain level name falls back to the default; a model that lacks the level runs on medium
-    (resolve_chat_settings).
-    """
-    effort = str(options.get("model_reasoning_effort") or DEFAULT_OPTIONS["model_reasoning_effort"]).strip().lower()
-    if not EFFORT_RE.fullmatch(effort):
-        return DEFAULT_OPTIONS["model_reasoning_effort"]
-    return effort
-
-
-def configured_effort(options: dict[str, Any]) -> str | None:
-    """Return the level the owner set for a chat that chose none, or None to follow Codex's level for the account.
-
-    The Reasoning effort drop-down (reasoning_effort_choice) names a level, or Custom for the free-text
-    model_reasoning_effort. At Account default a free-text level other than the shipped medium still applies, as a
-    saved custom model does for Model, so a level typed there is not dropped.
-    """
-    choice = str(options.get("reasoning_effort_choice") or "Account default").strip().lower()
-    if choice == "custom":
-        return model_reasoning_effort(options)
-    if choice == "account default":
-        effort = model_reasoning_effort(options)
-        return None if effort == DEFAULT_OPTIONS["model_reasoning_effort"] else effort
-    return choice if EFFORT_RE.fullmatch(choice) else None
-
-
-def reasoning_summary(options: dict[str, Any]) -> str:
-    """Return the add-on's reasoning summary level, falling back to the default."""
-    value = str(options.get("reasoning_summary") or DEFAULT_OPTIONS["reasoning_summary"]).strip().lower()
-    return value if value in REASONING_SUMMARIES else DEFAULT_OPTIONS["reasoning_summary"]
-
-
-def backup_retention_days(options: dict[str, Any] | None = None) -> int:
-    """Return how many days backups are kept, within the supported range."""
-    value = (read_options() if options is None else options).get("backup_retention_days")
-    try:
-        days = int(value)
-    except (TypeError, ValueError):
-        days = DEFAULT_OPTIONS["backup_retention_days"]
-    low, high = BACKUP_RETENTION_DAYS_RANGE
-    return min(high, max(low, days))
-
-
-def simultaneous_chats() -> int:
-    """Return how many chats can work at the same time; a missing value or one out of range gives the default."""
-    value = read_options().get("simultaneous_chats")
-    low, high = SIMULTANEOUS_CHATS_RANGE
-    if type(value) is int and low <= value <= high:
-        return value
-    return DEFAULT_OPTIONS["simultaneous_chats"]
-
-
-def current_model(model: Any) -> Any:
-    """Return the model that replaces one that is no longer offered."""
-    while isinstance(model, str) and model in RETIRED_MODELS:
-        model = RETIRED_MODELS[model]
-    return model
-
-
-def configured_model(options: dict[str, Any]) -> str:
-    """Return the inherited model, preserving custom names saved before the drop-down existed."""
-    pin = model_pin(options)
-    if pin:
-        return pin
-    choice = str(options.get("model_choice") or "").strip() or "Account default"
-    if choice in {"Account default", "custom"}:
-        choice = str(options.get("codex_model") or "").strip() or "default"
-    return current_model(choice)
-
-
-def log_legacy_model_choice(options: dict[str, Any]) -> None:
-    """Explain the retained free-text setting once at worker startup."""
-    if (options.get("model_choice", "Account default") == "Account default"
-            and str(options.get("codex_model") or "").strip() not in {"", "default"}):
-        print("Your saved custom model is still configured. Choose a model in the Model drop-down "
-              "or clear Custom model to use your account default.", flush=True)
-
-
-def log_retired_models(options: dict[str, Any]) -> None:
-    """Say in one line at worker startup which options name a retired model, what runs now, and where to change it."""
-    pin = model_pin(options)
-    named = (("Model", options.get("model_choice")), ("Custom model", str(options.get("codex_model") or "").strip()),
-             ("Model pin", pin))
-    retired = [f"{option} ({model})" for option, model in named if current_model(model) != model]
-    if not retired:
-        return
-    advice = ""
-    if current_model(pin) != pin:
-        advice = f" The pin is kept as you typed it; {current_model(pin)} replaces that model."
-    print(f"Retired model in the app options: {', '.join(retired)}. A chat with no model of its own now runs on "
-          f"{configured_model(options)}.{advice} To change it, open the app's Configuration page.", flush=True)
-
-
-def default_model(options: dict[str, Any]) -> str:
-    """Return the model a chat runs on when it has not selected one."""
-    model = configured_model(options)
-    if model in {"default", "gpt-5.3-codex"}:
-        # The add-on leaves the choice to Codex: its pick for the account, else the newest Sol it offers.
-        return codex_default_model() or newest_sol_model(live_models() or ()) or CLI_DEFAULT_MODEL
-    return model
-
-
-def codex_default_model() -> str:
-    """Return the model Codex picks for the account, as the app server's live list marks it, or an empty string
-    before a read or when the list marks none."""
-    default = live_default()
-    return default.model if default else ""
-
-
-def newest_sol_model(models: tuple[ChatModel, ...]) -> str:
-    """Return the Sol model with the highest version in a model list, or an empty string when it has none."""
-    versions = {model: tuple(int(part) for part in match.group(1).split("."))
-                for model in (entry.id for entry in models) if (match := SOL_MODEL_RE.fullmatch(model))}
-    return max(versions, key=versions.__getitem__) if versions else ""
-
-
-def model_pin(options: dict[str, Any]) -> str:
-    """Return the model every run must use, or an empty string when the pin is off."""
-    # The option ships empty, so a missing or empty value means no pin. "none" and "off"
-    # are still accepted from installs that used them to turn the old default pin off.
-    value = options.get("model_pin", "")
-    value = value.strip() if isinstance(value, str) else ""
-    return "" if value.lower() in {"", "none", "off"} else value
-
-
-def model_pin_message(model: str, pin: str) -> str:
-    """Return the error shown when a run asks for a model other than the pinned one."""
-    return (
-        f"This assistant is set up to run only on {pin}, and this request asked for {model}. "
-        f"Nothing was run. Choose {pin} for the chat, or change the add-on's model_pin option."
-    )
-
-
-def model_pin_error(execution: dict[str, Any], options: dict[str, Any]) -> str:
-    """Return why a run's resolved settings break the model pin, or an empty string when they keep it."""
-    pin = model_pin(options)
-    model = str((execution or {}).get("model") or "default")
-    if not pin or model == pin:
-        return ""
-    return model_pin_message(model, pin)
-
-
-def current_chat_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """Return chat selections with a model that is no longer offered replaced by the next one up."""
-    settings = copy.deepcopy(settings)
-    model = current_model(settings.get("model"))
-    if model != settings.get("model"):
-        settings["model"] = model
-        # The replacement may not support a level the retired model did.
-        if settings.get("reasoning_effort") not in (model_efforts(model) or ()):
-            settings["reasoning_effort"] = None
-    return settings
-
-
-def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
-    """Resolve inheritance once per turn, without changing shared options."""
-    settings = current_chat_settings(settings)
-    model = settings.get("model") or configured_model(options)
-    if model == "gpt-5.3-codex":
-        model = "default"
-    pin = model_pin(options)
-    if pin:
-        if model in {"default", current_model(pin)}:
-            # Name the pinned model, so the CLI cannot pick another one for this run. A chat on a retired model that
-            # is also the pin was moved to the replacement above; it runs on the pin, not into the error below.
-            model = pin
-        elif model != pin:
-            raise ValueError(model_pin_message(model, pin))
-    # A run on default names the CLI's pick only when the worker knows it (turn_model); its levels are those of that pick.
-    named = default_model(options) if model == "default" else model
-    efforts = model_efforts(named) or ("low", "medium", "high", "xhigh")
-    effort = settings.get("reasoning_effort")
-    if effort is not None and effort not in efforts:
-        if settings.get("model"):
-            raise ValueError("The selected reasoning level is not supported by this model.")
-        # The chat follows the add-on's model, which can change under a saved level.
-        # The chat then shows Medium, so the run uses it (or the first level the model offers).
-        effort = "medium" if "medium" in efforts else efforts[0]
-    if effort is None:
-        effort = default_effort(options, model, efforts)
-    return {"model": model, "reasoning_effort": effort, "fast": turn_fast(settings.get("fast"), model, named)}
-
-
-def turn_fast(choice: bool | None, model: str, named: str) -> bool | None:
-    """Return the Fast setting of a turn. On a turn that names no model (turn_model: Codex's pick not yet seen, or a
-    pick the worker does not know), the chat's own choice goes through unchanged, and a chat that chose nothing gets
-    None: the worker does not know the Fast tier of a model it does not name, so it neither guesses one nor drops one."""
-    if not turn_model(model):
-        return choice
-    return run_fast(choice, model_fast(named))
-
-
-def run_fast(choice: bool | None, offered: bool | None) -> bool | None:
-    """Return whether a turn runs on Fast: None when its model has no Fast tier, else the chat's choice or the model's
-    default. A chat that turned Fast on keeps the choice on a model without it, and gets Fast back on one that has it."""
-    if offered is None:
-        return None
-    return offered if choice is None else choice
-
-
-def default_effort(options: dict[str, Any], model: str, efforts: tuple[str, ...]) -> str:
-    """Return the level of a run whose chat chose none: the owner's level, or Codex's own for the account's model.
-
-    With no level set (configured_effort is None), a run that follows Codex's model (default, no pin) takes the level
-    Codex gives that model, as the ChatGPT apps do, and any other run takes medium. A level the owner set applies to
-    every model that offers it.
-    """
-    effort = configured_effort(options)
-    if effort is None:
-        default = live_default()
-        if model == "default" and default and default.effort in efforts:
-            return default.effort
-        effort = "medium"
-    # The level may not suit the model: none offered supports minimal, and
-    # neither does the model the CLI picks for default, which gets it unchanged.
-    return effort if effort in efforts else ("medium" if "medium" in efforts else efforts[0])
-
-
-def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return the chat settings a request carries, or else the task's saved ones, after checking them.
-
-    A model or level of None follows the add-on default. A model that is no
-    longer offered is replaced, and an unsupported choice raises ValueError.
-    """
-    settings = payload.get("chat_settings", (task or {}).get("chat_settings", DEFAULT_CHAT_SETTINGS))
-    if not isinstance(settings, dict) or set(settings) - set(DEFAULT_CHAT_SETTINGS):
-        raise ValueError("chat_settings must contain only model, reasoning_effort and fast.")
-    settings = {**DEFAULT_CHAT_SETTINGS, **settings}
-    model, effort = current_model(settings["model"]), settings["reasoning_effort"]
-    if model is not None and (not isinstance(model, str) or model_efforts(model, wait=True) is None):
-        raise ValueError("Select a supported model or use the add-on default.")
-    if effort is not None and (not isinstance(effort, str) or effort not in known_efforts()):
-        raise ValueError("Select a supported reasoning level or use the add-on default.")
-    if settings["fast"] is not None and not isinstance(settings["fast"], bool):
-        raise ValueError("Fast mode must be on, off or the model's default.")
-    # Only after the checks: replacing a retired model drops a level its replacement lacks.
-    settings = current_chat_settings(settings)
-    resolve_chat_settings(settings, read_options())
-    return settings
-
-
-# The last model, level and Fast choice the owner made in the chat page's picker. A new chat starts on it, as in the
-# ChatGPT desktop app, while no model_pin and no Model option set the model. The same file keeps the permission mode
-# picked last, under permission_mode; an older version ignores that key.
-LAST_CHAT_SETTINGS_NAME = "last_chat_settings.json"
-
-
-def last_chat_choice() -> dict[str, Any]:
-    """Return what the file of the last choice holds, unchecked; empty when it is missing or damaged."""
-    try:
-        stored = json.loads((DATA_ROOT / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return stored if isinstance(stored, dict) else {}
-
-
-def remember_chat_settings(settings: dict[str, Any] | None = None, permission_mode: str | None = None) -> None:
-    """Keep a choice made in the page for the next new chat; what was not chosen stays as it was. Raises OSError.
-
-    The caller has checked the values (parse_chat_settings, parse_permission_mode). Full access is never kept.
-    """
-    chosen = {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS} if settings is not None else {}
-    if permission_mode not in (None, protected_policy.FULL_ACCESS_MODE):
-        chosen["permission_mode"] = permission_mode
-    if chosen:
-        with lock:
-            atomic_json_write(DATA_ROOT / LAST_CHAT_SETTINGS_NAME, {**last_chat_choice(), **chosen})
-
-
-def new_chat_permission_mode() -> str:
-    """Return the mode a new chat in the page starts with: the one picked last, else Ask for approval."""
-    mode = last_chat_choice().get("permission_mode")
-    if not isinstance(mode, str) or mode not in protected_policy.MODES or mode == protected_policy.FULL_ACCESS_MODE:
-        return protected_policy.DEFAULT_MODE
-    return mode
-
-
-def new_chat_settings(options: dict[str, Any]) -> dict[str, Any] | None:
-    """Return the settings a new chat in the page starts with, or None when the add-on options set the model.
-
-    A remembered model that is no longer offered gives the add-on default. A remembered level is dropped when the
-    model no longer offers it, or when the Reasoning effort option sets the level.
-    """
-    if model_pin(options) or configured_model(options) not in {"default", "gpt-5.3-codex"}:
-        return None
-    stored = last_chat_choice()
-    settings = current_chat_settings({key: stored.get(key) for key in DEFAULT_CHAT_SETTINGS})
-    model, effort = settings["model"], settings["reasoning_effort"]
-    if model is not None and model_efforts(model) is None:
-        return dict(DEFAULT_CHAT_SETTINGS)
-    if configured_effort(options) or effort not in (model_efforts(model or default_model(options)) or ()):
-        effort = None
-    fast = settings["fast"] if isinstance(settings["fast"], bool) else None
-    return {"model": model, "reasoning_effort": effort, "fast": fast}
-
-
-def parse_permission_mode(payload: dict[str, Any], task: dict[str, Any] | None = None, choosing: bool = False) -> str:
-    """Return the chat's permission mode: one of the four in protected_policy.MODES, never one a model supplies.
-
-    Full access needs the owner's Full access switch (full_access.py). While it
-    is off, choosing Full access in a chat's Permissions (choosing=True) is
-    refused; a message or a saved chat that still asks for it runs with
-    Default, because the switch was turned off after the choice.
-    """
-    mode = payload.get('permission_mode', (task or {}).get('permission_mode', protected_policy.DEFAULT_MODE))
-    if not isinstance(mode, str) or mode not in protected_policy.MODES:
-        raise ValueError('Choose Ask for approval, Approve for me, Read only or Full access. Other modes are not available.')
-    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
-        if choosing:
-            raise ValueError('Full access is off. A Home Assistant administrator can turn it on in Settings.')
-        return protected_policy.DEFAULT_MODE
-    return mode
+# Model, reasoning effort, Fast tier, and permission mode resolution (model_settings.py).
+model_settings_engine = ModelSettings(
+    default_options=lambda: DEFAULT_OPTIONS,
+    effort_re=lambda: EFFORT_RE,
+    reasoning_summaries=lambda: REASONING_SUMMARIES,
+    backup_retention_days_range=lambda: BACKUP_RETENTION_DAYS_RANGE,
+    simultaneous_chats_range=lambda: SIMULTANEOUS_CHATS_RANGE,
+    retired_models=lambda: RETIRED_MODELS,
+    cli_default_model=lambda: CLI_DEFAULT_MODEL,
+    sol_model_re=lambda: SOL_MODEL_RE,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    data_root=lambda: DATA_ROOT,
+    lock=lambda: lock,
+    tasks=lambda: tasks,
+    read_options=lambda: read_options(),
+    live_models=lambda: live_models(),
+    live_default=lambda: live_default(),
+    model_efforts=lambda model, wait=False: model_efforts(model, wait=wait),
+    turn_model=lambda model: turn_model(model),
+    model_fast=lambda model: model_fast(model),
+    known_efforts=lambda: known_efforts(),
+    atomic_json_write=lambda path, data: atomic_json_write(path, data),
+    unattended_mode=lambda task: unattended_mode(task),
+    unattended_run=lambda task: unattended_run(task),
+    codex_default_model_fn=lambda: codex_default_model(),
+    task_options_fn=lambda task_id: task_options(task_id),
+)
+model_reasoning_effort = model_settings_engine.model_reasoning_effort
+configured_effort = model_settings_engine.configured_effort
+reasoning_summary = model_settings_engine.reasoning_summary
+backup_retention_days = model_settings_engine.backup_retention_days
+simultaneous_chats = model_settings_engine.simultaneous_chats
+current_model = model_settings_engine.current_model
+configured_model = model_settings_engine.configured_model
+log_legacy_model_choice = model_settings_engine.log_legacy_model_choice
+log_retired_models = model_settings_engine.log_retired_models
+default_model = model_settings_engine.default_model
+codex_default_model = model_settings_engine.codex_default_model
+newest_sol_model = model_settings_engine.newest_sol_model
+model_pin = model_settings_engine.model_pin
+model_pin_message = model_settings_engine.model_pin_message
+model_pin_error = model_settings_engine.model_pin_error
+current_chat_settings = model_settings_engine.current_chat_settings
+resolve_chat_settings = model_settings_engine.resolve_chat_settings
+turn_fast = model_settings_engine.turn_fast
+run_fast = model_settings_engine.run_fast
+default_effort = model_settings_engine.default_effort
+parse_chat_settings = model_settings_engine.parse_chat_settings
+last_chat_choice = model_settings_engine.last_chat_choice
+remember_chat_settings = model_settings_engine.remember_chat_settings
+new_chat_permission_mode = model_settings_engine.new_chat_permission_mode
+new_chat_settings = model_settings_engine.new_chat_settings
+parse_permission_mode = model_settings_engine.parse_permission_mode
+exchange_mode = model_settings_engine.exchange_mode
+task_options = model_settings_engine.task_options
+task_mode_settings = model_settings_engine.task_mode_settings
+latest_execution = model_settings_engine.latest_execution
 
 
 # The Codex binary, version, and sandbox checks plus MCP launch arguments (codex_checks.py).
@@ -2581,71 +2324,6 @@ record_exchange_info_read = run_words_engine.record_exchange_info_read
 clear_exchange_info_cache = run_words_engine.clear_exchange_info_cache
 page_message = run_words_engine.page_message
 PAGE_INSTRUCTIONS = build_page_instructions()  # for callers that read it at import; the send paths call the function
-
-
-def exchange_mode(task: dict[str, Any]) -> str:
-    """Return the permission mode that the chat's current exchange runs in; call with the lock held.
-
-    A person's exchange runs in the chat's saved mode, which the page shows, also
-    in a chat that a schedule opened. An exchange that a schedule started runs in
-    the schedule's mode, whatever the person picked for the chat. Full access
-    needs the owner's switch to be on now; else it is Default.
-
-    A Read only chat also narrows scheduled work in Default, because a wakeup
-    that Codex set there runs with nobody's yes. It does not narrow a run in
-    Auto-review or Full access, which only the owner can save.
-    """
-    chat_mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-    mode = (unattended_mode(task) if unattended_run(task) else None) or chat_mode
-    if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
-        mode = protected_policy.DEFAULT_MODE
-    if chat_mode == 'read-only' and mode == protected_policy.DEFAULT_MODE:
-        mode = 'read-only'
-    return mode
-
-
-def task_options(task_id: str) -> dict[str, Any]:
-    """Return the app options for the chat's turn, with codex_sandbox narrowed to read-only when the turn is Read only.
-
-    exchange_mode says when it is. These options never widen the sandbox; the
-    permission mode, which can widen it, comes from task_mode_settings.
-    """
-    options = dict(read_options())
-    with lock:
-        if exchange_mode(tasks.get(task_id, {})) == 'read-only':
-            options['codex_sandbox'] = 'read-only'
-    return options
-
-
-def task_mode_settings(task_id: str, options: dict[str, Any] | None = None) -> dict[str, str]:
-    """Return the Codex settings for the current exchange's permission mode (protected_policy.MODES).
-
-    options are the turn's task_options; their codex_sandbox narrows Default and
-    Auto-review to read-only. A scheduled run has its schedule's mode, any of the
-    four (exchange_mode). A person's exchange has the chat's saved mode, whoever
-    set it: the page, or an API client with the worker's token (the integration
-    sends no mode, so its tasks run in Default). Full access needs the owner's
-    switch to be on now.
-    """
-    options = task_options(task_id) if options is None else options
-    with lock:
-        mode = exchange_mode(tasks.get(task_id, {}))
-    return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))
-
-
-def latest_execution(task_id: str, options: dict[str, Any]) -> dict[str, Any]:
-    """Return the model and level the task's latest turn runs with, as the app-server turn resolves them."""
-    with lock:
-        task = copy.deepcopy(tasks.get(task_id, {}))
-    turns = task.get("turns") or []
-    execution = turns[-1].get("execution_settings") if turns else None
-    if execution:
-        return execution
-    try:
-        return resolve_chat_settings(task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
-    except ValueError:
-        # The chat's saved model is not the pinned one; report it as it is.
-        return {"model": current_model((task.get("chat_settings") or {}).get("model")) or "default"}
 
 
 def reader_thread(task_id: str, stream_name: str, handle) -> None:
