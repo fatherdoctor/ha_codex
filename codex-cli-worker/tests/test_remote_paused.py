@@ -396,8 +396,10 @@ class RouteTests(RemoteCase):
                     self.wait_until_ready(host)
                 self.assertEqual(" ".join(remote_host.START) in self.codex.commands, available)
                 self.codex.commands.clear()
+                # FakeCodex has no host socket, so no host is asked for its work.
                 with patch.object(server.full_access, "set_enabled"), \
-                        patch.object(server.full_access, "write_requirements"):
+                        patch.object(server.full_access, "write_requirements"), \
+                        patch.object(server, "host_works", return_value=False):
                     changed = self.client.post("/full-access", **self.page, json={
                         "enabled": True, "confirm": server.full_access.WARNING_ID,
                     })

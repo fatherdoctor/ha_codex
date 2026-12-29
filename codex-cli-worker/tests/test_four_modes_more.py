@@ -107,7 +107,8 @@ class SwitchTests(unittest.TestCase):
         for body in ({"enabled": True, "confirm": full_access.WARNING_ID}, {"enabled": False}):
             with self.subTest(body=body), patch.object(supervisor, "enabled", return_value=True), \
                     patch.object(supervisor, "stop_keeping_choice", return_value={"state": "off"}) as stop, \
-                    patch.object(supervisor, "resume") as resume, patch.object(server, "begin_shared_handoff"):
+                    patch.object(supervisor, "resume") as resume, patch.object(server, "begin_shared_handoff"), \
+                    patch.object(server, "host_works", return_value=False):  # No host answers in this test.
                 self.assertEqual(self.switch(body).status_code, 200)
                 stop.assert_called_once_with()
                 resume.assert_called_once_with()
