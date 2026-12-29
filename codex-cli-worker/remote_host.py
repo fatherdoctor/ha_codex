@@ -929,6 +929,8 @@ class SharedHost(codex_host.CodexHost):
         thread_id = codex_host._thread_of(params)
         method = message.get("method")
         # A turn that ends before the page's turn has a name (a compaction still waits for it) is another client's.
+        if method in ("turn/started", "turn/completed") and not turn_id:
+            return  # A turn without an ID cannot be attributed to this session.
         if turn_id and turn_id != session_turn and (session_turn or method == "turn/completed"):
             if thread_id not in getattr(session, "child_threads", ()):
                 return

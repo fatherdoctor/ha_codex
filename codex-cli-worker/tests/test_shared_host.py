@@ -22,7 +22,6 @@ import approvals
 import codex_host
 import hass_mcp
 import remote_host
-import tool_threads
 import websocket
 
 SOCKET = Path("/kept/app-server-control/app-server-control.sock")
@@ -285,6 +284,8 @@ class SharedHostBase(unittest.TestCase):
     """Helpers for a SharedHost over fake sockets: every join gets a new SocketPeer that answers as the host does."""
 
     def setUp(self) -> None:
+        if not hasattr(self, "hosts"):
+            self.addCleanup(self._join_threads)
         self.hosts: list[remote_host.SharedHost] = []
         self.peers: list[SocketPeer] = []
         # Bound to these lists: a test that calls setUp again for each case closes the hosts of every case.
@@ -296,6 +297,9 @@ class SharedHostBase(unittest.TestCase):
             host.close()
         for peer in peers:
             peer.stop()
+
+    @staticmethod
+    def _join_threads() -> None:
         for thread in threading.enumerate():  # The test harness refuses a thread that outlives its test.
             if thread.name.startswith("shared-host-"):
                 thread.join(5)
@@ -874,38 +878,6 @@ class MakeLiveCodexSelectionTests(unittest.TestCase):
                     self.assertEqual(isinstance(host, remote_host.SharedHost), shared)
                 finally:
                     host.close()
-
-
-class DecisionToolBindingTests(SharedHostBase):
-    """The decision: the page's tools belong to the thread only while the page's own turn runs, at both ends."""
-
-    def test_the_thread_is_bound_only_while_the_pages_turn_runs(self) -> None:
-        task_id = "page-turn"
-        tasks = {task_id: {"task_id": task_id, "status": "running", "cancellation_requested": False}}
-        self.enterContext(patch.object(server, "tasks", tasks))
-        self.enterContext(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
-        self.enterContext(patch.dict(server.verification.capabilities, {task_id: object()}))
-
-        peer = self.connect()
-        self.attach(RecordingSession(), chat_id=task_id)
-
-        def complete(turn_id: str) -> None:
-            peer.notice("turn/completed", {"threadId": THREAD, "turn": {"id": turn_id, "status": "completed"}})
-            self.host.host_reports_work()  # Its reply follows the completion notice on the socket.
-
-        cases = (
-            ("before the page starts", lambda: None, None),
-            ("during the page turn", lambda: server.bind_chat_thread(task_id, THREAD), task_id),
-            ("after a foreign completion", lambda: complete(OTHER_TURN), task_id),
-            ("after the page turn", lambda: complete(PAGE_TURN), None),
-        )
-        for label, transition, expected in cases:
-            with self.subTest(label=label):
-                transition()
-                self.assertEqual(tool_threads.CHATS.task_for(THREAD), expected)
-                if expected is None:
-                    with self.assertRaises(ValueError):
-                        server.verification.dispatch({"thread_id": THREAD})
 
 
 class ChatSettingsTests(unittest.TestCase):

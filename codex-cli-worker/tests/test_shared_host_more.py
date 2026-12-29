@@ -17,6 +17,7 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 # isort: split
 import codex_host
 import remote_host
+import tool_threads
 import test_shared_host as shared  # As a module: its own tests do not run a second time here.
 
 THREAD = shared.THREAD
@@ -143,6 +144,7 @@ class TurnNoticeTests(shared.SharedHostBase):
         cases = (  # label, the page's session, whose turn, the page follows the turn
             ("the page's own turn", shared.RecordingSession(), shared.PAGE_TURN, True),
             ("another turn while the page's session is attached", shared.RecordingSession(), shared.OTHER_TURN, False),
+            ("unidentified turn while a page session is attached", shared.RecordingSession(), "", False),
             ("another turn while no page session is attached", None, shared.OTHER_TURN, True),
         )
         for label, session, turn_id, follows in cases:
@@ -353,6 +355,10 @@ class DueRestartTests(unittest.TestCase):
             {"tokens": {"account_id": account}, "last_refresh": renewal}), encoding="utf-8")
 
     def test_only_what_the_host_reads_at_its_start_makes_a_restart_due(self) -> None:
+        def due_without_start_inputs() -> None:
+            server.host_inputs = {}
+            self.host.restart_due = True
+
         cases = (  # label, the change, the restart is due
             ("nothing changed", lambda: None, False),
             ("the page's own instructions", lambda: self.enterContext(
@@ -362,14 +368,17 @@ class DueRestartTests(unittest.TestCase):
             ("the rendered config", lambda: self.given.update(config="folders = 2\n"), True),
             ("the environment", lambda: self.given.update(environment={"HA_URL": "http://two"}), True),
             ("the state of the connection", lambda: setattr(self.host, "restart_due", True), True),
+            ("a pending restart without a recorded host start", due_without_start_inputs, True),
         )
         for label, change, due in cases:
             with self.subTest(label=label), patch.object(server, "await_host_restart"):
                 server.shared_handoff = ""
+                self.host.restart_due = False
                 server.write_host_inputs()
                 change()
                 server.check_host_restart()
                 self.assertEqual(server.shared_handoff, "restarting" if due else "")
+                self.assertEqual(self.host.restart_due, due)
 
     def test_a_due_restart_waits_for_the_work_and_starts_the_host_on_the_new_config(self) -> None:
         server.write_host_inputs()
@@ -413,3 +422,35 @@ class DueRestartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionToolBindingTests(shared.SharedHostBase):
+    """The decision: the page's tools belong to the thread only while the page's own turn runs, at both ends."""
+
+    def test_the_thread_is_bound_only_while_the_pages_turn_runs(self) -> None:
+        task_id = "page-turn"
+        tasks = {task_id: {"task_id": task_id, "status": "running", "cancellation_requested": False}}
+        self.enterContext(patch.object(server, "tasks", tasks))
+        self.enterContext(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
+        self.enterContext(patch.dict(server.verification.capabilities, {task_id: object()}))
+
+        peer = self.connect()
+        self.attach(shared.RecordingSession(), chat_id=task_id)
+
+        def complete(turn_id: str) -> None:
+            peer.notice("turn/completed", {"threadId": THREAD, "turn": {"id": turn_id, "status": "completed"}})
+            self.host.host_reports_work()  # Its reply follows the completion notice on the socket.
+
+        cases = (
+            ("before the page starts", lambda: None, None),
+            ("during the page turn", lambda: server.bind_chat_thread(task_id, THREAD), task_id),
+            ("after a foreign completion", lambda: complete(shared.OTHER_TURN), task_id),
+            ("after the page turn", lambda: complete(shared.PAGE_TURN), None),
+        )
+        for label, transition, expected in cases:
+            with self.subTest(label=label):
+                transition()
+                self.assertEqual(tool_threads.CHATS.task_for(THREAD), expected)
+                if expected is None:
+                    with self.assertRaises(ValueError):
+                        server.verification.dispatch({"thread_id": THREAD})

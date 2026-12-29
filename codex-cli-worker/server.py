@@ -6464,15 +6464,19 @@ def check_host_restart() -> None:
     """
     global shared_handoff
     host = live_codex
-    if shared_handoff or not host_inputs or not isinstance(host, remote_host.SharedHost):
+    if shared_handoff or not isinstance(host, remote_host.SharedHost):
         return
-    rows = host_input_rows()
-    changed = [] if rows["identity"] is None else codex_host.changed_rows(host_inputs, codex_host.fingerprint(rows))
+    changed = []
+    if host_inputs:
+        rows = host_input_rows()
+        if rows["identity"] is not None:
+            changed = codex_host.changed_rows(host_inputs, codex_host.fingerprint(rows))
     if not changed and not host.restart_due:
         return
     with lock:
-        if shared_handoff:
+        if shared_handoff or live_codex is not host:
             return
+        host.restart_due = True
         shared_handoff = "restarting"
     print(f"Remote Control restart due, changed: {', '.join(changed) or 'the state of the connection'}.", flush=True)
     threading.Thread(target=await_host_restart, daemon=True, name="remote-host-restart").start()
