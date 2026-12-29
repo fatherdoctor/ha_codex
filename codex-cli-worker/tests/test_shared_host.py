@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import socket
 import tempfile
 import threading
@@ -214,6 +215,11 @@ class HostLineTests(unittest.TestCase):
 
     def test_the_line_opens_the_hosts_socket_and_hands_it_to_the_library(self) -> None:
         """The real connect: it opens the Unix socket and hands it to the installed WebSocket library."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # Match the Home Assistant pytest harness: permit this Unix socket only, with every IP connection
+            # still blocked.
+            import pytest_socket
+            pytest_socket.socket_allow_hosts([], allow_unix_socket=True)
         folder = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(folder) / "host.sock"
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -228,7 +234,9 @@ class HostLineTests(unittest.TestCase):
             accepted.append(connection)
             arrived.set()
 
-        threading.Thread(target=accept, daemon=True).start()
+        acceptor = threading.Thread(target=accept, daemon=True)
+        acceptor.start()
+        self.addCleanup(acceptor.join, 5)
 
         def handshake(_url: str, socket=None, timeout=None):
             socket.settimeout(timeout)  # What the library leaves on the socket, as the proof saw.
@@ -288,6 +296,9 @@ class SharedHostBase(unittest.TestCase):
             host.close()
         for peer in peers:
             peer.stop()
+        for thread in threading.enumerate():  # The test harness refuses a thread that outlives its test.
+            if thread.name.startswith("shared-host-"):
+                thread.join(5)
 
     def connect(self, **options) -> SocketPeer:
         """Return a SharedHost whose socket joins and initializes; the peer that answered is the result."""
