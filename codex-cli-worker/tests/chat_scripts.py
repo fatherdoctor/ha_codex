@@ -27,7 +27,7 @@ HELPER_LINES = (
     # chat-activity.js, pollActivity: the full snapshot merges inside the steps read, even with zero new steps.
     "    if (generation === state.generation && state.activity === activity) {\n"
     "      // The helpers ride along with the steps read: the full snapshot, even when the read brings no new step.\n"
-    "      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers);\n"
+    "      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers, helperRead);\n"
     "      restart = mergeActivity(activity, data);\n"
     "    }",
     # chat-activity.js, activityDelay: the reads go on while a helper runs or stops, whatever the parent's flag says.
@@ -35,7 +35,7 @@ HELPER_LINES = (
     "  // every child have settled.\n"
     "  return polled.activity.running || taskActive() || helperActive() ? 1000 : null;",
     # chat-activity.js, fetchSelected: the task read seeds the helper group.
-    "  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers); // Seed the helper group from the task read.",
+    "  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers, helperRead); // Seed the helper group from the task read.",
     # chat-thread.js, tickElapsed: the children's clocks tick beside the parent's, each from its own start.
     "  tickHelpers(); // The children's clocks tick beside the parent's, each from its own start.",
     # Each exchange mounts its helper group before the answered and working branches.

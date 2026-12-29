@@ -197,6 +197,7 @@ async function pollActivity() {
   if (!activityIdle()) return null;
   const activity = state.activity;
   const generation = state.generation;
+  const helperRead = nextHelperRead();
   let restart = false;
   activity.loading = true;
   try {
@@ -204,7 +205,7 @@ async function pollActivity() {
     const data = await watchRead("steps", () => api(path));
     if (generation === state.generation && state.activity === activity) {
       // The helpers ride along with the steps read: the full snapshot, even when the read brings no new step.
-      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers);
+      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers, helperRead);
       restart = mergeActivity(activity, data);
     }
   } catch (error) {
@@ -525,6 +526,7 @@ async function fetchSelected(force = false) {
   const id = state.id;
   const generation = state.generation;
   if (!id) return;
+  const helperRead = nextHelperRead();
   let data;
   try {
     data = await watchRead("chat", () => api(`tasks/${encodeURIComponent(id)}`));
@@ -543,7 +545,7 @@ async function fetchSelected(force = false) {
   if (generation !== state.generation || id !== state.id) return;
   const before = state.task?.status;
   state.task = data.task;
-  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers); // Seed the helper group from the task read.
+  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers, helperRead); // Seed the helper group from the task read.
   // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
   if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)

@@ -273,10 +273,38 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(
     await page.evaluate(() => document.querySelector('.helper-mount [data-child="helper-rivet"] .helper-task').textContent),
     "Rivet", `${label}: an older revision is left out`);
-  // A restarted worker holds no helper record and counts from 0 again: its empty snapshot clears the group.
+  // A delayed empty task GET asked before a Running child arrived changes nothing; an empty answer asked after clears it.
+  const taskPath = /\/tasks\/preview-00$/;
+  let releaseTask, taskReceived;
+  const taskGate = new Promise((done) => { releaseTask = done; });
+  const taskRequested = new Promise((done) => { taskReceived = done; });
+  await page.route(taskPath, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.task.helpers = {revision: 0, turns: {}};
+    taskReceived();
+    await taskGate;
+    await route.fulfill({ json: body });
+  }, {times: 1});
+  const delayedTask = page.evaluate(() => fetchSelected());
+  await taskRequested;
+  control = reply(51, [
+    {child_id: "helper-scout", label: "Scout", status: "Running", elapsed_ms: 1000, addressable: true, revision: 5},
+  ]);
+  await readActivity(page);
+  await page.waitForFunction(
+    () => document.querySelector('.helper-mount [data-child="helper-scout"] .helper-state')?.textContent.startsWith("Running"),
+    null, { timeout: 5000 });
+  const delayedDone = page.waitForResponse(taskPath);
+  releaseTask();
+  await Promise.all([delayedTask, delayedDone]);
+  await page.waitForTimeout(100);
+  assert.match(await stateText(page, "helper-scout"), /^Running/,
+    `${label}: a delayed empty task GET asked before the Running child changes nothing`);
+  // A restarted worker holds no helper record and counts from 0 again: an empty answer asked after clears the row.
   control = {...reply(0, []), helpers: {revision: 0, turns: {}}};
   await readActivity(page);
-  await page.waitForFunction(() => !document.querySelector('.helper-mount [data-child="helper-rivet"]'),
+  await page.waitForFunction(() => !document.querySelector('.helper-mount [data-child="helper-scout"]'),
     null, { timeout: 5000 });
   await page.unroute(activityPath);
 

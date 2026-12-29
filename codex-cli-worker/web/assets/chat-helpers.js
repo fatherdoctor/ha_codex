@@ -8,13 +8,21 @@
 
 // The statuses that keep a child (and its group) running; the others count as finished.
 const HELPER_ACTIVE = new Set(["Running", "Stopping"]);
+// Rising number of the page for ordering reads that can carry helpers (task GET, activity GET, helper Stop).
+let helperReadSeq = 0;
 // The page's own rows, by chat. The worker's snapshot is the full set each read carries; nothing else is kept.
 state.helperSnapshots = new Map(); // chat id -> the full snapshot last applied
+state.helperApplied = new Map(); // chat id -> page counter when the last applied snapshot came in
 state.helperClocks = new Map(); // "<chat>/<turn>/<child>" -> {startedAt} for a running child, {frozen} for an ended one
 state.helperPending = new Map(); // "<chat>/<turn>/<child>" -> the revision being stopped
 state.helperFailures = new Map(); // "<chat>/<turn>/<child>" -> {revision, text, retryable} of a stop that did not go through
 state.helperFolds = new Map(); // "<chat>/<turn>" -> the owner's open choice, kept across the redraws in between
 state.helperActive = new Map(); // "<chat>/<turn>" -> whether a child ran at the last fill, for the reopen
+
+/** Take the next rising number of the page before a read that can carry helpers goes out. */
+function nextHelperRead() {
+  return ++helperReadSeq;
+}
 
 /** Return the helper snapshot of one payload: its revision and its rows keyed by originating turn id. */
 function helperSnapshotOf(data) {
@@ -42,19 +50,30 @@ function helperStatus(row, key) {
 }
 /**
  * Merge one full snapshot into the page's rows for one chat, under the chat-switch generation the caller already
- * checked. A snapshot older than the last one applied is left out; a change with zero new steps still lands, because
- * the snapshot is the whole set. The clock of a running child starts from the snapshot's elapsed time, kept unless
- * it is clearly off, and an ended child keeps its final time. The draw waits for a held selection (holdDrawing);
- * drawHeld() applies the latest snapshot when the hold ends.
+ * checked. Each caller passes the rising page number taken before its request went out (nextHelperRead). A snapshot
+ * older than the last one applied is left out, except an empty snapshot of revision 0 whose request went out after
+ * the currently applied answer came in (a worker restart); an earlier empty read is a late answer and is left out.
+ * A change with zero new steps still lands, because the snapshot is the whole set. The clock of a running child
+ * starts from the snapshot's elapsed time, kept unless it is clearly off, and an ended child keeps its final time.
+ * The draw waits for a held selection (holdDrawing); drawHeld() applies the latest snapshot when the hold ends.
  */
-function applyHelperSnapshot(id, data) {
+function applyHelperSnapshot(id, data, read) {
   if (!id) return false;
   const snapshot = helperSnapshotOf(data);
   const seen = state.helperSnapshots.get(id)?.revision ?? -1;
-  // Revision 0 with no rows is a worker that holds no record of this chat's helpers, as after a restart: take it.
-  const reset = snapshot.revision === 0 && !Object.keys(snapshot.turns).length;
+  const applied = state.helperApplied.get(id) ?? 0;
+  const afterApplied = typeof read === "number" && read > applied;
+  // Revision 0 with no rows is a restarted worker only if its request went out after the answer applied now came in;
+  // an earlier request is a late answer and is left out.
+  const reset = snapshot.revision === 0 && !Object.keys(snapshot.turns).length && afterApplied;
   if (snapshot.revision < seen && !reset) return false;
+  if (snapshot.revision === seen && typeof read === "number" && !afterApplied) return false;
   state.helperSnapshots.set(id, snapshot);
+  state.helperApplied.set(id, nextHelperRead());
+  if (reset) {
+    for (const map of [state.helperClocks, state.helperFailures, state.helperPending])
+      for (const key of map.keys()) if (JSON.parse(key)[0] === id) map.delete(key);
+  }
   for (const [turnId, rows] of Object.entries(snapshot.turns)) {
     for (const row of Array.isArray(rows) ? rows : []) {
       const key = helperRowKey(id, turnId, row);
@@ -76,6 +95,7 @@ function applyHelperSnapshot(id, data) {
 /** Reset runtime reads when opening a chat, preserving the owner's fold choices. */
 function forgetHelpers(id) {
   state.helperSnapshots.delete(id);
+  state.helperApplied.delete(id);
   for (const map of [state.helperClocks, state.helperFailures, state.helperPending])
     for (const key of map.keys()) if (JSON.parse(key)[0] === id) map.delete(key);
 }
@@ -110,6 +130,7 @@ async function stopHelper(id, turnId, row) {
   const key = helperRowKey(id, turnId, row);
   if (helperStatus(row, key) !== "Running" || !row.addressable) return;
   const {generation} = state;
+  const helperRead = nextHelperRead();
   state.helperPending.set(key, row.revision);
   state.helperFailures.delete(key);
   redrawHelpers();
@@ -131,7 +152,7 @@ async function stopHelper(id, turnId, row) {
   if (generation !== state.generation || id !== state.id) return;
   state.helperPending.delete(key);
   if (failure) state.helperFailures.set(key, {...failure, revision: row.revision});
-  if (!snapshot || !applyHelperSnapshot(id, snapshot)) {
+  if (!snapshot || !applyHelperSnapshot(id, snapshot, helperRead)) {
     if (!holdDrawing()) redrawHelpers();
   }
   ensureActivity();
@@ -174,6 +195,7 @@ function fillHelperMount(mount) {
   const id = state.id;
   const rows = id && state.helperSnapshots.has(id) ? helperRows(id, turnId) : [];
   if (!rows.length) {
+    if (id) state.helperActive.delete(JSON.stringify([id, turnId]));
     mount.hidden = true;
     mount.replaceChildren();
     return;
