@@ -53,7 +53,8 @@ function selectedEfforts(settings = selectedSettings()) {
  * Return the reasoning level that applies to a chat: its own selection, or
  * else the level the worker gives its model (the defaults' level for a chat
  * on the default model). Falls back to medium when neither is known or the
- * chat's model does not offer that level.
+ * chat's model does not offer that level, and to the model's first level when
+ * it has no medium, as the worker does (resolve_chat_settings in server.py).
  */
 function effectiveEffort(settings = selectedSettings()) {
   const effort =
@@ -61,9 +62,9 @@ function effectiveEffort(settings = selectedSettings()) {
     (settings.model && selectedModel(settings)?.default_effort) ||
     state.catalog?.defaults?.reasoning_effort ||
     "medium";
-  return selectedModel(settings) && !selectedEfforts(settings).includes(effort)
-    ? "medium"
-    : effort;
+  const efforts = selectedModel(settings) ? selectedEfforts(settings) : [];
+  if (!efforts.length || efforts.includes(effort)) return effort;
+  return efforts.includes("medium") ? "medium" : efforts[0];
 }
 /**
  * Return whether a chat runs on Fast: null when its model has no Fast tier,
