@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_live_proofs import (
@@ -875,6 +876,8 @@ class RemoteControlCommands(unittest.TestCase):
         cwd = {"cwd": str(self.root / "workspace")}
 
         def check(answer: dict[str, Any], reviewer: str) -> None:
+            # On another provider Codex keeps the person, so the check would prove nothing there.
+            self.assertEqual(answer["modelProvider"], "openai")
             self.assertEqual((answer["sandbox"]["type"], answer["approvalPolicy"], answer["approvalsReviewer"]),
                              ("workspaceWrite", "on-request", reviewer))
 
