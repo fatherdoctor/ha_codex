@@ -306,6 +306,7 @@ function renderTask(force = false) {
   const oldScroll = area.scrollTop;
   const focused = document.activeElement;
   const [stopFocused, typing] = [focused === stopButton, focused?.closest(".question-fields") && focused];
+  const helperFocus = captureHelperFocus();
   area.replaceChildren();
   if (task.history_incomplete)
     area.append(textNode("p", "This chat predates conversation history. Available messages and the latest saved " +
@@ -326,6 +327,7 @@ function renderTask(force = false) {
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    exchange.append(helperMount(turn.turn_id));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
     // The phone holds the chat: for the failed turn the note below stands in place of its answer.
@@ -352,7 +354,7 @@ function renderTask(force = false) {
       let openChecks = null;
       if (latest) {
         state.latestChecks = evidence;
-        exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());
+        exchange.append(activityBlock(), activityText());
         openChecks = () => {
           if (!state.activity || !evidence) return;
           state.activity.expanded = true;
@@ -362,7 +364,6 @@ function renderTask(force = false) {
         };
       } else {
         const worked = renderWorked(turn, evidence, task.task_id);
-        exchange.append(helperMount(turn.turn_id)); // Above the "Worked for" line, and above the answer text too.
         if (worked) exchange.append(worked);
         openChecks = () => worked?.openChecks?.();
       }
@@ -404,7 +405,7 @@ function renderTask(force = false) {
         pending.append(textNode("span", "", "elapsed"));
       }
       exchange.append(pending);
-      if (latest) exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());
+      if (latest) exchange.append(activityBlock(), activityText());
     }
     if (!hasAnswer) exchange.append(...cards);
     const stopped = renderStoppedEarly(turn);
@@ -421,6 +422,7 @@ function renderTask(force = false) {
   // Before the scroll: Stop can make its line higher.
   placeStop();
   if (stopFocused && !stopButton.hidden) stopButton.focus({preventScroll: true});
+  restoreHelperFocus(helperFocus);
   if (typing?.isConnected) typing.focus({preventScroll: true});
   // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));

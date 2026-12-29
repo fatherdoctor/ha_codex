@@ -111,14 +111,23 @@ async function checkMount(page, label) {
  * stand beside the task. The group takes the message width of the exchange.
  */
 async function checkMeasured(page, viewport, label) {
-  const box = await page.locator(".helper-mount .helper-stop").boundingBox();
-  const fold = await page.locator(".helper-mount .helper-fold").boundingBox();
-  const task = await page.locator('.helper-mount [data-child="helper-juniper"] .helper-task').boundingBox();
-  const state = await page.locator('.helper-mount [data-child="helper-juniper"] .helper-state').boundingBox();
+  const {box, fold, task, state, sidebar} = await page.evaluate(() => {
+    const bounds = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+    const row = '.helper-mount [data-child="helper-juniper"]';
+    return {
+      box: bounds(`${row} .helper-stop`),
+      fold: bounds(".helper-mount .helper-fold"),
+      task: bounds(`${row} .helper-task`),
+      state: bounds(`${row} .helper-state`),
+      sidebar: bounds("#sidebar"),
+    };
+  });
   if (viewport.width <= 700) {
+    assert.ok(sidebar.right <= 1, `${label}: the sidebar is closed`);
     // The phone: Stop and the fold summary at least 44 px high and wide, and the state stacked under the task.
     assert.ok(box.height >= 44 && box.width >= 44, `${label}: the Stop is ${box.width}x${box.height}`);
     assert.ok(fold.height >= 44 && fold.width >= 44, `${label}: the fold summary is ${fold.width}x${fold.height}`);
+    assert.ok(box.y >= state.y + state.height - 1, `${label}: Stop stacks under the state`);
     assert.ok(state.y >= task.y + task.height - 1, `${label}: the state stacks under the task`);
   } else {
     // The wide screen: the same centered column, task and state on one row, and a 36 px Stop.
@@ -128,7 +137,7 @@ async function checkMeasured(page, viewport, label) {
   assert.equal(
     await page.evaluate(() => {
       const group = document.querySelector(".helper-mount .helper-group");
-      const exchange = group.parentElement;
+      const exchange = group.closest(".exchange");
       return Math.abs(group.getBoundingClientRect().width - exchange.clientWidth) <= 1;
     }),
     true, `${label}: the group takes the message width`);
@@ -144,6 +153,7 @@ async function checkHelpers(browser, errors, viewport) {
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   const stops = [];
+  let parentHeld = false;
   page.on("request", (request) => { if (request.url().includes("/helpers/helper-juniper/stop")) stops.push(request.url()); });
   // The rows this check seeds, cleared at the end so the chats stay as the checks that follow find them.
   const clearSeeds = () =>
@@ -168,8 +178,9 @@ async function checkHelpers(browser, errors, viewport) {
   // answer of the chat gets a row of its own, so its group stands above the "Worked for" line of that exchange.
   await page.evaluate(() => selectChat("preview-00"));
   await page.locator("#message").fill("Take your time and review the invented shed lights.");
+  parentHeld = true;
   await page.locator("#send").click();
-  await page.locator("#pending").waitFor();
+  await page.locator("#pending").waitFor({state: "attached"});
   const turnId = await page.evaluate(() => state.task.turns.at(-1).turn_id);
   const savedTurnId = await page.evaluate(() => state.task.turns[0].turn_id);
   assert.equal((await fixturePost(page, "fixture/helpers", {
@@ -215,6 +226,7 @@ async function checkHelpers(browser, errors, viewport) {
   // The parent finishes while a child runs: the reads go on, independent of the parent flag. The scheduled reads
   // must keep coming by themselves for as long as the child runs.
   await fixturePost(page, "fixture/release", {});
+  parentHeld = false;
   await page.locator("#activity .activity-toggle").getByText(/^Worked for/).waitFor();
   const running = ".exchange:has(#activity)"; // The running exchange is the latest one; its line is the step list now.
   assert.equal(await activityRequests(page, "preview-00", 2500) >= 2, true,
@@ -238,10 +250,12 @@ async function checkHelpers(browser, errors, viewport) {
   await page.route(activityPath, controlRoute);
   await selectTask(page, "helper-rivet");
   const held = await page.evaluate(() => $("messages").scrollTop);
+  const selected = await page.evaluate(() => window.getSelection().toString());
   await readActivity(page);
   await page.waitForTimeout(300);
   assert.match(await stateText(page, "helper-moss"), /^Running/, `${label}: the draw waits for the selection`);
   assert.equal(await page.evaluate(() => $("messages").scrollTop), held, `${label}: the scroll stays`);
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), selected, label);
   await page.evaluate(() => window.getSelection().removeAllRanges());
   await page.unroute(activityPath);
   await page.waitForFunction(() => document.querySelector('.helper-mount [data-child="helper-moss"] .helper-state').textContent.startsWith("Done"),
@@ -262,14 +276,16 @@ async function checkHelpers(browser, errors, viewport) {
   await page.unroute(activityPath);
 
   // A chat switch during a delayed response: the reply of the chat that was left is dropped by the same checks.
-  let release;
+  let release, received;
   const gate = new Promise((done) => { release = done; });
+  const requested = new Promise((done) => { received = done; });
   await page.route(activityPath, async (route) => {
+    received();
     await gate;
-    route.fulfill({ json: reply(60, [{child_id: "helper-scout", label: "Scout", status: "Running", elapsed_ms: 1000, addressable: true, revision: 5}]) });
+    await route.fulfill({ json: reply(60, [{child_id: "helper-scout", label: "Scout", status: "Running", elapsed_ms: 1000, addressable: true, revision: 5}]) });
   });
   const late = page.evaluate(() => polls.activity.run());
-  await page.waitForTimeout(200); // The read is under way when the chat changes.
+  await requested;
   await page.evaluate(() => selectChat("preview-01"));
   await page.locator("#messages .message").first().waitFor();
   release();
@@ -300,6 +316,17 @@ async function checkHelpers(browser, errors, viewport) {
   await checkMount(page, label);
   await checkMeasured(page, viewport, label);
 
+  const stopPath = /\/tasks\/preview-01\/helpers\/helper-juniper\/stop/;
+  let releaseStop, dispatched;
+  const stopGate = new Promise((done) => { releaseStop = done; });
+  const stopDispatched = new Promise((done) => { dispatched = done; });
+  await page.route(stopPath, async (route) => {
+    const response = await route.fetch();
+    dispatched(response.status());
+    await stopGate;
+    await route.fulfill({response});
+  }, {times: 1});
+
   // One Stop, with a pending second press and a terminal reply, on the real route. The answer text is selected
   // first: a tap on Stop that leaves text selected must show its result at once, also here.
   await selectContents(page, ".exchange:has(#activity) .answer");
@@ -308,7 +335,7 @@ async function checkHelpers(browser, errors, viewport) {
     button.click();
     button.click(); // The second press of a run whose stop waits adds nothing.
   });
-  await page.waitForTimeout(300); // Let the one request that went out reach the page.
+  assert.equal(await stopDispatched, 200, `${label}: the worker accepted the Stop`);
   assert.equal(stops.length, 1, `${label}: one stop request goes out`);
   await page.waitForFunction(() => document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-state').textContent.startsWith("Stopping"));
   assert.equal(await page.evaluate(() => document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').disabled), true,
@@ -317,6 +344,9 @@ async function checkHelpers(browser, errors, viewport) {
   await readActivity(page);
   await page.waitForFunction(() => document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-state').textContent.startsWith("Stopped"),
     null, { timeout: 5000 });
+  const staleStop = page.waitForResponse(stopPath);
+  releaseStop();
+  await staleStop;
   const stopped = await stateText(page, "helper-juniper");
   assert.match(stopped, /^Stopped · .+s$/, `${label}: the terminal reply ends the run`);
   await page.evaluate(() => window.getSelection().removeAllRanges());
@@ -346,9 +376,8 @@ async function checkHelpers(browser, errors, viewport) {
 
   // The failure of one stop, answered by the check itself: the row shows the worker's word, and the action comes
   // back only when the word says a retry may work.
-  const stopPath = /\/tasks\/preview-01\/helpers\/helper-juniper\/stop/;
   let stopReply = {ok: false, error: "The helper could not be stopped.", retryable: true};
-  await page.route(stopPath, (route) => route.fulfill({ status: 409, json: stopReply }));
+  await page.route(stopPath, (route) => route.fulfill({ status: stopReply.retryable ? 502 : 409, json: stopReply }));
   const pressStop = () => page.evaluate(() =>
     document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').click());
   await pressStop();
@@ -361,8 +390,8 @@ async function checkHelpers(browser, errors, viewport) {
     `${label}: the action comes back when a retry may work`);
   stopReply = {ok: false, error: "The helper could not be stopped.", retryable: false};
   await pressStop();
-  await page.waitForFunction(() =>
-    document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').disabled);
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), true, label);
   await page.unroute(stopPath);
 
   // The reads stop when the parent and all children settle: no read goes out any more, and the group stays folded.
@@ -372,19 +401,18 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(await activityRequests(page, "preview-01", 2200), 0, `${label}: the reads stop when the parent and all children settle`);
   assert.equal(await foldSummary(page, ".exchange:has(#activity)"), "2 helpers · 0 stopped", label);
 
-  // The fold choice of one chat is its own: opening the group, switching to another chat and back starts the chat
-  // fresh, folded with its finished rows.
+  // The open choice belongs to the originating exchange and survives a chat switch.
   await page.locator(".helper-mount .helper-fold").click();
   assert.equal(await partHidden(page, ".helper-mount .helper-rows"), false, label);
   await page.evaluate(() => selectChat("preview-00"));
   await page.locator("#messages .message").first().waitFor();
   await page.evaluate(() => selectChat("preview-01"));
   await page.locator(".helper-mount .helper-row").first().waitFor();
-  assert.equal(await partHidden(page, ".helper-mount .helper-rows"), true,
-    `${label}: a chat opened again starts fresh, folded with its finished rows`);
+  assert.equal(await partHidden(page, ".helper-mount .helper-rows"), false,
+    `${label}: reopening the chat keeps the exchange open`);
   } finally {
     // Let go of a held message if a check failed before its release, and clear the rows this check seeded.
-    await page.evaluate(() => fetch("fixture/release", { method: "POST" })).catch(() => {});
+    if (parentHeld) await fixturePost(page, "fixture/release", {}).catch(() => {});
     await clearSeeds();
     await context.close();
   }

@@ -38,14 +38,8 @@ HELPER_LINES = (
     "  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers); // Seed the helper group from the task read.",
     # chat-thread.js, tickElapsed: the children's clocks tick beside the parent's, each from its own start.
     "  tickHelpers(); // The children's clocks tick beside the parent's, each from its own start.",
-    # chat-thread.js, the latest answered exchange: the mount stands above its activity line. The line before it
-    # pins this mount, because the same append also stands in the running exchange below.
-    "        state.latestChecks = evidence;\n"
-    "        exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());",
-    # chat-thread.js, the working exchange: the mount stands above the waiting line, before any answer text.
-    '      if (latest) exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());',
-    # chat-thread.js, an earlier answered exchange: the mount stands above its \"Worked for\" line and answer text.
-    '        exchange.append(helperMount(turn.turn_id)); // Above the "Worked for" line, and above the answer text too.',
+    # Each exchange mounts its helper group before the answered and working branches.
+    "    exchange.append(helperMount(turn.turn_id));",
 )
 
 

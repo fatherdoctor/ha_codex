@@ -5,7 +5,8 @@
   display: none;
 }
 .helper-group {
-  margin: 6px 0;
+  max-width: 846px;
+  margin: 6px auto;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
@@ -43,6 +44,7 @@
 .helper-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px 12px;
   font-size: calc(13px * var(--text-scale));
 }
@@ -57,6 +59,7 @@
 }
 .helper-error {
   flex-basis: 100%;
+  overflow-wrap: anywhere;
   color: var(--error);
   font-size: calc(12px * var(--text-scale));
 }
