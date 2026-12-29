@@ -2804,6 +2804,10 @@ QUEUE_MAX_MESSAGES = 50
 IN_QUEUE_STATUS = "in_queue"
 QUEUED_MESSAGE_GONE = "This message is no longer in the queue. It may have already started."
 SESSION_UNAVAILABLE = "The saved Codex session is unavailable. Start a new chat and include the context you need."
+# Said when the shared host did not acknowledge a mode change: the choice is not saved, and the last saved mode
+# stays the chat's until the update goes through.
+MODE_NOT_APPLIED = ("The chat's mode could not be applied on the shared host. The last saved mode is still the "
+                    "chat's; check the chat's mode before sending it again.")
 # Answers Codex may offer with a question. Three is what an Android notification has buttons for.
 # ha_data_mcp holds them, because its ask_owner tool checks the same limits.
 CHOICES_MAX = ha_data_mcp.CHOICES_MAX
@@ -5667,6 +5671,17 @@ def save_result(item: dict[str, Any]) -> str:
     return "done" if item.get("status") == "completed" and status in (None, "saved") else "failed"
 
 
+def shared_policy_fields(sandbox: str) -> dict[str, Any]:
+    """Return the sandboxPolicy fields of one sandbox mode, the fields create_approval_session sends with a turn.
+
+    The settings update of save_chat_settings and the review startup carry the same fields: thread/settings/update
+    takes the sandbox policy of the chat's next turn, and review/start has no policy fields of its own.
+    """
+    if sandbox == "danger-full-access":
+        return {"type": "dangerFullAccess"}
+    return {"type": "readOnly" if sandbox == "read-only" else "workspaceWrite", "networkAccess": False}
+
+
 def create_approval_session(
     task_id: str, proc: subprocess.Popen | None, prompt: str, final_file: Path,
     session_id: str | None, session_holder: dict[str, str], options: dict[str, Any],
@@ -5822,11 +5837,7 @@ def create_approval_session(
     model = execution["model"]
     if model not in {"default", "gpt-5.3-codex"}:
         thread_params["model"] = model
-    policy: dict[str, Any]
-    if mode == "danger-full-access":
-        policy = {"type": "dangerFullAccess"}
-    else:
-        policy = {"type": "readOnly" if mode == "read-only" else "workspaceWrite", "networkAccess": False}
+    policy: dict[str, Any] = shared_policy_fields(mode)
     if mode == "workspace-write":
         policy["writableRoots"] = [*task_writable_roots(), *private_writable_root(final_file.parent / BACKUP_DIR),
                                    *private_writable_root(chat_files_dir(task_id)),
@@ -6322,27 +6333,191 @@ def spawn_live_process(args: list[str], env: dict[str, str]) -> subprocess.Popen
 LIVE_REPLY_SECONDS = hass_mcp.TOOL_START_SECONDS + 15
 
 
-def make_live_codex(**limits: float) -> codex_host.CodexHost:
-    """Return the host of the live process, wired to this worker; limits are codex_host's time limits (tests).
+def remote_control_allowed() -> bool:
+    """Whether the page may run on the Remote Control host: the owner's choice is on and no policy refuses it.
+
+    No version check is made here: Remote Control is part of every version, and the owner's choice and the
+    read-only app option decide. The supervisor is made later in this module, so it is looked up when the call
+    runs; before it exists the answer is False and the page keeps its own process.
+    """
+    supervisor = globals().get("remote_control_supervisor")
+    if supervisor is None or not supervisor.enabled():
+        return False
+    return not remote_control_refusal()
+
+
+def live_host_wiring(**limits: float) -> dict[str, Any]:
+    """Return the callables and time limits every host the page runs on is wired with."""
+    return {
+        "args": lambda: build_app_server_args(),
+        "env": lambda: codex_env(),
+        "fingerprint_rows": lambda: live_fingerprint_rows(),
+        "session_file": lambda thread_id: session_rollout_path(thread_id),
+        "redact": lambda text: redact(text),
+        "log": lambda line: print(line, flush=True),
+        "lock": lock,
+        **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
+    }
+
+
+def make_live_codex(*, local_only: bool = False, **limits: float) -> codex_host.CodexHost:
+    """Return the host the page's messages run on, wired to this worker; limits are codex_host's time limits (tests).
 
     The callables look each name up when they run, so a test can patch the module function.
+
+    With Remote Control on and allowed, and the host's socket link there to join, the page joins the host and the
+    shared host runs the messages; otherwise the worker keeps its own process. `local_only` keeps the worker's
+    process even then, for the one exchange a Take back sends while the host is down.
     """
+    wiring = live_host_wiring(**limits)
+    socket_path = remote_host.host_socket_path(CODEX_HOME)
+    if not local_only and remote_control_allowed() and socket_path.exists():
+        return remote_host.SharedHost(socket_path, enabled=remote_control_allowed, **wiring)
     return codex_host.CodexHost(
         spawn=lambda args, env: spawn_live_process(args, env),
         reap=lambda process: terminate_and_reap_process(process),
-        args=lambda: build_app_server_args(),
-        env=lambda: codex_env(),
-        fingerprint_rows=lambda: live_fingerprint_rows(),
         enabled=lambda: bool(read_options().get("warm_start")),
-        session_file=lambda thread_id: session_rollout_path(thread_id),
-        redact=lambda text: redact(text),
-        log=lambda line: print(line, flush=True),
-        lock=lock,
-        **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
-    )
+        **wiring)
 
 
 live_codex = make_live_codex()
+
+# The handoff from the worker's own process to the shared host, once Turn on is accepted: "holding" while the local
+# turns drain and the local process stops, "connecting" while the socket joins and initializes, and "" when the page
+# runs on one host already. A handoff that did not finish leaves the waiting messages available to retry with the
+# clear status in shared_handoff_error.
+shared_handoff = ""
+shared_handoff_error = ""
+# How long the drain of the local turns may take before the handoff gives up with a clear status.
+SHARED_HANDOFF_SECONDS = 120.0
+
+
+def begin_shared_handoff(*, restart: bool = False) -> None:
+    """Hold new page sends, drain the local turns, join the socket, stop the local process, and resume the queue.
+
+    A handoff starts only when the page may run on the shared host. Without `restart` it does not start while the
+    page is already on the shared host. A failed drain, join, handshake or initialization leaves the messages
+    available to retry with a clear status, and the page keeps its own process.
+    """
+    global shared_handoff
+    if not remote_control_allowed():
+        return
+    with lock:
+        if shared_handoff:
+            return
+        if isinstance(live_codex, remote_host.SharedHost) and not restart:
+            return
+        shared_handoff = "holding"
+    threading.Thread(target=_shared_handoff, daemon=True, name="shared-host-handoff").start()
+
+
+def _joined_host() -> remote_host.SharedHost | None:
+    """Return a SharedHost whose socket joined and initialized, retrying the socket once before the turn.
+
+    The handoff only runs with Remote Control on and its host ready, so the shared host is built here directly;
+    the selection of make_live_codex is not asked again.
+    """
+    for _ in range(2):
+        host = remote_host.SharedHost(remote_host.host_socket_path(CODEX_HOME),
+                                      enabled=remote_control_allowed, **live_host_wiring())
+        if host.ready_for_message():
+            return host
+        host.close()
+    return None
+
+
+def _shared_handoff() -> None:
+    """Run the handoff in its own thread: drain, join the socket, stop the old host and resume the queue.
+
+    The socket joins and initializes before the local process stops, so a join that fails leaves the page's own
+    process alone and the waiting messages available to retry.
+    """
+    global live_codex, shared_handoff, shared_handoff_error
+    try:
+        deadline = time.monotonic() + SHARED_HANDOFF_SECONDS
+        while (active_task_runners or running_processes) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if active_task_runners or running_processes:
+            fail_shared_handoff("The page is still working; the message stays and can be sent again.")
+            return
+        shared_handoff = "connecting"
+        # The host may still be starting: its socket is joined only once it reports ready. A host that is off or
+        # in error has nothing to join, so the handoff gives up at once.
+        deadline = time.monotonic() + remote_host.CONNECT_SECONDS
+        while time.monotonic() < deadline and host_state() not in ("ready", "off", "error"):
+            time.sleep(0.05)
+        if host_state() != "ready":
+            fail_shared_handoff("The shared host is not ready; the message stays and can be sent again.")
+            return
+        if not remote_control_allowed():
+            fail_shared_handoff("Remote Control is no longer on; the message stays and can be sent again.")
+            return
+        host = _joined_host()
+        if host is None or not isinstance(host, remote_host.SharedHost):
+            fail_shared_handoff("The shared connection did not start; the message stays and can be sent again.")
+            return
+        old = live_codex
+        if isinstance(old, remote_host.SharedHost):
+            old.leave()  # A restart: the old line is closed already; end its exchanges and join nothing again.
+        else:
+            old.stop("Remote Control takes the page")
+        with lock:
+            live_codex = host
+            shared_handoff = ""
+            shared_handoff_error = ""
+    except Exception as exc:
+        fail_shared_handoff(f"The shared connection did not start: {exc}")
+        return
+    start_next_queued()
+
+
+def host_state() -> str:
+    """Return the state the Remote Control host reports, or "" when it cannot be read."""
+    try:
+        return str(remote_control_supervisor.snapshot().get("state") or "")
+    except Exception:
+        return ""
+
+
+def fail_shared_handoff(status: str) -> None:
+    """Give up a handoff: the page returns to its own process and the waiting messages stay available to retry
+    with a clear status."""
+    global shared_handoff, shared_handoff_error
+    with lock:
+        shared_handoff = ""
+        shared_handoff_error = status
+    print(f"Shared host handoff: {status}", flush=True)
+    start_next_queued()
+
+
+def close_shared_line() -> None:
+    """Close the page's connection to the host's socket before an existing stop path; the host serves the other
+    client on its own."""
+    host = live_codex
+    if isinstance(host, remote_host.SharedHost):
+        host.close_line()
+
+
+def finish_shared_host(confirmed: bool) -> None:
+    """Give the page back its own process after the host confirmed stop.
+
+    The waiting messages use the local path only after a confirmed stop, when the host is meant to stay off; an
+    unsuccessful stop leaves them held with a clear status.
+    """
+    global live_codex, shared_handoff, shared_handoff_error
+    with lock:
+        if isinstance(live_codex, remote_host.SharedHost):
+            live_codex.leave()
+            live_codex = make_live_codex()
+        shared_handoff = ""
+        if confirmed:
+            shared_handoff_error = ""
+        else:
+            shared_handoff_error = "Remote Control did not stop cleanly; the waiting messages stay and can be sent again."
+    if confirmed:
+        start_next_queued()
+    else:
+        print(f"Shared host: {shared_handoff_error}", flush=True)
 
 
 class ExchangeEnd(NamedTuple):
@@ -6444,6 +6619,12 @@ def live_thread(task_id: str, thread_params: dict[str, Any]) -> tuple[str, subpr
     if review and live_codex.chat(task_id).thread_params != {
             key: value for key, value in thread_params.items() if key != "threadId"}:
         raise codex_host.HostError("the chat was loaded with other settings before the review")
+    if review and isinstance(live_codex, remote_host.SharedHost):
+        # review/start carries no policy fields: the chat's choice goes through the settings update first, and a
+        # review that cannot be applied is not started.
+        sandbox = task_mode_settings(task_id, read_options())["sandbox"]
+        if not live_codex.apply_settings(thread_id, shared_policy_fields(sandbox)):
+            raise codex_host.HostError("the review's mode could not be applied on the shared host")
     with lock:
         process = live_codex.process
     if process is None:
@@ -6468,6 +6649,10 @@ def end_live_turn(task_id: str, session: AppServerSession, outcome: str, stall_s
         if (outcome != "finished" or session.turn_running) and not live_codex.cancel(task_id):
             live_codex.wait_ended(task_id)
     session.close()
+    # The page's tools belong to the thread only while the page's own turn runs: release at the turn's end, not
+    # only when the exchange is cleaned up, so a phone turn that starts after the page's turn gets "No running
+    # exchange". The cleanup releases again; that is the same answer.
+    tool_threads.CHATS.release(task_id)
     if task_cancellation_requested(task_id):
         try:
             drop_credential_backups(get_run_dir(task_id))
@@ -7468,6 +7653,9 @@ def next_ready_locked() -> int | None:
     reasons hold for the chat, so the messages of one chat keep their order.
     """
     active = _active_task_ids_locked()
+    if shared_handoff:
+        # A handoff to or from the shared host is under way: no page message starts until it is over.
+        return None
     return next((index for index, entry in enumerate(message_queue)
                  if entry["task_id"] not in active and not held_by_question(entry)), None)
 
@@ -7975,10 +8163,18 @@ def save_new_chat_settings() -> Response:
 @app.post("/tasks/<task_id>/settings")
 @require_auth
 def save_chat_settings(task_id: str) -> Response:
-    """Save the model and reasoning level a chat uses for its next message; refused while its task is active."""
+    """Save the model and reasoning level a chat uses for its next message; refused while its task is active.
+
+    A mode change on a chat the shared host holds goes to the host first: the page reports the choice as saved
+    only after the host acknowledged it, and an unsuccessful or uncertain update is reported instead. A running
+    turn keeps its own policy either way; this route refuses while the task is active.
+    """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or not ({"chat_settings", "permission_mode"} & payload.keys()):
         return jsonify({"ok": False, "error": "chat_settings is required"}), 400
+    host = live_codex
+    thread_id = ""
+    sandbox = ""
     with lock:
         task = tasks.get(task_id)
         if task is None:
@@ -7993,8 +8189,26 @@ def save_chat_settings(task_id: str) -> Response:
             permission_mode = parse_permission_mode(payload, task, choosing="permission_mode" in payload)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+        if "permission_mode" in payload and isinstance(host, remote_host.SharedHost):
+            # The chat's thread: the host carries the choice to the chat's next turn.
+            thread_id = str(task.get("session_id") or "")
+            sandbox = protected_policy.mode_settings(
+                permission_mode, str(read_options().get("codex_sandbox") or "workspace-write"))["sandbox"]
+    if thread_id and not host.apply_settings(thread_id, shared_policy_fields(sandbox)):
+        # The host did not acknowledge the update: nothing is saved, and the last saved mode stays the chat's.
+        return jsonify({"ok": False, "error": MODE_NOT_APPLIED}), 502
+    with lock:
         # Changing the next run's settings must not rewrite the previous turn or
         # move a conversation to the top of the recently active list.
+        task = tasks.get(task_id)
+        if task is None:
+            return jsonify({"ok": False, "error": "task not found"}), 404
+        if task.get("status") in {"queued", "running"} or task_id in _active_task_ids_locked():
+            # A message started while the host's update was in the air: the turn keeps its own policy, and the
+            # page hears the refusal instead of a saved mode that no next turn will read.
+            return jsonify({"ok": False, "error": "Wait for this task to finish before changing its settings."}), 409
+        if queue_payload_locked(task_id):
+            return jsonify({"ok": False, "error": "This chat has a message in the queue. Remove it before changing the settings."}), 409
         updated = {**task, "chat_settings": settings, "permission_mode": permission_mode}
         try:
             task_dir = get_task_dir(task_id)
@@ -8155,7 +8369,9 @@ def create_task() -> Response:
     turn["execution_settings"] = execution
     with lock:
         full = full_locked(task_id)
-        if payload.get("queue") is True and (full or message_ready_locked()):
+        # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
+        # from the shared host holds the new chat's first message in the queue too.
+        if shared_handoff or (payload.get("queue") is True and (full or message_ready_locked())):
             return enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
         if full:
             return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
@@ -8774,14 +8990,22 @@ def resume_remote_control() -> None:
         print(refusal, flush=True)
     elif remote_control_supervisor.enabled() and remote_control_supervisor.signed_in():
         remote_control_supervisor.resume()
+        # The choice is on and the host starts: the page's sends wait while it drains and joins the socket.
+        begin_shared_handoff()
     threading.Thread(target=remote_control_supervisor.watch, daemon=True, name="remote-host-watch").start()
 
 
 def stop_remote_control_for_sign_out() -> None:
-    """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in."""
+    """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in.
+
+    The page's attached line closes before the existing stop path; the waiting messages use the local path only
+    after a confirmed stop, when the host is meant to stay off.
+    """
     try:
         if remote_control_supervisor.enabled():
-            remote_control_supervisor.stop_keeping_choice()
+            close_shared_line()
+            state = remote_control_supervisor.stop_keeping_choice()
+            finish_shared_host(state.get("state") == "off")
     except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
         print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
@@ -8950,8 +9174,8 @@ def get_update_status() -> Response:
 def change_remote_control(action: str) -> Response | tuple[Response, int]:
     """Turn remote control on or off, ask for a new pairing code, or save its machine name.
 
-    Only from an administrator on the app page, never with the API token. Outside beta, stop remains available
-    so a user can clear the saved choice. Failures and disallowed actions answer 409.
+    Only from an administrator on the app page, never with the API token. Remote Control is part of every version;
+    the owner's choice and the read-only app option decide. Failures and disallowed actions answer 409.
     """
     admin, refusal = ingress_admin()
     if admin is None:
@@ -8969,8 +9193,15 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
         if not was_enabled and remote_control_supervisor.enabled():
             for task_id in live_codex.live_chats():
                 release_live_chat(task_id)
+            # Once Turn on is accepted, the page's sends wait while the local turns drain and the local process
+            # stops; the socket joins and initializes before the sends resume.
+            begin_shared_handoff()
     elif action == "stop":
+        # The page's attached line closes before the existing stop path; the local process becomes eligible only
+        # after the host confirms stop.
+        close_shared_line()
         state = remote_control_supervisor.stop()
+        finish_shared_host(state.get("state") == "off")
     elif action == "pair":
         ok, state = remote_control_supervisor.pair()
         if not ok:
@@ -8989,7 +9220,10 @@ taken_back: set[str] = set()
 
 
 def start_host_after_take_back(task_id: str) -> None:
-    """Start the host again once the chat that was taken back is done, if the saved choice is still on."""
+    """Start the host again once the chat that was taken back is done, if the saved choice is still on.
+
+    The page joins the host again once it is up, so the chat the phone took back goes on shared.
+    """
     with lock:
         if task_id not in taken_back:
             return
@@ -8998,6 +9232,7 @@ def start_host_after_take_back(task_id: str) -> None:
             return
     if not remote_control_refusal():
         remote_control_supervisor.resume()
+        begin_shared_handoff()
 
 
 def send_held_message(task_id: str) -> None:
@@ -9043,9 +9278,16 @@ def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
         # The place is taken before the stop, so no other message can take it and a second press is refused.
         active_task_runners.add(task_id)
         taken_back.add(task_id)
+    global live_codex
     error, code = PHONE_NOT_STOPPED, 409
     try:
+        # The page's attached line closes before the existing stop path; the host serves the other client on.
+        close_shared_line()
         if remote_control_supervisor.stop_keeping_choice()["state"] == "off":
+            if isinstance(live_codex, remote_host.SharedHost):
+                # The kept message sends locally while the host is down; the page joins again after its answer.
+                live_codex.leave()
+                live_codex = make_live_codex(local_only=True)
             send_held_message(task_id)
             return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
     except Exception as exc:
@@ -9160,10 +9402,27 @@ def turn_full_access_off_after_failure(changed_by: str) -> bool:
 
 
 def restart_remote_control() -> None:
-    """Restart remote control, if it is on and may run, so its Codex reads the managed requirements again."""
+    """Restart remote control, if it is on and may run, so its Codex reads the managed requirements again.
+
+    A due restart waits for the work the host reports on all its loaded threads, including the chats the page
+    never opened; a query that fails keeps the restart pending. The page keeps its sends queued while the host
+    stops and joins again.
+    """
+    global live_codex
     if remote_control_supervisor.enabled() and not remote_control_refusal():
+        host = live_codex
+        # A page whose line was never joined has no work to wait for, and its host query cannot run.
+        if isinstance(host, remote_host.SharedHost) and host.running() and host.host_reports_work():
+            print("Remote Control restart waits for work the host reports on its loaded threads.", flush=True)
+            return
+        close_shared_line()
         remote_control_supervisor.stop()
         remote_control_supervisor.start()
+        with lock:
+            if isinstance(live_codex, remote_host.SharedHost):
+                live_codex.leave()
+                live_codex = make_live_codex()
+        begin_shared_handoff(restart=True)
 
 
 @app.get("/core-access")
@@ -9245,14 +9504,17 @@ def continue_task_request(task_id: str, field: str, *, waiting_only: bool = Fals
                 return jsonify({"ok": False, "error": "choice is not one of the choices this question offers"}), 400
             message = choices[choice]
         working = task.get("status") not in CONTINUABLE_STATUSES
-        if working and payload.get("queue") is not True:
+        held = bool(shared_handoff)
+        if working and payload.get("queue") is not True and not held:
             return jsonify({"ok": False, "error": "task is still active"}), 409
         session_id = str(task.get("session_id") or "")
         # A new chat has no session in its first seconds; start_queued_message checks it when the message starts.
         if not working and (not session_id or not session_available(session_id)):
             return jsonify({"ok": False, "error": SESSION_UNAVAILABLE}), 409
         full = full_locked(task_id)
-        wait = payload.get("queue") is True and (full or message_ready_locked())
+        # A handoff holds every send in the queue, whether or not the chat is free; a queued message waits while
+        # the page is full or an older message waits for its session.
+        wait = held or (payload.get("queue") is True and (full or message_ready_locked()))
         if full and not wait:
             return jsonify({"ok": False, "error": "another task is already running", **working_chats_locked()}), 409
         # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.

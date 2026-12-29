@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import socket
 import stat
 import subprocess
 import tempfile
@@ -24,9 +25,12 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+
+import codex_host
 
 UNAVAILABLE = "Remote Control is not in this version."
 
@@ -51,6 +55,12 @@ MAX_ANSWER_BYTES = 1024 * 1024
 FAILED_STATUS = ("errored", "disabled")
 # The exit code this module gives for a command that did not start, was ended, or passed its limit.
 NO_ANSWER = 124
+
+# The socket the Remote Control host listens on: a link in the kept folder points at the socket in the private
+# folder, and the page joins it there. The first card's proof opened two clients on this socket.
+HOST_SOCKET_NAME = "app-server-control.sock"
+# The statuses of a thread as the host reports them; only "idle" lets a due restart through.
+IDLE_STATUS = "idle"
 
 DEFAULT_NAME = "Home Assistant"
 MAX_NAME_BYTES = 63
@@ -102,6 +112,16 @@ def qr_data_url(text: str) -> str:
 def socket_folder(user_id: int) -> Path:
     """Return the folder that holds the host's real socket; Codex takes no setting for it."""
     return Path(f"/tmp/codex-daemon-{user_id}")
+
+
+def host_socket_path(codex_home: Path) -> Path:
+    """Return the socket the page joins: the link in the kept folder that points at the host's socket.
+
+    docs/design/remote-control-commands.md says where it is: `CODEX_HOME/app-server-control/app-server-control.sock`
+    is a link, the folder is mode 0700, and the socket itself is in the private folder of the user. A missing or
+    replaced link makes the join fail with an OSError, and the caller keeps its own process.
+    """
+    return Path(codex_home) / "app-server-control" / HOST_SOCKET_NAME
 
 
 def command_runner(codex_binary: str, env_factory: Callable[[], dict[str, str]]) -> Callable[..., tuple[int, str]]:
@@ -593,3 +613,382 @@ class RemoteHost:
             "down_since": "" if since is None else datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds"),
             "down_reason": reason,
         }
+
+
+# The page's connection to the host's socket ----------------------------------------------------------------------------
+
+
+class HostLine:
+    """One client's connection to the host's socket, seen as the line reader and line writer codex_host expects.
+
+    The host speaks WebSocket over its Unix socket and each frame holds one JSON-RPC line. The writer turns every
+    line written into one frame; the reader keeps the lines of every frame until a whole line is there. Closing the
+    line closes this connection only: the host serves every other client on its own, and the ChatGPT app never
+    knows this page left.
+
+    The connection comes from `connect`, which opens the Unix socket and hands it to the WebSocket library; the
+    installed library from the first card's proof does the handshake.
+    """
+
+    def __init__(self, connection: Any) -> None:
+        self.connection = connection
+        self._pending: deque[str] = deque()
+        self._leftover = ""
+        self._condition = threading.Condition()
+        self._closed = False
+        self._write_lock = threading.Lock()
+        self._outbox: list[str] = []
+        # The shape codex_host reads and writes through (CodexHost._start, AppServerSession).
+        self.reader = self
+        self.writer = self
+        threading.Thread(target=self._read_frames, daemon=True, name="shared-host-frame-reader").start()
+
+    @classmethod
+    def connect(cls, path: Path, timeout: float = CONNECT_SECONDS) -> HostLine:
+        """Open the page's connection on the host's socket and speak WebSocket on it.
+
+        The Unix socket is opened first and the WebSocket library takes the open socket, as the proof did. Any
+        failure raises and leaves no socket behind.
+        """
+        import websocket  # The installed WebSocket library from the proof (websocket-client).
+        raw = socket.socket(socket.AF_UNIX)
+        raw.settimeout(timeout)
+        try:
+            raw.connect(str(path))
+        except BaseException:
+            raw.close()
+            raise
+        try:
+            connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=timeout)
+        except BaseException:
+            raw.close()
+            raise
+        raw.settimeout(None)  # The reader waits for messages until the connection closes, as the proof did.
+        return cls(connection)
+
+    # The writer side --------------------------------------------------------------------------------
+
+    def write(self, text: str) -> None:
+        """Buffer one written line; flush sends it as one frame. A closed line refuses every write."""
+        with self._write_lock:
+            if self._closed:
+                raise OSError("the shared line is closed")
+            self._outbox.append(text)
+
+    def flush(self) -> None:
+        """Send every buffered line as one frame; a frame the connection cannot take ends the line."""
+        with self._write_lock:
+            if not self._outbox:
+                return
+            text = "".join(self._outbox)
+            self._outbox.clear()
+        try:
+            self.connection.send(text)
+        except Exception as exc:
+            self.close()
+            raise OSError("the shared line broke") from exc
+
+    # The reader side --------------------------------------------------------------------------------
+
+    def _read_frames(self) -> None:
+        """Keep every frame until the connection ends; the frames' lines are handed out by readline."""
+        try:
+            while True:
+                frame = self.connection.recv()
+                if not frame:
+                    break
+                text = frame if isinstance(frame, str) else frame.decode("utf-8", "replace")
+                with self._condition:
+                    self._pending.append(text)
+                    self._condition.notify_all()
+        except Exception:
+            pass
+        finally:
+            with self._condition:
+                self._closed = True
+                self._condition.notify_all()
+
+    def readline(self) -> str:
+        """The next whole line of the connection, or "" when it has ended."""
+        with self._condition:
+            while True:
+                if "\n" in self._leftover:
+                    line, _, self._leftover = self._leftover.partition("\n")
+                    return line + "\n"
+                if self._pending:
+                    self._leftover += self._pending.popleft()
+                    continue
+                if self._closed:
+                    rest, self._leftover = self._leftover, ""
+                    return rest
+                self._condition.wait(0.2)
+
+    def close(self) -> None:
+        """Close this connection only; the host serves every other client on its own. Done twice is done once."""
+        with self._write_lock:
+            self._closed = True
+        with self._condition:
+            self._condition.notify_all()
+        with suppress(Exception):
+            self.connection.close()
+
+
+class _Quiet:
+    """An error output that ends at once: the shared line has none."""
+
+    def readline(self) -> str:
+        return ""
+
+
+class _SharedProcess:
+    """The page's connection in the shape codex_host expects of a process: stdin, stdout, stderr.
+
+    `poll` answers None: the connection has no exit code of its own, and the line breaking is what ends an
+    exchange (SharedHost._crash), not the process.
+    """
+
+    def __init__(self, line: HostLine) -> None:
+        self.line = line
+        self.stdin = line
+        self.stdout = line
+        self.stderr = _Quiet()
+
+    def poll(self) -> None:
+        return None
+
+
+class SharedHost(codex_host.CodexHost):
+    """The page's host on the Remote Control host's socket: one client of many on one chat.
+
+    It is a codex_host.CodexHost whose "process" is the page's own connection (HostLine) to the socket the ChatGPT
+    app also uses, so initialization, the session file checks and the tool readiness are the host's own. The rules
+    of the shared chat:
+
+    - A request from Codex is answered only when this page's exchange or its helpers own it, matched by RPC id and
+      turn id; the other side's requests are left alone, as its permission questions are.
+    - A notice that names a turn the session has not identified yet is kept, and given to the session once the
+      reply that identifies the turn has gone to it.
+    - `serverRequest/resolved` for the page's own request reaches the session that waits for it, which closes the
+      page's card and saves the settled record through its own callback.
+    - A line that breaks fails the page's running exchanges and joins again, without charging the worker's own
+      process a crash and without stopping anything of the host.
+    - A due restart waits for the work the host reports on all its loaded threads, including the chats this page
+      never opened.
+    """
+
+    def __init__(self, socket_path: Path, *, connector: Callable[[Path], HostLine] | None = None, **options: Any) -> None:
+        self.socket_path = Path(socket_path)
+        self.connector = connector or HostLine.connect
+        self._leave = False  # The page left on purpose: the line stays closed and nothing joins again.
+        self._early: list[tuple[Any, dict[str, Any]]] = []  # (session, notice) kept until the turn is identified.
+        options.pop("spawn", None)
+        options.pop("reap", None)
+
+        def join(_args: list, _env: dict) -> _SharedProcess:
+            """The socket join as a start: any failure of it is an OSError the start path retries once."""
+            try:
+                return _SharedProcess(self.connector(self.socket_path))
+            except Exception as exc:  # noqa: BLE001 - a handshake failure is a start failure, like a dead socket.
+                raise OSError(f"the host's socket did not take the connection: {exc}") from exc
+
+        super().__init__(
+            spawn=join,
+            reap=lambda process: process.line.close(),
+            **options)
+
+    def _start(self, new_fingerprint: dict[str, str]) -> bool:
+        """Start the line; the socket is joined once, and retried once before a turn takes another path."""
+        result = super()._start(new_fingerprint)
+        if not result and self.process is None and not self._closed:
+            result = super()._start(new_fingerprint)
+        return result
+
+    def close_line(self) -> None:
+        """Close the page's connection without waiting for anything; the host serves the other client on its own.
+
+        A stop or a disconnect afterwards does not join the connection again.
+        """
+        with self.lock:
+            self._leave = True
+            process = self.process
+        if process is not None:
+            process.line.close()
+
+    def leave(self) -> None:
+        """Leave the shared chat for good: close the line, end the page's running exchanges, and join nothing
+        again. The thread stays on the host for the other client; the chat's saved settings stay."""
+        self.close_line()
+        with self.lock:
+            if self._closed:
+                return
+            taken = self._take_process() if self.process is not None else None
+        if taken is not None:
+            self._finish_stop(taken, "the page left the shared chat", "The page left the shared chat.")
+
+    def apply_settings(self, thread_id: str, policy: dict[str, Any]) -> bool:
+        """Ask the host to take the chat's new permission mode; True only when it acknowledged.
+
+        The update reaches the chat's next turn; a running turn keeps its own policy. An error answer or a line
+        that cannot answer is not an acknowledgement, and the caller must not report the choice as saved.
+        """
+        try:
+            self._call("thread/settings/update", {"threadId": thread_id, "sandboxPolicy": policy})
+        except (codex_host.HostError, OSError, ValueError):
+            return False
+        return True
+
+    def host_reports_work(self) -> bool:
+        """Whether the host reports work on any loaded thread, for a due restart; lock-free.
+
+        Every loaded thread is listed, including the ones this page never subscribed to, and each is read for its
+        status. A query that fails, a thread that cannot be read, and a thread whose status is not known all keep
+        the restart pending: only a confirmed idle host lets it through.
+        """
+        try:
+            threads: list[Any] = []
+            cursor: Any = None
+            while True:
+                page = self._call("thread/loaded/list", {"limit": 50, "cursor": cursor})
+                if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                    return True  # An answer that cannot be read keeps the restart pending.
+                threads.extend(page["data"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            for thread_id in threads:
+                if not isinstance(thread_id, str) or not thread_id:
+                    return True
+                read = self._call("thread/read", {"threadId": thread_id, "includeTurns": False})
+                status = ((read.get("thread") or {}).get("status") or {}).get("type")
+                if status != IDLE_STATUS:
+                    return True
+            return False
+        except (codex_host.HostError, OSError, ValueError):
+            return True
+
+    def ready_for_message(self) -> bool:
+        """Whether the page may send now: the socket joins and initializes, and a due restart waits for the work
+        the host reports on its loaded threads, alongside the local runner check.
+
+        The restart is due when it already is, or when this call's fingerprint shows the host config changed. The
+        host check runs before the graceful stop: a query that fails, or a thread the host reports as working,
+        keeps the restart pending and the message in the queue.
+        """
+        rows = self.fingerprint_rows()
+        with self.lock:
+            paused = self.clock() < self._paused_until
+            due = self.process is not None and not paused and (
+                self.restart_due
+                or (rows.get("sign_in") is not None and codex_host.fingerprint(rows) != self._fingerprint))
+        if due and self.host_reports_work():
+            self.log("The restart waits for work the host reports on its loaded threads.")
+            return False
+        return super().ready_for_message()
+
+    def _crash(self, generation: int, reason: str) -> None:
+        """A broken shared line fails the page's running exchanges and joins again, without charging the crash
+        budget of the worker's own process. A line the page closed on purpose stays closed."""
+        with self.lock:
+            if generation != self._generation or self.process is None or self._leave:
+                return
+            taken = self._take_process()
+            self._early.clear()
+        self._finish_stop(taken, None, failure="The shared connection ended before the exchange finished; the "
+                           "message may have run, so check the chat's history before sending it again.")
+        with self.lock:
+            if self._closed or self._leave or not self.enabled():
+                return
+            self.log("The shared connection ended; joining the host's socket again.")
+            self._restart_thread = threading.Thread(target=self.ready_for_message, daemon=True,
+                                                    name="shared-host-restart")
+            self._restart_thread.start()
+
+    def _route(self, message: dict[str, Any], generation: int) -> None:
+        """Answer only requests owned by this page exchange and its helpers; the other side's requests are left
+        alone. Notices that name a turn the session has not identified yet are kept until the start reply."""
+        with self.lock:
+            if generation != self._generation:
+                return
+            request_id = message.get("id")
+            method = message.get("method")
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            if request_id is not None and not method:
+                # A reply: the host's own call, or the session that sent the request.
+                session = self._reply_owner(request_id)
+                if session is None:
+                    return
+            elif isinstance(request_id, int) and isinstance(method, str):
+                # A request of Codex: answer only what this page's exchange or its helpers own, matched by RPC and
+                # turn ID; the other side's permission requests are left alone, as its permission questions are.
+                if not self._owned_turn(params):
+                    return
+                session = self._session_for(params)
+                if session is None:
+                    return
+            else:
+                # A notice: the host's own bookkeeping runs for every notice; only this page's chat is answered.
+                self._note(method, params)
+                session = self._session_for(params)
+                if session is None:
+                    return
+                if request_id is None and self._early_needed(session, params):
+                    self._early.append((session, message))
+                    return
+            target = session
+        self._deliver(target, message)
+
+    def _deliver(self, session: Any, message: dict[str, Any]) -> None:
+        """Give one message to the session that owns it, outside the lock, then release the notices kept for it.
+
+        The reply that identifies the turn is the last one kept for: once it has gone to the session, the notices
+        that arrived before it name the turn it now knows.
+        """
+        try:
+            session.receive(message)
+        except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
+            with self.lock:
+                self._early = [item for item in self._early if item[0] is not session]
+            session.fail(f"The shared permission connection failed: {exc}")
+            return
+        if message.get("id") is not None and getattr(session, "turn_id", ""):
+            with self.lock:
+                kept = [item for item in self._early if item[0] is session]
+                self._early = [item for item in self._early if item[0] is not session]
+            for item, buffered in kept:
+                self._deliver(item, buffered)
+
+    def _session_for(self, params: dict[str, Any]) -> Any:
+        """The session of the chat the message's thread belongs to, or None. Lock held."""
+        thread_id = codex_host._thread_of(params)
+        chat = self.chats.get(self.chat_for_thread(thread_id))
+        if chat is None and isinstance(thread_id, str):
+            # A helper's thread a spawn notice has not mapped yet: the chat that lists it as its own or a
+            # helper's thread owns it, so its requests are answered like the page's exchange answers them.
+            chat = next((item for item in self.chats.values() if self._lists_thread(item, thread_id)), None)
+        return chat.session if chat is not None else None
+
+    @staticmethod
+    def _lists_thread(chat: Any, thread_id: str) -> bool:
+        """Whether the chat lists the thread as its own or a helper's thread. Lock held."""
+        return (thread_id in chat.child_threads
+                or (chat.session is not None and thread_id in getattr(chat.session, "child_threads", ())))
+
+    def _owned_turn(self, params: dict[str, Any]) -> bool:
+        """Whether a request of Codex belongs to this page's exchange or its helpers, by RPC and turn ID. Lock held.
+
+        A request that names another turn, even on the page's own thread, belongs to the other side and is left
+        alone; a request without a turn ID is not the page's either.
+        """
+        session = self._session_for(params)
+        if session is None:
+            return False
+        thread_id = params.get("threadId")
+        if isinstance(thread_id, str) and thread_id and thread_id in getattr(session, "child_threads", ()):
+            return True  # A helper's request: the session answers it without a card of its own.
+        turn_id = params.get("turnId")
+        return isinstance(turn_id, str) and bool(turn_id) and turn_id == getattr(session, "turn_id", "")
+
+    def _early_needed(self, session: Any, params: dict[str, Any]) -> bool:
+        """Whether a notice names a turn the session has not identified yet. Lock held."""
+        turn_id = params.get("turnId")
+        return bool(isinstance(turn_id, str) and turn_id and not getattr(session, "turn_id", ""))
