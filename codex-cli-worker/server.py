@@ -8064,10 +8064,8 @@ SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduli
 
 
 def render_index() -> str:
-    """Render the chat page with the features available in this version."""
+    """Render the chat page."""
     page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
-    if not remote_control_supervisor.available:
-        page = page.replace("<html ", "<html data-remote-paused ", 1)
     if scheduling.SCHEDULED_RUNS:
         return page.replace("<!-- scheduling:begin -->", "").replace("<!-- scheduling:end -->", "")
     return SCHEDULING_MARKUP.sub("", page)
@@ -9499,9 +9497,6 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
-    if action in ("start", "pair", "name") and not remote_control_supervisor.available:
-        state = remote_control_supervisor.snapshot()
-        return jsonify({"ok": False, "error": remote_host.UNAVAILABLE, "remote_control": state}), 409
     if action == "name":
         return rename_remote_control()
     if action in ("start", "pair") and (refusal := remote_control_refusal()):

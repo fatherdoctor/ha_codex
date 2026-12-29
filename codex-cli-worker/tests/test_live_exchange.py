@@ -312,18 +312,16 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_remote_control_releases_threads(self):
         cases = (
-            ("off", "0.6.0-beta.1", False, False, False, False),
-            ("Gate, full version", "0.6.0", True, False, False, False),
-            ("Gate, beta version", "0.6.0-beta.1", True, True, False, False),
-            ("unload refused", "0.6.0-beta.1", True, True, True, False),
-            ("turned on with two loaded chats", "0.6.0-beta.1", False, False, False, True),
+            ("off", False, False, False, False),
+            ("on", True, True, False, False),
+            ("unload refused", True, True, True, False),
+            ("turned on with two loaded chats", False, False, False, True),
         )
-        for label, version, saved, enabled, refuse_unload, turn_on in cases:
+        for label, saved, enabled, refuse_unload, turn_on in cases:
             remote = server.make_remote_host()
             remote.state_path = self.root / "remote_control.json"
             remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
             with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
-                    patch.dict(os.environ, {"ADDON_VERSION": version}), \
                     patch.object(server, "remote_control_supervisor", remote), \
                     patch.object(server, "begin_shared_handoff"):  # No host listens here; the page stays as it is.
                 self.host.close()
