@@ -313,7 +313,7 @@ for (const action of ["pin", "rename", "share", "schedule", "select", "delete", 
   btn.dataset.action = action;
   panel.append(btn);
 }
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 vm.runInContext(`
   chatBatch.listPending = false;
   state.id = "open-chat";
@@ -354,7 +354,7 @@ console.log(JSON.stringify(ctx.__out));
         result = run_js(r"""
 const ctx = createDom(["retention-warning"]);
 ctx.setAgentsHintWaiting = () => {};
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 (async () => {
   await vm.runInContext(`
     (async () => {
@@ -390,7 +390,7 @@ loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-co
     def test_forget_chat_revokes_draft_object_urls(self):
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 (async () => {
   await vm.runInContext(`
     (async () => {
@@ -410,7 +410,7 @@ loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-co
     def test_remote_actions_clear_connection_result_when_dialog_open(self):
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js", "studio.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js", "studio.js"]);
 (async () => {
   await vm.runInContext(`
     (async () => {
@@ -442,7 +442,7 @@ loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-co
     def test_refocus_after_press_cancels_on_pointercancel_and_ignores_control_click(self):
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js"]);
 vm.runInContext(`
   const picker = $("picker-button");
   const area = $("messages");
@@ -479,7 +479,7 @@ console.log(JSON.stringify(ctx.__out));
     def test_effective_effort_without_catalog_defaults(self):
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js"]);
 vm.runInContext(`
   state.catalog = { models: [{ id: "m1", label: "M1", efforts: ["low", "medium"] }] };
   globalThis.__out = { effort: effectiveEffort({ model: null, reasoning_effort: null, fast: null }) };
@@ -491,7 +491,7 @@ console.log(JSON.stringify(ctx.__out));
     def test_unread_read_answers_preserves_entries_saved_before_since_init(self):
         result = run_js(r"""
 const ctx1 = createDom(["messages"]);
-loadAssets(ctx1, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx1, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 const saved = vm.runInContext(`
   state.id = "c1";
   state.task = { task_id: "c1", status: "completed", updated_at: "2026-12-01T12:00:00Z", turns: [] };
@@ -502,7 +502,7 @@ const saved = vm.runInContext(`
 
 const ctx2 = createDom(["messages"]);
 ctx2.localStorage.setItem("codex-unread-answers", saved);
-loadAssets(ctx2, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx2, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 const out = vm.runInContext(`
   readAnswers();
   ({ hasC1: answers.chats.has("c1"), unreadC1: answers.chats.get("c1")?.unread, since: answers.since });
@@ -547,7 +547,7 @@ console.log(JSON.stringify(ctx.__out));
     def test_chatgpt_signin_url_handles_malformed_url(self):
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js"]);
 vm.runInContext(`
   globalThis.__out = {
     bad: chatgptSignInUrl({ verification_url: "https://[invalid" }),
@@ -564,7 +564,7 @@ console.log(JSON.stringify(ctx.__out));
     def test_schedules_clears_cached_chat_titles_on_settings_close(self):
         result = run_js(r"""
 const ctx = createDom(["schedule-dialog", "settings", "schedule-list", "schedule-runs", "schedule-timezone", "schedule-result"]);
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
 vm.runInContext(`
   globalThis.__deleted = false;
   const schedule = {
@@ -631,7 +631,7 @@ loadAssets(ctx, ["schedules.js"]);
 
         result = run_js(r"""
 const ctx = createDom();
-loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js"]);
 (async () => {
   let calledWith = null;
   ctx.openAccountItem = async (sectionId) => { calledWith = sectionId; };
