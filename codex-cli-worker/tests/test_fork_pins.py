@@ -66,8 +66,8 @@ class ForkPinTests(unittest.TestCase):
     def test_cli_cannot_replace_itself(self) -> None:
         self.assertIn('chmod -R a-w "/opt/codex/${CODEX_VERSION}"', DOCKERFILE)
         self.assertIn('ln -s "${CODEX_VERSION}" /opt/codex/current', DOCKERFILE, "current must be a relative link")
-        server = (WORKER / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"check_for_update_on_startup = false",', server)
+        start_files = (WORKER / "start_files.py").read_text(encoding="utf-8")
+        self.assertIn('"check_for_update_on_startup = false",', start_files)
 
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
         # A copy, not a link: Codex refuses to start its Remote Control host from a package with a link that leaves it.
