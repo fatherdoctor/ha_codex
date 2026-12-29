@@ -7,10 +7,10 @@ ARG BUILD_VERSION=dev
 ARG BUILD_ARCH=amd64
 # Codex CLI pinned (fatherdoctor fork, CG-6): the packaged build from OpenAI's GitHub release,
 # checked against these SHA-256 sums. The npm build cannot run `codex remote-control`.
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 ENV ADDON_VERSION=${BUILD_VERSION} CODEX_VERSION=${CODEX_VERSION}
-ARG CODEX_SHA256_AMD64=415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
-ARG CODEX_SHA256_AARCH64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179
+ARG CODEX_SHA256_AMD64=2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+ARG CODEX_SHA256_AARCH64=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8
 
 LABEL \
     io.hass.version="${BUILD_VERSION}" \

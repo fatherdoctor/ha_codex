@@ -23,7 +23,9 @@ import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_live_proofs import (
@@ -290,6 +292,35 @@ class LiveProofs(unittest.TestCase):
         self.assertIn("remember the word heron", seen)
         print(f"\nP3 holds: the resumed thread keeps its id, thread/resume returns {len(turns)} earlier turn(s), "
               "and the next request to the model holds the earlier turn.")
+
+    def test_a_chat_of_codex_0_179_0_goes_on(self) -> None:
+        """The update: the session file has the lines that 0.179.0 writes (codex-rs/rollout), with invented content."""
+        thread_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
+        workspace, when = str(self.root / "workspace"), "2026-12-18T10:00:00.000Z"
+        lines = (
+            ("session_meta", {"session_id": thread_id, "id": thread_id, "timestamp": when, "cwd": workspace,
+                              "originator": "codex", "cli_version": "0.179.0", "source": "vscode",
+                              "model_provider": "fixture", "base_instructions": None}),
+            ("response_item", {"type": "message", "role": "user",
+                               "content": [{"type": "input_text", "text": "remember the word heron"}]}),
+            ("event_msg", {"type": "user_message", "message": "remember the word heron", "kind": "plain"}),
+            ("response_item", {"type": "message", "role": "assistant",
+                               "content": [{"type": "output_text", "text": "the word is kept"}]}),
+        )
+        folder = self.root / "codex-home" / "sessions" / "2026" / "12" / "18"
+        folder.mkdir(parents=True)
+        (folder / f"rollout-2026-12-18T10-00-00-{thread_id}.jsonl").write_text("".join(
+            json.dumps({"timestamp": when, "type": kind, "payload": payload}) + "\n" for kind, payload in lines),
+            encoding="utf-8")
+        app = self.start(tools=False)
+        resumed = app.request("thread/resume", {"threadId": thread_id, "cwd": workspace})
+        self.assertEqual(resumed["thread"]["id"], thread_id)
+        self.model.scripts["old"] = [{"final": "heron"}]
+        done = app.turn(thread_id, "[script:old] which word?")
+        self.assertEqual(done["params"]["turn"]["status"], "completed", done)
+        seen = json.dumps(self.model.requests_for("old")[-1]["input"])
+        self.assertIn("remember the word heron", seen)
+        self.assertIn("the word is kept", seen)
 
     # P4 -------------------------------------------------------------------------------------------------------
     @needs_network_namespace
@@ -798,6 +829,77 @@ class RemoteControlCommands(unittest.TestCase):
         client.call("command/exec", {"command": ["touch", str(outside)], "cwd": str(work),
                                      "sandboxPolicy": {"type": "dangerFullAccess"}})
         self.assertFalse(outside.exists())
+
+    def test_the_feature_decisions_from_outside_stay_off(self) -> None:
+        """Codex knows the key in /etc/codex/managed_config.toml, and a client that asks for it does not get it."""
+        env = {"HOME": str(self.root), "CODEX_HOME": str(self.home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
+        for name, asked in (("nothing asked", []), ("asked for", ["-c", "features.statsig_gates=true"])):
+            with self.subTest(name):
+                done = subprocess.run([CODEX, *asked, "features", "list"], env=env, cwd=self.root, text=True,
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                rows = [line.split() for line in done.stdout.splitlines() if line.strip()]
+                self.assertEqual([row[-1] for row in rows if row[0] == "statsig_gates"], ["false"], done.stdout)
+
+    def write_worker_config(self) -> list[str]:
+        """Let the worker's own start write config.toml in this home; return the options of the terminal's Codex."""
+        import server
+        from app_folders import isolated_app_folders
+
+        media = self.root / "media"
+        media.mkdir()
+        # hass-mcp needs a Supervisor, so its option is off, as in worker_app_server_args.
+        options = {**server.DEFAULT_OPTIONS, "home_assistant_mcp": False}
+        with (isolated_app_folders(server, self.root / "app"),
+              patch.multiple(server, CODEX_HOME=self.home, CODEX_CONFIG_PATH=self.home / "config.toml",
+                             MEDIA_ROOT=media, CODEX_WORKDIR=media / ".agents" / "codex",
+                             read_options=lambda: dict(options))):
+            server.ensure_runtime_files()
+            return server.terminal_launch()[2][1:]
+
+    def test_the_person_stays_the_reviewer_when_a_chat_names_none(self) -> None:
+        """Since 0.180.0 Codex takes its own reviewer for a workspace-write chat on OpenAI's service that names none.
+
+        The last row of the table is that choice, without the worker's setting: it shows that the others could fail.
+        """
+        (self.root / "workspace").mkdir()
+        terminal = self.write_worker_config()
+        page, _names = worker_app_server_args(self.root)
+        config = self.home / "config.toml"
+        written = config.read_text(encoding="utf-8")
+        without = "".join(line for line in written.splitlines(keepends=True)
+                          if not line.startswith("approvals_reviewer"))
+        self.assertNotEqual(without, written)
+        # Only OpenAI's own provider gets the new choice. No turn runs, so nothing is sent to the stand-in's address.
+        stand_in: Any = SimpleNamespace(base_url="http://127.0.0.1:9/v1")
+        openai = ["-c", 'model_provider="openai"']
+        cwd = {"cwd": str(self.root / "workspace")}
+
+        def check(answer: dict[str, Any], reviewer: str) -> None:
+            # On another provider Codex keeps the person, so the check would prove nothing there.
+            self.assertEqual(answer["modelProvider"], "openai")
+            self.assertEqual((answer["sandbox"]["type"], answer["approvalPolicy"], answer["approvalsReviewer"]),
+                             ("workspaceWrite", "on-request", reviewer))
+
+        for name, text, arguments, reviewer in (
+            ("the page's process", written, page, "user"),
+            ("the command line in the terminal", written, terminal, "user"),
+            ("Codex's own choice", without, [], "auto_review"),
+        ):
+            with self.subTest(name):
+                config.write_text(text, encoding="utf-8")
+                app = AppServer(self.root, stand_in, openai, arguments, self.home)
+                try:
+                    app.initialize()
+                    check(app.request("thread/start", cwd), reviewer)
+                finally:
+                    app.close()
+        with self.subTest("the host's socket"):
+            config.write_text(written, encoding="utf-8")
+            self.start()
+            client = HostClient(self.socket)
+            self.addCleanup(client.connection.close)
+            check(client.request("thread/start", cwd), "user")
 
 
 if __name__ == "__main__":
