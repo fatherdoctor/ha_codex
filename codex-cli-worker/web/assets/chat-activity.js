@@ -105,6 +105,7 @@ function drawHeld() {
   const before = state.signature;
   renderTask();
   if (state.signature === before) renderActivity();
+  redrawHelpers(); // The holds waited for this: the groups take the latest snapshot now.
   area.scrollTop = scrollTop;
 }
 /** Stop waiting for this selection, although it is still there; its next change starts a new wait. */
@@ -128,9 +129,9 @@ for (const type of ["pointerup", "pointercancel"])
   }, true);
 // The browser copies after this event, so the redraw comes a moment later.
 document.addEventListener("copy", () => { if (textSelected()) setTimeout(endHold); });
-// An answer to a request, and Stop, show their result at once, also where such a tap leaves the text selected.
+// An answer to a request, Stop, and the Stop of one helper show their result at once, also where such a tap leaves the text selected.
 document.addEventListener("click", event => {
-  if (event.target.closest?.(".permission-action, #cancel")) textHold.over = true;
+  if (event.target.closest?.(".permission-action, #cancel, .helper-stop")) textHold.over = true;
 }, true);
 /** Replace what the step list block shows, and leave Stop where it is. */
 function fillActivity(block, first, ...rest) {
@@ -143,6 +144,7 @@ function resetActivity(id) {
   polls.activity.stop();
   forgetChatReads();
   closeStatus();
+  forgetHelpers(id); // The helper rows of the chat that opens start from its own task read.
   state.activity = id
     ? {
         id,
@@ -178,7 +180,8 @@ function ensureActivity() {
     return;
   // A chat that is still waiting in the queue has no steps to load yet.
   if (state.task?.status === "in_queue") return;
-  if (!activity.loaded || activity.running || taskActive() || connectionLost("steps")) polls.activity.run();
+  // A helper that still runs or stops keeps the reads going, beside the parent's own flag.
+  if (!activity.loaded || activity.running || taskActive() || helperActive() || connectionLost("steps")) polls.activity.run();
 }
 /** Whether the open chat has a step list that no request is loading now. */
 function activityIdle() {
@@ -199,8 +202,11 @@ async function pollActivity() {
   try {
     const path = `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`;
     const data = await watchRead("steps", () => api(path));
-    if (generation === state.generation && state.activity === activity)
+    if (generation === state.generation && state.activity === activity) {
+      // The helpers ride along with the steps read: the full snapshot, even when the read brings no new step.
+      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers);
       restart = mergeActivity(activity, data);
+    }
   } catch (error) {
     // The connection line shows a lost read; the steps just pause.
   } finally {
@@ -254,7 +260,9 @@ function activityDelay(polled) {
   if (polled === undefined) return activityIdle() ? 1000 : null;
   if (!polled || state.activity !== polled.activity) return null;
   if (polled.restart) return 0;
-  return polled.activity.running || taskActive() ? 1000 : null;
+  // The reads go on while a helper runs or stops, whatever the parent's flag says; they end when the parent and
+  // every child have settled.
+  return polled.activity.running || taskActive() || helperActive() ? 1000 : null;
 }
 poll("activity", pollActivity, activityDelay);
 /**
@@ -535,6 +543,7 @@ async function fetchSelected(force = false) {
   if (generation !== state.generation || id !== state.id) return;
   const before = state.task?.status;
   state.task = data.task;
+  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers); // Seed the helper group from the task read.
   // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
   if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)

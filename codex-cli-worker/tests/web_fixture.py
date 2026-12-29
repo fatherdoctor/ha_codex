@@ -424,6 +424,105 @@ def main():
 
         server.app.add_url_rule("/fixture/remove-uploads", "fixture_remove_uploads", remove_uploads, methods=["POST"])
         server.app.add_url_rule("/fixture/integration", "fixture_integration", set_integration, methods=["POST"])
+
+        # The helpers of the browser checks: rows under the worker's own tracker, so the page's helper group has
+        # its initial per-turn snapshot and the real stop route has rows to answer for. --------------------------------
+        class HelperConnection:
+            """Stands in for the connection that owns a helper row: its interrupt goes out and is accepted."""
+
+            generation = 0  # A connection of this generation can still take a request.
+
+            def __init__(self):
+                """Start with no interrupt of its own."""
+                self.interrupted = []
+
+            def interrupt_turn(self, child_id, turn_id, request_id):
+                """Record the interrupt of one child turn, and accept it."""
+                self.interrupted.append((child_id, turn_id, request_id))
+                return True
+
+        def seed_helpers(task_id, children):
+            """Replace the runtime rows of one chat with the given children, each under its originating turn."""
+            connection = HelperConnection()
+            now = server.helper_tracker.clock()
+            server.helper_tracker.clear(task_id)
+            for child in children:
+                status = str(child.get("status") or server.helper_activity.RUNNING)
+                elapsed = float(child.get("elapsed_ms") or 0)
+                running = status == server.helper_activity.RUNNING
+                row = server.helper_activity.HelperRow(
+                    chat_id=task_id,
+                    child_id=str(child.get("child_id") or ""),
+                    turn_id=str(child.get("turn_id") or ""),
+                    label=str(child.get("label") or ""),
+                    status=status,
+                    started=now - elapsed / 1000.0,
+                    ended=None if running else now,
+                    turn=str(child.get("turn") or "") if running else "",
+                    revision=server.helper_tracker._next_run_revision(),
+                    connection=connection,
+                )
+                server.helper_tracker.rows.append(row)
+            server.helper_tracker._touch(task_id)
+            return server.helper_tracker.snapshot(task_id)
+
+        @server.app.post("/fixture/helpers")
+        @server.require_auth
+        def fixture_helpers():
+            """Seed the helper rows of one chat from the JSON body: task_id and a list of children, each with a
+            child_id, an originating turn_id, a label, a status, an elapsed_ms and, while it runs, its turn."""
+            payload = server.request.get_json(silent=True) or {}
+            task_id = str(payload.get("task_id") or "")
+            with server.lock:
+                if server.tasks.get(task_id) is None:
+                    return server.jsonify({"ok": False, "error": "task not found"}), 404
+                helpers = seed_helpers(task_id, payload.get("children") or [])
+            return server.jsonify({"ok": True, "helpers": helpers})
+
+        @server.app.post("/fixture/helpers/end")
+        @server.require_auth
+        def fixture_helper_end():
+            """End one seeded helper run, as Codex ending its turn does: the run takes the status asked for,
+            its final duration freezes, and any stop that waits lets go."""
+            payload = server.request.get_json(silent=True) or {}
+            task_id = str(payload.get("task_id") or "")
+            child_id = str(payload.get("child_id") or "")
+            status = str(payload.get("status") or server.helper_activity.STOPPED)
+            with server.lock:
+                row = server.helper_tracker.run(task_id, child_id)
+                if row is None:
+                    return server.jsonify({"ok": False, "error": "no such helper"}), 404
+                server.helper_tracker.end_stop(task_id, child_id)
+                row.status = status
+                row.ended = server.helper_tracker.clock()
+                row.turn = ""
+                row.revision = server.helper_tracker._next_run_revision()
+                server.helper_tracker._touch(task_id)
+                helpers = server.helper_tracker.snapshot(task_id)
+            return server.jsonify({"ok": True, "helpers": helpers})
+
+        @server.app.post("/fixture/helpers/restart")
+        @server.require_auth
+        def fixture_helper_restart():
+            """Start a new run of one seeded helper, as a new child turn does: the clock starts again."""
+            payload = server.request.get_json(silent=True) or {}
+            task_id = str(payload.get("task_id") or "")
+            child_id = str(payload.get("child_id") or "")
+            turn = str(payload.get("turn") or "")
+            with server.lock:
+                row = server.helper_tracker.run(task_id, child_id)
+                if row is None:
+                    return server.jsonify({"ok": False, "error": "no such helper"}), 404
+                server.helper_tracker.end_stop(task_id, child_id)
+                row.status = server.helper_activity.RUNNING
+                row.started = server.helper_tracker.clock()
+                row.ended = None
+                row.turn = turn
+                row.revision = server.helper_tracker._next_run_revision()
+                server.helper_tracker._touch(task_id)
+                helpers = server.helper_tracker.snapshot(task_id)
+            return server.jsonify({"ok": True, "helpers": helpers})
+
         examples = [
             ("A quieter evening routine", "Review my evening lighting automation. Suggest improvements before making changes.",
              "Your evening routine looks good. There are two small changes that would make it easier to maintain.",

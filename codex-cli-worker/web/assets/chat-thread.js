@@ -127,6 +127,7 @@ function tickElapsed() {
   for (const node of document.querySelectorAll(".elapsed")) {
     if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
+  tickHelpers(); // The children's clocks tick beside the parent's, each from its own start.
 }
 // Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
 const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
@@ -351,7 +352,7 @@ function renderTask(force = false) {
       let openChecks = null;
       if (latest) {
         state.latestChecks = evidence;
-        exchange.append(activityBlock(), activityText());
+        exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());
         openChecks = () => {
           if (!state.activity || !evidence) return;
           state.activity.expanded = true;
@@ -361,6 +362,7 @@ function renderTask(force = false) {
         };
       } else {
         const worked = renderWorked(turn, evidence, task.task_id);
+        exchange.append(helperMount(turn.turn_id)); // Above the "Worked for" line, and above the answer text too.
         if (worked) exchange.append(worked);
         openChecks = () => worked?.openChecks?.();
       }
@@ -402,7 +404,7 @@ function renderTask(force = false) {
         pending.append(textNode("span", "", "elapsed"));
       }
       exchange.append(pending);
-      if (latest) exchange.append(activityBlock(), activityText());
+      if (latest) exchange.append(helperMount(turn.turn_id), activityBlock(), activityText());
     }
     if (!hasAnswer) exchange.append(...cards);
     const stopped = renderStoppedEarly(turn);

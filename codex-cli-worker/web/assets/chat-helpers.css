@@ -1,0 +1,94 @@
+/* The Helpers group of the chat page: one group per exchange, above its activity or "Worked for" line, with a row
+   per helper the exchange started. The group takes the width of the message column (chat.css); the compose area
+   below keeps its own centered 846-pixel width in chat-messages.css. chat-helpers.js draws these names. */
+.helper-mount[hidden] {
+  display: none;
+}
+.helper-group {
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.helper-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  text-align: left;
+}
+.helper-fold:hover:not(:disabled) {
+  background: var(--hover);
+  filter: none;
+}
+.helper-chevron {
+  font-size: 10px;
+}
+.helper-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 10px 8px;
+}
+.helper-rows[hidden] {
+  display: none;
+}
+/* One row per helper. A wide screen keeps the task, the state and Stop on one row; a phone stacks the state and
+   the button under the task (below). */
+.helper-row {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: calc(13px * var(--text-scale));
+}
+.helper-task {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.helper-state {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.helper-error {
+  flex-basis: 100%;
+  color: var(--error);
+  font-size: calc(12px * var(--text-scale));
+}
+/* The Stop of one helper, 36 px high on a wide screen. */
+.helper-stop {
+  flex-shrink: 0;
+  height: 36px;
+  min-width: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+}
+.helper-stop:hover:not(:disabled) {
+  background: var(--hover);
+  filter: none;
+}
+.helper-stop:disabled {
+  opacity: 0.5;
+}
+@media (max-width: 700px) {
+  /* The phone layout closes the sidebar already; here the state and the button stack under the task, and Stop and
+     the fold summary take at least 44 px in both directions. */
+  .helper-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .helper-stop,
+  .helper-fold {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
