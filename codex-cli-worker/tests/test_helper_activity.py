@@ -7,6 +7,8 @@ to show afterwards. The rows the tracker keeps stay out of the record of a turn:
 
 from __future__ import annotations
 
+import io
+import json
 import secrets
 import sys
 import unittest
@@ -14,7 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from helper_activity import DONE, ENDED, FAILED, RUNNING, STOPPED, HelperTracker
+from approvals import AppServerSession
+from helper_activity import (DONE, ENDED, FAILED, RUNNING, STOPPED, STOPPING, STOP_ASKED, STOP_PENDING,
+                            STOP_STALE, STOP_TIMEOUT, HelperTracker)
 
 # The tracker's own chat and the thread it runs, and the notice that starts the exchange.
 CHAT = "chat-a"
@@ -305,6 +309,101 @@ class RowTests(unittest.TestCase):
         after = self.feed.tracker.snapshot(CHAT)["revision"]
         self.assertGreater(after, before)
         self.assertGreater(self.feed.children()[0]["revision"], before_run)
+
+    def test_a_stop_that_never_ends_gives_way_to_a_new_press(self) -> None:
+        """A stop that got neither an end nor a new run lets its mark go once its time is up, so the page may press
+        again. Nothing else happens for it: no restart is scheduled, and the run may still be going."""
+        feed = self.feed
+        feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"))
+        revision = feed.children()[0]["revision"]
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", revision, "child-turn"), STOP_ASKED)
+        self.assertEqual(feed.children()[0]["status"], STOPPING)
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", revision, "child-turn"), STOP_PENDING)
+        before = feed.tracker.snapshot(CHAT)["revision"]
+        feed.clock.move(STOP_TIMEOUT)
+        self.assertEqual(feed.children()[0]["status"], RUNNING, "the mark gives way to another press")
+        self.assertTrue(feed.children()[0]["stop_error"]["retryable"])
+        self.assertGreater(feed.tracker.snapshot(CHAT)["revision"], before, "the page sees that the stop timed out")
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", revision, "child-turn"), STOP_ASKED)
+        self.assertEqual(feed.children()[0]["status"], STOPPING)
+
+    def test_a_stop_of_a_run_that_moved_on_is_stale(self) -> None:
+        """The helper starts a new turn while a stop of its earlier run waits: that run's press is stale, the late
+        notice of it settles nothing, and the press of the run that runs now is the one taken."""
+        feed = self.feed
+        feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"))
+        old = feed.children()[0]["revision"]
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", old, "child-turn"), STOP_ASKED)
+        self.assertEqual(feed.children()[0]["status"], STOPPING)
+        # The helper runs on before that run ends, so the new turn takes the row and the mark of the old one goes.
+        feed.send(turn_started("child-1", "child-turn-2"))
+        current = feed.children()[0]
+        self.assertEqual((current["status"], current["addressable"]), (RUNNING, True))
+        self.assertGreater(current["revision"], old)
+        # The press of the run that moved on: its revision is not the row's, and its turn is not the one it runs.
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", old, "child-turn"), STOP_STALE)
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", current["revision"], "child-turn"), STOP_STALE)
+        self.assertEqual(feed.children()[0]["status"], RUNNING, "a refused press shows nothing stopped")
+        # The run that runs now can be stopped: the mark of the run before it does not hold it back, and a second
+        # press of it is refused. The notice of the run that was replaced arrives last and settles nothing.
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", current["revision"], "child-turn-2"), STOP_ASKED)
+        self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", current["revision"], "child-turn-2"), STOP_PENDING)
+        feed.send(turn_completed("child-1", "child-turn", "completed"))
+        self.assertEqual(feed.children()[0]["status"], STOPPING)
+        # A dispatch is not a result: only this run ending as interrupted makes Stopped.
+        feed.send(turn_completed("child-1", "child-turn-2", "interrupted"))
+        self.assertEqual(feed.children()[0]["status"], STOPPED)
+
+    def test_a_reply_to_an_interrupt_settles_only_its_own_press(self) -> None:
+        """Only a refusal of the press that waits lets go of it. A late refusal of an earlier press, one from another
+        connection and an accepted interrupt leave it, and a refusal that arrives after a new turn started does not
+        touch the stop of that turn."""
+        for label, answered, failed, connection, status in (
+                ("the press that waits is refused", "press-2", True, "conn-a", RUNNING),
+                ("the press that waits is accepted", "press-2", False, "conn-a", STOPPING),
+                ("a late refusal of the press of the turn before", "press-1", True, "conn-a", STOPPING),
+                ("a refusal from another connection", "press-2", True, "conn-b", STOPPING)):
+            with self.subTest(case=label):
+                feed = Feed()
+                feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"), connection="conn-a")
+                feed.tracker.ask_stop(CHAT, "child-1", feed.children()[0]["revision"], "child-turn", "press-1")
+                feed.send(turn_started("child-1", "child-turn-2"), connection="conn-a")
+                self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", feed.children()[0]["revision"], "child-turn-2",
+                                                       "press-2"), STOP_ASKED)
+                feed.tracker.stop_answered(answered, failed=failed, connection=connection)
+                (child,) = feed.children()
+                self.assertEqual((child["status"], "stop_error" in child), (status, status == RUNNING))
+
+    def test_a_refused_interrupt_on_a_process_of_its_own_leaves_the_exchange_open(self) -> None:
+        """The session that owns its connection writes the one interrupt and hands the refusal of it to the tracker."""
+        feed, writer = self.feed, io.StringIO()
+        session = AppServerSession(writer, lock=feed.tracker.lock, thread_params={}, turn_params={"input": []},
+                                   on_event=lambda event: None, on_approvals=lambda records: None,
+                                   on_final=lambda text: None, is_active=lambda: True, redact=lambda text: text,
+                                   helpers=feed.tracker, helper_chat=CHAT)
+        feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"), connection=session)
+        feed.tracker.ask_stop(CHAT, "child-1", feed.children()[0]["revision"], "child-turn", "press-1")
+        self.assertTrue(session.interrupt_turn("child-1", "child-turn", "press-1"))
+        self.assertEqual([json.loads(line) for line in writer.getvalue().splitlines()], [
+            {"id": "press-1", "method": "turn/interrupt", "params": {"threadId": "child-1", "turnId": "child-turn"}}])
+        session.receive({"id": "press-1", "error": {"code": -32600, "message": "Interrupt refused"}})
+        self.assertEqual((feed.children()[0]["status"], feed.children()[0]["stop_error"]["retryable"]), (RUNNING, True))
+        self.assertFalse(session.finished.is_set())
+
+    def test_a_stop_of_a_run_that_is_gone_leaves_no_mark_behind(self) -> None:
+        """The connection that is gone ends the run a stop waits for, and a deleted chat drops it. Either way the
+        tracker holds no mark for a run that is no longer there, so its records do not grow past the runs it keeps.
+        """
+        drops = (("settled", ended), ("deleted", lambda feed: feed.tracker.clear(CHAT)))
+        for label, drop in drops:
+            with self.subTest(case=label):
+                feed = Feed()
+                feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"))
+                self.assertEqual(feed.tracker.ask_stop(CHAT, "child-1", feed.children()[0]["revision"],
+                                                       "child-turn"), STOP_ASKED)
+                self.assertEqual(feed.children()[0]["status"], STOPPING)
+                drop(feed)
+                self.assertEqual(feed.tracker.stops, {}, "a run that is gone holds no stop")
 
     def test_the_rows_are_keyed_by_the_turn_that_started_them(self) -> None:
         """An earlier message keeps its own helpers, even when the chat runs a later message now."""
