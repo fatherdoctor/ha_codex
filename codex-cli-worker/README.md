@@ -1,87 +1,70 @@
 # Codex for Home Assistant
 
-Ask OpenAI's Codex, in a chat inside Home Assistant, to explain your setup or change its configuration. Codex reads
-your configuration folder, edits it, checks the YAML it changed and tells you what it did. You stay in control: in
-the **Ask for approval** and **Read only** modes, the chat asks you first when a step needs more access.
+Ask OpenAI's Codex, in a chat right inside Home Assistant, to explain your setup or change its configuration. Codex reads your files, makes edits, checks the YAML it changed, and tells you what it did. You stay in control: in **Ask for approval** and **Read only**, the chat asks you before any step that needs extra access.
 
 ## Quick Start
 
-1. Install and start this app, from the app repository `https://github.com/fatherdoctor/ha_codex`.
-2. Choose **Open Web UI**, and turn on **Show in sidebar** on the app's page when the sidebar has no entry yet.
-3. Sign in to ChatGPT in the page that opens.
-4. Ask one question in **Read only**, and compare the answer with **Developer Tools** > **States**.
+1. Add `https://github.com/fatherdoctor/ha_codex` to your Home Assistant app repositories, then install and start this app.
+2. Choose **Open Web UI**, and turn on **Show in sidebar** if you want it in your sidebar.
+3. Sign in to ChatGPT on the page that opens.
+4. Switch to **Read only** and ask one question, then compare the answer with **Developer Tools** > **States**.
 
-The chat works on its own; the Home Assistant integration is a later step that adds the entities, the `codex_cli.*`
-actions and the notifications. The whole route, from the repository link to a first answer, is in the
-[Documentation](DOCS.md#install-and-sign-in) tab, one click at a time.
+The chat works on its own; the Home Assistant integration is optional and adds entities, `codex_cli.*` actions, and notifications. You can walk through every click in the [Documentation](DOCS.md#install-and-sign-in) tab.
 
 <p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
 
-*The sidebar: your saved conversations, and below them the Codex and GitHub status, the quota left and **Settings**.*
+*The sidebar: saved conversations, plus Codex and GitHub status, remaining quota, and **Settings** at the bottom.*
 
 ![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-reply-light-desktop.png)
 
-*The end of an answer and the message box, where you ask the next question.*
+*The end of an answer and the message box where you ask your next question.*
 
 ## Requirements
 
-- Home Assistant OS or Supervised, version 2026.5 or later. An app needs one of the two.
-- An architecture this app is published for: `amd64` and `aarch64`.
-- A Home Assistant administrator account: only an administrator can install an app and answer a permission card.
-- A ChatGPT account with Codex access. Your plan and workspace set the usage limits.
-- Optional: a GitHub account, if you want Codex to work with a GitHub repository (see **GitHub** below).
+- Home Assistant OS or Supervised, version 2026.5 or later.
+- `amd64` or `aarch64` hardware.
+- A Home Assistant administrator account (needed to install apps and answer permission cards).
+- A ChatGPT account with Codex access (your plan and workspace set usage limits).
+- Optional: a GitHub account if you want Codex to work with a GitHub repository (see **GitHub** below).
 
 ## Features
 
-- A chat with saved conversations, image attachments and four permission modes.
-- Codex works with Home Assistant as the Claude Code add-on does: the key to Home Assistant (`SUPERVISOR_TOKEN`,
-  `HA_TOKEN`) is in the environment of its commands, the Home Assistant MCP server comes first, and for the rest the
-  shell with `ha`, `curl` and `ha-ws`. In **Ask for approval** each command that uses the key shows a card.
-- Codex edits your configuration folder. In **Ask for approval** and **Read only**, it asks before a step that needs
-  more access, and only an administrator can answer. In **Approve for me**, Codex's own reviewer answers instead, and
-  **Full access** asks nothing.
-- Codex checks changed YAML and saves the earlier copy of a file. Keep your own Home Assistant backups too.
-- Codex can install, update, start, stop, restart and uninstall the apps (add-ons) of your Home Assistant. In
-  **Ask for approval** and **Read only**, a card asks you before each of these; **Full access** asks nothing.
-- The app keeps a local copy of the Home Assistant documentation, and can read state history and statistics.
-- Scheduled runs: ask Codex to repeat a chat on a timetable. Codex can propose a schedule, but it stays off until an
-  administrator approves it.
-- Files that Codex makes for you, such as a report or an export, appear in the chat as a card you can download.
-- Your usage of the ChatGPT account is shown in the chat's sidebar, so you can see how much is left.
+- A chat page with saved conversations, image attachments, and four permission modes.
+- Home Assistant access through the app's own keys (`SUPERVISOR_TOKEN` and `HA_TOKEN`), using Home Assistant tools and shell commands (`ha`, `curl`, `ha-ws`). In **Ask for approval**, any Home Assistant write or shell command using those keys shows a card first.
+- Edits files in your configuration folder. In **Ask for approval** and **Read only**, it asks an administrator before any step that needs more access. In **Approve for me**, Codex's own reviewer decides; **Full access** asks nothing.
+- Checks YAML changes and keeps a copy of files before editing them (still keep your own Home Assistant backups).
+- Can install, update, start, stop, restart, and uninstall Home Assistant apps. In **Ask for approval** and **Read only**, a card asks you first; **Full access** asks nothing.
+- Keeps a local copy of the Home Assistant documentation, and can read state history and statistics.
+- Scheduled runs: repeat a chat on a timetable. Codex can propose a schedule, which stays off until an administrator approves it.
+- Downloadable files: reports or exports Codex creates appear in the chat as a download card.
+- Usage tracker: see your remaining ChatGPT quota in the chat sidebar.
 
 ## GitHub
 
-You can connect a GitHub repository to the app. Codex can then fetch, pull, push and clone it for you, for example to
-keep your configuration in version control. You connect it yourself, with a button in the app's **Settings**, and
-you choose which repositories Codex may reach. In every permission mode except Full access, Codex cannot read your
-GitHub sign-in: it asks the app to run git for it. The steps are in the [Documentation](DOCS.md) tab under
-**Connect GitHub**.
+You can connect a GitHub repository in the app's **Settings** so Codex can fetch, pull, push, and clone it (for example, to keep your configuration in version control). You choose which repositories Codex can reach. Except in **Full access**, Codex never sees your GitHub sign-in; it asks the app to run git for it. See **Connect GitHub** on the [Documentation](DOCS.md) tab.
 
 ## Setup
 
-Put rules for your house in **Settings** > **Workspace instructions** (the app's `AGENTS.md`). Codex uses its defaults and your workspace instructions; the app bundles no house rules. It also sends its built-in instructions (folders, tools, logs, secrets and GitHub; shown above the editor, updated with the app), and your workspace instructions take priority over them. A new install that has no `AGENTS.md` gets a short starter file there once, which is yours to change or delete.
-The other options are on the app's **Configuration** tab. More: [Documentation](DOCS.md).
+Put rules for your home in **Settings** > **Workspace instructions** (the app's `AGENTS.md`). Codex uses its defaults and your workspace instructions; the app bundles no house rules. It also sends built-in instructions for folders, tools, logs, secrets, and GitHub (shown above the editor and updated with the app), and your workspace instructions take priority. A new install that has no `AGENTS.md` gets a short starter file there once, which you can edit or delete.
+
+Other options live on the app's **Configuration** tab. See [Documentation](DOCS.md) for details.
 
 ## Using ChatGPT for Home Assistant
 
-Describe what you want in plain words, such as "Turn the porch light on at sunset." Codex shows what it changed. In
-**Ask for approval** and **Read only**, a permission card appears when it needs more access: read it, then choose
-**Allow once** or **Deny**.
+Describe what you want in plain words, like "Turn the porch light on at sunset." Codex shows what it changed. In **Ask for approval** and **Read only**, a permission card pops up when it needs more access: read it, then choose **Allow once** or **Deny**.
 
-Some other things to try:
+Other things to try:
 
-- "Why did the hallway light turn on at 3 a.m.?" Codex reads the automations and the history and explains.
-- "Add a notification when the garage door stays open for ten minutes." Codex writes the automation, checks it and
-  shows you the change.
+- "Why did the hallway light turn on at 3 a.m.?" Codex checks your automations and history and explains.
+- "Add a notification when the garage door stays open for ten minutes." Codex writes the automation, checks it, and shows you the edit.
 - Attach a photo of a dashboard you like and ask Codex to build something similar.
 
 ## Staying safe
 
-- Keep your own Home Assistant backups. The app's saved copies of changed files are a safety net, not a replacement.
-- Read each permission card before you allow it. The card shows the full command or change.
-- Full access has no sandbox and no questions, so it is off until an administrator turns it on.
+- Keep your own Home Assistant backups. The app's saved file copies are a safety net, not a replacement.
+- Read every permission card before you allow it; the card shows the full command or edit.
+- **Full access** has no sandbox and asks no questions, so it stays off until an administrator turns it on.
 
 ## Get help
 
-Open the app's **Log** tab and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose); the
-[Documentation](DOCS.md) tab says what to include and what to remove first.
+Open the app's **Log** tab and [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose); see [Documentation](DOCS.md) for what to include and what to remove first.

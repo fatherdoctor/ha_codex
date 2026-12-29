@@ -1,5 +1,5 @@
 "use strict";
-// Render one conversation with its checks, approvals, and queue. chat-activity.js follows its work.
+// Render one conversation with its answers, approvals, and queue. chat-activity.js follows its work.
 // The fields of each tool question that waits, by approval_id: a redraw puts them back with what the user typed.
 const questionFields = new Map();
 
@@ -161,61 +161,40 @@ async function loadEarlierSteps(taskId, turn, entry, redraw) {
   for (const draw of redraws) draw();
 }
 /** Build the work log of an earlier answer, or one line that says why there is none. */
-function earlierStepRows(entry, hasChecks, redraw) {
+function earlierStepRows(entry, redraw) {
   if (entry.steps === null)
     return [textNode("p", entry.failed ? "Could not load the steps. Close and open this line to try again." : "Loading steps…", "muted")];
   if (!entry.steps.length)
-    return hasChecks ? [] : [textNode("p", "No steps were saved for this answer.", "muted")];
+    return [textNode("p", "No steps were saved for this answer.", "muted")];
   return entry.steps.map(step => workLogNode(step, entry.open, redraw));
 }
 /**
  * Build the "Worked for" line of an earlier answer: closed, like the latest answer's line, and opening the same list of
- * steps and then the checks. The steps load from the worker the first time the line opens. An answer with no saved steps
- * possible (an old chat) and no checks keeps the plain line, and with no times either it is left out.
+ * steps. The steps load from the worker the first time the line opens. An answer with no saved steps possible (an old
+ * chat) keeps the plain line, and with no times either it is left out.
  */
-function renderWorked(turn, checks, taskId) {
+function renderWorked(turn, taskId) {
   const label = workedLabel(turn);
   const saved = SAVED_TURN_ID.test(turn.turn_id || "");
-  if (!checks && !(saved && label)) return label ? textNode("p", label, "worked-line") : null;
+  if (!(saved && label)) return label ? textNode("p", label, "worked-line") : null;
   const block = textNode("div", "", "activity worked");
   const toggle = textNode("button", "", "activity-toggle");
   toggle.type = "button";
-  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label || "Checks and readback"));
+  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label));
   const list = textNode("div", "", "activity-steps");
-  const entry = saved ? earlierSteps(taskId, turn.turn_id) : null;
-  const fill = () => {
-    const rows = entry ? earlierStepRows(entry, Boolean(checks), fill) : [];
-    list.replaceChildren(...groupWorkLog([...rows, ...(checks ? [checks] : [])], entry?.open ?? new Set(), fill));
-  };
+  const entry = earlierSteps(taskId, turn.turn_id);
+  const fill = () => list.replaceChildren(...groupWorkLog(earlierStepRows(entry, fill), entry.open, fill));
   const show = open => {
     state.workedOpen[open ? "add" : "delete"](turn.turn_id);
     toggle.setAttribute("aria-expanded", String(open));
     list.hidden = !open;
-    if (open && entry) loadEarlierSteps(taskId, turn, entry, fill);
+    if (open) loadEarlierSteps(taskId, turn, entry, fill);
   };
   fill();
-  show(Boolean(checks?.open) || state.workedOpen.has(turn.turn_id));
+  show(state.workedOpen.has(turn.turn_id));
   toggle.onclick = () => show(list.hidden);
   block.append(toggle, list);
-  block.openChecks = () => {
-    if (!checks) return;
-    show(true);
-    checks.open = true;
-    checks.scrollIntoView({block: "nearest"});
-  };
   return block;
-}
-/** Say "1 check failed", "2 not confirmed" or both; "check" appears once, on the first count. */
-function checkLineText({failed, unconfirmed}) {
-  const noun = (failed || unconfirmed) === 1 ? "check" : "checks";
-  const rest = unconfirmed && `${unconfirmed} ${failed ? "" : `${noun} `}not confirmed`;
-  return [failed && `${failed} ${noun} failed`, rest].filter(Boolean).join(", ");
-}
-/** Build the line under an answer with a failed or unconfirmed check, seen without a tap; a click opens the checks. */
-function failedChecksLine(counts, openChecks) {
-  const line = pushButton("", counts.failed ? "check-failed-line" : "check-failed-line is-unconfirmed", openChecks);
-  line.append(textNode("span", checkLineText(counts)), textNode("span", "", "activity-chevron"));
-  return line;
 }
 /** Whether the question needs its own line: from 0.3.3 the answer text holds it (ask_owner), an older one does not. */
 function showsQuestionApart(turn) {
@@ -273,7 +252,7 @@ async function takeBackChat(id) {
   await Promise.allSettled([loadList()]);
   if (failure && state.id === id) showError(failure);
 }
-/** Draw the open chat: every exchange with its answer, checks, saved copies, and steps. */
+/** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
@@ -313,7 +292,6 @@ function renderTask(force = false) {
   let newCard = null;
   let waitsAboveAnswer = false;
   let hintWaits = false;
-  state.latestChecks = null;
   for (const [index, turn] of turns.entries()) {
     const latest = index === turns.length - 1;
     const exchange = textNode("section", "", "exchange");
@@ -327,10 +305,12 @@ function renderTask(force = false) {
     if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
-    // The phone holds the chat: for the failed turn the note below stands in place of its answer.
+    // A configuration check is an answer of its own, so an exchange that holds one is never drawn empty.
+    const configCheck = renderConfigCheck(turn.config_check);
+        // The phone holds the chat: for the failed turn the note below stands in place of its answer.
     const heldTurn = phoneHolds(task) && latest;
     const hasAnswer = !heldTurn
-      && (turn.summary || turn.details || turn.question || attachments.length || turn.verification?.length);
+      && (turn.summary || turn.details || turn.question || attachments.length || Boolean(configCheck));
     // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
     const cards = (turn.approvals || []).map(approval => {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
@@ -346,23 +326,11 @@ function renderTask(force = false) {
       return card;
     });
     if (hasAnswer) {
-      // The steps and checks sit closed behind one "Worked for" line above the answer, as in the desktop app.
-      const evidence = renderVerification(turn);
-      let openChecks = null;
-      if (latest) {
-        state.latestChecks = evidence;
-        exchange.append(activityBlock(), activityText());
-        openChecks = () => {
-          if (!state.activity || !evidence) return;
-          state.activity.expanded = true;
-          evidence.open = true;
-          renderActivity();
-          evidence.scrollIntoView({block: "nearest"});
-        };
-      } else {
-        const worked = renderWorked(turn, evidence, task.task_id);
+      // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
+      if (latest) exchange.append(activityBlock(), activityText());
+      else {
+        const worked = renderWorked(turn, task.task_id);
         if (worked) exchange.append(worked);
-        openChecks = () => worked?.openChecks?.();
       }
       exchange.append(...cards);
       const answer = textNode("div", "", "answer");
@@ -386,10 +354,7 @@ function renderTask(force = false) {
         // While an answer waits in the queue, the question is still open but takes no second answer.
         answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
       } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
-      const check = renderConfigCheck(turn.config_check);
-      if (check) answer.append(check);
-      const counts = checkCounts(turn.verification || []);
-      if (counts.failed || counts.unconfirmed) answer.append(failedChecksLine(counts, openChecks));
+      if (configCheck) answer.append(configCheck);
       if (later.length) answer.append(renderAttachments(task.task_id, later));
       const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
@@ -496,66 +461,13 @@ async function showStatus() {
     if (generation === state.generation) showError(error);
   }
 }
-// The requests drawn as a save card, by tool and operation: the fields each one needs, then those it can have.
-const SAVE_REQUESTS = {
-  "home_assistant_setup.automation save": [["title", "sentence", "request", "config"], ["id"]],
-  "home_assistant_setup.automation restore": [["title", "id"], []],
-  "home_assistant_setup.device name_room": [["device_id"], ["name", "area"]],
-};
-// Kept only while this page is open: the requests answered with Change, the waiting ones with open details, and the
-// answered cards the owner opened.
-const changedRequests = new Set();
-const openDetails = new Set();
+// Kept only while this page is open: the answered cards the owner opened.
 const openedCards = new Set();
-/** Return the title, the plain lines and the headline of a save card, or null for a request with today's card. */
-function saveRequest(approval) {
-  // An allowed request without a result comes from a version that did not keep it, so nothing is claimed about it.
-  if (!approval.can_allow || (approval.status === "allowed" && !approval.tool_result)) return null;
-  let args = null;
-  try { args = JSON.parse(approval.arguments); } catch { return null; }
-  const [needed, optional] = SAVE_REQUESTS[`${approval.tool} ${args?.operation}`] || [];
-  if (!needed || needed.some(name => !(name in args))) return null;
-  const { operation, ...fields } = args;
-  const fits = ([name, value]) => [...needed, ...optional].includes(name) &&
-    (name === "config" ? value?.constructor === Object : typeof value === "string" && value.trim());
-  if (!Object.entries(fields).every(fits)) return null;
-  const { title, sentence, id, name, area } = fields;
-  const now = approval.present_name && `Now: ${approval.present_name}`;
-  if (title) {
-    const lines = operation === "restore" ? ["Puts back the earlier version."] : [`Codex says: ${sentence}`, id && "Changes an automation you have."];
-    return { title, lines: [now, ...lines].filter(Boolean), headline: title };
-  }
-  if (!name && !area) return null;
-  return { lines: [now, name && `Name: ${name}`, area && `Room: ${area}`].filter(Boolean), headline: name || area };
-}
-/** Say how an answered save request ended; "" when nobody was there to answer it. */
-function saveStatus(approval, active) {
-  if (approval.status === "needs_yes") return "";
-  if (approval.status === "allowed" && approval.tool_result === "done") return "Saved";
-  if (approval.status === "allowed" && approval.tool_result === "running" && active) return "Saving";
-  // Home Assistant may have the change: the tool could not confirm it, or the message ended before the call did.
-  if (approval.status === "allowed" && ["unconfirmed", "running"].includes(approval.tool_result)) return "Not confirmed";
-  return changedRequests.has(approval.approval_id) ? "Changing" : "Not saved";
-}
-/** Build the small button that shows or hides the details of a waiting save card. */
-function detailsToggle(details, id) {
-  const toggle = textNode("button", "", "subtle save-toggle");
-  toggle.type = "button";
-  const show = open => {
-    openDetails[open ? "add" : "delete"](id);
-    details.hidden = !open;
-    toggle.textContent = open ? "Hide details" : "Show details";
-    toggle.setAttribute("aria-expanded", String(open));
-  };
-  toggle.onclick = () => show(details.hidden);
-  show(openDetails.has(id));
-  return toggle;
-}
 /** Return the first line of what a permission request asked for, for its closed line. */
 function approvalHeadline(approval) {
   const plain = approval.confirmation || {};
   const first = [
-    saveRequest(approval)?.headline, approval.command, approval.action, plain.what, approval.tool, approval.network,
+    approval.command, approval.action, plain.what, approval.tool, approval.network,
     approval.changes?.[0]?.path, approval.scope,
   ].find(value => typeof value === "string" && value.trim());
   return first ? first.trim().split("\n")[0] : "";
@@ -572,7 +484,7 @@ function cardBox(text, className) {
 function approvalCard(approval, pending, status, headline) {
   if (pending) return textNode("section", "", "permission-card");
   const card = textNode("details", "", "permission-card disclosure is-answered");
-  // An answered card keeps the place it was opened to across a redraw, as the waiting card's details do.
+  // An answered card keeps the place it was opened to across a redraw.
   card.open = openedCards.has(approval.approval_id);
   card.addEventListener("toggle", () => openedCards[card.open ? "add" : "delete"](approval.approval_id));
   const summary = textNode("summary", "");
@@ -616,7 +528,8 @@ function questionContent(fields, box) {
 }
 /** Show a tool's own question as text: with its form or its link while it waits, else as a closed line with the answer. */
 function renderQuestion(approval, taskId, turnId, active) {
-  const {approval_id: id, question, server, link, fields = [], answer = {}} = approval;
+  const {approval_id: id, question, server, link, fields = [], answer} = approval;
+  const answers = answer || {};
   const pending = active && approval.status === "pending";
   const status = {allowed: "Answered", denied: "Declined"}[approval.status] || "Expired";
   const card = approvalCard(approval, pending, status, question.trim().split("\n")[0]);
@@ -628,9 +541,9 @@ function renderQuestion(approval, taskId, turnId, active) {
   if (link) card.append(textNode("p", `Host: ${link.host}`), ...cardBox(link.address, "permission-command"));
   if (!pending) {
     questionFields.delete(id);
-    for (const {name, label, options} of fields.filter(field => Object.hasOwn(answer, field.name))) {
-      const value = typeof answer[name] === "boolean" ? (answer[name] ? "Yes" : "No") : answer[name];
-      const chosen = options.find(option => option.value === value);
+    for (const {name, label, options = []} of (fields || []).filter(field => Object.hasOwn(answers, field.name))) {
+      const value = typeof answers[name] === "boolean" ? (answers[name] ? "Yes" : "No") : answers[name];
+      const chosen = (options || []).find(option => option.value === value);
       card.append(textNode("p", `${label}: ${chosen ? chosen.label : value}`, "question-text"));
     }
     return card;
@@ -666,21 +579,19 @@ document.addEventListener("chat-view", () => {
  * Show a native permission request as text, with its precise action and scope. While it waits for the owner it is a full
  * card with its answers: Allow once and Deny, and the worker's chat-wide answer when it offers one (its label and meaning
  * come from the worker). Once answered (or expired) it shrinks to one closed line, such as "Allowed once: ls
- * /homeassistant", that opens to the same details. A save request (saveRequest) waits as a plain card with Save, Change
- * and Cancel, and all of the above is folded below them. A tool's own question has a card of its own (renderQuestion).
+ * /homeassistant", that opens to the same details. A tool's own question has a card of its own (renderQuestion).
  */
 function renderApproval(approval, taskId, turnId, active) {
   if (approval.kind === "question") return renderQuestion(approval, taskId, turnId, active);
   const pending = active && approval.status === "pending";
-  const save = saveRequest(approval);
   const statuses = { allowed: "Allowed once", denied: "Denied", expired: "Expired", needs_yes: "Needs your yes" };
   // The worker names a chat-wide answer, such as "Allowed for this chat".
   const answered = (approval.status === "allowed" && approval.allowed_for) || statuses[approval.status];
-  const status = pending ? "Permission needed" : (save && saveStatus(approval, active)) || answered || "Expired";
+  const status = pending ? "Permission needed" : answered || "Expired";
   const card = approvalCard(approval, pending, status, approvalHeadline(approval));
-  card.classList.toggle("save-card", Boolean(save));
   card.setAttribute("aria-label", "Permission request");
-  const body = pending && save ? textNode("div", "", "save-details") : card;
+  // The card holds the waiting answers and the answered details in the same place.
+  const body = card;
   if (pending) body.append(textNode("strong", status));
   const plain = approval.confirmation || {};
   for (const [key, label] of [["what", "What changes"], ["where", "Where"], ["effect", "The effect"]]) {
@@ -705,46 +616,18 @@ function renderApproval(approval, taskId, turnId, active) {
     const actions = textNode("div", "", "choices");
     actions.setAttribute("role", "group");
     actions.setAttribute("aria-label", "Permission decision");
-    const answers = save
-      ? [["allow", "Save"], ["deny", "Change", changeRequest], ["deny", "Cancel"]]
-      : [["allow", "Allow once"], ["deny", "Deny"]];
+    const answers = [["allow", "Allow once"], ["deny", "Deny"]];
     if (approval.can_allow_chat && approval.chat_label) answers.push(["allow_chat", approval.chat_label]);
-    for (const [decision, label, send = sendApproval] of answers) {
-      const button = pushButton(label, `${save && decision === "allow" ? "" : "subtle "}permission-action`,
-        () => send(taskId, turnId, approval.approval_id, decision));
+    for (const [decision, label] of answers) {
+      const button = pushButton(label, "subtle permission-action",
+        () => sendApproval(taskId, turnId, approval.approval_id, decision));
       button.dataset.canAllow = String(decision === "deny" || approval.can_allow);
       button.disabled = state.busy || button.dataset.canAllow === "false";
       actions.append(button);
     }
-    if (save) {
-      if (save.title) card.append(textNode("strong", save.title));
-      card.append(...save.lines.map(line => textNode("p", line)), actions, detailsToggle(body, approval.approval_id), body);
-    } else card.append(actions);
+    card.append(actions);
   }
   return card;
-}
-// After Change: the chat whose message box asks what should be different, and the messages it had then.
-let changeHint = null;
-/** Ask in the message box what should be different, until that chat has its next message. */
-function placeChangeHint() {
-  const box = $("message");
-  box.dataset.hint ||= box.placeholder;
-  const here = changeHint?.id === state.id;
-  if (here && messageIds(state.task).some(id => !changeHint.known.includes(id))) changeHint = null;
-  box.placeholder = here && changeHint ? "What should be different?" : box.dataset.hint;
-}
-document.addEventListener("chat-view", placeChangeHint);
-/** Refuse a save request as Cancel does, then let the owner write what should be different. */
-async function changeRequest(taskId, turnId, approvalId, decision) {
-  changedRequests.add(approvalId);
-  if (await sendApproval(taskId, turnId, approvalId, decision)) {
-    changeHint = { id: taskId, known: messageIds(state.task) };
-    placeChangeHint();
-    $("message").focus();
-  } else {
-    changedRequests.delete(approvalId);
-    renderTask(true);
-  }
 }
 /** Reply to the live request, with the values of an answer to a tool's form; true once the worker took it. */
 async function sendApproval(taskId, turnId, approvalId, decision, content) {

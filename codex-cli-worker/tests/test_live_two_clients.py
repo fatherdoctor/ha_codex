@@ -64,7 +64,8 @@ class SocketClient(AppServer):
         self.responses: dict[int, queue.Queue] = {}
         self.next_id = 0
         self.write_lock = threading.Lock()
-        threading.Thread(target=self.read, daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
 
     def read(self) -> None:
         """Keep each message and route each response, until the connection closes."""
@@ -86,6 +87,7 @@ class SocketClient(AppServer):
         """Close the connection; the host goes on."""
         with contextlib.suppress(Exception):
             self.connection.close()
+        self.reader.join(timeout=5)
 
     def saw(self, test: Callable[[dict[str, Any]], bool], timeout: float = SEEN_WAIT) -> dict[str, Any] | None:
         """Return the first message that passes `test`, or None when none comes in time."""

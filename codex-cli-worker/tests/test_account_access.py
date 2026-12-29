@@ -265,6 +265,7 @@ class RunTaskSignInRecoveryTests(unittest.TestCase):
             check = AccountAccess(server.codex_login_status, lambda: {}, server._auth_signature,
                                   server.record_sign_in_check)
             fixture.stack.enter_context(patch.object(server, 'account_access', check))
+            fixture.stack.enter_context(patch.object(server, 'refresh_models'))
             server.record_sign_in_check('rejected')
             self.assertTrue(check.snapshot(server.codex_login_status())['needs_sign_in'])
             final = {'status': final_status, 'summary': 'Synthetic result', 'details': '',

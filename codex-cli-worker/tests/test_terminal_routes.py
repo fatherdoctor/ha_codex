@@ -73,12 +73,14 @@ SUPERVISOR_NAMES = ("SUPERVISOR_TOKEN", "HASSIO_TOKEN")
 OTHER_STEPS = (
     "make_worker_undumpable", "migrate_agents_file", "write_starter_agents_file", "migrate_task_folders",
     "retire_public_sign_in_images", "ensure_runtime_files", "link_agents_file", "write_full_access_requirements_at_start",
-    "apply_interaction_limit", "interaction_logs", "refresh_core_address", "load_task_index", "load_message_queue",
-    "schedule_service", "old_path_scan", "verification", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
-    "migrate_attachments", "attachment_cleanup_loop", "ha_call", "github_service",
-    "prepare_ha_docs", "ha_docs_refresh_loop", "auto_start_login_if_needed", "account_access_loop",
+    "apply_interaction_limit", "interaction_logs", "load_task_index", "load_message_queue",
+    "schedule_service", "old_path_scan", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
+    "migrate_attachments", "attachment_cleanup_loop", "github_service",
+    "auto_start_login_if_needed", "account_access_loop",
     "remote_control_supervisor", "stdin_reader", "live_codex", "start_next_queued",
 )
+# The two steps of main() that belong to the worker's documentation object, ha_docs, and not to a name of server.py.
+DOCS_STEPS = ("prepare", "refresh_loop")
 
 
 class RunningApp:
@@ -253,17 +255,20 @@ def test_ttyd_gets_codex_and_the_key_in_its_environment_only(running, monkeypatc
     assert f"mcp_servers.{server.hass_mcp.SERVER_NAME}." in start["args"][-1]
 
 
-def test_the_start_removes_the_old_remote_control_sockets_and_serves_the_others(running):
-    old = [server.DATA_ROOT / name for name in ("ha-call-relay.sock", "relay-read.sock")]
+def test_the_start_removes_the_retired_sockets_and_serves_the_others(running):
+    old = [server.DATA_ROOT / name for name in ("ha-call.sock", "ha-call-relay.sock", "relay-read.sock",
+                                              "verification.sock")]
     for path in old:
         path.write_text("invented", encoding="utf-8")
     steps = {name: MagicMock() for name in OTHER_STEPS}
+    docs = {name: MagicMock() for name in DOCS_STEPS}
     with patch.multiple(server, codex_version_status=lambda: {"version": "invented", "error": ""},
                         sandbox_readiness=lambda: {"message": "invented"}, **steps), \
+            patch.multiple(server.ha_docs, **docs), \
             patch.object(server.app, "run"), patch.object(server.atexit, "register"):
         server.main()
     assert not [path.name for path in old if path.exists()]
-    served = {"verification": "verification.sock", "ha_data": "ha-data.sock", "ha_call": "ha-call.sock",
+    served = {"ha_data": "ha-data.sock",
               "schedule_service": "schedules.sock", "github_service": "github.sock"}
     for name, socket_name in served.items():
         assert steps[name].serve.call_args_list == [call(server.DATA_ROOT / socket_name)], name
@@ -288,6 +293,7 @@ def test_the_start_makes_the_folder_before_codex_and_goes_on_without_it(running,
 
     with patch.multiple(server, codex_version_status=first_codex, sandbox_readiness=lambda: {"message": "invented"},
                         **{name: MagicMock() for name in OTHER_STEPS}), \
+            patch.multiple(server.ha_docs, **{name: MagicMock() for name in DOCS_STEPS}), \
             patch.object(server.app, "run", side_effect=serve), \
             patch.object(server.atexit, "register") as at_exit:
         server.main()

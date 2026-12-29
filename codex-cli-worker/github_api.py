@@ -101,7 +101,7 @@ def _items(value: Any) -> list[dict[str, Any]]:
 
 
 def _count(value: Any) -> int:
-    return value if isinstance(value, int) and value > 0 else 0
+    return value if type(value) is int and value > 0 else 0
 
 
 def _part(item: dict[str, Any], key: str) -> dict[str, Any]:

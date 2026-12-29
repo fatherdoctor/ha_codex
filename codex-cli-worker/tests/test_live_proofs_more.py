@@ -9,7 +9,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import signal
 import socket
 import stat
@@ -46,6 +45,11 @@ from test_live_proofs import (
     wait_ready,
     worker_app_server_args,
 )
+
+# The seconds end_processes waits after each signal before the next one follows (test_live_proofs.py, end_processes).
+# Zero leaves no wait at all after the SIGKILL, and the check that follows then raises on a process the kernel has
+# not yet taken out of the process table; the end of a proof has work to do, so it needs the wait.
+END_WAIT = 0.5
 
 
 @unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
@@ -184,28 +188,11 @@ class LiveProofs(unittest.TestCase):
         for app in self.apps:
             app.close()
         self.model.close()
-        # Codex clones its plugin list in the background, and that clone can still write into the Codex home
-        # for a moment after the process is closed. Try the removal again for up to five seconds.
-        for attempt in range(10):
-            try:
-                self.temporary.cleanup()
-                return
-            except OSError:
-                if attempt == 9:
-                    break
-                time.sleep(0.5)
-        # Codex can keep writing into its own scratch folder (codex-home/.tmp) after the proof has ended; on slow
-        # machines that outlasts the retries above. A leftover there is not a proof failure, so ignore errors under
-        # that folder only; any other leftover still fails the test.
-        scratch = (self.root / "codex-home" / ".tmp").resolve()
-
-        def ignore_scratch(function: Any, path: str, error: BaseException) -> None:
-            here = Path(path).resolve()
-            # The folders above the scratch folder cannot be removed while it still holds files, so they count too.
-            if here != scratch and scratch not in here.parents and here not in scratch.parents:
-                raise error
-
-        shutil.rmtree(self.root, onexc=ignore_scratch)
+        # Codex fetches its plugins in the background, and a helper of that fetch can still work in the test folder
+        # after the last process of the proof is closed. End what works in it, so that one removal is enough and an
+        # error from that removal stays an error.
+        end_processes(processes_in(self.root), timeout=END_WAIT)
+        self.temporary.cleanup()
 
     def start(self, extra_args: list[str] | None = None, home: Path | None = None,
               tools: bool = True) -> AppServer:
@@ -644,18 +631,90 @@ class HostClient:
         raise AssertionError(f"no answer to {method}")
 
 
-@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
-class RemoteControlCommands(unittest.TestCase):
-    """`codex remote-control start|pair|stop` in an empty home: no account, and no Home Assistant name.
+def processes_in(folder: Path) -> set[tuple[int, str]]:
+    """Return (pid, start time) of every live process that works in `folder`.
 
-    Without an account the host runs and answers on its socket, but it cannot reach the ChatGPT service.
+    A process counts in two ways. Its command line names `folder`, which is the rule the end of a proof already had.
+    Or its working folder (`/proc/<pid>/cwd`) is `folder` or lies under it: Codex fetches its plugins in the
+    background, and a helper of that fetch can work inside the test folder with a command line that does not name
+    it, so it goes on writing into the folder after the proof has ended it. The children of every process the search
+    finds belong to it too, wherever they work.
+    """
+    table = process_table()
+    root = folder.resolve()
+    named = str(folder).encode()
+    found: set[int] = set()
+    for pid, (_parent, _group, _started) in table.items():
+        try:
+            line = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            line = b""
+        if named in line:
+            found.add(pid)
+        try:
+            here = Path(os.readlink(f"/proc/{pid}/cwd")).resolve()
+        except OSError:
+            continue
+        if here == root or root in here.parents:
+            found.add(pid)
+    # The children of what the search found belong to it too, however far down the tree and whatever folder they
+    # work in: a helper of the plugin fetch starts processes of its own.
+    children: set[int] = set()
+    pending = list(found)
+    while pending:
+        parent = pending.pop()
+        for pid, (parent_pid, _group, _started) in table.items():
+            if parent_pid == parent and pid not in found and pid not in children:
+                children.add(pid)
+                pending.append(pid)
+    return {(pid, table[pid][2]) for pid in found | children}
+
+
+# A stand-in for a helper of the plugin fetch: it stays and now and then writes a file where it is, as the clone
+# does under codex-home/.tmp, and its command line names no folder of the test.
+WRITER = """\
+import itertools, time
+for number in itertools.count():
+    open(f"{number}.work", "w").close()
+    time.sleep(0.05)
+"""
+
+# A helper's child: it works outside the test folder (KEEP_WORKING says where) and stays, so the search of the end
+# has to reach it through its parent.
+PARENT_OF_A_CHILD = """\
+import os, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import time\\nwhile True:\\n    time.sleep(0.05)\\n"],
+                 cwd=os.environ["KEEP_WORKING"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(120)
+"""
+
+# A helper that lets SIGTERM pass, as a busy clone can: the end has to stop it with SIGKILL and not raise on the
+# way, which it does not when each signal gets END_WAIT seconds.
+STUBBORN = """\
+import itertools, signal, time
+signal.signal(signal.SIGTERM, lambda _number, _frame: None)
+for number in itertools.count():
+    open(f"{number}.work", "w").close()
+    time.sleep(0.05)
+"""
+
+
+class RemoteControlFolder(unittest.TestCase):
+    """The empty Codex home of the remote-control proofs, and the end that runs before its folder goes.
+
+    The end stops what is still in the folder: the processes that name it on their command line, the processes that
+    work in it, and the children of each. Codex fetches its plugins in the background, and a helper of that fetch
+    can have its working folder inside the test folder while its command line does not name it; ending only what
+    names the folder left such a helper to write into the folder while it was removed, which fails with
+    "Directory not empty" under codex-home/.tmp. The search needs no Codex; RemoteControlFolderSearch proves it.
     """
 
     def setUp(self) -> None:
         allow_local_sockets()
         cache = Path.home() / ".cache"
-        cache.mkdir(exist_ok=True)
-        folder = tempfile.TemporaryDirectory(dir=cache)
+        with contextlib.suppress(OSError):
+            cache.mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=cache if os.access(cache, os.W_OK | os.X_OK) else None)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.home = self.root / "codex-home"
@@ -666,10 +725,14 @@ class RemoteControlCommands(unittest.TestCase):
         (state / "settings.json").write_text(json.dumps({"updater": {"autoUpdateEnabled": False}}), encoding="utf-8")
         self.socket = self.home / "app-server-control" / "app-server-control.sock"
         # Runs before the folder goes, also after a failed test.
-        self.addCleanup(lambda: end_processes(self.processes(), timeout=0))
+        self.addCleanup(self.end)
 
     def processes(self, word: str = "") -> set[tuple[int, str]]:
-        """Return (pid, start time) of every live process that names this test's folder, and the word when given."""
+        """Return (pid, start time) of every live process that names this test's folder, and the word when given.
+
+        The proofs use this for their own checks of which processes run; it reads command lines only. The end of the
+        test ends what `search` finds, which also reads the working folder.
+        """
         table, found = process_table(), set()
         for pid, (_parent, _group, started) in table.items():
             with contextlib.suppress(OSError):
@@ -677,6 +740,100 @@ class RemoteControlCommands(unittest.TestCase):
                 if str(self.root).encode() in line and word.encode() in line:
                     found.add((pid, started))
         return found
+
+    def search(self) -> set[tuple[int, str]]:
+        """Return what the end of the test stops: every process that names this test's folder, every process that
+        works in it, and the children of each."""
+        return processes_in(self.root)
+
+    def end(self) -> None:
+        """End what the search finds, so that nothing is left writing in the folder when it goes."""
+        end_processes(self.search(), timeout=END_WAIT)
+
+
+class RemoteControlFolderSearch(RemoteControlFolder):
+    """The search of the end, proved without the pinned Codex.
+
+    The remote-control proofs run only in the built worker image, so this one runs everywhere: it starts a process
+    for each row of one table and asks both searches what they find. The rows that work in the folder are what the
+    end has to catch and what the command lines alone miss: a helper of the plugin fetch works in the folder while
+    its command line does not name it, whether it works in the folder itself or in a folder under it, and the
+    process such a helper starts belongs to the end too.
+    """
+
+    def test_the_end_ends_what_works_in_the_folder_and_its_children(self) -> None:
+        helper = self.root / "codex-home" / ".tmp" / "plugins-clone-1"
+        helper.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(prefix="ha-remote-control-outside-") as elsewhere:
+            outside = Path(elsewhere).resolve()
+            # Each row: what the process is, where it works, its command line, how many the command-line check finds,
+            # how many the search of the end finds. The process itself counts as one, a child it starts as another.
+            for label, working, arguments, by_lines, by_search in (
+                ("a helper of the plugin fetch, working in a folder under the test folder", helper,
+                 [sys.executable, "-c", WRITER], 0, 1),
+                ("a helper whose working folder is the test folder itself", self.root,
+                 [sys.executable, "-c", WRITER], 0, 1),
+                ("a helper that starts a child working outside the folder", helper,
+                 [sys.executable, "-c", PARENT_OF_A_CHILD], 0, 2),
+                ("a process that works outside the folder", outside,
+                 [sys.executable, "-c", WRITER], 0, 0),
+                ("a process whose command line names the folder", outside,
+                 [sys.executable, "-c", WRITER, str(self.root)], 1, 1),
+            ):
+                with self.subTest(case=label):
+                    started = self.keep(arguments, cwd=working, environment={"KEEP_WORKING": str(outside)})
+                    try:
+                        # A child that the helper starts needs a moment; wait until the search has found all it
+                        # will find.
+                        deadline = time.monotonic() + WAIT
+                        while len(self.search()) < by_search and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        lines = {pid for pid, _started in self.processes()}
+                        self.assertEqual(len(lines), by_lines, label)
+                        search = {pid for pid, _started in self.search()}
+                        self.assertEqual(len(search), by_search, f"{label}: {sorted(search)}")
+                        self.assertEqual(started[0] in lines, bool(by_lines), label)
+                        self.assertEqual(started[0] in search, bool(by_search), label)
+                        if by_search == 2:
+                            [child] = search - {started[0]}
+                            self.assertEqual(process_table()[child][0], started[0],
+                                             "the search did not follow the child")
+                    finally:
+                        # End the row while its helper still runs, so the search finds the helper's child too.
+                        end_processes(self.search() | {started}, timeout=END_WAIT)
+        # The end of the test itself: it ends what the search finds, so no writer is left in the folder. This helper
+        # lets SIGTERM pass, so the end has to stop it with SIGKILL and still not raise.
+        with self.subTest(case="the end of the test"):
+            clone = self.root / "codex-home" / ".tmp" / "plugins-clone-2"
+            clone.mkdir(parents=True)
+            started = self.keep([sys.executable, "-c", STUBBORN], cwd=clone)
+            deadline = time.monotonic() + WAIT
+            while not self.search() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.end()
+            self.assertFalse(pid_alive(started[0]), "the end of the test left a process that works in the folder")
+            # Nothing works in the folder any more, so the cleanup that removes the folder after the test needs no
+            # retry and hides nothing.
+            self.assertFalse(self.search(), "the search of the end still finds a process that works in the folder")
+
+    def keep(self, arguments: list[str], cwd: Path,
+             environment: dict[str, str] | None = None) -> tuple[int, str]:
+        """Start one process that stays for the check and return (pid, start time); the caller ends it."""
+        child = subprocess.Popen(arguments, cwd=cwd, env={**os.environ, **(environment or {})},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Wait until the process is in the process table, so the checks below do not race its start.
+        deadline = time.monotonic() + WAIT
+        while child.pid not in process_table() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return child.pid, process_table()[child.pid][2]
+
+
+@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
+class RemoteControlCommands(RemoteControlFolder):
+    """`codex remote-control start|pair|stop` in an empty home: no account, and no Home Assistant name.
+
+    Without an account the host runs and answers on its socket, but it cannot reach the ChatGPT service.
+    """
 
     def codex(self, *arguments: str) -> tuple[int, dict[str, Any] | None]:
         """Run one command; return its exit code and its one JSON object, or None when it printed nothing."""

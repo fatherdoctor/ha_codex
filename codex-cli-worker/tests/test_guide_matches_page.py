@@ -33,8 +33,8 @@ class GuideTests(unittest.TestCase):
 
 
 class HomeAssistantAccessDocsTests(unittest.TestCase):
-    """The docs a user reads say what 0.7 does with Home Assistant access: the key in the environment as in the
-    Claude add-on, the MCP server first and then the shell with `ha`, `curl` and `ha-ws`, the add-on's own Home
+    """The docs a user reads say what 0.7 does with Home Assistant access: the key in the environment,
+    the MCP server first and then the shell with `ha`, `curl` and `ha-ws`, the add-on's own Home
     Assistant tools gone, an automation edited in its YAML file, checked and reloaded, and a card for each command
     with the key in Ask for approval. Every check is scoped to the doc, section or paragraph the change wrote, so
     the test is red with the 0.6 docs and turns red when any one part of the change is taken out."""
@@ -45,9 +45,9 @@ class HomeAssistantAccessDocsTests(unittest.TestCase):
     # whole doc, the facts the new text must hold there, and the 0.6 text that must no longer be there.
     CASES = (
         ("codex-cli-worker/DOCS.md", ("section", "## How Codex works with Home Assistant"),
-         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`HA_URL`", "`ha`", "`curl`", "`ha-ws`", "Claude Code add-on",
-          "a user is asked", "no tools of its own for Home Assistant", "the card that asked before a save"),
-         ()),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`HA_URL`", "`ha`", "`curl`", "`ha-ws`",
+          "you see a card with the full command first", "edits automations directly in their YAML file"),
+         ("the card that asked before a save",)),
         ("codex-cli-worker/DOCS.md", ("section", "## Build an automation or add a device"),
          ("automations.yaml", "checks the automation alone", "reloads only that one", "reads the change back",
           "one card covers them", "A delete needs no check", "`ha core check`"),
@@ -57,39 +57,39 @@ class HomeAssistantAccessDocsTests(unittest.TestCase):
          ("with the `ha` command in", "shows a card before it runs"),
          ("like before a change to a device",)),
         ("README.md", ("section", "## What it does"),
-         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`", "Claude Code add-on",
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`",
           "codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant"),
          ()),
         ("README.md", ("section", "## An example, step by step"),
          ("automations.yaml", "`ha core check`", "keeps a copy", "checks and reloads"),
          ("asks to save the automation", "own automation editor", "Home Assistant saves the automation")),
         ("codex-cli-worker/README.md", ("section", "## Features"),
-         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`", "Claude Code add-on", "shows a card"),
+         ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`ha-ws`", "shows a card"),
          ()),
         ("docs/app-reference.md", ("section", "## Checks and dashboard changes"),
          ("first", "`ha`", "`curl`", "`ha-ws`"),
          ()),
         ("docs/app-reference.md", ("para", "Codex uses the Home Assistant MCP server first."),
-         ("Claude Code add-on", "a user is\nasked", "Home Assistant tools are gone", "`ha-ws`", "`ha core check`"),
+         ("in Ask for approval you get a permission card", "For operations MCP doesn't cover", "`ha-ws`", "`ha core check`"),
          ()),
         ("docs/app-reference.md", ("section", "### Changes to the house"),
          ("has no tools of its own for Home Assistant", "edited in its YAML file", "`ha core check`"),
          ("starts no Home Assistant tool server of its own",)),
         ("docs/app-reference.md", ("para", "**What it can reach.**"),
-         ("Since 0.7 the Supervisor token **is** in the shell's environment", "`SUPERVISOR_TOKEN` and `HA_TOKEN`"),
+         ("The Supervisor token is in the shell's environment", "`SUPERVISOR_TOKEN` and `HA_TOKEN`"),
          ("The Supervisor token is not in the shell's environment",)),
         ("docs/app-reference.md", None,
          ("an approval adds no credential a command did not already hold",),
          ("expose the Supervisor token to Codex",)),
         ("codex-cli-worker/VERIFICATION.md", ("para", "**Codex can check its own work in Home Assistant during a task:**"),
-         ("Claude Code add-on", "the key is in the environment"),
+         ("the key is in the environment",),
          ("no `HA_TOKEN` setting",)),
         ("codex-cli-worker/VERIFICATION.md", ("section", "## Task tools"),
          ("registers no tool server of its own", "shows a card before it runs"),
          ("registers a trusted `home_assistant` stdio MCP server for each task",
           "registers no tool server of its own for a task")),
         ("codex-cli-worker/VERIFICATION.md", ("section", "## Authentication"),
-         ("with the key in its environment", "Claude Code add-on"),
+         ("with the key in its environment",),
          ("for the two tools that manage apps",)),
         ("codex-cli-worker/VERIFICATION.md", ("section", "## Credential and recovery boundaries"),
          ("`SUPERVISOR_TOKEN`", "`HA_TOKEN`", "`HA_URL`", "a user is asked"),
@@ -123,6 +123,19 @@ class HomeAssistantAccessDocsTests(unittest.TestCase):
             for old in forbidden:
                 with self.subTest(doc=name, place=locator, old=old):
                     self.assertNotIn(old, part)
+
+    def test_no_document_names_the_other_addon(self):
+        """No Markdown document of the repository names the other add-on."""
+        pattern = re.compile(r"\bclaude\b", re.IGNORECASE)
+        found = []
+        for path in sorted(self.ROOT.rglob("*.md")):
+            if ".git" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if pattern.search(line):
+                    found.append(f"{path.relative_to(self.ROOT).as_posix()}:{lineno}")
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":

@@ -83,9 +83,7 @@ class ToolStartWaitTests(unittest.TestCase):
         answers_at = 15  # Seconds on a fake clock that starts with the chat; nothing sleeps.
         with patch.object(server.scheduling, "SCHEDULED_RUNS", True), patch.object(server, "read_options", dict):
             programs = {
-                "verification": server.verification_mcp_args(),
                 "data": server.data_mcp_args(),
-                "call": server.call_mcp_args(),
                 "scheduling": server.scheduling_mcp_args(),
                 "github": server.github_mcp_args(),
                 "Home Assistant MCP": hass_mcp.mcp_args({}, sys.executable),

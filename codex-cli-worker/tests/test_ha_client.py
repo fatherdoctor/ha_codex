@@ -120,9 +120,8 @@ class RestTests(unittest.TestCase):
     """REST calls go once to the Supervisor proxy; the ha_url option is never the worker's address."""
 
     def setUp(self):
-        """Give the worker a Supervisor token and an ha_url option that the worker must ignore."""
+        """Give the worker a Supervisor token."""
         self.enterContext(patch.dict(os.environ, {"SUPERVISOR_TOKEN": TOKEN}))
-        self.enterContext(patch.object(server, "read_options", return_value={"ha_url": "https://ha.example.test"}))
         self.request = self.enterContext(patch.object(ha_client.requests, "request"))
         self.request.return_value = Mock(status_code=200, text="")
 
@@ -219,7 +218,7 @@ class ReadLimitedTests(unittest.TestCase):
 
 
 class ServerCallerTests(unittest.TestCase):
-    """The server's two WebSocket callers keep their messages and take the strict login."""
+    """lookup_ha_users keeps its messages and takes the strict login."""
 
     def setUp(self):
         """Give the server a token."""
@@ -244,18 +243,6 @@ class ServerCallerTests(unittest.TestCase):
                     patch.object(ha_client.websocket, "create_connection", return_value=fake_socket(*LOGIN, reply)), \
                     self.assertRaisesRegex(RuntimeError, "did not return its user list"):
                 server.lookup_ha_users()
-
-    def test_dashboard_save_reports_home_assistant_error(self):
-        """save_lovelace_dashboard sends lovelace/config/save and returns Home Assistant's error text on failure."""
-        error = {"code": "invalid_format", "message": "bad view"}
-        connection = fake_socket(*LOGIN, {"id": 1, "type": "result", "success": False, "error": error})
-        with patch.object(server, "CONFIG_ROOT") as root, \
-                patch.object(ha_client.websocket, "create_connection", return_value=connection):
-            (root / "x").read_text.return_value = json.dumps({"data": {"config": {"views": []}}})
-            ok, message = server.save_lovelace_dashboard({"storage_file": ".storage/lovelace.x", "url_path": "x"})
-        self.assertEqual((ok, json.loads(message)), (False, error))
-        self.assertEqual(sent(connection)[1], {"type": "lovelace/config/save", "config": {"views": []},
-                                               "url_path": "x", "id": 1})
 
 
 if __name__ == "__main__":

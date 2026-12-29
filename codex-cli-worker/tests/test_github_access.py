@@ -13,6 +13,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -766,6 +768,102 @@ class PlantedServer:
         self.process.kill()
         self.process.wait()
         self.process.stdout.close()
+
+
+class GitHubServiceStatusRaceTests(unittest.TestCase):
+    """GitHubService.status and current_state read a consistent snapshot without blocking on service.lock."""
+
+    def test_status_does_not_tear_state_and_credential_on_concurrent_disconnect(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = gh.GitHubService(Path(folder))
+            service.store.write_credential("token", "synthetic-token", None)
+            service.store.write_state({
+                "account": {"login": "octocat"},
+                "repositories": [{"full_name": "octocat/home", "private": False, "push": True, "access": "Read and write"}],
+                "picked": ["octocat/home"],
+                "last_check": {"at": "2026-12-29T00:00:00+00:00", "state": "ok", "reason": ""},
+            })
+
+            original_read_state = service.store.read_state
+            disconnect_thread = None
+
+            def race_on_first_read():
+                nonlocal disconnect_thread
+                result = original_read_state()
+                if disconnect_thread is None:
+                    disconnect_thread = threading.Thread(target=service.disconnect, daemon=True)
+                    disconnect_thread.start()
+                    # If status() does not hold store.lock, disconnect() clears credential/state between reads.
+                    disconnect_thread.join(timeout=0.1)
+                return result
+
+            with patch.object(service.store, "read_state", side_effect=race_on_first_read):
+                snapshot = service.status()
+
+            assert disconnect_thread is not None
+            disconnect_thread.join(timeout=2)
+
+            if snapshot["state"] == "disconnected":
+                self.assertIsNone(snapshot["account"])
+                self.assertEqual(snapshot["repositories"], [])
+            else:
+                self.assertEqual(snapshot["state"], "ok")
+                self.assertEqual(snapshot["kind"], "token")
+                self.assertEqual(snapshot["account"], {"login": "octocat"})
+
+    def test_status_does_not_lose_flow_between_public_and_deadline_reads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = gh.GitHubService(Path(folder))
+
+            threads: list[threading.Thread] = []
+
+            class RacingFlow:
+                deadline = time.monotonic() + 300
+
+                @property
+                def public(self):
+                    t = threading.Thread(target=service.disconnect, daemon=True)
+                    threads.append(t)
+                    t.start()
+                    t.join(timeout=0.05)
+                    return {"status": "waiting_for_user", "user_code": "ABCD-EFGH2",
+                            "verification_uri": "https://github.com/login/device",
+                            "expires_at": "2026-12-29T01:00:00+00:00", "error": ""}
+
+                def cancel(self):
+                    pass
+
+            service.flow = RacingFlow()
+            snapshot = service.status()
+            for t in threads:
+                t.join(timeout=2)
+            self.assertEqual(snapshot["flow"]["status"], "waiting_for_user")
+            self.assertIn("expires_in", snapshot["flow"])
+
+    def test_status_answers_while_service_lock_is_held(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = gh.GitHubService(Path(folder))
+            entered = threading.Event()
+            release = threading.Event()
+
+            def hold_lock():
+                with service.lock:
+                    entered.set()
+                    release.wait(timeout=5)
+
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            holder.start()
+            self.assertTrue(entered.wait(timeout=2))
+            result_box: list[dict] = []
+            try:
+                reader = threading.Thread(target=lambda: result_box.append(service.status()), daemon=True)
+                reader.start()
+                reader.join(timeout=1.5)
+                self.assertFalse(reader.is_alive(), "status() blocked while service.lock was held")
+                self.assertEqual(result_box[0]["state"], "disconnected")
+            finally:
+                release.set()
+                holder.join(timeout=2)
 
 
 if __name__ == "__main__":

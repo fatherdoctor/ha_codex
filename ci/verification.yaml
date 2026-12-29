@@ -82,7 +82,6 @@ jobs:
           node codex-cli-worker/tests/browser_owner_view.cjs
           node codex-cli-worker/tests/browser_model_remember.cjs
           node codex-cli-worker/tests/browser_remote_paused.cjs
-          node codex-cli-worker/tests/browser_core_access.cjs
           node codex-cli-worker/tests/browser_parallel.cjs
           node codex-cli-worker/tests/browser_sched_limit.cjs
           node codex-cli-worker/tests/browser_terminal.cjs
@@ -140,7 +139,7 @@ jobs:
         run: docker run --rm --entrypoint sh verification-test -c '! command -v chromium-browser && ! test -e /opt/verification && ! test -e /browser.cjs'
       - name: Check the image has no /config folder
         # Since 0.6 Home Assistant's configuration is mapped at /homeassistant (CX-HA-PATH). Nothing in the image
-        # may create /config or a link there, so a stale path fails here as it fails in the Claude add-on.
+        # may create /config or a link there, so a stale path fails at build check time.
         run: docker run --rm --entrypoint sh verification-test -c '! test -e /config && ! test -L /config'
       - name: Check the terminal answers on a UNIX socket
         # The terminal has no port. A ttyd built without UNIX socket support stops at start, so no socket comes.
@@ -159,7 +158,7 @@ jobs:
           '
       - name: Smoke test packaged historical data tools
         run: |
-          docker run --rm --workdir / --entrypoint python3 verification-test -c 'import server, ha_data, ha_data_mcp; assert {tool["name"] for tool in ha_data_mcp.TOOLS} == {"history", "statistics", "exchange_info", "house_reference"}; assert {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS} == {"ask_owner", "report_failure"}; assert server.ha_data is not server.verification'
+          docker run --rm --workdir / --entrypoint python3 verification-test -c 'import server, ha_data, ha_data_mcp; assert {tool["name"] for tool in ha_data_mcp.TOOLS} == {"exchange_info"}; assert {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS} == {"ask_owner", "report_failure"}'
       - name: Test single-action user approvals through the packaged CLI
         # Runs in the built image, so it tests the Codex CLI and the requirements file that ship.
         # Bubblewrap needs namespace privileges that the runner's default container profile withholds.

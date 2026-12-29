@@ -397,8 +397,12 @@ let shownLogin = null;
 /** The address of the ChatGPT sign-in page, or "" unless the worker sent an https one. */
 function chatgptSignInUrl(auth) {
   if (!auth.verification_url) return "";
-  const url = new URL(auth.verification_url, location.href);
-  return url.protocol === "https:" ? url.href : "";
+  try {
+    const url = new URL(auth.verification_url, location.href);
+    return url.protocol === "https:" ? url.href : "";
+  } catch (_) {
+    return "";
+  }
 }
 /** A sign-in code in large letters, read out letter by letter after its name. */
 function signInCode(text, name = "Sign-in code") {

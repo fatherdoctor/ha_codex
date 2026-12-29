@@ -629,7 +629,6 @@ class ConversationTests(unittest.TestCase):
             patch.object(server, "CONFIG_ROOT", self.root),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
-            patch.object(server, "validate_changed_files", return_value=[]),
             patch.object(server.subprocess, "Popen", side_effect=codex),
             patch.object(server, "fire_ha_event", return_value=(True, "")),
             patch.object(server, "notify"), patch.object(server, "refresh_usage_status_async"),

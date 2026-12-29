@@ -231,14 +231,16 @@ class SignInTests(_Worker):
                 server.notify.reset_mock()
                 before = set(server.threading.enumerate())
                 server.start_codex_login_flow()
-                for _ in range(250):
-                    if server.auth_state.get("user_code"):
-                        break
-                    server.time.sleep(0.02)
-                self.assertEqual(server.auth_state.get("user_code"), "ABCD-EFGH2")
-                server.cancel_codex_login()
-                for started in set(server.threading.enumerate()) - before:
-                    started.join(timeout=10)
+                try:
+                    for _ in range(250):
+                        if server.auth_state.get("user_code"):
+                            break
+                        server.time.sleep(0.02)
+                    self.assertEqual(server.auth_state.get("user_code"), "ABCD-EFGH2")
+                finally:
+                    server.cancel_codex_login()
+                    for started in set(server.threading.enumerate()) - before:
+                        started.join(timeout=10)
                 server.notify.assert_not_called()
                 self.assertEqual(server.auth_state["status"], "canceled")
                 self.assertEqual(server.auth_state["user_code"], "")

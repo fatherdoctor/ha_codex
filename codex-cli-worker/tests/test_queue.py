@@ -460,7 +460,7 @@ class QueueTests(unittest.TestCase):
         running = self.create()
         queued = self.queue_chat("After the runner")
         # The background runner starts the next message itself when it ends.
-        with patch.object(server, "run_task"), patch.object(server.verification, "end"), patch.object(server, "finish_activity"):
+        with patch.object(server, "run_task"), patch.object(server, "finish_activity"):
             server.update_task(running, status="completed", session_id=self.session_id)
             server._run_background_task(running, "Review my automation", None, None)
         self.runner.assert_called_with(queued["task_id"], "After the runner")

@@ -578,8 +578,6 @@ function renderRemoteControl(rc) {
   let status = rc.message || rc.state || "Unknown";
   if (!rc.enabled && !remoteStopFailed(rc)) status = `Off. When on, this Home Assistant shows in the ChatGPT app as “${rc.configured_name}”.`;
   $("remote-control-status").textContent = status;
-  const address = rc.core_address;
-  $("remote-core-address").textContent = address ? address.url ? `Core address (${address.source}): ${address.url}` : address.error || "Core address unavailable." : "";
   $("remote-read-tools").textContent = rc.read_tools || "";
   showTextOrHide("remote-control-name-warning", rc.name_warning);
   showTextOrHide("remote-control-policy-warning", rc.policy_warning);
@@ -670,7 +668,7 @@ for (const [id, action, prepare] of [
       if (prepare && !(await prepare())) return;
       const data = await api(`remote-control/${action}`, {}, "POST", { limitMs: REMOTE_ACTION_LIMITS[action] });
       renderRemoteControl(data.remote_control);
-      $("settings-result").textContent = "";
+      settingsError("");
     }, settingsError);
     polls.remote.run().catch(settingsError);
   };
@@ -702,8 +700,6 @@ $("settings-button").onclick = async () => {
   haTheme();
   $("settings").showModal();
   $("settings-result").textContent = "";
-  $("agents").disabled = true;
-  $("save-agents").disabled = true;
   const results = await Promise.allSettled(
     [polls.login.run(), polls.github.run(), polls.remote.run(), loadAddonConfiguration()]);
   for (const result of results)

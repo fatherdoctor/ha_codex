@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import approvals
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
 
@@ -86,6 +87,25 @@ class ApprovalTests(unittest.TestCase):
             "reason": "Read sensor history", **fields,
         }})
         return self.records[-1]["approval_id"] if self.records else ""
+
+    def test_codex_never_inherits_legacy_call_access_from_the_worker(self):
+        """Older worker environments may still contain the retired server's connection settings."""
+        inherited = ("HA_CALL_CAPABILITY", "HA_CALL_SOCKET")
+        with patch.dict("os.environ", dict.fromkeys(inherited, "x")), \
+                patch.object(server, "read_options", return_value={}):
+            env = server.codex_env()
+        self.assertTrue(env.keys().isdisjoint(inherited))
+
+    def test_a_question_from_a_retired_tool_is_declined(self):
+        for name, tool in (("home_assistant_call", "call"), ("home_assistant_setup", "automation")):
+            with self.subTest(server=name):
+                self.start_session()
+                self.request(method=TOOL_APPROVAL, serverName=name, mode="form",
+                             message=f'Allow the {name} MCP server to run tool "{tool}"?',
+                             _meta={"codex_approval_kind": "mcp_tool_call", "tool_params": {}})
+                self.assertEqual(self.writer.messages()[-1]["result"]["action"], "decline")
+                self.assertFalse(self.records)
+                self.assertFalse(self.session.waiting_for_user())
 
     def test_initialize_then_thread_then_turn(self):
         """The transport waits for replies and explicitly routes approvals to the user."""
@@ -278,8 +298,8 @@ class ApprovalTests(unittest.TestCase):
         marks = [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
         raw = "a" + "".join(f"{chr(mark)}b" for mark in marks)
         shown = "a" + "".join(f"<U+{mark:04X}>b" for mark in marks)
-        tool = {"method": TOOL_APPROVAL, "serverName": "home_assistant_setup", "mode": "form",
-                "message": 'Allow the home_assistant_setup MCP server to run tool "device"?',
+        tool = {"method": TOOL_APPROVAL, "serverName": "home_assistant_mcp", "mode": "form",
+                "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
                 "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {"note": raw}}}
         file = {"path": raw, "diff": raw, "kind": {"type": "update", "move_path": raw}}
         for name, fields, read in [
@@ -307,17 +327,6 @@ class ApprovalTests(unittest.TestCase):
         for index, fields in enumerate([{"command": marks}, {"method": FILE_APPROVAL}]):
             self.request(request_id=index, **fields)
             self.assertFalse(self.records[-1]["can_allow"])
-
-    def test_a_finished_save_has_the_arguments_of_its_card(self):
-        """The worker finds the card of a finished save by its arguments, also when they hold a direction mark."""
-        arguments = {"note": f"Porch{chr(0x200F)} lamp"}
-        self.request(method=TOOL_APPROVAL, serverName="home_assistant_setup", mode="form",
-                     message='Allow the home_assistant_setup MCP server to run tool "device"?',
-                     _meta={"codex_approval_kind": "mcp_tool_call", "tool_params": arguments})
-        self.session.receive({"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn", "item": {
-            "id": "save", "type": "mcpToolCall", "server": "home_assistant_setup", "tool": "device",
-            "status": "completed", "arguments": arguments}}})
-        self.assertEqual(self.events[-1]["item"]["arguments"], json.loads(self.records[-1]["arguments"]))
 
     def test_only_a_new_file_can_be_allowed_with_an_empty_diff(self):
         """A new file with no content says so; a missing diff, or an empty one of another change, stays denied."""
@@ -399,9 +408,9 @@ class ApprovalTests(unittest.TestCase):
 
     def test_a_helper_request_is_declined_and_the_turn_goes_on(self):
         """A request from a helper of this chat gets a decline and one line, no card, and the answer still arrives."""
-        card = {"mode": "form", "serverName": "home_assistant_call", "_meta": {
+        card = {"mode": "form", "serverName": "home_assistant_mcp", "_meta": {
             "codex_approval_kind": "mcp_tool_call", "tool_params": {}},
-            "message": 'Allow the home_assistant_call MCP server to run tool "call"?'}
+            "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?'}
         command, tool = {"decision": "decline"}, {"action": "decline", "content": None, "_meta": None}
         cases = (("child", COMMAND_APPROVAL, {}, command), ("child", FILE_APPROVAL, {}, command),
                  ("child", TOOL_APPROVAL, card, tool), ("grandchild", COMMAND_APPROVAL, {}, command))
@@ -428,7 +437,7 @@ class ApprovalTests(unittest.TestCase):
         for name, tool, arguments, notice in (
                 ("codex_github", "github_push", push, "a push to GitHub waits for your answer"),
                 ("codex_github", "github_write", comment, "a text for GitHub waits for your answer"),
-                ("home_assistant_call", "call", {"service": "light.turn_on"}, "a step needs your yes")):
+                ("home_assistant_mcp", "call_service_tool", {"domain": "light", "service": "turn_on"}, "a step needs your yes")):
             with self.subTest(tool=tool):
                 self.start_session()
                 self.session.unattended = True
@@ -610,6 +619,7 @@ class ApprovalTests(unittest.TestCase):
     def test_reasoning_summary_stream_updates_one_activity_step_until_completion(self):
         """Summary deltas reach the live activity, while other turns and raw content do not."""
         server.start_activity("stream-test", "turn")
+        self.addCleanup(self.drop_stream_activity)
         self.session.on_event = lambda event: server.record_activity_event("stream-test", event)
         def receive(method, **fields):
             self.session.receive({"method": method, "params": {"threadId": "thread", "turnId": "turn", **fields}})
@@ -637,6 +647,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "done")
         self.assertNotIn("private-content", json.dumps(payload))
+
+    def drop_stream_activity(self):
         with server.lock:
             server.task_activity.pop("stream-test", None)
 
@@ -919,3 +931,11 @@ class SharedConnectionTests(unittest.TestCase):
         self.assertEqual([item.get("method") for item in writer.messages()],
                          ["initialize", "initialized", "thread/start", "turn/start"])
 
+    def test_question_fields_rejects_falsy_non_list_required(self):
+        for bad_required in (False, 0, ""):
+            with self.subTest(required=bad_required), self.assertRaises(ValueError):
+                approvals._question_fields({
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": bad_required,
+                })

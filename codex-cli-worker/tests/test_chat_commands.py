@@ -93,6 +93,7 @@ class ChatCommandTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.addCleanup(self.join)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.sent: list[dict] = []
         self.hold = self.silent = False
@@ -325,8 +326,8 @@ class ChatCommandTests(unittest.TestCase):
                 self.assertEqual(self.card(task_id)["This chat"], value)
                 saved = json.loads((server.get_task_dir(task_id) / "task.json").read_text(encoding="utf-8"))
                 self.assertEqual("token_usage" in saved, value != empty)
-        for path in ("/tasks", f"/tasks/{task_id}", "/status"):
-            self.assertNotIn("token_usage", self.client.get(path, headers=self.headers).get_data(as_text=True))
+                for path in ("/tasks", f"/tasks/{task_id}", "/status"):
+                    self.assertNotIn("token_usage", self.client.get(path, headers=self.headers).get_data(as_text=True))
 
     def test_the_card_shows_what_the_chat_runs_on_and_asks_codex_nothing(self):
         task_id = self.chat()

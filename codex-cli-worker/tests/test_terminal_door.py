@@ -220,7 +220,7 @@ class StartTests(unittest.TestCase):
         if prepare:
             prepare(server.TERMINAL_FOLDER)
         with patch.multiple(server, read_options=lambda: {}, make_worker_undumpable=lambda: True,
-                            write_full_access_requirements_at_start=lambda: None, refresh_core_address=lambda: None,
+                            write_full_access_requirements_at_start=lambda: None,
                             codex_version_status=lambda: {"version": "invented", "error": ""},
                             sandbox_readiness=first_sandbox), \
                 contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(FirstSandbox):
