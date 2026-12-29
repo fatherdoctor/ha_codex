@@ -69,7 +69,7 @@ Run commands from the repository root. The full `pytest` suite needs Linux
 [Testing](../CONTRIBUTING.md#testing). Tests under `codex-cli-worker/tests/ha`
 use real Home Assistant authentication.
 `python codex-cli-worker/tests/codex_verification_smoke.py` uses the pinned CLI and a local mock model
-endpoint to check MCP discovery and real entity-tool calls in both sandbox modes,
+endpoint to check tool discovery and one real `exchange_info` call in both sandbox modes,
 while confirming that shell socket connections remain denied. Set `HA_TEST_CODEX`
 to the pinned CLI binary when it is not at `/usr/local/bin/codex`. No model account
 or paid request is involved.

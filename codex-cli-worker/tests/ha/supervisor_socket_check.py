@@ -44,6 +44,9 @@ WORKER_APP = {
     "system_managed": False, "system_managed_config_entry": None, "log_format": "plain",
 }
 OTHER_APP = {**WORKER_APP, "name": "Other app", "slug": "core_other", "hostname": "core-other"}
+# A Core log longer than the 32768 bytes the view keeps, whose first and last lines differ, so the check can tell
+# the start of the log from the end. 11 + 39990 + 10 = 40011 bytes.
+LOG = "first line\n" + "x" * 39990 + "last line\n"
 
 
 class FakeSupervisor:
@@ -69,7 +72,7 @@ class FakeSupervisor:
         elif route == f"POST /addons/{SLUG}/stdin":
             self.pairings.append(json.loads(await request.read()))
         elif route == "GET /core/logs" and request.query.get("lines") == "100":
-            return web.Response(text="x" * 40000)
+            return web.Response(text=LOG)
         else:
             return web.json_response({"result": "error", "message": "Unknown route"}, status=404)
         return web.json_response({"result": "ok", "data": data})
@@ -118,7 +121,8 @@ async def check(folder):
     assert supervisor.pairings == [{"command": "set_api_token", "token": worker.api_token}], "wrong pairing"
     assert status == 200, (status, logs)
     assert headers["Cache-Control"] == "no-store"
-    assert logs == {"text": "x" * 32768, "truncated": True}, "the logs are not cut at 32768 bytes"
+    assert logs == {"text": LOG[-core_logs.KEEP_BYTES:], "truncated": True}, \
+        "the logs keep the newest 32768 bytes and report the cut, not the first lines"
     assert supervisor.requests == ["GET /addons", f"GET /addons/{SLUG}/info", f"POST /addons/{SLUG}/stdin",
                                    "GET /core/logs"], supervisor.requests
     assert not supervisor.with_authorization, supervisor.with_authorization

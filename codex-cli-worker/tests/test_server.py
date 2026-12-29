@@ -369,15 +369,13 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(config["schema"]["codex_model"], "str?")
 
     def test_home_assistant_api_url_defaults_to_core(self) -> None:
-        """An empty override must not invent a Core port before Supervisor discovery."""
+        """The option ha_url ships empty, and its description names HA_URL."""
         config = server.yaml.safe_load(
             (SERVER_PATH.parent / "config.yaml").read_text(encoding="utf-8")
         )
 
         self.assertEqual(config["options"]["ha_url"], "")
         self.assertEqual(server.DEFAULT_OPTIONS["ha_url"], "")
-        with patch.object(server, "core_address", server.CoreAddress()):
-            self.assertIsNone(server.codex_ha_url(config["options"]))
         translations = server.yaml.safe_load(
             (SERVER_PATH.parent / "translations" / "en.yaml").read_text(encoding="utf-8")
         )

@@ -6,7 +6,7 @@ removes or moves a tool fails here until the table and the app reference say so,
 all of them.
 
 A chat from the ChatGPT app gets no tools of this worker: Codex's own host reads config.toml, which holds only the Home
-Assistant MCP server (test_remote_paused.py). The app reference still has a column for the app, which docs_rows leaves out.
+Assistant MCP server (test_remote_paused.py). The app reference also has a column for the app, checked against that server.
 """
 from __future__ import annotations
 
@@ -64,16 +64,13 @@ WAYS_IN = {
         PAGE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info"),
         SERVICE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info")},
     "Work with a GitHub repository": {PAGE: ("codex_github.github_git",), SERVICE: ("codex_github.github_git",)},
-}
-
-WAYS_IN["Propose a schedule"] = {
-    PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
-    SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
-
-PENDING_WAYS_IN = {
-    # github_write is listed too while the owner has turned on pull requests or issues.
+    # github_write joins the tools of both ways in while the owner has turned on pull requests or issues; github_push is
+    # always listed, so its row stands here like the others.
     "Push to a GitHub repository": {
         PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",), "ChatGPT app": ()},
+    "Propose a schedule": {
+        PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
+        SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")},
 }
 
 
@@ -133,7 +130,7 @@ def tools_of(args: list[str]) -> set[str]:
 
 
 def table_tools(way: str) -> set[str]:
-    return {tool for row in (WAYS_IN | PENDING_WAYS_IN).values() for tool in row[way]}
+    return {tool for row in WAYS_IN.values() for tool in row[way]}
 
 
 def page_args() -> list[str]:
@@ -169,20 +166,19 @@ def task_started_by_service(prompt: str) -> dict:
 
 
 def table_row(request: str) -> list[str]:
-    """Return one row of WAYS_IN as the app reference writes its cells: the request, the page and the action."""
+    """Return the request and each route as the app reference writes them."""
     def cell(tools):
         return ", ".join(f"`{tool}`" for tool in tools)
     row = WAYS_IN[request]
-    return [request, cell(row[PAGE]), cell(row[SERVICE])]
+    app = tuple(tool for tool in row[PAGE] if tool.startswith(MCP))
+    return [request, cell(row[PAGE]), cell(app) if app else "not available", cell(row[SERVICE])]
 
 
 def docs_rows(section: str) -> list[list[str]]:
-    """Return the cells of the table in the app reference, without the ChatGPT app's column."""
+    """Return the cells of the table in the app reference."""
     rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
             for line in section.splitlines() if line.startswith("| ")]
-    header, *rows = rows
-    column = header.index("ChatGPT app") if "ChatGPT app" in header else len(header)
-    return [row[:column] + row[column + 1:] for row in rows]
+    return rows[1:]
 
 
 class WaysInTests(unittest.TestCase):
@@ -228,7 +224,7 @@ class WaysInTests(unittest.TestCase):
         asyncio.run(api.CodexCliApiClient(session, "http://worker", "token").start_task("Turn on a light"))
         self.assertEqual(session.request.call_args.args, ("POST", "http://worker/tasks"))
         self.assertRegex(chat_source(), r':\s*"tasks"')
-        for request, row in (WAYS_IN | PENDING_WAYS_IN).items():
+        for request, row in WAYS_IN.items():
             with self.subTest(request=request):
                 self.assertEqual(row[SERVICE], row[PAGE])
 

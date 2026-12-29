@@ -32,7 +32,6 @@ from functools import wraps
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple, TextIO
-from urllib.parse import urlparse
 
 import requests
 import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
@@ -58,8 +57,6 @@ import task_store
 import terminal_door
 import tool_threads
 import update_status
-from core_address import CoreAddress, probe_core
-import core_access as core_access_module
 import retention
 import schedule_api
 import scheduling
@@ -2515,13 +2512,6 @@ def record_activity_event(task_id: str, event: Any) -> None:
         item = event.get("item")
         if isinstance(item, dict):
             set_activity_base(task_id, "other_turn", after="session_setup")
-            if item.get("type") == "command_execution" and core_access_module.text_has_auth_response(
-                item.get("aggregated_output")
-            ):
-                with lock:
-                    record = task_activity.get(task_id)
-                    if record is not None:
-                        record["auth_response"] = True
             step = activity_step_from_item(item)
             if step is not None:
                 append_activity_step(task_id, step)
@@ -4476,46 +4466,6 @@ def auto_start_login_if_needed() -> None:
     )
 
 
-core_address = CoreAddress()
-core_access = core_access_module.CoreAccess(
-    state_path=lambda: DATA_ROOT / core_access_module.STATE_FILE,
-    create_notification=create_persistent_notification,
-    dismiss_notification=dismiss_persistent_notification,
-)
-
-
-def check_core_access(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Check whether Home Assistant Core counts failed sign-ins from this app's direct address or has blocked it."""
-    opts = read_options() if options is None else options
-    return core_access.check(codex_ha_url(opts), ha_token())
-
-
-def refresh_core_address(options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Read Supervisor metadata at startup and each actual task or relay launch."""
-    opts = read_options() if options is None else options
-    token = ha_token()
-    # No options: the ha_url option has no effect since 0.7.
-    value = core_address.refresh({}, token,
-                                 probe=probe_core if token else None,
-                                 retry_wait=(lambda: time.sleep(1)) if token else None)
-    source = value['source']
-    if source == 'fallback':
-        print(f"Core address source: verified fallback API probe on port {urlparse(value['url']).port}.", flush=True)
-    else:
-        print(f"Core address source: {source}.", flush=True)
-    check_core_access(opts)
-    return value
-
-
-def codex_ha_url(options: dict[str, Any]) -> str | None:
-    """Return Core's own address from the latest verified Supervisor discovery, for the check of a blocked address.
-
-    Codex does not get it: its HA_URL is the Supervisor proxy (codex_env). options are not read, because the ha_url
-    option has no effect since 0.7.
-    """
-    return core_address.snapshot({})['url']
-
-
 def codex_env() -> dict[str, str]:
     """Return the environment Codex processes run in.
 
@@ -4615,7 +4565,7 @@ Home Assistant configuration: @@CONFIG_ROOT@@
 
 Owner workspace instructions: if /addon_config/AGENTS.md exists, follow it. Codex has already loaded that file into this chat when the chat started, so never run a command to look for it or to read it. The owner can create, change or remove it at any time. When you call exchange_info, it says whether the file exists and when it last changed: read the file again only when its owner_instructions text says to.
 
-Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. The worker checks nothing after you finish: after you change a YAML file, run `ha core check`, and report its result in your answer.
+Treat this as a live Home Assistant config tree. Make focused edits, do not expose secrets, and validate changed YAML/JSON when practical. The worker checks nothing after you finish: after you change a YAML file, run `ha core check` before a reload or a restart and report its result in your answer, except for the edits to `automations.yaml`, `scripts.yaml` and `scenes.yaml` described in the built-in text at the end. A new `!include` always needs the full check.
 
 A message that you can answer from what you know and from this chat, for example a greeting, a number or a short question, needs no tool call and no command: answer it directly. Any other message needs session details first: before your first command, file change or tool call in a session (ask_owner and report_failure excepted), and when a message can refer to a file, a document or something that you cannot see in this chat (only exchange_info names the documents the user attached), call the home_assistant_data exchange_info tool once. It gives this message's backup folder, the state of the owner's instruction file, the documents and images the user attached, and notes on the local documentation and GitHub. Reuse that answer on later messages in the same session; call exchange_info again only before you change, move, or delete a file under @@CONFIG_ROOT@@ (each message has its own backup folder), when a later message can refer to an attached file or document, or when a [Home Assistant page] note says details changed. Follow its backups text before you change, move, or delete a file under @@CONFIG_ROOT@@. If exchange_info is not available, make no backup copy, and say in your answer that this change has no backup.
 
@@ -5640,6 +5590,26 @@ def record_background_start_failure(task_id: str, exc: Exception) -> None:
         )
 
 
+def fail_phone_holds_chat(task_id: str, exc: Exception) -> None:
+    """Record that the phone holds this chat's thread: the page's sentence takes the place of the raw error.
+
+    The raw error stays in the task log only. The message is kept in the chat: the page offers Take back, which
+    stops the host, sends the message and starts the host again.
+    """
+    record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
+    if task_cancellation_requested(task_id):
+        return
+    write_task_log(task_id, "worker", f"Remote Control holds this chat's thread ({redact(str(exc))}).")
+    result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
+    if not update_task(task_id, **result, completed_at=utc_now(), returncode=None, error="", phone_holds_chat=True):
+        return
+    # An automation that waits for the result gets one, as after any other failure.
+    ok, detail = fire_ha_event("codex_cli_task_result", {
+        "task_id": task_id, "codex_status": "failed", "returncode": None, **result, "response": result})
+    if not ok:
+        print(f"Codex task result event failed: {detail}", flush=True)
+
+
 # The live Codex process: one `codex app-server` stays up between messages and each
 # chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
 # process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
@@ -5753,6 +5723,10 @@ def run_live_exchange(
             open_thread=lambda params: live_thread(task_id, params))
         live_codex.attach(task_id, session)
     except codex_host.HostError as exc:
+        if PHONE_THREAD_HELD in str(exc):
+            # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
+            # sentence for the page; the raw error goes to the task log only.
+            raise PhoneHolds(exc) from exc
         write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
                                           "starting Codex for it.")
         return None
@@ -5864,6 +5838,23 @@ class LaunchRefused(Exception):
         self.cause = cause
         self.summary = summary
         self.detail_prefix = detail_prefix
+
+
+# The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
+# live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
+# raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
+# answer, starts the host again (take_back_chat).
+PHONE_THREAD_HELD = "already has an active writer"
+PHONE_HAS_CHAT = "Remote Control has this chat."
+PHONE_NOT_STOPPED = "Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept."
+
+
+class PhoneHolds(Exception):
+    """The chat's thread has an active writer: the phone holds the chat. run_task records the sentence, not the error."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
 
 
 def checkpoint(task_id: str) -> None:
@@ -5995,7 +5986,6 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     checkpoint(task_id)
     options = task_options(task_id)
     record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
-    refresh_core_address(options)
     record_before_state(task_id, options)
     checkpoint(task_id)
     backup_dir = make_backup_dir(task_id, task_dir, options)
@@ -6157,6 +6147,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
                          detail_prefix=refused.detail_prefix)
         return
+    except PhoneHolds as held:
+        # The phone holds this chat's thread. The page keeps the message and offers Take back.
+        fail_phone_holds_chat(task_id, held.cause)
+        return
     set_activity_base(task_id, "answer_processing")
     approval_session, returncode, timed_out, stalled, lifecycle_error = ended
     task_dir, final_file = prepared.task_dir, prepared.final_file
@@ -6171,6 +6165,10 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
     if task_cancellation_requested(task_id):
         return
     if lifecycle_error is not None and not approval_session.turn_id:
+        if PHONE_THREAD_HELD in str(lifecycle_error):
+            # A process of its own met the phone's hold, for example with warm_start off.
+            fail_phone_holds_chat(task_id, lifecycle_error)
+            return
         fail_task_launch(
             task_id,
             lifecycle_error,
@@ -6667,14 +6665,12 @@ def _run_background_task(
             tool_threads.CHATS.release(task_id)
         with lock:
             result = tasks.get(task_id, {}).get("status")
-            check_access = core_access_module.exchange_had_auth_response(task_activity.get(task_id))
         record_diagnostic("finish", task_id, {"completed": "done", "waiting_for_input": "done", "cancelled": "stopped",
                                      "failed": "failed"}.get(result, "unknown"))
         finish_activity(task_id)
         remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
         start_next_queued(release=task_id)
-        if check_access:
-            check_core_access()
+        start_host_after_take_back(task_id)
         try:
             cleanup_backups()
         except Exception as exc:
@@ -6753,7 +6749,7 @@ def open_turn(task_id: str, task: dict[str, Any], turn: dict[str, Any], settings
         cancellation_event_emitted=False, turns=turns,
         current_turn_id=turn["turn_id"], history_incomplete=incomplete,
         reply_history=reply_history, summary="", question="", choices=[], details="",
-        error="", started_at="", completed_at="", returncode=None,
+        error="", started_at="", completed_at="", returncode=None, phone_holds_chat=False,
         changes={}, validation_errors=[], lovelace_results=[], attachments=[],
         config_check=dict(EMPTY_CONFIG_CHECK), recovery_files=[], backups=[],
         verification=[], verification_attachments=[], approvals=[],
@@ -7006,8 +7002,10 @@ SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduli
 
 
 def render_index() -> str:
-    """Return the chat page; while scheduled runs are off, without the markup that belongs to them."""
+    """Render the chat page with the features available in this version."""
     page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+    if not remote_control_supervisor.available:
+        page = page.replace("<html ", "<html data-remote-paused ", 1)
     if scheduling.SCHEDULED_RUNS:
         return page.replace("<!-- scheduling:begin -->", "").replace("<!-- scheduling:end -->", "")
     return SCHEDULING_MARKUP.sub("", page)
@@ -7082,7 +7080,6 @@ def status() -> Response:
             "remote_control": remote_control_summary(),
             "github": github_service.status(),
             "full_access": full_access_payload(),
-            "core_access": core_access.snapshot(),
         }
     )
 
@@ -8110,7 +8107,7 @@ def stop_remote_control_for_sign_out() -> None:
     """Stop the host, if it is on, before Codex signs out; a stop that fails never keeps the owner signed in."""
     try:
         if remote_control_supervisor.enabled():
-            remote_control_supervisor.stop_for_sign_out()
+            remote_control_supervisor.stop_keeping_choice()
     except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
         print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
@@ -8135,7 +8132,6 @@ def get_remote_control() -> Response:
     token. Nobody else gets the pairing code.
     """
     state = dict(remote_control_supervisor.snapshot())
-    state["core_address"] = core_address.snapshot({})  # The ha_url option has no effect.
     state["read_tools"] = REMOTE_CHAT_TOOLS
     state["policy_warning"] = remote_control_refusal()
     if state["policy_warning"] and state["enabled"]:
@@ -8279,12 +8275,15 @@ def get_update_status() -> Response:
 def change_remote_control(action: str) -> Response | tuple[Response, int]:
     """Turn remote control on or off, ask for a new pairing code, or save its machine name.
 
-    Only from an administrator on the app page, never with the API token. A step that failed answers 409, and so do
-    start and pair while the app option codex_sandbox is read-only; stop always works.
+    Only from an administrator on the app page, never with the API token. Outside beta, stop remains available
+    so a user can clear the saved choice. Failures and disallowed actions answer 409.
     """
     admin, refusal = ingress_admin()
     if admin is None:
         return jsonify({"ok": False, "error": refusal}), 403
+    if action in ("start", "pair", "name") and not remote_control_supervisor.available:
+        state = remote_control_supervisor.snapshot()
+        return jsonify({"ok": False, "error": remote_host.UNAVAILABLE, "remote_control": state}), 409
     if action == "name":
         return rename_remote_control()
     if action in ("start", "pair") and (refusal := remote_control_refusal()):
@@ -8308,6 +8307,78 @@ def change_remote_control(action: str) -> Response | tuple[Response, int]:
     if problem:
         return jsonify({"ok": False, "error": problem, "remote_control": state}), 409
     return jsonify({"ok": True, "remote_control": state})
+
+
+# The chats whose Take back is under way: the host stays down until the last of them has its answer.
+taken_back: set[str] = set()
+
+
+def start_host_after_take_back(task_id: str) -> None:
+    """Start the host again once the chat that was taken back is done, if the saved choice is still on."""
+    with lock:
+        if task_id not in taken_back:
+            return
+        taken_back.discard(task_id)
+        if taken_back:
+            return
+    if not remote_control_refusal():
+        remote_control_supervisor.resume()
+
+
+def send_held_message(task_id: str) -> None:
+    """Run the message that the phone's hold stopped, in its own place, with its files, mode and command."""
+    with lock:
+        task = tasks[task_id]
+        turns = task_turns(task)
+        held = turns.pop()
+        kept = {key: value for key, value in held.items()
+                if key not in TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
+        # open_turn adds the exchange and its reply again, so both leave the record it starts from.
+        before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
+        prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")
+        open_turn(task_id, before, {**new_turn(held["message"]), **kept},
+                  task.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS))
+    start_background_task(task_id, prompt, session_id=session_id, reply=held["message"])
+
+
+@app.post("/tasks/<task_id>/take-back")
+@require_auth
+@require_ingress
+def take_back_chat(task_id: str) -> Response | tuple[Response, int]:
+    """Take this chat back from the phone: stop the host, send the kept message, and start the host after its answer.
+
+    Only an administrator on the page may press it, as for Turn off. The order matters: a host that stops in good
+    order saves its loaded chats and loads them again at its start, so a host that started first could take the chat
+    again. The worker does all of it, so the host comes back also when the page is closed (_run_background_task).
+    While the phone's turn runs, the host may wait up to 60 seconds for it, but the stop has
+    remote_host.STOP_SECONDS. When the host does not stop in time the cause is not seen: the page says so, the
+    message stays and the host starts again.
+    """
+    admin, refusal = ingress_admin("take this chat back from Remote Control")
+    if admin is None:
+        return jsonify({"ok": False, "error": refusal}), 403
+    with lock:
+        task = tasks.get(task_id)
+        if task is None:
+            return jsonify({"ok": False, "error": "This chat does not exist."}), 404
+        if not task.get("phone_holds_chat") or task.get("status") != "failed":
+            return jsonify({"ok": False, "error": "Remote Control does not have this chat now."}), 409
+        if full_locked(task_id):
+            return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
+        # The place is taken before the stop, so no other message can take it and a second press is refused.
+        active_task_runners.add(task_id)
+        taken_back.add(task_id)
+    error, code = PHONE_NOT_STOPPED, 409
+    try:
+        if remote_control_supervisor.stop_keeping_choice()["state"] == "off":
+            send_held_message(task_id)
+            return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
+    except Exception as exc:
+        record_background_start_failure(task_id, exc)
+        error, code = "Could not send the message. Try again.", 500
+    start_next_queued(release=task_id)
+    start_host_after_take_back(task_id)
+    return jsonify({"ok": False, "error": error}), code
 
 
 def full_access_payload() -> dict[str, Any]:
@@ -8418,27 +8489,6 @@ def restart_remote_control() -> None:
     if remote_control_supervisor.enabled() and not remote_control_refusal():
         remote_control_supervisor.stop()
         remote_control_supervisor.start()
-
-
-@app.get("/core-access")
-@require_auth
-def get_core_access() -> Response:
-    """Return whether Home Assistant blocks the app, whether this person can lift that, and the last repair."""
-    return jsonify({"ok": True, **core_access.page_view(ingress_admin("restore access")[0] is not None)})
-
-
-@app.post("/core-access/restore")
-@require_auth
-@require_ingress
-def restore_core_access() -> Response | tuple[Response, int]:
-    """Lift Home Assistant's block of this app and restart Home Assistant: only an administrator on the app page."""
-    admin, refusal = ingress_admin("restore access")
-    if admin is None:
-        return jsonify({"ok": False, "error": refusal}), 403
-    payload = request.get_json(silent=True)
-    address = payload.get("address") if isinstance(payload, dict) else None
-    code, reply = core_access.start_restore(address, admin["user_id"], codex_ha_url(read_options()), ha_token())
-    return jsonify({"ok": code == 200, **reply}), code
 
 
 @app.post("/tasks/<task_id>/reply")
@@ -8757,7 +8807,6 @@ def main() -> None:
     write_full_access_requirements_at_start()
     apply_interaction_limit(read_options())
     interaction_logs.close_abandoned()
-    refresh_core_address()
     version = codex_version_status()
     sandbox = sandbox_readiness()
     if version["version"]:

@@ -82,7 +82,7 @@ class LaunchParityTests(unittest.TestCase):
             "sandbox_readiness": {"required": False, "ready": True},
         }
         quiet = ("record_diagnostic", "write_task_log", "update_task", "note_task_sign_in", "start_activity",
-                 "refresh_core_address", "start_phase")
+                 "start_phase")
         with ExitStack() as stack:
             # Beginning an exchange saves the chat through the store, so the store's folders are the test's own.
             stack.enter_context(isolated_app_folders(server, temp))
