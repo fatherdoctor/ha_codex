@@ -1822,13 +1822,13 @@
             "result": "skipped",
             "warnings": ""
           },
-          "details": "Codex exited before writing the final response file (returncode=1).",
+          "details": "Codex stopped before it answered.",
           "lovelace_results": [],
           "question": "",
           "recovery_files": [],
           "response": {
             "choices": [],
-            "details": "Codex exited before writing the final response file (returncode=1).",
+            "details": "Codex stopped before it answered.",
             "question": "",
             "status": "failed",
             "summary": "Codex timed out after 1 seconds."
@@ -1869,7 +1869,7 @@
       },
       "created_at": "<time>",
       "current_turn_id": "<turn-1>",
-      "details": "Codex exited before writing the final response file (returncode=1).",
+      "details": "Codex stopped before it answered.",
       "error": "Codex timed out after 1 seconds.",
       "lovelace_results": [],
       "page_instructions": true,
@@ -1915,7 +1915,7 @@
       "created_at": "<time>",
       "current_turn_id": "<turn-1>",
       "deletion_warning": null,
-      "details": "Codex exited before writing the final response file (returncode=1).",
+      "details": "Codex stopped before it answered.",
       "error": "Codex timed out after 1 seconds.",
       "history_incomplete": false,
       "lovelace_results": [],
@@ -1950,7 +1950,7 @@
             "warnings": ""
           },
           "created_at": "<time>",
-          "details": "Codex exited before writing the final response file (returncode=1).",
+          "details": "Codex stopped before it answered.",
           "error": "Codex timed out after 1 seconds.",
           "execution_settings": {
             "fast": null,
@@ -2017,7 +2017,7 @@
       },
       "created_at": "<time>",
       "current_turn_id": "<turn-1>",
-      "details": "Codex exited before writing the final response file (returncode=1).",
+      "details": "Codex stopped before it answered.",
       "error": "Codex timed out after 1 seconds.",
       "lovelace_results": [],
       "page_instructions": true,
@@ -2050,7 +2050,7 @@
             "warnings": ""
           },
           "created_at": "<time>",
-          "details": "Codex exited before writing the final response file (returncode=1).",
+          "details": "Codex stopped before it answered.",
           "error": "Codex timed out after 1 seconds.",
           "execution_settings": {
             "fast": null,

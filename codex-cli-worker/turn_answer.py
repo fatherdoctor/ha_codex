@@ -16,6 +16,9 @@ from typing import Any
 # The longest plain-text answer the page keeps.
 ANSWER_MAX_LENGTH = 20000
 
+# What the page says when a run left no answer file.
+MISSING_ANSWER = "Codex stopped before it answered."
+
 # One Markdown code fence around the whole answer, with an optional language name such as json.
 OLD_ANSWER_FENCE = re.compile(r"```[A-Za-z]*\n(.*)\n```", re.DOTALL)
 
@@ -42,7 +45,8 @@ def old_style_answer(text: str) -> dict[str, Any] | None:
 def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
     """Return Codex's final answer from its output file, or a stand-in when the file is missing.
 
-    The answer is plain text, or for an older thread a JSON object (old_style_answer).
+    The answer is plain text, or for an older thread a JSON object (old_style_answer). The exit code only sets the
+    status: the page shows the summary and the details, and the task keeps the code in a field of its own.
     """
     if not final_file.exists():
         log_tail = ""
@@ -51,8 +55,8 @@ def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
             log_tail = log_file.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
         return {
             "status": "failed" if returncode else "completed",
-            "summary": f"Codex exited before writing the final response file (returncode={returncode}).",
-            "details": log_tail or f"returncode={returncode}",
+            "summary": MISSING_ANSWER,
+            "details": log_tail,
         }
     raw = final_file.read_text(encoding="utf-8", errors="replace").strip()
     old_style = old_style_answer(raw)
@@ -61,7 +65,7 @@ def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
     return {
         "status": "failed" if returncode else "completed",
         "summary": raw[:ANSWER_MAX_LENGTH] or "Codex finished without an answer.",
-        "details": f"returncode={returncode}" if returncode else "",
+        "details": "",
     }
 
 
