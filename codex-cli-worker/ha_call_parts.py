@@ -193,3 +193,50 @@ def changed_entities(answer):
         return []
     ids = [item.get("entity_id") for item in answer if isinstance(item, dict)]
     return [entity for entity in ids if isinstance(entity, str)][:MAX_CHANGED_REPORTED]
+
+
+def supervisor_data(response):
+    """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, dict):
+        raise AppAnswered({"status": "failed", "message": "The Supervisor returned an invalid answer"})
+    return data
+
+
+def app_fields(app, names):
+    """Return the named fields of one app: a text cut at MAX_APP_FIELD_CHARS, a number, true, false or null."""
+    return {name: value if value is None or isinstance(value, (bool, int, float))
+            else str(value)[:MAX_APP_FIELD_CHARS] for name in names for value in (app.get(name),)}
+
+
+def log_tail(raw):
+    """Return (text, cut): the last MAX_LOG_BYTES of the log, shortened from its start until its JSON form fits."""
+    cut = len(raw) > MAX_LOG_BYTES
+    text = raw[-MAX_LOG_BYTES:].decode("utf-8", "replace")
+    # Quotes, line ends and color codes grow in a JSON string; the answer must still fit the bridge's line.
+    while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
+        text, cut = text[len(text) // 8 + 1:], True
+    return text, cut
+
+
+
+def readback_warning(rows, expected):
+    """Return a message for Codex when a readback did not confirm the requested state, else None."""
+    problems = []
+    for row in rows:
+        want = expected.get(row["entity_id"])
+        outcome = readback_outcome(row, want)
+        if outcome == "unread":
+            problems.append(f"{row['entity_id']} could not be read back")
+        elif outcome == "changing":
+            problems.append(f"{row['entity_id']} is {row['state']} (still changing toward {want})")
+        elif outcome == "mismatch":
+            problems.append(f"{row['entity_id']} is {row['state']} (requested {want})")
+    if not problems:
+        return None
+    return (f"The readback within {READBACK_TIMEOUT_SECONDS:g} s did not confirm the requested state: "
+            + "; ".join(problems) + ". Tell the user the state that was read back.")

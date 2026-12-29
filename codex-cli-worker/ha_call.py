@@ -53,6 +53,7 @@ import re
 import socketserver
 import threading
 import time
+from types import FunctionType
 from pathlib import Path
 
 import requests
@@ -65,9 +66,20 @@ from ha_call_parts import (
     ON_OFF_DOMAINS, RESPONSE_DOMAINS, RESPONSE_REQUIRED, RESPONSE_UNSUPPORTED, SERVICE_OUTCOMES,
     answer_with_readback, changed_entities, chosen_option, contradicts_readback, dims_to_zero, expected_state,
     needs_response, note_entry, readback_line, readback_outcome, refuses_response, response_data, state_words,
+    supervisor_data, app_fields, log_tail, readback_warning,
 )
 from ha_setup_mcp import PROMPT_TOOLS, READ_TOOLS
 from relay_reads import ATTRIBUTES, PRIVATE, fetch_states, password_state
+
+# Keep lookups in this module so callers can replace its names as before the split.
+(answer_with_readback, changed_entities, chosen_option, contradicts_readback, dims_to_zero, expected_state,
+ needs_response, note_entry, readback_line, readback_outcome, refuses_response, response_data, state_words,
+ supervisor_data, app_fields, log_tail, readback_warning) = (
+    FunctionType(function.__code__, globals(), function.__name__, function.__defaults__, function.__closure__)
+    for function in (answer_with_readback, changed_entities, chosen_option, contradicts_readback, dims_to_zero,
+                     expected_state, needs_response, note_entry, readback_line, readback_outcome, refuses_response,
+                     response_data, state_words, supervisor_data, app_fields, log_tail, readback_warning)
+)
 
 SERVICE_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 TARGET_KEYS = frozenset({"entity_id", "device_id", "area_id", "floor_id", "label_id"})
@@ -124,24 +136,6 @@ MAX_APP_FIELD_CHARS = 500
 MAX_LOG_BYTES = 20000
 # The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
 MAX_APP_ANSWER_BYTES = 48000
-
-def readback_warning(rows, expected):
-    """Return a message for Codex when a readback did not confirm the requested state, else None."""
-    problems = []
-    for row in rows:
-        want = expected.get(row["entity_id"])
-        outcome = readback_outcome(row, want)
-        if outcome == "unread":
-            problems.append(f"{row['entity_id']} could not be read back")
-        elif outcome == "changing":
-            problems.append(f"{row['entity_id']} is {row['state']} (still changing toward {want})")
-        elif outcome == "mismatch":
-            problems.append(f"{row['entity_id']} is {row['state']} (requested {want})")
-    if not problems:
-        return None
-    return (f"The readback within {READBACK_TIMEOUT_SECONDS:g} s did not confirm the requested state: "
-            + "; ".join(problems) + ". Tell the user the state that was read back.")
-
 
 class CallRefused(ValueError):
     """A request the worker will not send to Home Assistant; the message says why, for Codex."""
@@ -247,34 +241,6 @@ def parse_app_request(tool, arguments):
             raise CallRefused("backup must be true or false")
         options["backup"] = arguments["backup"]
     return action, slug, options
-
-
-def supervisor_data(response):
-    """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
-    try:
-        answer = response.json()
-    except ValueError:
-        answer = None
-    data = answer.get("data") if isinstance(answer, dict) else None
-    if not isinstance(data, dict):
-        raise AppAnswered({"status": "failed", "message": "The Supervisor returned an invalid answer"})
-    return data
-
-
-def app_fields(app, names):
-    """Return the named fields of one app: a text cut at MAX_APP_FIELD_CHARS, a number, true, false or null."""
-    return {name: value if value is None or isinstance(value, (bool, int, float))
-            else str(value)[:MAX_APP_FIELD_CHARS] for name in names for value in (app.get(name),)}
-
-
-def log_tail(raw):
-    """Return (text, cut): the last MAX_LOG_BYTES of the log, shortened from its start until its JSON form fits."""
-    cut = len(raw) > MAX_LOG_BYTES
-    text = raw[-MAX_LOG_BYTES:].decode("utf-8", "replace")
-    # Quotes, line ends and color codes grow in a JSON string; the answer must still fit the bridge's line.
-    while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
-        text, cut = text[len(text) // 8 + 1:], True
-    return text, cut
 
 
 class HomeAssistantCall:
