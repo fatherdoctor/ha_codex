@@ -77,7 +77,7 @@ class AddressTests(unittest.TestCase):
         self.assertFalse(session.trust_env)
         args, kwargs = session.get.call_args
         self.assertEqual(args, (core_address.INFO_URL,)); self.assertFalse(kwargs['allow_redirects'])
-        self.assertEqual(kwargs['timeout'], (3, 5)); self.assertEqual(kwargs['headers'], {'Authorization': 'Bearer synthetic-supervisor'})
+        self.assertEqual(kwargs['timeout'], (3, 5)); self.assertEqual(kwargs['headers'], {'Authorization': 'Bearer ' + 'synthetic-supervisor'})
         response.iter_content.return_value = [b'x' * 65537]
         with patch.object(core_address.requests, 'Session', return_value=client), self.assertRaises(ValueError):
             core_address.fetch_info('synthetic-supervisor')
