@@ -164,7 +164,8 @@ These are the steps in Ask for approval, the default mode.
 4. If you do not like it, ask Codex to undo it. It puts the earlier copy of the file back, then checks and reloads.
 
 For a change in a file, Codex is told to save the earlier copy first, and the chat lists the copies that were saved.
-Codex is told to check YAML changes. The app runs no check of its own when the turn ends.
+For a new `!include` or a YAML file other than `automations.yaml`, `scripts.yaml` and `scenes.yaml`, Codex is told to
+run `ha core check`. The app runs no check of its own when the turn ends.
 
 Screenshots of these screens are in [screenshots/SCREENSHOTS.md](screenshots/SCREENSHOTS.md).
 
