@@ -106,6 +106,11 @@ from routes_chats_parts import ChatRoutesParts  # noqa: F401
 from routes_chats import ChatRoutes  # noqa: F401
 from routes_control import ControlRoutes  # noqa: F401
 from routes_worker import WorkerRoutes  # noqa: F401
+from message_session import ExchangeEnd, LOADED_ONCE, MessageSession, PROMPT_KINDS, STATUS_TOOLS  # noqa: F401
+from message_session_parts import MessageSessionParts  # noqa: F401
+from message_stop import MessageStop  # noqa: F401
+from message_run import Cancelled, LaunchRefused, MessageRun, PhoneHolds, PreparedExchange  # noqa: F401
+from message_queue import MessageQueue  # noqa: F401
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -1390,455 +1395,6 @@ page_message = run_words_engine.page_message
 PAGE_INSTRUCTIONS = build_page_instructions()  # for callers that read it at import; the send paths call the function
 
 
-def reader_thread(task_id: str, stream_name: str, handle) -> None:
-    """Copy one Codex output stream to the task log, line by line, until it closes.
-
-    The app-server session reads stdout itself (AppServerSession.read); this
-    thread only copies stderr.
-    """
-    for line in iter(handle.readline, ""):
-        if not line:
-            break
-        write_task_log(task_id, stream_name, line)
-
-
-PROMPT_KINDS = ("command", "command_input", "file_change", "other")
-
-
-def count_new_prompts(counts: Any, records: list[dict[str, Any]], previous: dict[str, Any]) -> dict[str, int]:
-    """Add each newly announced permission request to the conversation's prompt counts by kind.
-
-    The counts belong to the whole conversation (every exchange of the task),
-    so the end-to-end test can read how many prompts one scripted session raised.
-    """
-    totals = {kind: 0 for kind in PROMPT_KINDS}
-    if isinstance(counts, dict):
-        for kind in PROMPT_KINDS:
-            value = counts.get(kind)
-            totals[kind] = value if isinstance(value, int) and value >= 0 else 0
-    for item in records:
-        if item["approval_id"] not in previous:
-            kind = item.get("prompt_kind") if item.get("prompt_kind") in PROMPT_KINDS else "other"
-            totals[kind] += 1
-    totals["total"] = sum(totals[kind] for kind in PROMPT_KINDS)
-    return totals
-
-
-def build_app_server_args() -> list[str]:
-    """Start the bidirectional CLI transport that the page uses for every permission mode.
-
-    The two approval flags are Default's values for the process. Each thread and
-    turn then sends its own mode's sandbox, approval policy and reviewer
-    (task_mode_settings), and those replace them, so a chat gets only its mode's
-    settings. Scheduled runs start with the same tools as page chats. Both get
-    the Home Assistant MCP server when its option is on (hass_mcp.py).
-    """
-    return [CODEX_BINARY, "app-server", "--config", 'approval_policy="on-request"',
-            "--config", 'approvals_reviewer="user"',
-            *data_mcp_args(), *scheduling_mcp_args(), *github_mcp_args(),
-            *hass_mcp.mcp_args(read_options(), sys.executable)]
-
-
-def bind_chat_thread(task_id: str, thread_id: Any) -> None:
-    """Bind a Codex thread to the task's chat, and log one line when the map refuses it.
-
-    A refused thread leaves the chat's tools answering "No running exchange", so the log says why.
-    """
-    if not tool_threads.CHATS.bind(task_id, thread_id):
-        print(f"Tool requests of thread {str(thread_id)[:64]!r} are not bound to task {task_id}: the id is not a "
-              "lower-case Codex thread id, or another chat holds the thread.", flush=True)
-
-
-def is_live_summary_update(event: dict[str, Any]) -> bool:
-    """Tell whether an event is a streamed update of a reasoning summary.
-
-    Each update holds the whole summary so far, so writing every one to codex.log would repeat the text once for each
-    delta. The completed item still writes the final text to the log one time.
-    """
-    item = event.get("item")
-    return event.get("type") == "item.updated" and isinstance(item, dict) and item.get("type") == "reasoning"
-
-
-def shared_policy_fields(sandbox: str) -> dict[str, Any]:
-    """Return the sandboxPolicy of one sandbox mode, without the writable folders (turn_policy adds them)."""
-    if sandbox == "danger-full-access":
-        return {"type": "dangerFullAccess"}
-    return {"type": "readOnly" if sandbox == "read-only" else "workspaceWrite", "networkAccess": False}
-
-
-def turn_policy(task_id: str, settings: dict[str, str], *folders: Path) -> dict[str, Any]:
-    """Return the policy fields of a chat's turn for its mode's settings (protected_policy.mode_settings).
-
-    turn/start and thread/settings/update take the same fields; review/start has none, so a review on the shared host
-    gets them by a settings update first. folders are the private folders of one exchange, such as its backup folder;
-    an update names none, because it holds for later turns and a folder that is gone makes every command fail.
-    """
-    policy = shared_policy_fields(settings["sandbox"])
-    if settings["sandbox"] == "workspace-write":
-        private = [root for folder in (*folders, chat_files_dir(task_id)) for root in private_writable_root(folder)]
-        # The memory folder is last: it opens a folder that .codex closes.
-        policy["writableRoots"] = [*task_writable_roots(), *private, *memory_home.root(CONFIG_ROOT)]
-    return {"sandboxPolicy": policy, "approvalPolicy": settings["approval_policy"],
-            "approvalsReviewer": settings["approvals_reviewer"]}
-
-
-def thread_load_params(settings: dict[str, str]) -> dict[str, Any]:
-    """Return the fields that thread/start and thread/resume take for a chat of the page in this mode."""
-    return {"cwd": codex_workdir(), "sandbox": settings["sandbox"], "approvalPolicy": settings["approval_policy"],
-            "approvalsReviewer": settings["approvals_reviewer"],
-            # Sent on resume too: Codex keeps the first value in the thread, but uses this one after a compaction.
-            "developerInstructions": build_page_instructions()}
-
-
-def create_approval_session(
-    task_id: str, proc: subprocess.Popen | None, prompt: str, final_file: Path,
-    session_id: str | None, session_holder: dict[str, str], options: dict[str, Any],
-    status_calls: list[dict[str, Any]] | None = None,
-    open_thread: Callable[[dict[str, Any]], tuple[str, subprocess.Popen]] | None = None,
-) -> AppServerSession:
-    """Bind one app-server exchange to its task and live activity, with secret values redacted.
-
-    Each usable ask_owner or report_failure call of the turn is added to status_calls.
-
-    Without open_thread the session owns proc, a process for this one exchange. With it, proc is None:
-    open_thread(thread_params) loads the chat's thread in the live process of codex_host and returns the thread id
-    and that process (it raises codex_host.HostError when it cannot), and the session sends only the turn.
-    """
-    with lock:
-        task = tasks.get(task_id, {})
-        turn_id = str(task.get("current_turn_id") or "")
-        unattended = unattended_run(task)
-        latest_turn = copy.deepcopy((task.get("turns") or [{}])[-1])
-        execution = latest_turn.get("execution_settings") or resolve_chat_settings(
-            task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
-
-    def approval_redact(text: str, passwords: re.Pattern[str] = TEXT_PASSWORD_RE) -> str:
-        """Hide what redact() hides, then the value after a password label."""
-        return passwords.sub(r"\1[redacted]", redact(text, options))
-
-    def redact_event(value: Any, passwords: re.Pattern[str] = TEXT_PASSWORD_RE) -> Any:
-        """Redact string values without changing protocol keys or JSON syntax; a command reads as on its card."""
-        if isinstance(value, str):
-            return approval_redact(value, passwords)
-        if isinstance(value, dict):
-            return {key: redact_event(item, COMMAND_PASSWORD_RE if key == "command" else passwords)
-                    for key, item in value.items()}
-        if isinstance(value, list):
-            return [redact_event(item, passwords) for item in value]
-        return value
-
-    def active() -> bool:
-        """Refuse stale requests, ended processes, and cancelled exchanges under the lock."""
-        task = tasks.get(task_id, {})
-        # The live process is never in running_processes: a cancel there would end it for every chat.
-        holder = live_codex.process if open_thread else running_processes.get(task_id)
-        return (task.get("status") == "running" and not task.get("cancellation_requested")
-                and str(task.get("current_turn_id") or "") == turn_id
-                and holder is proc and proc.poll() is None)
-
-    # For each announced request: set once it no longer waits, which withdraws its notification.
-    alerts: dict[str, threading.Event] = {}
-
-    def save_approvals(records: list[dict[str, Any]]) -> None:
-        """Save display-only decisions on the matching exchange, including expiration, and announce a new request."""
-        forget_secret_diffs(records)
-        record_diagnostic("approvals", task_id, records)
-        # Before anything can fail: an answered or expired request must not be announced late.
-        for item in records:
-            if item["status"] != "pending" and item["approval_id"] in alerts:
-                alerts.pop(item["approval_id"]).set()
-        task = tasks.get(task_id, {})
-        if str(task.get("current_turn_id") or "") != turn_id:
-            return
-        previous = {item["approval_id"]: item for item in task.get("approvals") or []}
-        counts = count_new_prompts(task.get("approval_counts"), records, previous)
-        approved_now = False
-        for item in records:
-            older = previous.get(item["approval_id"], {})
-            item["turn_id"] = turn_id
-            item["requested_at"] = older.get("requested_at") or utc_now()
-            if item["status"] != "pending":
-                item["resolved_at"] = older.get("resolved_at") or utc_now()
-                if item["status"] in {"allowed", "approved"} and older.get("status") in {None, "pending"}:
-                    approved_now = True
-        note_activity_approvals(task_id, turn_id, records, approved_now)
-        needs_yes = needs_yes_steps(records)
-        if needs_yes:
-            # On the exchange only, so a later message keeps it; update_task saves it with the records.
-            current_turn(task)["needs_yes"] = needs_yes
-        if not update_task(task_id, approvals=records, approval_counts=counts,
-                           **({"status": "cancelled"} if task.get("cancellation_requested") else {})):
-            return
-        # The task now waits for the user, who may not have the chat open.
-        for item in records:
-            if item["status"] == "pending" and item["approval_id"] not in previous:
-                alerts[item["approval_id"]] = threading.Event()
-                notify_permission_async(task_id, item, alerts[item["approval_id"]])
-
-    def event(event: dict[str, Any]) -> None:
-        """Record one event in the task log and the chat's steps, without logging raw RPC requests.
-
-        A live summary update goes to the steps only (is_live_summary_update). The token numbers go to the chat's
-        record in memory only: the update that ends the turn saves them.
-        """
-        if event.get("type") == "token_usage":
-            task = tasks.get(task_id, {})
-            if str(task.get("current_turn_id") or "") == turn_id:
-                task["token_usage"] = {key: event[key] for key in ("last_tokens", "total_tokens", "context_window")}
-            return
-        event = redact_event(event)
-        if not is_live_summary_update(event):
-            write_task_log(task_id, "stdout", json.dumps(event))
-        record_activity_event(task_id, event)
-        if status_calls is not None and event.get("type") == "item.completed":
-            call = status_call(event.get("item"))
-            if call is not None:
-                status_calls.append(call)
-        found = extract_session_id(event)
-        if found and not session_holder.get("session_id"):
-            session_holder["session_id"] = found
-            update_task(task_id, session_id=found)
-        if found:
-            # The session emits thread.started just before sending the turn, after preparation.
-            bind_chat_thread(task_id, found)
-        if event.get("type") == "agent.threads" and event.get("parent") == session_holder.get("session_id"):
-            # A sub-agent of this chat: its tool calls name its own thread.
-            for child in event.get("threads") or []:
-                bind_chat_thread(task_id, child)
-
-    # The chat's permission mode is only these three Codex settings (protected_policy.MODES).
-    settings = task_mode_settings(task_id, options)
-    thread_params = thread_load_params(settings)
-    if session_id:
-        thread_params["threadId"] = session_id
-    model = execution["model"]
-    if model not in {"default", "gpt-5.3-codex"}:
-        thread_params["model"] = model
-    policy = turn_policy(task_id, settings, final_file.parent / BACKUP_DIR)
-    if open_thread:
-        thread_params["threadId"], proc = open_thread(thread_params)
-    assert proc is not None
-    model_field = turn_model(model)
-    # A turn that names no model and whose chat chose no Fast setting has fast None (turn_fast), so it sends no tier.
-    tier_field = turn_service_tier(execution)
-    command = latest_turn.get("command")
-    # The exchange that starts now belongs to this worker turn; a spawn binds its row to the message that started it.
-    helper_tracker.begin(task_id, turn_id, str(thread_params.get("threadId") or ""))
-    return AppServerSession(
-        proc.stdin, lock=lock, thread_params=thread_params, command=command,
-        turn_params=command_fields(command, str(latest_turn.get("message") or "")) if command else {
-                     "input": [{"type": "text", "text": prompt},
-                               *({"type": "localImage", "path": str(path)} for path in prompt_attachment_paths(task_id, latest_turn))],
-                     # No outputSchema: the thread stores the answer as plain text, and the status comes from
-                     # the ask_owner and report_failure calls (apply_status_calls).
-                     **model_field,
-                     "effort": execution["reasoning_effort"], "summary": reasoning_summary(options),
-                     **tier_field,
-                     **policy},
-        on_event=event, on_approvals=save_approvals,
-        on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
-        is_active=active, redact=approval_redact, owns_connection=open_thread is None,
-        unattended=unattended, command_redact=lambda text: approval_redact(text, COMMAND_PASSWORD_RE),
-        helpers=helper_tracker, helper_chat=task_id,
-        # Read again: in a Read only chat the turn's own options say read-only too (task_options).
-        read_only_option=read_options().get("codex_sandbox") == "read-only",
-    )
-
-
-def turn_model(model: str) -> dict[str, str]:
-    """Return the model field of turn/start: the chat's model, or the CLI's own pick by name for the default.
-
-    A thread that is already loaded (the live process) ignores the model of thread/resume, and a resume without one
-    keeps the thread's last model, so each turn names its model; a chat set back to the default gets the CLI's pick
-    by name (codex_default_model: the live list's default). The pick is named only when it is a model the worker
-    knows. Before the live list named a known pick, the turn names none, as before, and no service tier unless the
-    chat chose Fast on or off (turn_fast).
-    """
-    if model not in {"default", "gpt-5.3-codex"}:
-        return {"model": model}
-    seen = codex_default_model()
-    return {"model": seen} if model_efforts(seen) is not None else {}
-
-
-def turn_service_tier(execution: dict[str, Any]) -> dict[str, str | None]:
-    """Return the serviceTier field of turn/start: Fast or the standard tier, named on every turn of a model with Fast.
-
-    Codex keeps a turn's tier for the turns after it, so leaving the field out would keep an earlier choice. Settings
-    saved before the field existed, and models without Fast, send nothing and keep Codex's own choice.
-    """
-    fast = execution.get("fast")
-    if fast is None:
-        return {}
-    return {"serviceTier": FAST_SERVICE_TIER if fast else None}
-
-
-STATUS_TOOLS = {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS}
-
-
-def status_call(item: Any) -> dict[str, Any] | None:
-    """Return a finished ask_owner or report_failure call from an exchange event's item, or None.
-
-    The arguments are the model's text: a call that breaks the tool's limits is not used.
-    """
-    if not isinstance(item, dict) or item.get("type") != "mcp_tool_call" or item.get("status") != "completed":
-        return None
-    tool = item.get("tool")
-    arguments = item.get("arguments")
-    if item.get("server") != "home_assistant_data" or tool not in STATUS_TOOLS:
-        return None
-    try:
-        ha_data_mcp.record_status(tool, arguments)
-    except ValueError:
-        return None
-    if tool == "report_failure":
-        return {"tool": tool, "reason": arguments["reason"].strip()}
-    return {"tool": tool, "question": arguments["question"].strip(), "choices": arguments.get("choices", [])}
-
-
-def exchange_unattended(task_id: str) -> bool:
-    """Return whether nobody attends the chat's current exchange, so its question must not leave the chat waiting."""
-    with lock:
-        return unattended_run(tasks.get(task_id, {}))
-
-
-def clean_choices(value: Any) -> list[str]:
-    """Return the answers Codex offered with its question: text only, distinct, at most three, none overly long."""
-    choices: list[str] = []
-    for item in value if isinstance(value, list) else []:
-        text = " ".join(item.split()) if isinstance(item, str) else ""
-        if not text or len(text) > CHOICE_MAX_LENGTH or text.casefold() in {choice.casefold() for choice in choices}:
-            continue
-        choices.append(text)
-        if len(choices) == CHOICES_MAX:
-            break
-    return choices
-
-
-def close_stopped_session(task_id: str) -> None:
-    """Close the live session of a stopped chat, which ends Codex's work for it; call with the lock held.
-
-    A closed session stays closed, so a repeated Stop may call this again. The close also saves the expired
-    permission requests; when that fails, the session is closed all the same.
-    """
-    session = approval_sessions.get(task_id)
-    if session is None:
-        return
-    try:
-        session.close()
-    except OSError as exc:
-        print(f"Could not save the permission requests of stopped task {task_id}: {redact(str(exc))}", flush=True)
-
-
-def save_stopped_task(task_id: str, task: dict[str, Any]) -> None:
-    """Save a stopped chat and the task index; a failed save is logged, because Stop must go on without it."""
-    try:
-        store.write_task(task_id, task)
-        save_task_index()
-    except OSError as exc:
-        print(f"Could not save stopped task {task_id}: {redact(str(exc))}", flush=True)
-
-
-def request_task_cancellation(
-    task_id: str,
-) -> tuple[bool, subprocess.Popen[Any] | None, str]:
-    """Atomically make cancellation the task's terminal outcome.
-
-    The live session is closed before anything is saved, so Codex stops also when the disk is full.
-    """
-    with lock:
-        task = tasks.get(task_id)
-        if task is None:
-            return False, None, "task not found"
-
-        status = str(task.get("status") or "")
-        if task.get("cancellation_requested"):
-            close_stopped_session(task_id)
-            return True, running_processes.get(task_id), ""
-        if status not in CANCELLABLE_TASK_STATUSES:
-            return False, None, f"task is not active (status={status or 'unknown'})"
-
-        waited = task_waits_on_owner(task)
-        completed_at = str(task.get("completed_at") or utc_now())
-        task["cancellation_requested"] = True
-        task["updated_at"] = utc_now()
-        task_store.record_result(
-            task,
-            {
-                "status": "cancelled",
-                "completed_at": completed_at,
-                "returncode": None,
-                "summary": CANCELLED_TASK_SUMMARY,
-                "question": "",
-                "details": "",
-                "error": "",
-                "changes": {"added": [], "changed": [], "deleted": []},
-                "validation_errors": [],
-                "lovelace_results": [],
-                "attachments": [],
-                "config_check": dict(EMPTY_CONFIG_CHECK),
-                "recovery_files": [],
-                "backups": [],
-            },
-            task["updated_at"],
-        )
-        proc = running_processes.get(task_id)
-        close_stopped_session(task_id)
-        save_stopped_task(task_id, task)
-    if waited:
-        # A stopped chat no longer waits for a permission decision.
-        dismiss_wait_notice_async(task_id)
-    return True, proc, ""
-
-
-def publish_cancelled_task_outcome(task_id: str, returncode: int | None = None) -> bool:
-    """Publish one, and only one, final cancelled task event."""
-    with lock:
-        task = tasks.get(task_id)
-        if not task or not task.get("cancellation_requested"):
-            return False
-        if task.get("cancellation_event_emitted"):
-            return False
-
-        task["cancellation_event_emitted"] = True
-        task["updated_at"] = utc_now()
-        task_store.record_result(task, {} if returncode is None else {"returncode": returncode}, task["updated_at"])
-        save_stopped_task(task_id, task)
-        final_task = dict(task)
-
-    changes = final_task.get("changes") or {"added": [], "changed": [], "deleted": []}
-    validation_errors = final_task.get("validation_errors") or []
-    lovelace_results = final_task.get("lovelace_results") or []
-    event_data = {
-        "task_id": task_id,
-        "status": "cancelled",
-        "codex_status": "cancelled",
-        "summary": CANCELLED_TASK_SUMMARY,
-        "question": "",
-        "details": "",
-        "returncode": final_task.get("returncode"),
-        "session_id": str(final_task.get("session_id") or ""),
-        "completed_at": str(final_task.get("completed_at") or ""),
-        "changes": changes,
-        "validation_errors": validation_errors,
-        "lovelace_results": lovelace_results,
-        "attachments": [],
-        "config_check": dict(EMPTY_CONFIG_CHECK),
-        "recovery_files": [],
-        "backups": [],
-        "response": {
-            "status": "cancelled",
-            "summary": CANCELLED_TASK_SUMMARY,
-            "question": "",
-            "details": "",
-        },
-    }
-    ok, detail = fire_ha_event("codex_cli_task_result", event_data)
-    if not ok:
-        print(f"Codex task result event failed: {detail}", flush=True)
-    # No notification: the owner cancels a task on purpose, so the cancel does not need the owner.
-    refresh_usage_status_async(force=True)
-    return True
-
 
 # The auth.json signature each task's current exchange started with (see note_task_sign_in).
 task_sign_in_signatures: dict[str, Any] = {}
@@ -1850,276 +1406,9 @@ TASK_LOG_LINE_RE = re.compile(r"^\[[^\]\n]*\] (\w+): ")
 # events, including the output of the commands it ran, and a command that printed an HTTP 401
 # from some other service says nothing about the ChatGPT sign-in.
 SIGN_IN_LOG_STREAMS = frozenset({"stderr", "worker"})
-
-
-def note_task_sign_in(task_id: str) -> None:
-    """Note the sign-in and the log length a task's exchange starts with, so a refusal is tied to that sign-in."""
-    try:
-        log_start = (get_task_dir(task_id) / "codex.log").stat().st_size
-    except OSError:
-        log_start = 0  # No log yet.
-    with sign_in_check_lock:
-        task_sign_in_signatures[task_id] = _auth_signature()
-        task_log_starts[task_id] = log_start
-
-
-def take_task_sign_in(task_id: str, default: Any = None) -> Any:
-    """Forget what note_task_sign_in noted for a task's exchange; return its sign-in signature, or the default."""
-    with sign_in_check_lock:
-        task_log_starts.pop(task_id, None)
-        return task_sign_in_signatures.pop(task_id, default)
-
-
-def task_log_error_text(task_id: str) -> str:
-    """Return the stderr and worker lines that the current exchange wrote to the task's log, without Codex's events.
-
-    Lines of earlier exchanges are left out: they can be about another sign-in. Only the end of a long log is read.
-    """
-    with sign_in_check_lock:
-        log_start = task_log_starts.get(task_id)
-    if log_start is None:
-        return ""
-    try:
-        with (get_task_dir(task_id) / "codex.log").open("rb") as handle:
-            # A log shorter than noted is a new file, so all of it is new.
-            handle.seek(log_start if log_start <= os.fstat(handle.fileno()).st_size else 0)
-            log = handle.read().decode("utf-8", errors="replace")[-20000:]
-    except (OSError, ValueError):
-        return ""
-    kept: list[str] = []
-    stream = ""
-    for line in log.splitlines():
-        match = TASK_LOG_LINE_RE.match(line)
-        if match:
-            stream = match.group(1)
-        # A line without the prefix continues the entry above it (or is cut at the start of the tail).
-        if stream in SIGN_IN_LOG_STREAMS:
-            kept.append(line)
-    return "\n".join(kept)
-
-
-def task_failed_on_sign_in(task_id: str, *texts: Any) -> bool:
-    """Return True, and mark the sign-in refused, when a task failed because OpenAI refused the sign-in.
-
-    Looks at the failure texts and at Codex's stderr and the worker's own lines that this exchange
-    wrote to the task's log. The refusal is recorded only for the sign-in the exchange started with.
-    """
-    if not any(sign_in_rejected(text) for text in (*texts, task_log_error_text(task_id))):
-        return False
-    record_sign_in_check("rejected", take_task_sign_in(task_id, _SIGNATURE_NOW))
-    return True
-
-
-def fail_task_launch(
-    task_id: str,
-    exc: Exception,
-    *,
-    session_id: str | None = None,
-    summary: str = "Could not start the Codex CLI executable.",
-    detail_prefix: str | None = None,
-) -> None:
-    """Record and publish a clean task failure when Codex cannot start."""
-    record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
-    if task_cancellation_requested(task_id):
-        return
-    completed_at = utc_now()
-    prefix = detail_prefix or f"Could not start {CODEX_BINARY}"
-    details = redact(f"{prefix}: {exc}")
-    if task_failed_on_sign_in(task_id, details):
-        summary = SIGN_IN_EXPIRED_SUMMARY
-    with lock:
-        existing_session_id = str(tasks.get(task_id, {}).get("session_id") or "")
-    resolved_session_id = str(session_id or existing_session_id)
-    write_task_log(task_id, "worker", details)
-    task_updates: dict[str, Any] = {
-        "status": "failed",
-        "completed_at": completed_at,
-        "returncode": None,
-        "summary": summary,
-        "question": "",
-        "details": details,
-        "error": details,
-        "changes": {"added": [], "changed": [], "deleted": []},
-        "validation_errors": [],
-        "lovelace_results": [],
-        "attachments": [],
-        "config_check": dict(EMPTY_CONFIG_CHECK),
-        "recovery_files": [],
-        "backups": [],
-    }
-    if resolved_session_id:
-        task_updates["session_id"] = resolved_session_id
-    if update_task(task_id, **task_updates) is False:
-        return
-    event_data = {
-        "task_id": task_id,
-        "status": "failed",
-        "codex_status": "failed",
-        "summary": summary,
-        "question": "",
-        "details": details,
-        "returncode": None,
-        "session_id": resolved_session_id,
-        "completed_at": completed_at,
-        "changes": {"added": [], "changed": [], "deleted": []},
-        "validation_errors": [],
-        "lovelace_results": [],
-        "attachments": [],
-        "config_check": dict(EMPTY_CONFIG_CHECK),
-        "recovery_files": [],
-        "backups": [],
-        "response": {
-            "status": "failed",
-            "summary": summary,
-            "question": "",
-            "details": details,
-        },
-    }
-    ok, detail = fire_ha_event("codex_cli_task_result", event_data)
-    if not ok:
-        print(f"Codex task result event failed: {detail}", flush=True)
-    notify_task_outcome(task_id, "failed", summary)
-    refresh_usage_status_async(force=True)
-
-
-def record_background_start_failure(task_id: str, exc: Exception) -> None:
-    """Release a runner reservation and record a terminal startup failure."""
-    with lock:
-        active_task_runners.discard(task_id)
-    try:
-        fail_task_launch(
-            task_id,
-            exc,
-            summary="Could not start the Codex task worker.",
-            detail_prefix="Could not start the background task runner",
-        )
-        return
-    except Exception as persist_exc:
-        details = redact(f"Could not start the background task runner: {exc}")
-        completed_at = utc_now()
-        with lock:
-            task = tasks.setdefault(task_id, {"task_id": task_id})
-            if not task.get("cancellation_requested"):
-                task["updated_at"] = completed_at
-                task_store.record_result(
-                    task,
-                    {
-                        "status": "failed",
-                        "completed_at": completed_at,
-                        "returncode": None,
-                        "summary": "Could not start the Codex task worker.",
-                        "question": "",
-                        "details": details,
-                        "error": details,
-                        "changes": {"added": [], "changed": [], "deleted": []},
-                        "validation_errors": [],
-                        "lovelace_results": [],
-                        "attachments": [],
-                        "config_check": dict(EMPTY_CONFIG_CHECK),
-                        "recovery_files": [],
-                        "backups": [],
-                    },
-                    completed_at,
-                )
-        print(
-            "Could not persist background task startup failure: "
-            f"{redact(str(persist_exc))}",
-            flush=True,
-        )
-
-
-def fail_phone_holds_chat(task_id: str, exc: Exception) -> None:
-    """Record that the phone holds this chat's thread: the page's sentence takes the place of the raw error.
-
-    The raw error stays in the task log only. The message is kept in the chat: the page offers Take back, which
-    stops the host, sends the message and starts the host again.
-    """
-    record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
-    if task_cancellation_requested(task_id):
-        return
-    write_task_log(task_id, "worker", f"Remote Control holds this chat's thread ({redact(str(exc))}).")
-    result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
-    if not update_task(task_id, **result, completed_at=utc_now(), returncode=None, error="", phone_holds_chat=True):
-        return
-    # An automation that waits for the result gets one, as after any other failure.
-    ok, detail = fire_ha_event("codex_cli_task_result", {
-        "task_id": task_id, "codex_status": "failed", "returncode": None, **result, "response": result})
-    if not ok:
-        print(f"Codex task result event failed: {detail}", flush=True)
-
-
-# The live Codex process: one `codex app-server` stays up between messages and each
-# chat is a thread in it, so a follow-up message is one turn/start instead of a new process. codex_host.py holds the
-# process, the live and paused chats and the restart rules. The worker still runs one exchange at a time
-# (start_background_task), so here the cap of live chats only pauses idle chats. The owner's warm_start option turns
-# it off; every failure before turn/start falls back to the start path in run_task, so a chat is never refused.
-
-
-def live_tool_programs() -> list[str]:
-    """Name the tool programs that must be ready before a chat is live: the required ones of build_app_server_args.
-
-    The GitHub program is not required (github_mcp_args), so a chat never waits for it.
-    """
-    names = ["home_assistant_data"]
-    if scheduling.SCHEDULED_RUNS:
-        names.append("codex_scheduling")
-    return names
-
-
-def _rule_file_text(path: Path) -> str | None:
-    """Return a rule file's text for the fingerprint, or None when it is not a regular file or cannot be read."""
-    try:
-        with open_plain_file(path) as stream:
-            return stream.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-
-
-def live_fingerprint_rows() -> dict[str, Any]:
-    """Return what reaches the live process or a new thread at its start; codex_host hashes each row.
-
-    A change in any row makes a restart due before the next message (design section 4.1). AGENTS.md is a row
-    because it is the owner's tool for rules, so an edit reaches the next message.
-    """
-    return {
-        "environment": codex_env(),
-        "arguments": build_app_server_args(),
-        "sign_in": _auth_signature(),
-        "versions": [os.environ.get("ADDON_VERSION", ""), os.environ.get("CODEX_VERSION", "")],
-        # CODEX_AGENTS_LINK is normally a link to AGENTS_PATH and then gives None. It counts only when the owner keeps a
-        # regular file there, which link_agents_file() leaves alone and Codex loads instead.
-        "rules": [_rule_file_text(path) for path in (
-            full_access.REQUIREMENTS_PATH, AGENTS_PATH, CODEX_AGENTS_LINK, LEGACY_AGENTS_PATH)],
-        "page_instructions": build_page_instructions(),
-        # A loaded thread keeps the folder it started in, so a folder that is gone (or back) needs a new process.
-        "working_folder": codex_workdir(),
-    }
-
-
-def spawn_live_process(args: list[str], env: dict[str, str]) -> subprocess.Popen[str]:
-    """Start the live process in the way run_task starts a process for one exchange."""
-    return subprocess.Popen(args, cwd=codex_workdir(), env=without_remote_control(env), stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
-
-
 # The host's wait for a reply. thread/start and thread/resume wait for the required tool programs, so this must be
 # longer than their limit: otherwise the host counts a slow start as a crash before Codex has answered.
 LIVE_REPLY_SECONDS = hass_mcp.TOOL_START_SECONDS + 15
-
-
-def remote_control_allowed() -> bool:
-    """Whether the page may run on the Remote Control host: the owner's choice is on and no policy refuses it.
-
-    No version check is made here: Remote Control is part of every version, and the owner's choice and the
-    read-only app option decide. The supervisor is made later in this module, so it is looked up when the call
-    runs; before it exists the answer is False and the page keeps its own process.
-    """
-    supervisor = globals().get("remote_control_supervisor")
-    if supervisor is None or not supervisor.enabled():
-        return False
-    return not remote_control_refusal()
-
-
 # The one runtime tracker of the helpers the chats started. The host feeds it from its reader, an exchange that runs
 # on a process of its own feeds it from its session, and both GET reads and the activity route project its rows.
 helper_tracker = helper_activity.HelperTracker(
@@ -2127,45 +1416,6 @@ helper_tracker = helper_activity.HelperTracker(
     owner_of=lambda thread_id: live_codex.chat_for_thread(thread_id) if hasattr(live_codex, "chat_for_thread") else "",
     lock=lock,
 )
-
-
-def live_host_wiring(**limits: float) -> dict[str, Any]:
-    """Return the callables and time limits every host the page runs on is wired with."""
-    return {
-        "args": lambda: build_app_server_args(),
-        "env": lambda: codex_env(),
-        "fingerprint_rows": lambda: live_fingerprint_rows(),
-        "session_file": lambda thread_id: session_rollout_path(thread_id),
-        "redact": lambda text: redact(text),
-        "log": lambda line: print(line, flush=True),
-        "lock": lock,
-        "helpers": helper_tracker,
-        **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
-    }
-
-
-def make_live_codex(*, local_only: bool = False, **limits: float) -> codex_host.CodexHost:
-    """Return the host the page's messages run on, wired to this worker; limits are codex_host's time limits (tests).
-
-    The callables look each name up when they run, so a test can patch the module function.
-
-    With Remote Control on and allowed, and the host's socket link there to join, the page joins the host and the
-    shared host runs the messages; otherwise the worker keeps its own process. `local_only` keeps the worker's
-    process even then, for the one exchange a Take back sends while the host is down.
-    """
-    wiring = live_host_wiring(**limits)
-    socket_path = remote_host.host_socket_path(CODEX_HOME)
-    if not local_only and remote_control_allowed() and socket_path.exists():
-        return remote_host.SharedHost(socket_path, enabled=remote_control_allowed, **wiring)
-    return codex_host.CodexHost(
-        spawn=lambda args, env: spawn_live_process(args, env),
-        reap=lambda process: terminate_and_reap_process(process),
-        enabled=lambda: bool(read_options().get("warm_start")),
-        **wiring)
-
-
-live_codex = make_live_codex()
-
 # Why the page's sends wait in the queue, or "" when they may start: "holding" while the page's turns drain,
 # "connecting" while the socket joins and initializes, "retry" after a handoff that did not finish (it is tried again,
 # and the page starts no process of its own beside the host), "restarting" while a due restart of the host waits for
@@ -2181,475 +1431,7 @@ SHARED_NOT_READY = ("The shared connection is not ready, so the message was not 
                     "moment.")
 # The hashes of what the host started with (host_input_rows); empty until this worker has started it.
 host_inputs: dict[str, str] = {}
-
-
-def sign_in_identity() -> Any:
-    """Return whose sign-in auth.json holds, or None when there is none.
-
-    Codex writes the file again whenever it renews the sign-in, so the file's time would restart the host for nothing.
-    """
-    try:
-        saved = json.loads((CODEX_HOME / "auth.json").read_text(encoding="utf-8"))
-        renewed = saved.pop("tokens", None) or {}
-        saved.pop("last_refresh", None)
-        return [saved, renewed.get("account_id")]
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
-def host_input_rows() -> dict[str, Any]:
-    """Return what reaches the Remote Control host at its start only; a change in a row makes its restart due.
-
-    The rendered config holds the tool programs' arguments and the writable folders of the working folder. What the
-    page sends itself (its launch options, its instructions, the folder of a chat) is no row: it takes effect with
-    the next turn or load.
-    """
-    return {
-        "environment": remote_host_env(),
-        "versions": [os.environ.get("ADDON_VERSION", ""), os.environ.get("CODEX_VERSION", "")],
-        "identity": sign_in_identity(),
-        "requirements": _rule_file_text(full_access.REQUIREMENTS_PATH),
-        "config": runtime_config_text(),
-    }
-
-
-def write_host_inputs() -> None:
-    """Before the host starts: write a changed config.toml, and remember what this start gives the host."""
-    global host_inputs
-    rows = host_input_rows()
-    try:
-        if _rule_file_text(CODEX_CONFIG_PATH) != rows["config"]:
-            CODEX_CONFIG_PATH.write_text(rows["config"], encoding="utf-8")
-    except OSError as exc:
-        print(f"Could not write Codex's config before the Remote Control host starts: {exc}", flush=True)
-    host_inputs = codex_host.fingerprint(rows)
-
-
-def check_host_restart() -> None:
-    """Make a restart of the shared host due when what reaches it at its start has changed.
-
-    Called before a message takes a place, so it waits in the queue. It asks the host nothing, so the caller may hold
-    the lock; a thread of its own waits for the work and restarts the host.
-    """
-    global shared_handoff
-    host = live_codex
-    if shared_handoff or not isinstance(host, remote_host.SharedHost):
-        return
-    changed = []
-    if host_inputs:
-        rows = host_input_rows()
-        if rows["identity"] is not None:
-            changed = codex_host.changed_rows(host_inputs, codex_host.fingerprint(rows))
-    if not changed and not host.restart_due:
-        return
-    with lock:
-        if shared_handoff or live_codex is not host:
-            return
-        host.restart_due = True
-        shared_handoff = "restarting"
-    print(f"Remote Control restart due, changed: {', '.join(changed) or 'the state of the connection'}.", flush=True)
-    threading.Thread(target=await_host_restart, daemon=True, name="remote-host-restart").start()
-
-
-def begin_shared_handoff(*, restart: bool = False) -> None:
-    """Hold new page sends, drain the local turns, stop the local process, join the socket, and resume the queue.
-
-    A handoff starts only when the page may run on the shared host. Without `restart` it does not start while the
-    page is already on the shared host. After a failed drain, join, handshake or initialization the messages stay in
-    the queue with a clear status, and the handoff is tried again.
-    """
-    global shared_handoff
-    if not remote_control_allowed():
-        return
-    with lock:
-        again = shared_handoff == "retry"
-        if shared_handoff and not again:
-            return
-        if isinstance(live_codex, remote_host.SharedHost) and not restart and not again:
-            return
-        shared_handoff = "holding"
-    threading.Thread(target=_shared_handoff, daemon=True, name="shared-host-handoff").start()
-
-
-def _joined_host() -> remote_host.SharedHost | None:
-    """Return a SharedHost whose socket joined and initialized, retrying the socket once before the turn.
-
-    The handoff only runs with Remote Control on and its host ready, so the shared host is built here directly;
-    the selection of make_live_codex is not asked again.
-    """
-    for _ in range(2):
-        host = remote_host.SharedHost(remote_host.host_socket_path(CODEX_HOME),
-                                      enabled=remote_control_allowed, **live_host_wiring())
-        if host.ready_for_message():
-            return host
-        host.close()
-    return None
-
-
-def _shared_handoff() -> None:
-    """Drain and stop the local process, then join the socket before resuming the queue."""
-    global live_codex, shared_handoff, shared_handoff_error
-    try:
-        deadline = time.monotonic() + SHARED_HANDOFF_SECONDS
-        while (active_task_runners or running_processes) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if active_task_runners or running_processes:
-            fail_shared_handoff("The page is still working; the message stays and can be sent again.")
-            return
-        with lock:
-            if shared_handoff != "holding":
-                return
-            shared_handoff = "connecting"
-        # The host may still be starting: its socket is joined only once the start is over. A host that is off has
-        # nothing to join, so the handoff gives up at once.
-        deadline = time.monotonic() + remote_host.CONNECT_SECONDS
-        while time.monotonic() < deadline and host_state() not in ("ready", "off", "error"):
-            time.sleep(0.05)
-        # In error the host can still run and only lack its connection to the ChatGPT service, so its socket is tried.
-        # A host that did not stop when asked may hold old rules, and the page does not join it.
-        if host_state() not in ("ready", "error") or remote_control_supervisor.host == "old":
-            fail_shared_handoff("The shared host is not ready; the message stays and can be sent again.")
-            return
-        if not remote_control_allowed():
-            fail_shared_handoff("Remote Control is no longer on; the message stays and can be sent again.")
-            return
-        old = live_codex
-        if isinstance(old, remote_host.SharedHost):
-            old.leave()  # A restart: the old line is closed already.
-        else:
-            old.stop("Remote Control takes the page")
-        host = _joined_host()
-        if host is None or not isinstance(host, remote_host.SharedHost):
-            fail_shared_handoff("The shared connection did not start; the message stays and can be sent again.")
-            return
-        with lock:
-            if shared_handoff == "connecting" and remote_control_allowed():
-                live_codex = host
-                shared_handoff = ""
-                shared_handoff_error = ""
-            else:
-                host.leave()
-                return
-    except Exception as exc:
-        fail_shared_handoff(f"The shared connection did not start: {exc}")
-        return
-    start_next_queued()
-
-
-def host_state() -> str:
-    """Return the state the Remote Control host reports, or "" when it cannot be read."""
-    try:
-        return str(remote_control_supervisor.snapshot().get("state") or "")
-    except Exception:
-        return ""
-
-
-def fail_shared_handoff(status: str) -> None:
-    """Give up a handoff for now: the messages stay in the queue with a clear status, and it is tried again.
-
-    The page does not go back to a process of its own: Remote Control is still on, and two processes would work in the
-    same chats. Turning Remote Control off gives the page its own process.
-    """
-    global shared_handoff, shared_handoff_error
-    with lock:
-        if shared_handoff not in ("holding", "connecting"):
-            return
-        shared_handoff = "retry"
-        shared_handoff_error = status
-    print(f"Shared host handoff: {status}", flush=True)
-    schedule_shared_retry()
-
-
-def schedule_shared_retry() -> None:
-    """Try the handoff again after a pause."""
-    timer = threading.Timer(SHARED_RETRY_SECONDS, retry_shared_handoff)
-    timer.daemon = True
-    timer.start()
-
-
-def retry_shared_handoff() -> None:
-    """Try a handoff again that did not finish, unless a stop or a restart came meanwhile.
-
-    A host in error whose socket could not be joined is started again first; its start ends an old one before.
-    """
-    if shared_handoff != "retry":
-        return
-    if not remote_control_allowed():
-        schedule_shared_retry()
-        return
-    if host_state() == "error" and remote_control_supervisor.signed_in():
-        write_host_inputs()
-        remote_control_supervisor.resume()
-    begin_shared_handoff()
-
-
-def hold_for_remote_stop() -> None:
-    """Hold page sends before closing the client and asking the host to stop."""
-    global shared_handoff
-    with lock:
-        shared_handoff = "stopping"
-    close_shared_line()
-
-
-def close_shared_line() -> None:
-    """Close the page's connection to the host's socket before an existing stop path; the host serves the other
-    client on its own."""
-    host = live_codex
-    if isinstance(host, remote_host.SharedHost):
-        host.close_line()
-
-
-def finish_shared_host(confirmed: bool) -> None:
-    """Give the page back its own process after the host confirmed stop.
-
-    The waiting messages use the local path only after a confirmed stop, when the host is meant to stay off; an
-    unsuccessful stop leaves them held with a clear status.
-    """
-    global live_codex, shared_handoff, shared_handoff_error
-    with lock:
-        if isinstance(live_codex, remote_host.SharedHost):
-            live_codex.leave()
-            if confirmed:
-                live_codex = make_live_codex(local_only=True)
-        shared_handoff = "" if confirmed else "stop failed"
-        if confirmed:
-            shared_handoff_error = ""
-        else:
-            shared_handoff_error = "Remote Control did not stop cleanly; the waiting messages stay and can be sent again."
-    if confirmed:
-        start_next_queued()
-    else:
-        print(f"Shared host: {shared_handoff_error}", flush=True)
-
-
-def live_host_for(task_id: str) -> codex_host.CodexHost | None:
-    """Return the host that takes this message, or None when the message needs a process of its own.
-
-    While the page is on the shared host there is no such process: the message waits for the line to come back, and
-    is refused with a clear status when it does not. A page that got its own process back meanwhile uses that.
-    """
-    deadline = time.monotonic() + SHARED_JOIN_SECONDS
-    while isinstance(host := live_codex, remote_host.SharedHost):
-        if host.join():
-            return host
-        checkpoint(task_id)
-        if time.monotonic() >= deadline:
-            raise LaunchRefused(ConnectionError("the shared line is down"), SHARED_NOT_READY)
-        time.sleep(0.2)
-    return host if host.ready_for_message() else None
-
-
-class ExchangeEnd(NamedTuple):
-    """How an exchange ended, on the live process or on a process of its own: what run_task reads after the launch."""
-
-    session: AppServerSession
-    returncode: int
-    timed_out: bool
-    stalled: bool
-    error: Exception | None
-
-
-def run_live_exchange(
-    task_id: str, prompt: str, final_file: Path, session_id: str | None, session_holder: dict[str, str],
-    options: dict[str, Any], status_calls: list[dict[str, Any]], timeout: float, stall_seconds: float,
-) -> ExchangeEnd | None:
-    """Run one exchange as a turn of the chat's thread in the live process.
-
-    Return None when the live process cannot take the exchange before turn/start is sent (switched off, signed out,
-    a failed start or wake); run_task then starts a process for this exchange, as before. On the shared host the same
-    failure raises LaunchRefused instead, so that no second process works beside the host. The chat stays live after
-    the exchange unless Remote Control is on. A timeout, a stall or a cancel interrupts only this chat's turn.
-    """
-    host = live_host_for(task_id)
-    if host is None:
-        return None
-    shared = isinstance(host, remote_host.SharedHost)
-    try:
-        # After a failed wake, or a cancel while a new chat loaded, the host may hold a thread that is not this
-        # chat's conversation: it lets that thread go, so this message resumes the chat's own.
-        host.follow(task_id, session_id)
-        session = create_approval_session(
-            task_id, None, prompt, final_file, session_id, session_holder, options, status_calls,
-            open_thread=lambda params: live_thread(task_id, params, host=host))
-        host.attach(task_id, session)
-    except codex_host.HostError as exc:
-        if PHONE_THREAD_HELD in str(exc):
-            # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
-            # sentence for the page; the raw error goes to the task log only.
-            raise PhoneHolds(exc) from exc
-        if shared:
-            raise LaunchRefused(exc, SHARED_NOT_READY) from exc
-        write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
-                                          "starting Codex for it.")
-        return None
-    with lock:
-        approval_sessions[task_id] = session
-    write_task_log(task_id, "worker", "Codex runs this message in its live process.")
-    errors_mark = host.stderr_mark()
-    try:
-        try:
-            session.start()
-        except (OSError, ValueError) as exc:
-            session.close()
-            if shared:
-                raise LaunchRefused(
-                    exc, "The shared connection ended while sending. Check the chat history before retrying."
-                ) from exc
-            # turn/start did not reach Codex, so nothing ran: the start path takes the message.
-            # session.start() emits thread.started before writing turn/start, so clear any provisional new-chat id.
-            if not session_id and session_holder.get("session_id"):
-                session_holder.pop("session_id", None)
-                update_task(task_id, session_id="")
-            write_task_log(task_id, "worker", f"The live Codex process could not start the turn ({exc}); "
-                                              "starting Codex for it.")
-            return None
-        outcome = wait_for_exchange(session, timeout, stall_seconds)
-        end_live_turn(host, task_id, session, outcome, stall_seconds)
-        error = RuntimeError(session.error) if session.error else None
-        if outcome != "finished" or error is not None or session.returncode:
-            for line in host.stderr_since(errors_mark):
-                write_task_log(task_id, "stderr", line)
-        return ExchangeEnd(session, session.returncode, outcome == "timeout", outcome == "stalled", error)
-    finally:
-        host.detach(task_id)
-        if not shared and remote_control_supervisor.enabled():
-            release_live_chat(task_id)
-        with lock:
-            if approval_sessions.get(task_id) is session:
-                approval_sessions.pop(task_id, None)
-
-
-def release_live_chat(task_id: str) -> None:
-    """Release an idle thread for Remote Control and recover from a failed unsubscribe."""
-    with lock:
-        # A helper of this chat is still addressable after the exchange detached, so an idle unload waits for it.
-        # This test is apart from the admission of the next message: an ordinary follow-up may still attach.
-        if live_codex.chat(task_id).working or helper_tracker.live(task_id):
-            return
-    try:
-        live_codex.pause(task_id, idle_only=True)
-    except codex_host.HostError:
-        with lock:
-            if live_codex.chat(task_id).working or helper_tracker.live(task_id):
-                return
-        live_codex.request_restart("a chat could not unload for Remote Control")
-
-
-# The fields of thread_load_params that Codex reads only when it loads a thread; each turn carries the others itself.
-LOADED_ONCE = ("cwd", "developerInstructions")
-
-
-def let_go_of_old_rules(host: remote_host.SharedHost, task_id: str, thread_params: dict[str, Any]) -> None:
-    """Let go of a chat whose working folder or page instructions changed, so that the wake after this loads them.
-
-    A thread that another client still holds stays loaded and keeps the old ones. One log line says so, and each next
-    message tries again until every client has let go.
-    """
-    with lock:
-        chat = host.chat(task_id)
-        if chat.working or not chat.thread_id:
-            return
-        thread_id = chat.thread_id
-        if thread_id not in host.old_rules and all(
-                chat.thread_params.get(name) == thread_params.get(name) for name in LOADED_ONCE):
-            return
-    host.pause(task_id)
-    deadline = time.monotonic() + remote_host.UNLOAD_SECONDS
-    while thread_id in host.loaded_threads():
-        if time.monotonic() >= deadline:
-            if thread_id not in host.old_rules:
-                host.log("Codex host: another client still holds a chat whose working folder or instructions changed; "
-                         "it keeps the old ones until every client lets go.")
-            host.old_rules.add(thread_id)
-            return
-        time.sleep(0.1)
-    host.old_rules.discard(thread_id)
-
-
-def live_thread(
-    task_id: str, thread_params: dict[str, Any], *, host: codex_host.CodexHost | None = None,
-) -> tuple[str, subprocess.Popen[str]]:
-    """Wake the chat in the live process; return its thread and the process it lives in, read after the wake.
-
-    A crash and a restart during the wake give a new process: the session must write to that one.
-
-    A turn carries the chat's settings itself, but review/start has no fields for them, and Codex ignores the settings
-    of thread/resume for a thread that is loaded. So before a review the chat is paused, and the wake loads it again
-    with the settings of now. When that cannot be shown to have happened, the review takes a process of its own.
-    """
-    host = live_codex if host is None else host
-    review = turn_command(task_id) == "review"
-    if isinstance(host, remote_host.SharedHost):
-        let_go_of_old_rules(host, task_id, thread_params)
-    if review:
-        host.pause(task_id)
-        if host.restart_due:
-            raise codex_host.HostError("the chat did not unload before the review")
-    thread_id = host.wake(task_id, thread_params, live_tool_programs())
-    if review and host.chat(task_id).thread_params != {
-            key: value for key, value in thread_params.items() if key != "threadId"}:
-        raise codex_host.HostError("the chat was loaded with other settings before the review")
-    if review and isinstance(host, remote_host.SharedHost):
-        # review/start carries no policy fields: the chat's choice goes through the settings update first, and a
-        # review that cannot be applied is not started.
-        policy = turn_policy(task_id, task_mode_settings(task_id, read_options()))
-        if not host.apply_settings(thread_id, policy, thread_params):
-            raise codex_host.HostError("the review's mode could not be applied on the shared host")
-    with lock:
-        process = host.process
-    if process is None:
-        raise codex_host.HostError("no Codex process")
-    return thread_id, process
-
-
-def end_live_turn(
-    host: codex_host.CodexHost, task_id: str, session: AppServerSession, outcome: str, stall_seconds: float,
-) -> None:
-    """End this chat's turn on the live process, then tidy what a cancelled turn leaves.
-
-    A timeout, a stall or a cancel interrupts the turn and waits for its end (codex_host.cancel); the process and
-    the other chats go on. When the turn does not end in time, this waits on until it completes or the process is
-    gone, so the chat keeps its place and its next message cannot run beside the old turn. The cancel route does not
-    wait for the turn on the live process, so the copies of secret files of a cancelled exchange are removed here,
-    once the turn has ended.
-    """
-    try:
-        if outcome == "stalled":
-            write_task_log(task_id, "worker", f"No activity from Codex for {stall_seconds} seconds; stopping the task.")
-    finally:
-        # Also when the log cannot be written: the turn must not outlive the exchange.
-        if (outcome != "finished" or session.turn_running) and not host.cancel(task_id):
-            host.wait_ended(task_id)
-    session.close()
-    # The page's tools belong to the thread only while the page's own turn runs: release at the turn's end, not
-    # only when the exchange is cleaned up, so a phone turn that starts after the page's turn gets "No running
-    # exchange". The cleanup releases again; that is the same answer.
-    tool_threads.CHATS.release(task_id)
-    if task_cancellation_requested(task_id):
-        try:
-            drop_credential_backups(get_run_dir(task_id))
-        except OSError as exc:
-            write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
-
-
 SANDBOX_MISSING_SUMMARY = "Codex needs support: the sandbox it must run in is not available, so this task was not started."
-
-
-class Cancelled(Exception):
-    """The owner stopped the exchange. run_task ends at once and publishes nothing: the cancel route has done that."""
-
-
-class LaunchRefused(Exception):
-    """A step before Codex runs could not prepare the exchange; run_task records it once, with fail_task_launch."""
-
-    def __init__(self, cause: Exception, summary: str = "Could not start the Codex CLI executable.",
-                 detail_prefix: str | None = None) -> None:
-        super().__init__(str(cause))
-        self.cause = cause
-        self.summary = summary
-        self.detail_prefix = detail_prefix
-
-
 # The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
 # live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
 # raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
@@ -2659,507 +1441,379 @@ PHONE_HAS_CHAT = "Remote Control has this chat."
 PHONE_NOT_STOPPED = "Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept."
 
 
-class PhoneHolds(Exception):
-    """The chat's thread has an active writer: the phone holds the chat. run_task records the sentence, not the error."""
-
-    def __init__(self, cause: Exception) -> None:
-        super().__init__(str(cause))
-        self.cause = cause
+def _set_shared_handoff(value: str) -> None:
+    global shared_handoff
+    shared_handoff = value
 
 
-def checkpoint(task_id: str) -> None:
-    """Raise Cancelled when the owner has stopped this exchange."""
-    if task_cancellation_requested(task_id):
-        raise Cancelled
+def _set_shared_handoff_error(value: str) -> None:
+    global shared_handoff_error
+    shared_handoff_error = value
 
 
-class PreparedExchange(NamedTuple):
-    """What the preflight hands to the launch and to the steps after it."""
-
-    task_dir: Path
-    final_file: Path
-    prompt_file: Path
-    options: dict[str, Any]
-    permissions: str
-    rules: str
-    exchange_info_revision: str = ""
+def _set_host_inputs(value: dict[str, str]) -> None:
+    global host_inputs
+    host_inputs = value
 
 
-def begin_exchange(task_id: str) -> None:
-    """Mark the task running and prepare its tool state and activity record."""
-    # The check fields are emptied, so this message never shows the checks of the one before.
-    update_task(task_id, status="running", started_at=utc_now(), error="", verification=[], verification_attachments=[])
-    note_task_sign_in(task_id)
-    ha_data.begin(task_id)
-    with lock:
-        current_turn_id = str(tasks.get(task_id, {}).get("current_turn_id") or "")
-    start_activity(task_id, current_turn_id)
+def _set_live_codex(value: Any) -> None:
+    global live_codex
+    live_codex = value
 
 
-def record_before_state(task_id: str, options: dict[str, Any]) -> None:
-    """Save a full snapshot when the owner asked for one and this exchange has none; else read nothing."""
-    if not options.get("full_snapshot") or (get_run_dir(task_id) / SNAPSHOT_FILE).exists():
-        return
-    try:
-        start_phase(task_id, "snapshot", "Saving a full snapshot of your configuration")
-        update_task(task_id, snapshot=create_snapshot(task_id))
-        finish_phase(task_id, "snapshot")
-    except Exception as exc:
-        # Otherwise the step would be closed as done when the exchange ends well.
-        finish_phase(task_id, "snapshot", failed=True)
-        write_task_log(task_id, "worker", f"Could not save the configuration before the run: {exc}")
-        update_task(task_id, snapshot_error=str(exc))
+# Exchange session setup, app-server arguments, and live Codex host coordination (message_session.py).
+message_session_engine = MessageSession(
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    running_processes=lambda: running_processes,
+    approval_sessions=lambda: approval_sessions,
+    helper_tracker=lambda: helper_tracker,
+    live_codex=lambda: live_codex,
+    remote_control_supervisor=lambda: globals().get("remote_control_supervisor"),
+    codex_binary=lambda: CODEX_BINARY,
+    codex_home=lambda: CODEX_HOME,
+    agents_path=lambda: AGENTS_PATH,
+    codex_agents_link=lambda: CODEX_AGENTS_LINK,
+    legacy_agents_path=lambda: LEGACY_AGENTS_PATH,
+    config_root=lambda: CONFIG_ROOT,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    fast_service_tier=lambda: FAST_SERVICE_TIER,
+    backup_dir=lambda: BACKUP_DIR,
+    text_password_re=lambda: TEXT_PASSWORD_RE,
+    command_password_re=lambda: COMMAND_PASSWORD_RE,
+    choices_max=lambda: CHOICES_MAX,
+    choice_max_length=lambda: CHOICE_MAX_LENGTH,
+    live_reply_seconds=lambda: LIVE_REPLY_SECONDS,
+    shared_join_seconds=lambda: SHARED_JOIN_SECONDS,
+    shared_not_ready=lambda: SHARED_NOT_READY,
+    phone_thread_held=lambda: PHONE_THREAD_HELD,
+    app_server_session_cls=lambda: AppServerSession,
+    exchange_end_cls=lambda: ExchangeEnd,
+    launch_refused_exc=lambda: LaunchRefused,
+    phone_holds_exc=lambda: PhoneHolds,
+    os_module=lambda: os,
+    subprocess_module=lambda: subprocess,
+    threading_module=lambda: threading,
+    time_module=lambda: time,
+    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    data_mcp_args=lambda: data_mcp_args(),
+    scheduling_mcp_args=lambda: scheduling_mcp_args(),
+    github_mcp_args=lambda: github_mcp_args(),
+    read_options=lambda: read_options(),
+    chat_files_dir=lambda task_id: chat_files_dir(task_id),
+    private_writable_root=lambda folder: private_writable_root(folder),
+    task_writable_roots=lambda: task_writable_roots(),
+    codex_workdir=lambda: codex_workdir(),
+    build_page_instructions=lambda: build_page_instructions(),
+    unattended_run=lambda task: unattended_run(task),
+    resolve_chat_settings=lambda settings, options: resolve_chat_settings(settings, options),
+    redact=lambda text, *args, **kwargs: redact(text, *args, **kwargs),
+    forget_secret_diffs=lambda records: forget_secret_diffs(records),
+    record_diagnostic=lambda *args, **kwargs: record_diagnostic(*args, **kwargs),
+    utc_now=lambda: utc_now(),
+    note_activity_approvals=lambda task_id, turn_id, records, approved_now: note_activity_approvals(
+        task_id, turn_id, records, approved_now),
+    needs_yes_steps=lambda records: needs_yes_steps(records),
+    current_turn=lambda task: current_turn(task),
+    update_task=lambda task_id, **fields: update_task(task_id, **fields),
+    notify_permission_async=lambda task_id, item, event: notify_permission_async(task_id, item, event),
+    record_activity_event=lambda task_id, event: record_activity_event(task_id, event),
+    extract_session_id=lambda obj: extract_session_id(obj),
+    task_mode_settings=lambda task_id, options=None: task_mode_settings(task_id, options),
+    command_fields=lambda command, message: command_fields(command, message),
+    prompt_attachment_paths=lambda task_id, turn: prompt_attachment_paths(task_id, turn),
+    reasoning_summary=lambda options: reasoning_summary(options),
+    codex_default_model=lambda: codex_default_model(),
+    model_efforts=lambda model: model_efforts(model),
+    open_plain_file=lambda path: open_plain_file(path),
+    codex_env=lambda: codex_env(),
+    auth_signature=lambda: _auth_signature(),
+    without_remote_control=lambda env: without_remote_control(env),
+    remote_control_refusal=lambda: remote_control_refusal(),
+    session_rollout_path=lambda session_id: session_rollout_path(session_id),
+    terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
+    checkpoint=lambda task_id: checkpoint(task_id),
+    wait_for_exchange=lambda session, timeout, stall_seconds: wait_for_exchange(session, timeout, stall_seconds),
+    turn_command=lambda task_id: turn_command(task_id),
+    task_cancellation_requested=lambda task_id: task_cancellation_requested(task_id),
+    drop_credential_backups=lambda run_dir: drop_credential_backups(run_dir),
+    get_run_dir=lambda task_id: get_run_dir(task_id),
+    build_app_server_args_fn=lambda: build_app_server_args(),
+    create_approval_session_fn=lambda *args, **kwargs: create_approval_session(*args, **kwargs),
+    live_tool_programs_fn=lambda: live_tool_programs(),
+    spawn_live_process_fn=lambda args, env: spawn_live_process(args, env),
+    remote_control_allowed_fn=lambda: remote_control_allowed(),
+    release_live_chat_fn=lambda task_id: release_live_chat(task_id),
+    live_thread_fn=lambda *args, **kwargs: live_thread(*args, **kwargs),
+    end_live_turn_fn=lambda host, task_id, session, outcome, stall_seconds: end_live_turn(
+        host, task_id, session, outcome, stall_seconds),
+)
+reader_thread = message_session_engine.reader_thread
+count_new_prompts = message_session_engine.count_new_prompts
+build_app_server_args = message_session_engine.build_app_server_args
+bind_chat_thread = message_session_engine.bind_chat_thread
+is_live_summary_update = message_session_engine.is_live_summary_update
+shared_policy_fields = message_session_engine.shared_policy_fields
+turn_policy = message_session_engine.turn_policy
+thread_load_params = message_session_engine.thread_load_params
+create_approval_session = message_session_engine.create_approval_session
+turn_model = message_session_engine.turn_model
+turn_service_tier = message_session_engine.turn_service_tier
+status_call = message_session_engine.status_call
+exchange_unattended = message_session_engine.exchange_unattended
+clean_choices = message_session_engine.clean_choices
+live_tool_programs = message_session_engine.live_tool_programs
+_rule_file_text = message_session_engine._rule_file_text
+live_fingerprint_rows = message_session_engine.live_fingerprint_rows
+spawn_live_process = message_session_engine.spawn_live_process
+remote_control_allowed = message_session_engine.remote_control_allowed
+live_host_wiring = message_session_engine.live_host_wiring
+make_live_codex = message_session_engine.make_live_codex
+live_host_for = message_session_engine.live_host_for
+run_live_exchange = message_session_engine.run_live_exchange
+release_live_chat = message_session_engine.release_live_chat
+let_go_of_old_rules = message_session_engine.let_go_of_old_rules
+live_thread = message_session_engine.live_thread
+end_live_turn = message_session_engine.end_live_turn
 
+# Shared Remote Control host handoff helpers (message_session_parts.py).
+message_session_parts_engine = MessageSessionParts(
+    lock=lambda: lock,
+    running_processes=lambda: running_processes,
+    active_task_runners=lambda: active_task_runners,
+    live_codex=lambda: live_codex,
+    set_live_codex=_set_live_codex,
+    shared_handoff=lambda: shared_handoff,
+    set_shared_handoff=_set_shared_handoff,
+    shared_handoff_error=lambda: shared_handoff_error,
+    set_shared_handoff_error=_set_shared_handoff_error,
+    host_inputs=lambda: host_inputs,
+    set_host_inputs=_set_host_inputs,
+    remote_control_supervisor=lambda: globals().get("remote_control_supervisor"),
+    codex_home=lambda: CODEX_HOME,
+    codex_config_path=lambda: CODEX_CONFIG_PATH,
+    shared_handoff_seconds=lambda: SHARED_HANDOFF_SECONDS,
+    shared_retry_seconds=lambda: SHARED_RETRY_SECONDS,
+    os_module=lambda: os,
+    threading_module=lambda: threading,
+    time_module=lambda: time,
+    rule_file_text=lambda path: _rule_file_text(path),
+    remote_host_env=lambda: remote_host_env(),
+    runtime_config_text=lambda: runtime_config_text(),
+    await_host_restart=lambda: await_host_restart(),
+    remote_control_allowed=lambda: remote_control_allowed(),
+    live_host_wiring=lambda **limits: live_host_wiring(**limits),
+    make_live_codex=lambda **kwargs: make_live_codex(**kwargs),
+    start_next_queued=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    host_input_rows_fn=lambda: host_input_rows(),
+    write_host_inputs_fn=lambda: write_host_inputs(),
+    begin_shared_handoff_fn=lambda *args, **kwargs: begin_shared_handoff(*args, **kwargs),
+    joined_host_fn=lambda: _joined_host(),
+    shared_handoff_fn=lambda: _shared_handoff(),
+    host_state_fn=lambda: host_state(),
+    fail_shared_handoff_fn=lambda status: fail_shared_handoff(status),
+    schedule_shared_retry_fn=lambda: schedule_shared_retry(),
+    retry_shared_handoff_fn=lambda: retry_shared_handoff(),
+    close_shared_line_fn=lambda: close_shared_line(),
+)
+sign_in_identity = message_session_parts_engine.sign_in_identity
+host_input_rows = message_session_parts_engine.host_input_rows
+write_host_inputs = message_session_parts_engine.write_host_inputs
+check_host_restart = message_session_parts_engine.check_host_restart
+begin_shared_handoff = message_session_parts_engine.begin_shared_handoff
+_joined_host = message_session_parts_engine._joined_host
+_shared_handoff = message_session_parts_engine._shared_handoff
+host_state = message_session_parts_engine.host_state
+fail_shared_handoff = message_session_parts_engine.fail_shared_handoff
+schedule_shared_retry = message_session_parts_engine.schedule_shared_retry
+retry_shared_handoff = message_session_parts_engine.retry_shared_handoff
+hold_for_remote_stop = message_session_parts_engine.hold_for_remote_stop
+close_shared_line = message_session_parts_engine.close_shared_line
+finish_shared_host = message_session_parts_engine.finish_shared_host
 
-def make_backup_dir(task_id: str, task_dir: Path, options: dict[str, Any]) -> Path | None:
-    """Create the folder Codex copies files into before it edits them; None when there is none."""
-    backup_dir = codex_backup_dir(task_dir, task_mode_settings(task_id, options)["sandbox"])
-    if backup_dir is None:
-        return None
-    try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        write_task_log(task_id, "worker", f"Could not create the backup folder: {exc}")
-        return None
-    return backup_dir
+live_codex = make_live_codex()
 
+# Task cancellation, sign-in failure tracking, and launch failure reporting (message_stop.py).
+message_stop_engine = MessageStop(
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    store=lambda: store,
+    approval_sessions=lambda: approval_sessions,
+    running_processes=lambda: running_processes,
+    active_task_runners=lambda: active_task_runners,
+    sign_in_check_lock=lambda: sign_in_check_lock,
+    task_sign_in_signatures=lambda: task_sign_in_signatures,
+    task_log_starts=lambda: task_log_starts,
+    cancellable_task_statuses=lambda: CANCELLABLE_TASK_STATUSES,
+    cancelled_task_summary=lambda: CANCELLED_TASK_SUMMARY,
+    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
+    task_log_line_re=lambda: TASK_LOG_LINE_RE,
+    sign_in_log_streams=lambda: SIGN_IN_LOG_STREAMS,
+    signature_now=lambda: _SIGNATURE_NOW,
+    codex_binary=lambda: CODEX_BINARY,
+    sign_in_expired_summary=lambda: SIGN_IN_EXPIRED_SUMMARY,
+    phone_has_chat=lambda: PHONE_HAS_CHAT,
+    os_module=lambda: os,
+    redact=lambda text: redact(text),
+    save_task_index=lambda: save_task_index(),
+    task_waits_on_owner=lambda task: task_waits_on_owner(task),
+    utc_now=lambda: utc_now(),
+    dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
+    fire_ha_event=lambda event, data: fire_ha_event(event, data),
+    refresh_usage_status_async=lambda force=False: refresh_usage_status_async(force=force),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    auth_signature=lambda: _auth_signature(),
+    sign_in_rejected=lambda text: sign_in_rejected(text),
+    record_sign_in_check=lambda result, signature: record_sign_in_check(result, signature),
+    record_diagnostic=lambda *args, **kwargs: record_diagnostic(*args, **kwargs),
+    task_cancellation_requested=lambda task_id: task_cancellation_requested(task_id),
+    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    update_task=lambda task_id, **fields: update_task(task_id, **fields),
+    notify_task_outcome=lambda *args, **kwargs: notify_task_outcome(*args, **kwargs),
+    close_stopped_session_fn=lambda task_id: close_stopped_session(task_id),
+    save_stopped_task_fn=lambda task_id, task: save_stopped_task(task_id, task),
+    take_task_sign_in_fn=lambda task_id, default=None: take_task_sign_in(task_id, default),
+    task_log_error_text_fn=lambda task_id: task_log_error_text(task_id),
+    task_failed_on_sign_in_fn=lambda task_id, *texts: task_failed_on_sign_in(task_id, *texts),
+    fail_task_launch_fn=lambda *args, **kwargs: fail_task_launch(*args, **kwargs),
+)
+close_stopped_session = message_stop_engine.close_stopped_session
+save_stopped_task = message_stop_engine.save_stopped_task
+request_task_cancellation = message_stop_engine.request_task_cancellation
+publish_cancelled_task_outcome = message_stop_engine.publish_cancelled_task_outcome
+note_task_sign_in = message_stop_engine.note_task_sign_in
+take_task_sign_in = message_stop_engine.take_task_sign_in
+task_log_error_text = message_stop_engine.task_log_error_text
+task_failed_on_sign_in = message_stop_engine.task_failed_on_sign_in
+fail_task_launch = message_stop_engine.fail_task_launch
+record_background_start_failure = message_stop_engine.record_background_start_failure
+fail_phone_holds_chat = message_stop_engine.fail_phone_holds_chat
 
-def reset_final_file(final_file: Path) -> None:
-    """Remove the final answer of an earlier exchange, so this exchange cannot report it as its own."""
-    try:
-        final_file.unlink(missing_ok=True)
-    except OSError as exc:
-        raise LaunchRefused(exc, "Could not prepare the Codex task output.",
-                            "Could not reset the Codex final response") from exc
-
-
-def write_exchange_message(task_id: str, prepared: PreparedExchange, prompt: str, reply: str | None,
-                           session_id: str | None, backup_dir: Path | None) -> str:
-    """Write the message Codex reads, and set the exchange_info that its tools return."""
-    # A new thread gets the page rules as its developer instructions and learns its sandbox when it starts. A resumed
-    # thread is told in the message when its rules or its permissions differ from the ones it was last told (run_task
-    # records both once the turn starts); with no record (a thread from the ChatGPT app, or from an earlier version of
-    # this app) it is told once. For the rules that is a pointer in the message, and exchange_info carries them.
-    permissions = prepared.permissions
-    with lock:
-        task = tasks.get(task_id, {})
-        told_rules = task.get("told_rules")
-        told_permissions = task.get("told_permissions")
-        told_exchange_info = task.get("told_exchange_info")
-    point_to_rules = bool(session_id) and told_rules != prepared.rules
-    changed_permissions = permissions if session_id and told_permissions != permissions else ""
-    details = cached_exchange_info(task_id, backup_dir, include_rules=point_to_rules,
-                                   permissions=permissions)
-    ha_data.set_exchange_info(task_id, details.info)
-    # The record is the revision Codex last read (record_exchange_info_read), kept in task.json across restarts. A
-    # thread with no record has read no details: the rules already make it call exchange_info before it acts, and a
-    # thread of an earlier build differs in told_rules, so it gets the rules pointer, which asks for the same call.
-    session_changed = bool(session_id) and told_exchange_info is not None and told_exchange_info != details.revision
-    if not session_id:
-        # Deprecated, written only so that 0.5 after a rollback still sees a page thread; this build reads told_rules.
-        update_task(task_id, page_instructions=True)
-    try:
-        prepared.prompt_file.write_text(
-            page_message(prompt, reply=reply, point_to_rules=point_to_rules,
-                         changed_permissions=changed_permissions,
-                         changed_exchange_info=session_changed),
-            encoding="utf-8",
-        )
-    except OSError as exc:
-        raise LaunchRefused(exc, "Could not prepare the Codex task input.",
-                            "Could not write the Codex task prompt") from exc
-    return details.revision
-
-
-def check_model_pin(task_id: str, options: dict[str, Any]) -> None:
-    """Stop before Codex starts: a run on another model is an error, never a quiet fallback."""
-    pin_error = model_pin_error(latest_execution(task_id, options), options)
-    if pin_error:
-        raise LaunchRefused(ValueError(pin_error), "Stopped: this run asked for a model the assistant is not set up to use.",
-                            "Model pin")
-
-
-def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: str | None) -> PreparedExchange:
-    """The preflight: mark the task running, save the snapshot, write Codex's message.
-
-    The cancel checks keep their places between the steps: a cancel stops the exchange where it did before.
-    """
-    checkpoint(task_id)
-    task_dir = get_run_dir(task_id)
-    task_dir.mkdir(parents=True, exist_ok=True)
-    final_file = task_dir / ("final-resume.json" if reply else "final.json")
-    prompt_file = task_dir / ("prompt-resume.txt" if reply else "prompt.txt")
-    begin_exchange(task_id)
-    checkpoint(task_id)
-    options = task_options(task_id)
-    record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
-    record_before_state(task_id, options)
-    checkpoint(task_id)
-    backup_dir = make_backup_dir(task_id, task_dir, options)
-    prepare_chat_files_dir(task_id)
-    reset_final_file(final_file)
-    ha_docs.prepare()
-    permissions = permissions_note(task_mode_settings(task_id, options))
-    with lock:
-        if unattended_run(tasks.get(task_id, {})):
-            permissions += UNATTENDED_NOTE
-    rules = rules_stamp(build_page_instructions())
-    prepared = PreparedExchange(task_dir, final_file, prompt_file, options, permissions, rules)
-    revision = write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
-    checkpoint(task_id)
-    check_model_pin(task_id, options)
-    check_command(task_id, options)
-    return prepared._replace(exchange_info_revision=revision)
-
-
-def start_launch(task_id: str) -> list[str]:
-    """Open the launch step and check the sandbox; return the command that starts Codex's app server."""
-    # Every exchange runs on the app server, which carries live permission requests.
-    args = build_app_server_args()
-    start_phase(task_id, "launch", "Starting Codex")
-    readiness = sandbox_readiness()
-    checkpoint(task_id)
-    if readiness["required"] and not readiness["ready"]:
-        raise LaunchRefused(RuntimeError(str(readiness["message"])), SANDBOX_MISSING_SUMMARY,
-                            "Codex sandbox preflight failed")
-    return args
-
-
-def start_codex_process(task_id: str, args: list[str]) -> subprocess.Popen[str]:
-    """Start a Codex process for this exchange and register it, so a cancel can stop it."""
-    write_task_log(task_id, "worker", "Starting Codex: " + " ".join(args))
-    try:
-        proc = subprocess.Popen(
-            args,
-            cwd=codex_workdir(),
-            env=without_remote_control(codex_env()),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-    except OSError as exc:
-        raise LaunchRefused(exc) from exc
-    with lock:
-        cancel_after_launch = bool(tasks.get(task_id, {}).get("cancellation_requested"))
-        if not cancel_after_launch:
-            running_processes[task_id] = proc
-    if cancel_after_launch:
-        # The cancel route did not see this process: stop it here. A process that will not exit stays registered.
-        if not terminate_and_reap_process(proc):
-            with lock:
-                running_processes[task_id] = proc
-        raise Cancelled
-    return proc
-
-
-def run_process_exchange(task_id: str, proc: subprocess.Popen[str], session: AppServerSession, timeout: float,
-                         stall_seconds: float) -> ExchangeEnd:
-    """Run the exchange on its own Codex process, then close the session and reap the process."""
-    assert proc.stdin is not None
-    assert proc.stdout is not None
-    assert proc.stderr is not None
-    with lock:
-        approval_sessions[task_id] = session
-    stdout_thread = threading.Thread(target=session.read, args=(proc.stdout,), daemon=True)
-    stderr_thread = threading.Thread(target=reader_thread, args=(task_id, "stderr", proc.stderr), daemon=True)
-    stdout_thread.start()
-    stderr_thread.start()
-    timed_out = False
-    stalled = False
-    lifecycle_error: Exception | None = None
-    returncode = -1
-    process_exit_confirmed = False
-    try:
-        try:
-            session.start()
-        except (OSError, ValueError) as exc:
-            lifecycle_error = exc
-            process_exit_confirmed = terminate_and_reap_process(proc)
-        if lifecycle_error is None:
-            try:
-                outcome = wait_for_exchange(session, timeout, stall_seconds)
-                timed_out = outcome == "timeout"
-                stalled = outcome == "stalled"
-                if stalled:
-                    write_task_log(task_id, "worker", f"No activity from Codex for {stall_seconds} seconds; stopping the task.")
-                session.close()
-                returncode = session.returncode
-                if session.error:
-                    lifecycle_error = RuntimeError(session.error)
-                # The app-server is long-lived; one worker process owns one
-                # exchange, and must be reaped before the queue advances.
-                process_exit_confirmed = reap_approval_process(proc)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                process_exit_confirmed = terminate_and_reap_process(proc)
-                returncode = proc.returncode if proc.returncode is not None else -1
-            except OSError as exc:
-                lifecycle_error = exc
-                process_exit_confirmed = terminate_and_reap_process(proc)
-    finally:
-        session.close()
-        with lock:
-            if approval_sessions.get(task_id) is session:
-                approval_sessions.pop(task_id, None)
-        try:
-            proc.stdin.close()
-        except (OSError, ValueError):
-            pass
-        stdout_thread.join(timeout=5)
-        stderr_thread.join(timeout=5)
-        if process_exit_confirmed:
-            with lock:
-                if running_processes.get(task_id) is proc:
-                    running_processes.pop(task_id, None)
-            # This exchange's process is gone, so a helper of it cannot run any more: settle rows and clear handles.
-            helper_tracker.teardown(task_id, connection=session)
-        for thread, stream in ((stdout_thread, proc.stdout), (stderr_thread, proc.stderr)):
-            if not thread.is_alive():
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    try:
-                        close()
-                    except (OSError, ValueError):
-                        pass
-    return ExchangeEnd(session, returncode, timed_out, stalled, lifecycle_error)
-
-
-def launch_exchange(task_id: str, args: list[str], prepared: PreparedExchange, session_id: str | None,
-                    session_holder: dict[str, str], status_calls: list[dict[str, Any]], timeout: float,
-                    stall_seconds: float) -> ExchangeEnd:
-    """The launch: run the exchange on the live Codex process when it takes it, else on a process of its own.
-
-    This is the one seam between the two start paths; the steps after it read only the ExchangeEnd.
-    """
-    message = prepared.prompt_file.read_text(encoding="utf-8")
-    ended = run_live_exchange(task_id, message, prepared.final_file, session_id, session_holder, prepared.options,
-                              status_calls, timeout, stall_seconds)
-    if ended is not None:
-        return ended
-    proc = start_codex_process(task_id, args)
-    session = create_approval_session(task_id, proc, message, prepared.final_file, session_id, session_holder,
-                                      prepared.options, status_calls)
-    return run_process_exchange(task_id, proc, session, timeout, stall_seconds)
-
-
-def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: str | None = None) -> None:
-    """Run one exchange: the preflight, the launch of Codex, then the check and report of what it changed."""
-    try:
-        prepared = prepare_exchange(task_id, prompt, session_id, reply)
-        args = start_launch(task_id)
-        timeout = int(read_options().get("task_timeout_seconds") or 3600)
-        stall_seconds = max(0, int(read_options().get("task_stall_seconds", 600) or 0))
-        session_holder: dict[str, str] = {}
-        # The turn's ask_owner and report_failure calls, read from the app server's events.
-        status_calls: list[dict[str, Any]] = []
-        # Images recorded before this run belong to earlier exchanges of the session.
-        known_image_ids = {item["id"] for item in image_generation_items(session_id or "")}
-        ended = launch_exchange(task_id, args, prepared, session_id, session_holder, status_calls, timeout,
-                                stall_seconds)
-    except Cancelled:
-        return
-    except LaunchRefused as refused:
-        fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
-                         detail_prefix=refused.detail_prefix)
-        return
-    except PhoneHolds as held:
-        # The phone holds this chat's thread. The page keeps the message and offers Take back.
-        fail_phone_holds_chat(task_id, held.cause)
-        return
-    set_activity_base(task_id, "answer_processing")
-    approval_session, returncode, timed_out, stalled, lifecycle_error = ended
-    task_dir, final_file = prepared.task_dir, prepared.final_file
-    permissions = prepared.permissions
-    # Record what Codex was told only once its turn started: after a failed start or a cancel before the turn,
-    # Codex never read the message, so the next message must carry the rules pointer and the permissions line again.
-    # A repeated line does no harm; a lost one leaves Codex on the old rules or naming the old mode. (update_task
-    # changes nothing after a cancel.) A command sends Codex no message, so it tells nothing either.
-    if approval_session.turn_id and not turn_command(task_id):
-        update_task(task_id, told_permissions=permissions, told_rules=prepared.rules)
-    record_exchange_info_read(task_id, prepared.exchange_info_revision)
-    if task_cancellation_requested(task_id):
-        return
-    if lifecycle_error is not None and not approval_session.turn_id:
-        if PHONE_THREAD_HELD in str(lifecycle_error):
-            # A process of its own met the phone's hold, for example with warm_start off.
-            fail_phone_holds_chat(task_id, lifecycle_error)
-            return
-        fail_task_launch(
-            task_id,
-            lifecycle_error,
-            session_id=session_holder.get("session_id") or session_id,
-            summary="The Codex exchange could not finish.",
-            detail_prefix="Codex permission connection failed",
-        )
-        return
-
-    safety_blocked = bool(approval_session.safety_blocked)
-    if lifecycle_error is not None:
-        # A started turn may already have changed files. Keep the normal review
-        # and backup path even when its transport fails.
-        returncode = 1
-        if not safety_blocked:
-            write_task_log(task_id, "worker", f"Codex permission connection failed: {lifecycle_error}")
-    final, codex_failure = apply_status_calls(parse_final(final_file, returncode), status_calls)
-    start_phase(task_id, "review", "Checking the changes")
-    # The task API and the result event keep the field. The app does not look for what a turn changed.
-    changes: dict[str, list[str]] = {"added": [], "changed": [], "deleted": []}
-    if task_cancellation_requested(task_id):
-        return
-    # The add-on does not judge the turn: it parses no changed file, runs no configuration check, saves no
-    # dashboard and takes no screenshot after it. Codex checks and saves its own work with its tools, as the
-    # app's instructions say. Only credential copies in the backup folder are removed, whoever wrote them.
-    try:
-        drop_credential_backups(task_dir)
-    except Exception as exc:
-        write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
-    finish_phase(task_id, "review")
-
-    # Why the task failed: the reason Codex gave with report_failure, replaced by the worker's own
-    # reason when the worker turns the answer into a failure. A timeout has its own summary.
-    reason = codex_failure
-    if safety_blocked:
-        reason = safety_block.MESSAGE
-        final = {"status": "failed", "summary": safety_block.SUMMARY,
-                 "details": safety_block.NEXT_STEP, "question": "", "choices": []}
-    elif timed_out:
-        record_diagnostic("event", task_id, {"kind": "error", "type": "TimeoutError"})
-        record_diagnostic("finish", task_id, "timed_out")
-        final = {
-            "status": "failed",
-            "summary": f"Codex timed out after {timeout} seconds.",
-            "details": final.get("summary", ""),
-        }
-    elif stalled:
-        final = {
-            "status": "failed",
-            "summary": stall_summary(stall_seconds),
-            "details": final.get("summary", ""),
-        }
-    elif lifecycle_error is not None:
-        reason = redact(str(lifecycle_error))
-        final["status"] = "failed"
-        final["summary"] = "The Codex exchange could not finish."
-        final["question"] = ""
-        final["details"] = "\n\n".join(part for part in (str(final.get("details") or "").strip(), reason) if part)
-    elif returncode != 0 and final.get("status") in {"completed", "needs_input"}:
-        # A backstop, kept on purpose. The app server path does not reach it today: the session's
-        # returncode stays non-zero only when it also sets an error (approvals.py, turn/completed and
-        # fail), and the lifecycle_error branch above takes that case. It stops a non-zero exit from
-        # ever reading as a finished answer if that changes.
-        final["status"] = "failed"
-        final["question"] = ""
-        reason = f"Codex exited with {returncode}."
-        final["details"] = f"{reason} {final.get('details', '')}".strip()
-
-    # What the notice tells: a scheduled run ends as completed, and its notice still names the question.
-    asked = final
-    if final.get("status") == "needs_input" and exchange_unattended(task_id):
-        final = end_without_question(final)  # A run that waits would hold back the schedule's next run.
-    if final.get("status") == "failed" and task_failed_on_sign_in(
-            task_id, reason, final.get("summary"), final.get("details"), lifecycle_error):
-        final["summary"] = SIGN_IN_EXPIRED_SUMMARY
-    status = str(final.get("status") or "failed")
-
-    task_status = "waiting_for_input" if status == "needs_input" else status
-    # The store stamps the question's turn. The waiting chat and its result event keep an empty completed_at.
-    completed_at = utc_now() if status != "needs_input" else ""
-    choices = clean_choices(final.get("choices")) if status == "needs_input" else []
-    # The task's error names why it failed, and is empty for every other outcome.
-    error = ""
-    if status == "failed":
-        error = redact(reason or str(final.get("summary") or final.get("details") or "Codex reported a failure."))
-    session_id = (
-        session_holder.get("session_id")
-        or session_id
-        or tasks.get(task_id, {}).get("session_id", "")
-    )
-    try:
-        attachments = collect_generated_images(
-            task_id, session_id, known_image_ids,
-            (approval_session.image_count, approval_session.images_before_answer))
-    except Exception as exc:
-        attachments = []
-        write_task_log(task_id, "worker", f"Could not collect generated images: {exc}")
-    if update_task(
-        task_id,
-        status=task_status,
-        completed_at=completed_at,
-        returncode=returncode,
-        session_id=session_id,
-        summary=final.get("summary", ""),
-        question=final.get("question", ""),
-        choices=choices,
-        details=final.get("details", ""),
-        error=error,
-        changes=changes,
-        **no_turn_checks(),
-        attachments=attachments,
-    ) is False:
-        return
-    record_turn_timings(task_id)
-
-    if task_status == "completed" and returncode == 0:
-        record_successful_sign_in(task_id)
-    turn_id = str(tasks.get(task_id, {}).get("current_turn_id") or "")
-    if safety_blocked:
-        publish_safety_block(task_id, turn_id)
-    event_data = {
-        "task_id": task_id,
-        "turn_id": turn_id,
-        "status": task_status,
-        "codex_status": status,
-        "summary": final.get("summary", ""),
-        "question": final.get("question", ""),
-        "choices": choices,
-        "details": final.get("details", ""),
-        "returncode": returncode,
-        "session_id": session_id,
-        "completed_at": completed_at,
-        "changes": changes,
-        **no_turn_checks(),
-        "attachments": attachments,
-        # Home Assistant events and its recorder get request labels, not exact blocked requests.
-        "verification": [public_check(check) for check in copy.deepcopy(tasks.get(task_id, {}).get("verification") or [])],
-        "verification_attachments": copy.deepcopy(tasks.get(task_id, {}).get("verification_attachments") or []),
-        "response": {
-            "status": status,
-            "summary": final.get("summary", ""),
-            "question": final.get("question", ""),
-            "choices": choices,
-            "details": final.get("details", ""),
-        },
-    }
-    ok, detail = fire_ha_event("codex_cli_task_result", event_data)
-    if not ok:
-        print(f"Codex task result event failed: {detail}", flush=True)
-
-    # A safety block already sent its own notice; one cause gets one notice.
-    if not safety_blocked:
-        notify_task_outcome(task_id, str(asked.get('status') or 'failed'), str(final.get('summary') or ''), turn_id,
-                            str(asked.get('question') or ''), choices)
-    refresh_usage_status_async(force=True)
-
-
-def publish_safety_block(task_id: str, turn_id: str) -> None:
-    """Name the task by id, without copying its prompt or provider error into HA.
-
-    This is the only notice for a blocked task: run_task skips the generic
-    "Codex task failed" one. It goes through notify, so it reaches the
-    configured notify service like any other failure.
-    """
-    write_task_log(task_id, "worker", safety_block.MESSAGE + " No automatic retry.")
-    ok, _ = fire_ha_event("codex_cli_safety_blocked", {"task_id": task_id, "turn_id": turn_id})
-    if not ok:
-        print("Could not send the safety-block event to Home Assistant.", flush=True)
-    notify(
-        "Codex task blocked by the safety filter",
-        f"Task {task_id}: {safety_block.MESSAGE}",
-        notification_id=f"codex_safety_block_{task_id}",
-    )
-
+# Message exchange preflight, Codex launch, run_task, and background runner lifecycle (message_run.py).
+message_run_engine = MessageRun(
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    running_processes=lambda: running_processes,
+    approval_sessions=lambda: approval_sessions,
+    active_task_runners=lambda: active_task_runners,
+    ha_data=lambda: ha_data,
+    ha_docs=lambda: ha_docs,
+    helper_tracker=lambda: helper_tracker,
+    snapshot_file=lambda: SNAPSHOT_FILE,
+    unattended_note=lambda: UNATTENDED_NOTE,
+    sandbox_missing_summary=lambda: SANDBOX_MISSING_SUMMARY,
+    phone_thread_held=lambda: PHONE_THREAD_HELD,
+    sign_in_expired_summary=lambda: SIGN_IN_EXPIRED_SUMMARY,
+    working_files=lambda: WORKING_FILES,
+    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
+    cancelled_exc=lambda: Cancelled,
+    launch_refused_exc=lambda: LaunchRefused,
+    phone_holds_exc=lambda: PhoneHolds,
+    prepared_exchange_cls=lambda: PreparedExchange,
+    exchange_end_cls=lambda: ExchangeEnd,
+    subprocess_module=lambda: subprocess,
+    threading_module=lambda: threading,
+    task_cancellation_requested=lambda task_id: task_cancellation_requested(task_id),
+    update_task=lambda task_id, **fields: update_task(task_id, **fields),
+    utc_now=lambda: utc_now(),
+    note_task_sign_in=lambda task_id: note_task_sign_in(task_id),
+    start_activity=lambda task_id, turn_id: start_activity(task_id, turn_id),
+    get_run_dir=lambda task_id: get_run_dir(task_id),
+    start_phase=lambda task_id, phase, text: start_phase(task_id, phase, text),
+    create_snapshot=lambda task_id: create_snapshot(task_id),
+    finish_phase=lambda *args, **kwargs: finish_phase(*args, **kwargs),
+    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    codex_backup_dir=lambda task_dir, sandbox: codex_backup_dir(task_dir, sandbox),
+    task_mode_settings=lambda task_id, options=None: task_mode_settings(task_id, options),
+    cached_exchange_info=lambda *args, **kwargs: cached_exchange_info(*args, **kwargs),
+    page_message=lambda *args, **kwargs: page_message(*args, **kwargs),
+    model_pin_error=lambda execution, options: model_pin_error(execution, options),
+    latest_execution=lambda task_id, options: latest_execution(task_id, options),
+    task_options=lambda task_id: task_options(task_id),
+    record_diagnostic=lambda *args, **kwargs: record_diagnostic(*args, **kwargs),
+    prepare_chat_files_dir=lambda task_id: prepare_chat_files_dir(task_id),
+    permissions_note=lambda settings: permissions_note(settings),
+    unattended_run=lambda task: unattended_run(task),
+    rules_stamp=lambda text: rules_stamp(text),
+    build_page_instructions=lambda: build_page_instructions(),
+    check_command=lambda task_id, options: check_command(task_id, options),
+    build_app_server_args=lambda: build_app_server_args(),
+    sandbox_readiness=lambda: sandbox_readiness(),
+    codex_workdir=lambda: codex_workdir(),
+    without_remote_control=lambda env: without_remote_control(env),
+    codex_env=lambda: codex_env(),
+    terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
+    reader_thread=lambda task_id, stream_name, handle: reader_thread(task_id, stream_name, handle),
+    wait_for_exchange=lambda session, timeout, stall_seconds: wait_for_exchange(session, timeout, stall_seconds),
+    reap_approval_process=lambda proc: reap_approval_process(proc),
+    run_live_exchange=lambda *args, **kwargs: run_live_exchange(*args, **kwargs),
+    create_approval_session=lambda *args, **kwargs: create_approval_session(*args, **kwargs),
+    read_options=lambda: read_options(),
+    image_generation_items=lambda session_id: image_generation_items(session_id),
+    fail_task_launch=lambda *args, **kwargs: fail_task_launch(*args, **kwargs),
+    fail_phone_holds_chat=lambda task_id, exc: fail_phone_holds_chat(task_id, exc),
+    set_activity_base=lambda *args, **kwargs: set_activity_base(*args, **kwargs),
+    turn_command=lambda task_id: turn_command(task_id),
+    record_exchange_info_read=lambda task_id, revision: record_exchange_info_read(task_id, revision),
+    drop_credential_backups=lambda run_dir: drop_credential_backups(run_dir),
+    redact=lambda text: redact(text),
+    exchange_unattended=lambda task_id: exchange_unattended(task_id),
+    task_failed_on_sign_in=lambda task_id, *texts: task_failed_on_sign_in(task_id, *texts),
+    clean_choices=lambda value: clean_choices(value),
+    collect_generated_images=lambda *args, **kwargs: collect_generated_images(*args, **kwargs),
+    no_turn_checks=lambda: no_turn_checks(),
+    record_turn_timings=lambda task_id: record_turn_timings(task_id),
+    record_successful_sign_in=lambda task_id: record_successful_sign_in(task_id),
+    public_check=lambda entry: public_check(entry),
+    fire_ha_event=lambda event, data: fire_ha_event(event, data),
+    notify_task_outcome=lambda *args, **kwargs: notify_task_outcome(*args, **kwargs),
+    refresh_usage_status_async=lambda force=False: refresh_usage_status_async(force=force),
+    notify=lambda *args, **kwargs: notify(*args, **kwargs),
+    exchange_source=lambda task: exchange_source(task),
+    take_task_sign_in=lambda task_id, default=None: take_task_sign_in(task_id, default),
+    finish_activity=lambda task_id: finish_activity(task_id),
+    remove_run_artifacts=lambda run_dir, names: remove_run_artifacts(run_dir, names),
+    start_next_queued=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    start_host_after_take_back=lambda task_id: start_host_after_take_back(task_id),
+    cleanup_backups=lambda: cleanup_backups(),
+    full_locked=lambda *args, **kwargs: full_locked(*args, **kwargs),
+    active_task_ids_locked=lambda: _active_task_ids_locked(),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    task_turns=lambda task: task_turns(task),
+    checkpoint_fn=lambda task_id: checkpoint(task_id),
+    begin_exchange_fn=lambda task_id: begin_exchange(task_id),
+    record_before_state_fn=lambda task_id, options: record_before_state(task_id, options),
+    make_backup_dir_fn=lambda task_id, task_dir, options: make_backup_dir(task_id, task_dir, options),
+    reset_final_file_fn=lambda final_file: reset_final_file(final_file),
+    write_exchange_message_fn=lambda *args, **kwargs: write_exchange_message(*args, **kwargs),
+    check_model_pin_fn=lambda task_id, options: check_model_pin(task_id, options),
+    prepare_exchange_fn=lambda *args, **kwargs: prepare_exchange(*args, **kwargs),
+    start_launch_fn=lambda task_id: start_launch(task_id),
+    start_codex_process_fn=lambda task_id, args: start_codex_process(task_id, args),
+    run_process_exchange_fn=lambda *args, **kwargs: run_process_exchange(*args, **kwargs),
+    launch_exchange_fn=lambda *args, **kwargs: launch_exchange(*args, **kwargs),
+    run_task_fn=lambda *args, **kwargs: run_task(*args, **kwargs),
+    publish_safety_block_fn=lambda task_id, turn_id: publish_safety_block(task_id, turn_id),
+    run_background_task_fn=lambda *args, **kwargs: _run_background_task(*args, **kwargs),
+)
+checkpoint = message_run_engine.checkpoint
+begin_exchange = message_run_engine.begin_exchange
+record_before_state = message_run_engine.record_before_state
+make_backup_dir = message_run_engine.make_backup_dir
+reset_final_file = message_run_engine.reset_final_file
+write_exchange_message = message_run_engine.write_exchange_message
+check_model_pin = message_run_engine.check_model_pin
+prepare_exchange = message_run_engine.prepare_exchange
+start_launch = message_run_engine.start_launch
+start_codex_process = message_run_engine.start_codex_process
+run_process_exchange = message_run_engine.run_process_exchange
+launch_exchange = message_run_engine.launch_exchange
+run_task = message_run_engine.run_task
+publish_safety_block = message_run_engine.publish_safety_block
+_run_background_task = message_run_engine._run_background_task
+start_background_task = message_run_engine.start_background_task
+open_task = message_run_engine.open_task
+open_turn = message_run_engine.open_turn
 
 TURN_ID_RE = task_store.TURN_ID_RE
 # Only needed while an exchange runs; exchanges from before 0.1.63 left them behind.
@@ -3210,438 +1864,77 @@ attachment_cleanup_loop = data_keeping_engine.attachment_cleanup_loop
 backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 
 
-def delete_expired_chats(now: float | None = None) -> list[str]:
-    """Delete every chat that has had no message for the retention time; return the ids deleted.
-
-    The first pass after a long stop starts a wait instead (retention.wait_after_stop); a pass after it ends it.
-    """
-    scheduled = scheduled_chat_activity()
-    if scheduled is None:
-        return []
-    now = time.time() if now is None else now
-    days = chat_retention_days()
-    not_before = retention.wait_after_stop(*retention_times(), now)
-
-    def due_ids(schedule_facts: dict[str, float]) -> list[str]:
-        # Called with the lock held; saves each warning time that changed. A message waiting in the queue counts as
-        # a message, so its chat stays, and so does a chat that waits on the owner.
-        busy = _active_task_ids_locked() | {entry["task_id"] for entry in message_queue}
-        busy.update(task_id for task_id, task in tasks.items() if task_waits_on_owner(task))
-        previous = {task_id: task.get(retention.WARNED_SINCE) for task_id, task in tasks.items()}
-        due_now = retention.expired_ids(tasks.values(), now, days, schedule_facts, busy, not_before)
-        changed = [task_id for task_id, task in tasks.items()
-                   if task.get(retention.WARNED_SINCE) != previous[task_id]]
-        for task_id in changed:
-            store.write_task(task_id, tasks[task_id])
-        if changed:
-            save_task_index()
-        return due_now
-
-    def still_due(task_id: str) -> bool:
-        # delete_chat asks this with the lock held. A schedule can have been turned on since the pass began.
-        latest = scheduled_chat_activity()
-        return latest is not None and task_id in due_ids(latest)
-
-    with lock:
-        due = due_ids(scheduled)
-    deleted = []
-    for task_id in due:
-        if TASK_ID_RE.fullmatch(task_id) is None:
-            continue
-        outcome, _error = delete_chat(task_id, still_due)
-        if outcome == "deleted":
-            deleted.append(task_id)
-    waiting = {"not_before": not_before} if not_before > now else {}
-    atomic_json_write(DATA_ROOT / RETENTION_TIMES_NAME, {"last_pass": now, **waiting})
-    if deleted:
-        print(f"Deleted {len(deleted)} chat(s) with no message for {days} days.", flush=True)
-    return deleted
-
-
-def chat_retention_loop() -> None:
-    """Delete chats that ran out of time when the worker starts, and keep checking while it sits idle."""
-    while True:
-        try:
-            delete_expired_chats()
-        except Exception as exc:
-            print(f"Chat retention failed: {redact(str(exc))}", flush=True)
-        time.sleep(CHAT_RETENTION_INTERVAL_SECONDS)
-
-
-def _run_background_task(
-    task_id: str,
-    prompt: str,
-    session_id: str | None,
-    reply: str | None,
-) -> None:
-    """Run an exchange in its thread and always release the worker and clean up afterwards."""
-    with lock:
-        diagnostic_task = tasks.get(task_id, {})
-        source = "scheduled_run" if exchange_source(diagnostic_task) == "schedule" else "addon_page"
-        model = (diagnostic_task.get("chat_settings") or {}).get("model", "default")
-    try:
-        record_diagnostic("begin", task_id, source, model)
-        run_task(task_id, prompt, session_id, reply)
-    except Exception as exc:
-        record_diagnostic("event", task_id, {"kind": "error", "type": type(exc).__name__})
-        fail_task_launch(task_id, exc, session_id=session_id, summary="The Codex task could not finish.")
-    finally:
-        ha_data.end(task_id)
-        take_task_sign_in(task_id)
-        try:
-            with lock:
-                approval_session = approval_sessions.pop(task_id, None)
-                if approval_session:
-                    approval_session.close()
-                proc = running_processes.get(task_id)
-            if proc is not None:
-                process_exit_confirmed = terminate_and_reap_process(proc)
-                if process_exit_confirmed:
-                    with lock:
-                        if running_processes.get(task_id) is proc:
-                            running_processes.pop(task_id, None)
-                    # The process of a cancelled exchange is reaped here: no helper of it can run any more.
-                    helper_tracker.teardown(task_id, connection=approval_session)
-        finally:
-            # After the session is closed and its process reaped, so no late event binds a thread again.
-            tool_threads.CHATS.release(task_id)
-        with lock:
-            result = tasks.get(task_id, {}).get("status")
-        record_diagnostic("finish", task_id, {"completed": "done", "waiting_for_input": "done", "cancelled": "stopped",
-                                     "failed": "failed"}.get(result, "unknown"))
-        finish_activity(task_id)
-        remove_run_artifacts(get_run_dir(task_id), WORKING_FILES)
-        start_next_queued(release=task_id)
-        start_host_after_take_back(task_id)
-        try:
-            cleanup_backups()
-        except Exception as exc:
-            print(f"Backup cleanup failed: {redact(str(exc))}", flush=True)
-
-
-def start_background_task(
-    task_id: str,
-    prompt: str,
-    session_id: str | None = None,
-    reply: str | None = None,
-) -> threading.Thread:
-    """Take a place for a task and start the thread that runs its exchange.
-
-    The caller has checked with full_locked that the chat itself does not work, and may hold its place already.
-    Raises RuntimeError when the other chats fill every place.
-    """
-    with lock:
-        if full_locked(task_id, reserved=True):
-            others = ", ".join(sorted(_active_task_ids_locked() - {task_id}))
-            raise RuntimeError(f"another task is already running: {others}")
-        active_task_runners.add(task_id)
-    thread = threading.Thread(
-        target=_run_background_task,
-        args=(task_id, prompt, session_id, reply),
-        daemon=True,
-    )
-    try:
-        thread.start()
-    except Exception:
-        with lock:
-            active_task_runners.discard(task_id)
-        raise
-    return thread
-
-
-def open_task(task_id: str, title: str, prompt: str, settings: dict[str, Any], turn: dict[str, Any]) -> None:
-    """Record a new chat whose first exchange is about to run.
-
-    A chat that a Read only schedule opens is saved as Read only, so the page shows it and the person's next message
-    keeps it until the person picks another mode. A wider mode of the schedule is not carried over to the chat.
-    """
-    first_mode = 'read-only' if turn.get('background_mode') == 'read-only' else protected_policy.DEFAULT_MODE
-    update_task(
-        task_id,
-        status="queued",
-        cancellation_requested=False,
-        cancellation_event_emitted=False,
-        title=title,
-        prompt=prompt,
-        chat_settings=settings,
-        permission_mode=turn.get('permission_mode', first_mode),
-        turns=[turn],
-        current_turn_id=turn["turn_id"],
-        created_at=utc_now(),
-        summary="",
-        question="",
-        choices=[],
-        details="",
-        attachments=[],
-    )
-    (get_task_dir(task_id) / "user-prompt.txt").write_text(prompt, encoding="utf-8")
-
-
-def open_turn(task_id: str, task: dict[str, Any], turn: dict[str, Any], settings: dict[str, Any]) -> None:
-    """Add the next exchange to a saved chat and clear the previous task-level result."""
-    turns = task_turns(task)
-    turns.append(turn)
-    incomplete = task.get("history_incomplete", "turns" not in task)
-    reply_history = list(task.get("reply_history") or [])
-    reply_history.append({"at": turn["created_at"], "reply": turn["message"]})
-    update_task(
-        task_id, status="queued", cancellation_requested=False,
-        chat_settings=settings,
-        permission_mode=turn.get('permission_mode', task.get('permission_mode', 'default')),
-        cancellation_event_emitted=False, turns=turns,
-        current_turn_id=turn["turn_id"], history_incomplete=incomplete,
-        reply_history=reply_history, summary="", question="", choices=[], details="",
-        error="", started_at="", completed_at="", returncode=None, phone_holds_chat=False,
-        changes={}, validation_errors=[], lovelace_results=[], attachments=[],
-        config_check=dict(EMPTY_CONFIG_CHECK), recovery_files=[], backups=[],
-        verification=[], verification_attachments=[], approvals=[],
-    )
-
-
-def save_message_queue() -> None:
-    """Write the queue to disk so waiting messages survive a worker restart."""
-    with lock:
-        task_store.atomic_json_write(MESSAGE_QUEUE_FILE, message_queue)
-
-
-def load_message_queue() -> None:
-    """Restore the queue after a restart, skipping messages that already started or lost their chat."""
-    if not MESSAGE_QUEUE_FILE.exists():
-        return
-    try:
-        loaded = json.loads(MESSAGE_QUEUE_FILE.read_text(encoding="utf-8"))
-    except Exception as exc:
-        print(f"Could not load the message queue: {exc}", flush=True)
-        return
-    with lock:
-        for entry in loaded if isinstance(loaded, list) else []:
-            if not isinstance(entry, dict) or not all(
-                isinstance(entry.get(key), str) and entry[key]
-                for key in ("queue_id", "task_id", "turn_id", "message")
-            ):
-                continue
-            # The ids name directories, so accept only the shapes the worker generates.
-            if TASK_ID_RE.fullmatch(entry["task_id"]) is None or ATTACHMENT_ID_RE.fullmatch(entry["turn_id"]) is None:
-                continue
-            task = tasks.get(entry["task_id"])
-            started = task is not None and any(
-                turn.get("turn_id") == entry["turn_id"] for turn in task.get("turns") or []
-            )
-            if started or (task is None) != bool(entry.get("new_chat")):
-                continue
-            if entry.get("sent_during_turn_id") and task is not None and task.get("status") == "cancelled":
-                # The worker ended after Stop was saved and before the stored queue let go of the message.
-                discard_queued_files(entry)
-                continue
-            message_queue.append(entry)
-
-
-def held_by_question(entry: dict[str, Any]) -> bool:
-    """Whether a queued message is older than the question its chat asks now; call with the lock held.
-
-    Such a message is no answer to the question, so it stays in the queue
-    until the question is answered, and the messages behind it go first.
-    """
-    task = tasks.get(entry["task_id"])
-    return bool(entry.get("sent_during_turn_id")) and task is not None and task.get("status") == "waiting_for_input"
-
-
-def next_ready_locked() -> int | None:
-    """Return the place in the queue of the oldest message whose chat is free, or None; call with the lock held.
-
-    A message for a chat that works, or one held by a question, does not hold up the messages behind it. Both
-    reasons hold for the chat, so the messages of one chat keep their order.
-    """
-    active = _active_task_ids_locked()
-    if shared_handoff:
-        # A handoff to or from the shared host is under way: no page message starts until it is over.
-        return None
-    return next((index for index, entry in enumerate(message_queue)
-                 if entry["task_id"] not in active and not held_by_question(entry)), None)
-
-
-def message_ready_locked() -> bool:
-    """Whether a queued message waits only for a free place, so a new request belongs behind it."""
-    return next_ready_locked() is not None
-
-
-def take_back_messages(task_id: str) -> str:
-    """Remove a stopped chat's waiting message with its files and return its text, or "" when none waits.
-
-    Call with the lock held, in the same step that stops the chat, so the message cannot start in between.
-    """
-    returned = [entry for entry in message_queue if entry["task_id"] == task_id]
-    if not returned:
-        return ""
-    message_queue[:] = [entry for entry in message_queue if entry["task_id"] != task_id]
-    sync_message_queue()
-    for entry in returned:
-        discard_queued_files(entry)
-    return "\n\n".join(entry["message"] for entry in returned)
-
-
-def queue_payload_locked(task_id: str | None = None) -> list[dict[str, Any]]:
-    """Describe the queued messages with their place in line, optionally for one chat only."""
-    return [
-        {**copy.deepcopy(entry), "position": index + 1}
-        for index, entry in enumerate(message_queue)
-        if task_id is None or entry["task_id"] == task_id
-    ]
-
-
-def find_queued_attachment(task_id: str, attachment_id: str) -> dict[str, Any] | None:
-    """Return the metadata of an image attached to a message still waiting in the queue."""
-    for entry in message_queue:
-        if entry["task_id"] != task_id:
-            continue
-        for attachment in entry.get("prompt_attachments") or []:
-            if isinstance(attachment, dict) and attachment.get("attachment_id") == attachment_id:
-                return attachment
-    return None
-
-
-def discard_queued_files(entry: dict[str, Any]) -> None:
-    """Remove the images stored for a queued message that will not run."""
-    task_dir = get_task_dir(entry["task_id"])
-    shutil.rmtree(task_dir / "turns" / entry["turn_id"], ignore_errors=True)
-    shutil.rmtree(upload_dir(entry["task_id"], entry["turn_id"]), ignore_errors=True)
-    if entry.get("new_chat"):
-        # A chat that never started owns nothing else, so drop its empty directories.
-        for path in (ATTACHMENTS_ROOT / entry["task_id"], task_dir / "turns", task_dir):
-            try:
-                path.rmdir()
-            except OSError:
-                break
-
-
-def enqueue_message(
-    task_id: str, title: str, message: str, settings: dict[str, Any],
-    uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
-    permission_mode: str = "default", sent_during_turn_id: str = "", command: str | None = None,
-) -> tuple[Response, int]:
-    """Hold a message until its chat is free and there is a place for it (start_next_queued).
-
-    The caller holds the lock, so a task that is running cannot finish
-    between its check and the message joining the queue. An answer keeps the
-    turn whose question it answers, and is sent only while that question waits.
-    A message sent while its own chat works keeps the turn that ran then, so it
-    is never taken for the answer to a question asked later (held_by_question).
-    """
-    if len(message_queue) >= QUEUE_MAX_MESSAGES:
-        return jsonify({"ok": False, "error": f"The queue is full ({QUEUE_MAX_MESSAGES} messages). Remove a queued message or wait for one to start."}), 409
-    now = utc_now()
-    entry = {
-        "queue_id": uuid.uuid4().hex, "task_id": task_id, "new_chat": new_chat,
-        "title": title, "message": message, "chat_settings": settings, "permission_mode": permission_mode,
-        "turn_id": uuid.uuid4().hex, "prompt_attachments": [],
-        "created_at": now, "updated_at": now,
-    }
-    if answers_turn_id:
-        entry["answers_turn_id"] = answers_turn_id
-    if sent_during_turn_id:
-        entry["sent_during_turn_id"] = sent_during_turn_id
-    if command:
-        entry["command"] = command
-    try:
-        entry["prompt_attachments"] = store_uploads(task_id, entry["turn_id"], uploads)
-        message_queue.append(entry)
-        save_message_queue()
-    except OSError:
-        if entry in message_queue:
-            message_queue.remove(entry)
-        discard_queued_files(entry)
-        return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
-    response = {
-        "ok": True, "task_id": task_id, "status": IN_QUEUE_STATUS, "queue_id": entry["queue_id"],
-        "position": len(message_queue), **working_chats_locked(),
-    }
-    # Nothing may be running after all, for example right after the last task ended.
-    start_next_queued()
-    return jsonify(response), 202
-
-
-def sync_message_queue() -> None:
-    """Rewrite the stored queue after messages left the list in memory.
-
-    A failed write only leaves stale entries behind, which loading skips.
-    """
-    try:
-        save_message_queue()
-    except OSError as exc:
-        print(f"Could not save the message queue: {exc}", flush=True)
-
-
-def start_queued_message(entry: dict[str, Any]) -> Exception | None:
-    """Send a queued message the way a direct request would have, with the lock held.
-
-    The message has left the list in memory but is still in the stored queue.
-    It is dropped from there only after its chat or exchange is saved, so a
-    worker that stops in between finds the message still waiting instead of
-    losing it. Returns the error when the message could not start.
-    """
-    task_id = entry["task_id"]
-    message = entry["message"]
-    settings = entry.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS)
-    task = tasks.get(task_id)
-    if (task is None) != bool(entry.get("new_chat")):
-        print(f"Skipped a queued message for {task_id}: its chat is no longer in the expected state.", flush=True)
-        sync_message_queue()
-        return None
-    answers = entry.get("answers_turn_id")
-    if answers and (task.get("status") != "waiting_for_input" or task.get("current_turn_id") != answers):
-        # The answer was accepted for one question; it must not land on a chat that has moved on.
-        print(f"Skipped a queued answer for {task_id}: its question is no longer waiting.", flush=True)
-        discard_queued_files(entry)
-        sync_message_queue()
-        return None
-    turn = {**new_turn(message), "turn_id": entry["turn_id"], "prompt_attachments": entry.get("prompt_attachments") or [],
-            "permission_mode": parse_permission_mode(entry)}
-    if entry.get("command") in COMMAND_STEPS:
-        turn["command"] = entry["command"]
-    try:
-        turn["execution_settings"] = resolve_chat_settings(settings, read_options())
-    except ValueError:
-        pass  # The add-on defaults changed while it waited; the run reports the mismatch.
-    session_id = str((task or {}).get("session_id") or "")
-    active_task_runners.add(task_id)
-    try:
-        if task is None:
-            open_task(task_id, str(entry.get("title") or message[:80]), message, settings, turn)
-        else:
-            open_turn(task_id, task, turn, settings)
-        sync_message_queue()
-        if task is None:
-            start_background_task(task_id, message)
-        elif not session_id or not session_available(session_id):
-            raise RuntimeError(SESSION_UNAVAILABLE)
-        else:
-            start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
-    except Exception as exc:
-        return exc
-    return None
-
-
-def start_next_queued(release: str | None = None) -> None:
-    """Start the oldest queued messages whose chats are free, until as many chats work as the option allows.
-
-    `release` names the runner that just ended. It is freed in the same step
-    that picks the next message, so a direct request cannot start in between.
-    A message that cannot start becomes a failed exchange in its chat, and the
-    next one is tried. A due restart of the shared host goes first.
-    """
-    check_host_restart()
-    while True:
-        with lock:
-            if release is not None:
-                active_task_runners.discard(release)
-                release = None
-            index = None if full_locked() else next_ready_locked()
-            if index is None:
-                return
-            entry = message_queue.pop(index)
-            failure = start_queued_message(entry)
-        if failure is not None:
-            record_background_start_failure(entry["task_id"], failure)
+# Message queue persistence, scheduling/dispatch, and chat-retention deletion loop (message_queue.py).
+message_queue_engine = MessageQueue(
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    store=lambda: store,
+    message_queue=lambda: message_queue,
+    active_task_runners=lambda: active_task_runners,
+    shared_handoff=lambda: shared_handoff,
+    data_root=lambda: DATA_ROOT,
+    attachments_root=lambda: ATTACHMENTS_ROOT,
+    message_queue_file=lambda: MESSAGE_QUEUE_FILE,
+    task_id_re=lambda: TASK_ID_RE,
+    attachment_id_re=lambda: ATTACHMENT_ID_RE,
+    retention_times_name=lambda: RETENTION_TIMES_NAME,
+    chat_retention_interval_seconds=lambda: CHAT_RETENTION_INTERVAL_SECONDS,
+    queue_max_messages=lambda: QUEUE_MAX_MESSAGES,
+    in_queue_status=lambda: IN_QUEUE_STATUS,
+    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
+    command_steps=lambda: COMMAND_STEPS,
+    session_unavailable=lambda: SESSION_UNAVAILABLE,
+    shutil_module=lambda: shutil,
+    time_module=lambda: time,
+    scheduled_chat_activity=lambda: scheduled_chat_activity(),
+    chat_retention_days=lambda: chat_retention_days(),
+    retention_times=lambda: retention_times(),
+    active_task_ids_locked=lambda: _active_task_ids_locked(),
+    task_waits_on_owner=lambda task: task_waits_on_owner(task),
+    save_task_index=lambda: save_task_index(),
+    delete_chat=lambda *args, **kwargs: delete_chat(*args, **kwargs),
+    atomic_json_write=lambda path, data: atomic_json_write(path, data),
+    redact=lambda text: redact(text),
+    get_task_dir=lambda task_id: get_task_dir(task_id),
+    upload_dir=lambda task_id, turn_id: upload_dir(task_id, turn_id),
+    utc_now=lambda: utc_now(),
+    store_uploads=lambda task_id, turn_id, uploads: store_uploads(task_id, turn_id, uploads),
+    working_chats_locked=lambda: working_chats_locked(),
+    new_turn=lambda message: new_turn(message),
+    parse_permission_mode=lambda *args, **kwargs: parse_permission_mode(*args, **kwargs),
+    resolve_chat_settings=lambda settings, options: resolve_chat_settings(settings, options),
+    read_options=lambda: read_options(),
+    open_task=lambda task_id, title, prompt, settings, turn: open_task(task_id, title, prompt, settings, turn),
+    open_turn=lambda task_id, task, turn, settings: open_turn(task_id, task, turn, settings),
+    start_background_task=lambda *args, **kwargs: start_background_task(*args, **kwargs),
+    session_available=lambda session_id: session_available(session_id),
+    check_host_restart=lambda: check_host_restart(),
+    full_locked=lambda *args, **kwargs: full_locked(*args, **kwargs),
+    record_background_start_failure=lambda task_id, exc: record_background_start_failure(task_id, exc),
+    delete_expired_chats_fn=lambda *args, **kwargs: delete_expired_chats(*args, **kwargs),
+    save_message_queue_fn=lambda: save_message_queue(),
+    held_by_question_fn=lambda entry: held_by_question(entry),
+    next_ready_locked_fn=lambda: next_ready_locked(),
+    discard_queued_files_fn=lambda entry: discard_queued_files(entry),
+    sync_message_queue_fn=lambda: sync_message_queue(),
+    start_queued_message_fn=lambda entry: start_queued_message(entry),
+    start_next_queued_fn=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+)
+delete_expired_chats = message_queue_engine.delete_expired_chats
+chat_retention_loop = message_queue_engine.chat_retention_loop
+save_message_queue = message_queue_engine.save_message_queue
+load_message_queue = message_queue_engine.load_message_queue
+held_by_question = message_queue_engine.held_by_question
+next_ready_locked = message_queue_engine.next_ready_locked
+message_ready_locked = message_queue_engine.message_ready_locked
+take_back_messages = message_queue_engine.take_back_messages
+queue_payload_locked = message_queue_engine.queue_payload_locked
+find_queued_attachment = message_queue_engine.find_queued_attachment
+discard_queued_files = message_queue_engine.discard_queued_files
+enqueue_message = message_queue_engine.enqueue_message
+sync_message_queue = message_queue_engine.sync_message_queue
+start_queued_message = message_queue_engine.start_queued_message
+start_next_queued = message_queue_engine.start_next_queued
 
 
 SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduling:end -->[ \t]*\n?", re.DOTALL)
@@ -3699,15 +1992,6 @@ def _set_addon_slug(slug: str | None) -> None:
     global _addon_slug
     _addon_slug = slug
 
-
-def _set_shared_handoff(value: str) -> None:
-    global shared_handoff
-    shared_handoff = value
-
-
-def _set_live_codex(value: Any) -> None:
-    global live_codex
-    live_codex = value
 
 
 # Worker status, diagnostics, workspace instructions, auth, and update routes (routes_worker.py).
