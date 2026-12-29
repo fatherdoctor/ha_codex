@@ -77,8 +77,11 @@ function applyHelperSnapshot(id, data, read) {
   for (const [turnId, rows] of Object.entries(snapshot.turns)) {
     for (const row of Array.isArray(rows) ? rows : []) {
       const key = helperRowKey(id, turnId, row);
-      const clock = state.helperClocks.get(key) || {};
-      if (row.status === "Stopping") state.helperFailures.delete(key); // A stop waits: an earlier refusal is out of date.
+      let clock = state.helperClocks.get(key);
+      if (!clock || clock.revision !== row.revision) clock = {revision: row.revision};
+      // A concurrent interrupt can fail between polls, without this page ever seeing Stopping.
+      if (row.status === "Stopping" || (row.stop_error && !state.helperFailures.get(key)?.hadError))
+        state.helperFailures.delete(key);
       if (HELPER_ACTIVE.has(row.status)) {
         const startedAt = Date.now() - (Number(row.elapsed_ms) || 0);
         if (clock.frozen !== undefined || clock.startedAt === undefined || Math.abs(startedAt - clock.startedAt) > 1500)
@@ -154,7 +157,7 @@ async function stopHelper(id, turnId, row) {
   // queued in the open chat raises state.generation too, so that number alone must not leave the row at Stopping.
   if (id !== state.id || state.helperPending.get(key)?.read !== helperRead) return;
   state.helperPending.delete(key);
-  if (failure) state.helperFailures.set(key, {...failure, revision: row.revision});
+  if (failure) state.helperFailures.set(key, {...failure, revision: row.revision, hadError: Boolean(row.stop_error)});
   if (!snapshot || !applyHelperSnapshot(id, snapshot, helperRead)) {
     if (!holdDrawing()) redrawHelpers();
   }
@@ -167,15 +170,19 @@ function helperRow(id, turnId, row) {
   const key = helperRowKey(id, turnId, row);
   const status = helperStatus(row, key);
   const localFailure = state.helperFailures.get(key);
-  const failure = status === "Running" && (localFailure?.revision === row.revision
+  const failure = status === "Running" && (localFailure?.revision === row.revision && (!row.stop_error || localFailure.hadError)
     ? localFailure : row.stop_error && {text: row.stop_error.error, retryable: row.stop_error.retryable});
   line.append(textNode("span", row.label || row.child_id, "helper-task"));
   line.append(textNode("span", helperStateText(id, turnId, row, status), "helper-state"));
   if (row.addressable && HELPER_ACTIVE.has(status)) {
     const stop = pushButton("Stop", "helper-stop", () => {
       const current = helperRows(id, turnId).find(item => item.child_id === row.child_id);
-      if (current && (!failure || failure.retryable)) stopHelper(id, turnId, current);
+      // A selection may still show the previous run. Never transfer its press to a new one.
+      if (!current || current.revision !== row.revision || current.status !== "Running" || !current.addressable)
+        return redrawHelpers();
+      if (!failure || failure.retryable) stopHelper(id, turnId, current);
     });
+    stop.dataset.revision = String(row.revision); // Replace the handler even if the new run looks identical.
     stop.dataset.control = row.child_id;
     stop.disabled = status === "Stopping" || Boolean(failure && !failure.retryable);
     line.append(stop);

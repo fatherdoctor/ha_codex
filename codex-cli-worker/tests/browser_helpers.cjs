@@ -407,6 +407,19 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(await partHidden(page, ".helper-mount .helper-rows"), false, `${label}: a child that runs again reopens the group`);
   assert.match(await stateText(page, "helper-juniper"), /^Running/, label);
 
+  // A held button belongs to the run the owner saw, even if its replacement has the same label.
+  await selectTask(page, "helper-juniper");
+  const priorStops = stops.length;
+  assert.equal((await fixturePost(page, "fixture/helpers/restart", {
+    task_id: "preview-01", child_id: "helper-juniper", turn: "child-turn-juniper-3",
+  })).ok, true, label);
+  await readActivity(page);
+  await page.evaluate(() => document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').click());
+  assert.match(await stateText(page, "helper-juniper"), /^Running/, label);
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await readActivity(page);
+  assert.equal(stops.length, priorStops, `${label}: a held Stop cannot interrupt a replacement run`);
+
   // A reply from a chat that was left cannot clear a newer Stop for the same run after reopening it.
   let releaseOld, releaseNew, oldArrived, newArrived;
   const oldGate = new Promise((done) => { releaseOld = done; });
@@ -465,8 +478,6 @@ async function checkHelpers(browser, errors, viewport) {
   await pressStop();
   await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
   assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), true, label);
-  await page.unroute(stopPath);
-
   // That refusal is out of date once another stop waits: when it fails too, the worker's retry brings the action back.
   // The snapshots keep the revision, so the real reads that follow still land.
   const shown = await page.evaluate(() => ({turnId: state.activity.turnId, helpers: state.helperSnapshots.get(state.id)}));
@@ -474,6 +485,16 @@ async function checkHelpers(browser, errors, viewport) {
   const readsPath = /\/tasks\/preview-01\/activity/;
   await page.route(readsPath, (route) =>
     route.fulfill({ json: { ok: true, turn_id: shown.turnId, seq: 0, steps: [], running: false, helpers: shown.helpers } }));
+  // A fast failure may arrive before the first poll sees the other page's pending interrupt.
+  juniper.stop_error = {error: "The stop did not work.", retryable: true};
+  await readActivity(page);
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), false, label);
+  delete juniper.stop_error;
+  await readActivity(page);
+  await pressStop();
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), true, label);
+  await page.unroute(stopPath);
   juniper.status = "Stopping";
   await readActivity(page);
   Object.assign(juniper, {status: "Running", stop_error: {error: "The stop did not work.", retryable: true}});
