@@ -158,7 +158,7 @@ async function checkHelpers(browser, errors, viewport) {
   // The rows this check seeds, cleared at the end so the chats stay as the checks that follow find them.
   const clearSeeds = () =>
     page.evaluate(async () => {
-      for (const id of ["preview-00", "preview-01"])
+      for (const id of ["preview-09", "preview-01"])
         await fetch("fixture/helpers", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
@@ -176,7 +176,7 @@ async function checkHelpers(browser, errors, viewport) {
 
   // A: a running exchange of the chat, seeded before its answer text exists, above the waiting line. The earlier
   // answer of the chat gets a row of its own, so its group stands above the "Worked for" line of that exchange.
-  await page.evaluate(() => selectChat("preview-00"));
+  await page.evaluate(() => selectChat("preview-09"));
   await page.locator("#message").fill("Take your time and review the invented shed lights.");
   parentHeld = true;
   await page.locator("#send").click();
@@ -184,11 +184,11 @@ async function checkHelpers(browser, errors, viewport) {
   const turnId = await page.evaluate(() => state.task.turns.at(-1).turn_id);
   const savedTurnId = await page.evaluate(() => state.task.turns[0].turn_id);
   assert.equal((await fixturePost(page, "fixture/helpers", {
-    task_id: "preview-00",
+    task_id: "preview-09",
     children: [...CHILDREN(turnId),
       {child_id: "helper-pebble", turn_id: savedTurnId, label: "Pebble", status: "Done", elapsed_ms: 7000}],
   })).ok, true, label);
-  await page.evaluate(() => selectChat("preview-00")); // The task read seeds the group of the running exchange.
+  await page.evaluate(() => selectChat("preview-09")); // The task read seeds the group of the running exchange.
   await page.locator(".exchange:has(#pending) .helper-row").first().waitFor();
   await checkRows(page, label);
   assert.equal(
@@ -212,10 +212,10 @@ async function checkHelpers(browser, errors, viewport) {
   // The task read seeds the group on its own, and the children's clocks tick beside the parent's: hold the activity
   // reads aside (a valid reply that carries no helper rows) while the chat is opened again and the seconds go by.
   // With the reads aside, only the task read can draw the rows again, and only the clock tick can move the seconds.
-  const activityPath = /\/tasks\/preview-00\/activity/;
+  const activityPath = /\/tasks\/preview-09\/activity/;
   await page.route(activityPath, (route) =>
     route.fulfill({ json: { ok: true, turn_id: turnId, seq: 0, steps: [], running: true, elapsed_ms: 1000 } }));
-  await page.evaluate(() => selectChat("preview-00"));
+  await page.evaluate(() => selectChat("preview-09"));
   await page.locator(".exchange:has(#pending) .helper-row").first().waitFor({ timeout: 5000 });
   const before = secondsOf(await stateText(page, "helper-rivet"));
   await page.waitForTimeout(1400);
@@ -229,7 +229,7 @@ async function checkHelpers(browser, errors, viewport) {
   parentHeld = false;
   await page.locator("#activity .activity-toggle").getByText(/^Worked for/).waitFor();
   const running = ".exchange:has(#activity)"; // The running exchange is the latest one; its line is the step list now.
-  assert.equal(await activityRequests(page, "preview-00", 2500) >= 2, true,
+  assert.equal(await activityRequests(page, "preview-09", 2500) >= 2, true,
     `${label}: the reads go on with a running child, beside the parent`);
   assert.equal(await foldSummary(page, running), "2 running · 1 finished", label);
 
@@ -274,7 +274,7 @@ async function checkHelpers(browser, errors, viewport) {
     await page.evaluate(() => document.querySelector('.helper-mount [data-child="helper-rivet"] .helper-task').textContent),
     "Rivet", `${label}: an older revision is left out`);
   // A delayed empty task GET asked before a Running child arrived changes nothing; an empty answer asked after clears it.
-  const taskPath = /\/tasks\/preview-00$/;
+  const taskPath = /\/tasks\/preview-09$/;
   let releaseTask, taskReceived;
   const taskGate = new Promise((done) => { releaseTask = done; });
   const taskRequested = new Promise((done) => { taskReceived = done; });
@@ -422,7 +422,7 @@ async function checkHelpers(browser, errors, viewport) {
   });
   await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').click();
   await oldRequest;
-  await page.evaluate(() => selectChat("preview-00"));
+  await page.evaluate(() => selectChat("preview-09"));
   await page.locator("#messages .message").first().waitFor();
   await page.evaluate(() => selectChat("preview-01"));
   await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').click();
@@ -491,7 +491,7 @@ async function checkHelpers(browser, errors, viewport) {
   // The open choice belongs to the originating exchange and survives a chat switch.
   await page.locator(".helper-mount .helper-fold").click();
   assert.equal(await partHidden(page, ".helper-mount .helper-rows"), false, label);
-  await page.evaluate(() => selectChat("preview-00"));
+  await page.evaluate(() => selectChat("preview-09"));
   await page.locator("#messages .message").first().waitFor();
   await page.evaluate(() => selectChat("preview-01"));
   await page.locator(".helper-mount .helper-row").first().waitFor();
