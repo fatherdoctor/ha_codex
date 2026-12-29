@@ -407,6 +407,38 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(await partHidden(page, ".helper-mount .helper-rows"), false, `${label}: a child that runs again reopens the group`);
   assert.match(await stateText(page, "helper-juniper"), /^Running/, label);
 
+  // A reply from a chat that was left cannot clear a newer Stop for the same run after reopening it.
+  let releaseOld, releaseNew, oldArrived, newArrived;
+  const oldGate = new Promise((done) => { releaseOld = done; });
+  const newGate = new Promise((done) => { releaseNew = done; });
+  const oldRequest = new Promise((done) => { oldArrived = done; });
+  const newRequest = new Promise((done) => { newArrived = done; });
+  let stopCount = 0;
+  await page.route(stopPath, async (route) => {
+    const first = ++stopCount === 1;
+    (first ? oldArrived : newArrived)();
+    await (first ? oldGate : newGate);
+    await route.fulfill({status: 502, json: {ok: false, error: "The helper could not be stopped.", retryable: true}});
+  });
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').click();
+  await oldRequest;
+  await page.evaluate(() => selectChat("preview-00"));
+  await page.locator("#messages .message").first().waitFor();
+  await page.evaluate(() => selectChat("preview-01"));
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').click();
+  await newRequest;
+  const oldResponse = page.waitForResponse(stopPath);
+  releaseOld();
+  await oldResponse;
+  await page.waitForTimeout(100);
+  assert.match(await stateText(page, "helper-juniper"), /^Stopping/, `${label}: the old reply leaves the new Stop pending`);
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), true, label);
+  const newResponse = page.waitForResponse(stopPath);
+  releaseNew();
+  await newResponse;
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
+  await page.unroute(stopPath);
+
   // The failure of one stop, answered by the check itself: the row shows the worker's word, and the action comes
   // back only when the word says a retry may work.
   let stopReply = {ok: false, error: "The helper could not be stopped.", retryable: true};

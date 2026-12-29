@@ -14,7 +14,7 @@ let helperReadSeq = 0;
 state.helperSnapshots = new Map(); // chat id -> the full snapshot last applied
 state.helperApplied = new Map(); // chat id -> page counter when the last applied snapshot came in
 state.helperClocks = new Map(); // "<chat>/<turn>/<child>" -> {startedAt} for a running child, {frozen} for an ended one
-state.helperPending = new Map(); // "<chat>/<turn>/<child>" -> the revision being stopped
+state.helperPending = new Map(); // "<chat>/<turn>/<child>" -> {revision, read} for the request being stopped
 state.helperFailures = new Map(); // "<chat>/<turn>/<child>" -> {revision, text, retryable} of a stop that did not go through
 state.helperFolds = new Map(); // "<chat>/<turn>" -> the owner's open choice, kept across the redraws in between
 state.helperActive = new Map(); // "<chat>/<turn>" -> whether a child ran at the last fill, for the reopen
@@ -45,7 +45,7 @@ function helperRowKey(id, turnId, row) {
 }
 function helperStatus(row, key) {
   const pending = state.helperPending.get(key);
-  return HELPER_ACTIVE.has(row.status) && pending !== undefined && pending === row.revision
+  return HELPER_ACTIVE.has(row.status) && pending !== undefined && pending.revision === row.revision
     ? "Stopping" : row.status;
 }
 /**
@@ -130,7 +130,7 @@ async function stopHelper(id, turnId, row) {
   const key = helperRowKey(id, turnId, row);
   if (helperStatus(row, key) !== "Running" || !row.addressable) return;
   const helperRead = nextHelperRead();
-  state.helperPending.set(key, row.revision);
+  state.helperPending.set(key, {revision: row.revision, read: helperRead});
   state.helperFailures.delete(key);
   redrawHelpers();
   ensureActivity();
@@ -150,7 +150,7 @@ async function stopHelper(id, turnId, row) {
   }
   // A chat that was left drops the reply, and one opened again has forgotten the press (forgetHelpers). A message
   // queued in the open chat raises state.generation too, so that number alone must not leave the row at Stopping.
-  if (id !== state.id || state.helperPending.get(key) !== row.revision) return;
+  if (id !== state.id || state.helperPending.get(key)?.read !== helperRead) return;
   state.helperPending.delete(key);
   if (failure) state.helperFailures.set(key, {...failure, revision: row.revision});
   if (!snapshot || !applyHelperSnapshot(id, snapshot, helperRead)) {
