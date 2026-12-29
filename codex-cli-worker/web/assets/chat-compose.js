@@ -611,6 +611,12 @@ function encodeUpload(upload) {
     reader.readAsDataURL(upload.blob);
   });
 }
+/** Return a unique id for a pending upload; crypto.randomUUID is absent on plain http pages. */
+function uploadId() {
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}-${Math.random()}`;
+}
 /** Shrink an image whose longest edge exceeds the limit; other images pass through. */
 async function prepareUpload(file) {
   if (file.documentUpload) {
@@ -622,7 +628,7 @@ async function prepareUpload(file) {
     if (file.size > UPLOAD_MAX_BYTES) throw new Error('Files must contain 1 byte to 10 MB.');
     if (!/\.(txt|md|ya?ml|json|csv|log|py|js|html|css|xml|pdf)$/i.test(file.name))
       throw new Error('Choose a text, source, configuration or PDF file.');
-    return {id: crypto.randomUUID(), name:file.name, size:file.size, blob:file, kind:'file', url:''};
+    return {id: uploadId(), name:file.name, size:file.size, blob:file, kind:'file', url:''};
   }
   const type = file.type === "image/jpg" ? "image/jpeg" : file.type;
   // Drag-and-drop and clipboard sources can omit the type; the worker sniffs the bytes.
@@ -677,9 +683,7 @@ async function prepareUpload(file) {
       `${file.name || "This image"} is larger than ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB.`,
     );
   return {
-    id: globalThis.crypto?.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random()}`,
+    id: uploadId(),
     name,
     size: blob.size,
     blob,
