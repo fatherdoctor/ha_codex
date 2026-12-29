@@ -4,18 +4,18 @@
 
 ### Before you update
 
-- **Turn on the backup in the update window.** To go back, restore that backup.
-- **Codex now gets the app's own access to Home Assistant, as in the Claude Code add-on.**
-- **If your own AGENTS.md names `verify config_check`, replace that paragraph with "run `ha core check`".**
-- **Restart Home Assistant once after the update.** The integration changed too.
+- **Turn on the backup option in the update window**, so you can go back if you need to.
+- **Restart Home Assistant once after the update.**
+- **Coming from 0.6 or older?** If you wrote your own AGENTS.md and it mentions `verify config_check`, change that to `ha core check`.
 
-### What is new
+### New in 0.7
 
-- **Remote Control is back.** The ChatGPT app on your phone can work with Codex on this Home Assistant. It is off until an administrator turns it on; if it was on before 0.5.0, it starts again by itself. A message sent from the ChatGPT app does not show on this page yet.
-- **A clear request is carried out without a second "Go ahead" question.**
-- **A question with choices stands in a card.** A chat that waits for your answer is not deleted by the retention time.
-- **Typed text that was not sent stays after a reload.** Enter makes a new line on a touch device and sends everywhere else.
-- **The page says more about what is going on.** It says when the connection is lost and whether Stop worked, and a chat shows a dot for an answer you have not seen. Stop also ends the helpers that Codex started.
-- **Home Assistant work is faster and clearer.** One automation, script or scene is changed by itself, and a failed action is reported as failed.
+- **Use Codex from your phone.** Connect the ChatGPT app to your Home Assistant. It's off until an administrator turns it on, but if you had it on before version 0.5.0, it comes back on by itself. Messages you send from the phone don't show up on the Codex page yet.
+- **Codex can now control more of Home Assistant itself**, including restarting it, managing apps, and reading logs. It still follows the permission mode you pick for each chat.
+- **Fewer "Should I go ahead?" questions.** If you ask for something clearly, Codex just does it.
+- **Easier questions.** When Codex needs you to choose, you get buttons to tap.
+- **Your unsent message survives a page reload.**
+- **You can see what's going on.** The page tells you if the connection drops, if Stop worked, and which chats have a new answer.
+- **Faster edits** to a single automation, script, or scene. If something fails, Codex says so.
 
 [Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)

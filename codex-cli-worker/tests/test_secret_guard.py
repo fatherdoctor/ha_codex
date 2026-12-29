@@ -4,7 +4,7 @@ Home Assistant keeps sign-ins, tokens and integration credentials in .storage, b
 dashboards and other state, and secrets.yaml holds the values that `!secret` names.
 The worker leaves both out of the full snapshot and deletes any copy of them in an
 exchange's backup folder, in every permission mode. In a sandbox both are
-readable and writable like the rest of /homeassistant, as in the Claude add-on; the
+readable and writable like the rest of /homeassistant; the
 built-in instructions (builtin_instructions.md) tell Codex to keep secrets out of chat, files and commits.
 """
 from __future__ import annotations

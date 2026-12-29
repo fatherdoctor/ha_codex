@@ -1,7 +1,7 @@
 """The bundled Home Assistant MCP server (hass-mcp), as Codex starts it when the option home_assistant_mcp is on.
 
-hass-mcp (https://github.com/voska/hass-mcp, MIT) is the server the Claude Code app for Home Assistant
-bundles. The image installs one pinned version in its own virtual environment, /opt/hass-mcp, from
+hass-mcp (https://github.com/voska/hass-mcp, MIT) is the Home Assistant MCP server bundled in the image.
+The image installs one pinned version in its own virtual environment, /opt/hass-mcp, from
 hass-mcp.requirements.txt (every package pinned with its SHA-256 for amd64 and aarch64).
 
 What Codex is offered:

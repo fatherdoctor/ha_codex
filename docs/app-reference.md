@@ -13,8 +13,8 @@ YAML, Codex runs `ha core check`. After an action, it checks for errors and read
 ## Home Assistant MCP
 
 The option **Enable Home Assistant MCP** (`home_assistant_mcp`, on by default) gives Codex the tools of
-[hass-mcp](https://github.com/voska/hass-mcp) 0.6.0, the Home Assistant MCP server that the Claude Code app for
-Home Assistant also bundles. With these tools Codex finds entities by name, area or domain, reads automations,
+[hass-mcp](https://github.com/voska/hass-mcp) 0.6.0, the bundled Home Assistant MCP server.
+With these tools Codex finds entities by name, area or domain, reads automations,
 dashboards, history, statistics and the error log without a search through files, and, when you allow it,
 controls a device, calls a service, restarts Home Assistant or edits a dashboard.
 
@@ -322,7 +322,7 @@ From **0.1.63**, the worker no longer archives the whole configuration folder be
 **Per-file copies (default).** The `exchange_info` tool tells Codex to copy each existing file to `/data/codex_tasks/<task_id>/turns/<turn_id>/backups/<path under /homeassistant>` before it changes, moves, or deletes it. Only the files Codex is about to change are copied. The copies are a safety net, not a check: the answer does not list them and gives no verdict on them, because other writers (an automation, another app, a person in the file editor) can change files under `/homeassistant` while a turn runs, and the app cannot tell their changes from Codex's.
 
 - Secret files are never copied: every `secrets.yaml` and every file under `.storage`, where Home Assistant keeps sign-ins, tokens and integration credentials beside dashboards. The full snapshot leaves them out, Codex is told not to copy them, and the worker deletes such a copy when the message ends, in every permission mode. A message that you stop loses the copies at once; a message that a restart cuts off loses them at the next backup cleanup, when the app starts or within the hour. A permission card for a change to one of these files shows the change while it waits for your answer; after the answer, or when the request expires, the chat's record keeps the file's path but not the changed lines. To undo a change to one of them, use a Home Assistant backup.
-- In a sandbox (Ask for approval, Approve for me and Read only), secret files are not hidden, as in the Claude add-on: Codex can read `secrets.yaml` and every file under `.storage`, the sign-in files `auth` and `auth_provider.homeassistant` included, and in `workspace-write` change them without a request. What Codex reads goes into the chat and to the model provider. The starter `AGENTS.md` keeps the rules instead: rule 2 says to open secret files only when the owner asks and never to paste them into the chat, and rule 5 says not to edit `.storage` files while Home Assistant runs, because Home Assistant keeps them in memory and writes over a changed file, and to use the API or the settings pages instead. To keep these files back, say so in your own `AGENTS.md`.
+- In a sandbox (Ask for approval, Approve for me and Read only), secret files are not hidden: Codex can read `secrets.yaml` and every file under `.storage`, the sign-in files `auth` and `auth_provider.homeassistant` included, and in `workspace-write` change them without a request. What Codex reads goes into the chat and to the model provider. The starter `AGENTS.md` keeps the rules instead: rule 2 says to open secret files only when the owner asks and never to paste them into the chat, and rule 5 says not to edit `.storage` files while Home Assistant runs, because Home Assistant keeps them in memory and writes over a changed file, and to use the API or the settings pages instead. To keep these files back, say so in your own `AGENTS.md`.
 
 Codex needs to be able to write to the backup folder. In `workspace-write` mode the app adds that one exchange's backup folder to the sandbox's writable places, beside `/homeassistant`, `/share`, `/media`, the app's own folder `/addon_config` and the chat's files folder (see [Files Codex makes for you](#files-codex-makes-for-you)); the rest of `/data` stays read-only to Codex, and the private files the sandbox hides stay hidden. In `read-only` mode Codex is given no backup folder; any explicitly approved writes still need a separate recovery plan. A per-file copy depends on Codex following the instruction; if a file was changed without one, restore it from a Home Assistant backup.
 
@@ -339,7 +339,7 @@ Codex needs to be able to write to the backup folder. In `workspace-write` mode 
 ## Sandbox
 
 - `read-only`: Codex can inspect files. Writes and shell networking require permission for the specific action.
-- `workspace-write`: Codex can edit the mounted `/homeassistant` workspace, the shared `/share` folder and the `/media` folder, the same `/share` and `/media` access the Claude add-on has, and the app's own folder `/addon_config`, where its `AGENTS.md` is, and can save files for you in the chat's own files folder under `/data`. Shell networking and writes elsewhere require permission. This remains the default setting.
+- `workspace-write`: Codex can edit the mounted `/homeassistant` workspace, the shared `/share` folder and the `/media` folder, and the app's own folder `/addon_config`, where its `AGENTS.md` is, and can save files for you in the chat's own files folder under `/data`. Shell networking and writes elsewhere require permission. This remains the default setting.
 
 **Working folder.** Codex starts each chat in `/media/.agents/codex`, its own folder for notes, scratch files and
 drafts, so they stay out of Home Assistant's configuration. The working folder is in `/media` because the automatic
@@ -782,7 +782,7 @@ is not read while Codex works from `/media/.agents/codex`. The working folder's 
 writable, so Codex or another app with `/media` access can change it without an approval card, and the automatic
 backup does not keep it.
 
-The editor under **Settings** writes the file without a question. The app's folder is also one of the places Codex may write on its own in `workspace-write`, as the Claude Code add-on writes its own folder: when you ask a chat to change the file, Codex changes it without an approval card. In Read only mode a change still asks you first.
+The editor under **Settings** writes the file without a question. The app's folder is also one of the places Codex may write on its own in `workspace-write`: when you ask a chat to change the file, Codex changes it without an approval card. In Read only mode a change still asks you first.
 
 From **0.3.4**, Codex no longer looks for the file in every message. Codex loads the file when a chat
 starts, and the page's rules tell it never to look for the file with a command. When Codex calls `exchange_info`
@@ -793,7 +793,7 @@ runs a command, changes a file or calls a tool; a message that Codex answers dir
 Codex uses the Home Assistant MCP server first. For unsupported operations, commands authenticate to
 `http://supervisor` with the existing `SUPERVISOR_TOKEN` environment variable. The `HA_TOKEN` and `ha_url` options have
 no effect. The worker sets `HA_URL` to `http://supervisor/core` and gives the environment variable `HA_TOKEN` the same
-value as `SUPERVISOR_TOKEN`. From 0.7 the key is in the environment as in the Claude Code add-on, for a chat on the
+value as `SUPERVISOR_TOKEN`. From 0.7 the key is in the environment for a chat on the
 page, a scheduled run, the ChatGPT app and the terminal. The sandbox has no network, so in Ask for approval a user is
 asked before a command that uses the key: each such command shows a card with the full command. The add-on's own
 Home Assistant tools are gone: Codex uses the MCP server and the shell, with `ha`, `curl` and `ha-ws`, and edits an
