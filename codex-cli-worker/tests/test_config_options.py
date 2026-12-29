@@ -32,8 +32,8 @@ OPTIONS = {
     # No effect since 0.7 (NO_EFFECT below). The names stay, and a token that is still saved is still masked.
     "ha_url": ("none: Codex gets the Supervisor's address", None, "test_ha_url_review.py"),
     "HA_TOKEN": ("only the mask of a value that is still saved", "masking.py", "test_ha_data.py"),
-    "remote_control_name": ("machine name in the ChatGPT app", "server.py", "test_remote_name_and_first_reply.py"),
-    "interactions_to_keep": ("records kept for Download diagnostics", "server.py", "test_interaction_diagnostics_fix.py"),
+    "remote_control_name": ("machine name in the ChatGPT app", "routes_control.py", "test_remote_name_and_first_reply.py"),
+    "interactions_to_keep": ("records kept for Download diagnostics", "routes_worker.py", "test_interaction_diagnostics_fix.py"),
     "install_integration": ("install the integration on each start", "integration_sync.py", "test_integration_sync.py"),
     "home_assistant_mcp": ("tools of the bundled Home Assistant MCP server", "hass_mcp.py", "test_ha_mcp_option.py"),
     "terminal": ("the terminal's door: administrators only, off by default", "terminal_door.py", "test_terminal_door.py"),
