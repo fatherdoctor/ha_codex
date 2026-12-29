@@ -273,12 +273,14 @@ class SharedHostBase(unittest.TestCase):
     def setUp(self) -> None:
         self.hosts: list[remote_host.SharedHost] = []
         self.peers: list[SocketPeer] = []
-        self.addCleanup(self._close)
+        # Bound to these lists: a test that calls setUp again for each case closes the hosts of every case.
+        self.addCleanup(self._close, self.hosts, self.peers)
 
-    def _close(self) -> None:
-        for host in self.hosts:
+    @staticmethod
+    def _close(hosts: list[remote_host.SharedHost], peers: list[SocketPeer]) -> None:
+        for host in hosts:
             host.close()
-        for peer in self.peers:
+        for peer in peers:
             peer.stop()
 
     def connect(self, **options) -> SocketPeer:
