@@ -706,20 +706,18 @@ class MessageSession:
 
     def release_live_chat(self, task_id: str) -> None:
         """Release an idle thread for Remote Control and recover from a failed unsubscribe."""
-        host = self._live_codex()
-        helpers = self._helper_tracker()
         with self._lock():
             # A helper of this chat is still addressable after the exchange detached, so an idle unload waits for it.
             # This test is apart from the admission of the next message: an ordinary follow-up may still attach.
-            if host.chat(task_id).working or helpers.live(task_id):
+            if self._live_codex().chat(task_id).working or self._helper_tracker().live(task_id):
                 return
         try:
-            host.pause(task_id, idle_only=True)
+            self._live_codex().pause(task_id, idle_only=True)
         except codex_host.HostError:
             with self._lock():
-                if host.chat(task_id).working or helpers.live(task_id):
+                if self._live_codex().chat(task_id).working or self._helper_tracker().live(task_id):
                     return
-            host.request_restart("a chat could not unload for Remote Control")
+            self._live_codex().request_restart("a chat could not unload for Remote Control")
 
     def let_go_of_old_rules(self, host: remote_host.SharedHost, task_id: str, thread_params: dict[str, Any]) -> None:
         """Let go of a chat whose working folder or page instructions changed, so that the wake after this loads them.
