@@ -36,6 +36,7 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
                              decision_result, plain_title, show_direction_marks, tool_request)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
+from helper_activity import HelperTracker
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 # A plan update with more entries than this is ignored: nobody reads a plan that long.
@@ -74,6 +75,10 @@ class AppServerSession(SessionCards):
     (child_turns), and leaves the input open for the other chats. The caller routes each message by thread id and
     request ID; read is for an owned connection only, because on a shared output it would take the lines of the others.
 
+    On a connection it owns, the session feeds the helper tracker (helper_activity.HelperTracker) and registers the
+    helpers of its chat itself, when the caller names that chat (helper_chat). On the shared connection the host does
+    both: it feeds the tracker from its reader and names the chat's helpers on attach.
+
     With unattended=True nobody is there to answer (a scheduled run): each request is recorded as "needs_yes" and
     refused at once, so it can never be allowed later. With a command (COMMANDS) the command's own request goes out
     in place of turn/start, with turn_params as its fields, and only the command's own item gives the answer.
@@ -87,6 +92,7 @@ class AppServerSession(SessionCards):
         on_event: Callable[[dict[str, Any]], None], on_approvals: Callable[[list[dict[str, Any]]], None],
         on_final: Callable[[str], None], is_active: Callable[[], bool], redact: Callable[[str], str],
         owns_connection: bool = True, unattended: bool = False, command: str | None = None, read_only_option: bool = False,
+        helpers: HelperTracker | None = None, helper_chat: str = "",
     ) -> None:
         """Bind a live transport to one worker exchange and its persistence callbacks."""
         attached_thread = thread_params.get("threadId")
@@ -116,6 +122,10 @@ class AppServerSession(SessionCards):
         # The helpers this chat started, and theirs, with the turn each runs now; the host fills both on attach.
         self.child_threads: set[str] = set()
         self.child_turns: dict[str, str] = {}
+        # The runtime tracker of the helpers, and the chat they belong to. A session on the shared connection leaves
+        # both to the host, which feeds the tracker from its reader and gives this session the host's sets on attach.
+        self.helpers = helpers if helpers is not None else HelperTracker(redact=redact)
+        self.helper_chat = helper_chat
         self.stopped = self._closed = self._turn_ended = self._turn_requested = False  # stopped: closed before its turn ended.
         self._next_id = 0
         self._requests: dict[str, str] = {}
@@ -170,10 +180,19 @@ class AppServerSession(SessionCards):
                 return
             if not self.owns_connection:
                 self.thread_id = self.thread_params["threadId"]
+                self._named_thread()
                 self.on_event({"type": "thread.started", "thread_id": self.thread_id})
                 self._start_turn({**self.turn_params, "threadId": self.thread_id})
                 return
             self._request("initialize", {"clientInfo": {"name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}})
+
+    def _named_thread(self) -> None:
+        """Tell the helper tracker which thread this chat runs, so a spawn names the right chat. Lock held.
+
+        A session on the shared connection leaves it to the host, which names the chat's thread on attach.
+        """
+        if self.helper_chat and self.owns_connection:
+            self.helpers.parent(self.helper_chat, self.thread_id)
 
     def _start_turn(self, params: dict[str, Any]) -> None:
         """Send turn/start, or the command's request in its place, and remember that a turn can now run."""
@@ -403,7 +422,13 @@ class AppServerSession(SessionCards):
             if "id" in message:
                 self._reply(message)
                 return
-            self.child_threads.update(spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
+            if self.owns_connection:
+                # This session owns the connection, so it feeds the tracker and registers the helpers itself. On the
+                # shared connection the host does both: it feeds the tracker from its reader and its attach gives
+                # this session the host's set by reference, so an update here could undo the host's ownership check.
+                self.child_threads.update(
+                    spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
+                self.helpers.note(method, params)
             if method == "serverRequest/resolved":
                 changed = False
                 if params.get("threadId") == self.thread_id:
@@ -505,6 +530,7 @@ class AppServerSession(SessionCards):
             expected = self.thread_params.get("threadId")
             if expected and self.thread_id != expected:
                 raise ValueError("Codex resumed a different conversation")
+            self._named_thread()
             self.on_event({"type": "thread.started", "thread_id": self.thread_id})
             self._start_turn({**self.turn_params, "threadId": self.thread_id})
         elif method == self._turn_method != COMPACT_REQUEST:  # The id of a compact's turn comes with turn/started.

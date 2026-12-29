@@ -14,9 +14,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_server import server
+from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
+from helper_activity import RUNNING
 
 
 ADMIN_ID = "a" * 32
@@ -54,7 +55,8 @@ class ApprovalTests(unittest.TestCase):
         """Start a live, initialized turn with captured audit records and events."""
         self.start_session()
 
-    def start_session(self, command=None):
+    def start_session(self, command=None, helper_chat: str = ""):
+        """Start a live, initialized turn. helper_chat names the chat of the helper tracker, as the worker does."""
         self.writer = Transport()
         self.records = []
         self.events = []
@@ -65,7 +67,10 @@ class ApprovalTests(unittest.TestCase):
             thread_params={"sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user"},
             turn_params={"input": [{"type": "text", "text": "Check a sensor"}]}, on_event=self.events.append,
             on_approvals=lambda records: setattr(self, "records", records), on_final=self.finals.append,
-            is_active=lambda: self.active, redact=lambda text: text.replace("secret-value", "[redacted]"), command=command)
+            is_active=lambda: self.active, redact=lambda text: text.replace("secret-value", "[redacted]"), command=command,
+            helper_chat=helper_chat)
+        if helper_chat:
+            self.session.helpers.begin(helper_chat, "worker-turn-1")
         self.session.start()
         self.session.receive({"id": "worker-1", "result": {}})
         self.session.receive({"id": "worker-2", "result": {
@@ -421,6 +426,44 @@ class ApprovalTests(unittest.TestCase):
                     server.notify_task_outcome("t", "completed", "")
                 notify.assert_called_once()
                 self.assertIn(notice, notify.call_args.args[1])
+
+    def shared_session(self) -> AppServerSession:
+        """A session on the shared connection: the host owns the reader, names the thread on attach and feeds the tracker."""
+        self.writer = Transport()
+        self.records = []
+        self.events = []
+        self.finals = []
+        self.active = True
+        self.session = AppServerSession(
+            self.writer, lock=threading.RLock(),
+            thread_params={"threadId": "thread", "sandbox": "workspace-write", "approvalPolicy": "on-request",
+                           "approvalsReviewer": "user"},
+            turn_params={"input": [{"type": "text", "text": "Check a sensor"}]}, on_event=self.events.append,
+            on_approvals=lambda records: setattr(self, "records", records), on_final=self.finals.append,
+            is_active=lambda: self.active, redact=lambda text: text, helper_chat="task", owns_connection=False)
+        self.session.start()
+        return self.session
+
+    def test_the_dedicated_connection_feeds_the_tracker_and_the_shared_one_leaves_it_to_the_host(self):
+        """A session on a connection it owns feeds the tracker, registers its helpers and keeps declining a request
+        of one; on the shared connection it feeds and registers nothing, so the host's ownership check stands."""
+        self.start_session(helper_chat="task")
+        self.collab("thread", "child-1")
+        self.session.receive({"method": "turn/started", "params": {"threadId": "child-1", "turn": {"id": "turn-c"}}})
+        self.assertEqual(self.session.child_threads, {"child-1"})
+        (row,) = self.session.helpers.snapshot("task")["worker-turn-1"]["children"]
+        self.assertEqual((row["child_id"], row["status"], row["addressable"]), ("child-1", RUNNING, True))
+        # The guards stay with it: a request of the helper is declined without a card, and no record is made.
+        self.request(request_id="ask", threadId="child-1", turnId="other-turn")
+        self.assertEqual(self.writer.messages()[-1], {"id": "ask", "result": {"decision": "decline"}})
+        self.assertFalse(self.records)
+
+        # shared_session() replaces self.session, so keep the dedicated one: its row stays, the shared one fed nothing.
+        dedicated = self.session
+        shared = self.shared_session()
+        self.collab("thread", "child-1")
+        self.assertEqual((shared.child_threads, shared.helpers.snapshot("task")), (set(), {}))
+        self.assertNotEqual(dedicated.helpers.snapshot("task"), shared.helpers.snapshot("task"))
 
     def test_a_request_from_any_other_thread_still_stops(self):
         """Only a spawn item of this chat makes a thread its helper; a receiver that the model wrote does not."""

@@ -592,8 +592,14 @@ class CapTests(HostTest):
 
 
 def spawn_item(parent: str, child: str) -> dict:
-    return {"method": "item/started", "params": {"threadId": parent, "turnId": "turn-1", "item": {
-        "type": "collabAgentToolCall", "id": "item-1", "senderThreadId": parent, "receiverThreadIds": [child]}}}
+    """The item that reserves one helper: a completed spawnAgent item of the parent thread, as Codex reports it.
+
+    An item that started and is not completed yet reserves nothing, and in any other collab tool the receiver is
+    written by the model, so neither names a helper the host may claim.
+    """
+    return {"method": "item/completed", "params": {"threadId": parent, "turnId": "turn-1", "item": {
+        "type": "collabAgentToolCall", "id": "item-1", "tool": "spawnAgent",
+        "senderThreadId": parent, "receiverThreadIds": [child]}}}
 
 
 if __name__ == "__main__":

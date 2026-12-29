@@ -17,7 +17,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
-from test_server import server
+from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
+import helper_activity
+from helper_activity import DONE, RUNNING
 
 LIMITS = {"reply_timeout": 3.0, "ready_timeout": 3.0}
 
@@ -28,12 +30,13 @@ class LiveCodex:
     tool_status is what each tool program reports after a thread loads; tool_statuses, when given, is used up
     first, one per load. hold keeps each turn open until the worker interrupts it. crash_on_turn ends the output
     when a turn starts, as a process that dies would, after it writes error_lines to its error output. deaf ignores
-    turn/interrupt. interrupt_delay ends an interrupted turn that many seconds late.
+    turn/interrupt. interrupt_delay ends an interrupted turn that many seconds late. spawn_on_turn names one helper
+    of the thread that starts a turn, and starts the turn that helper runs, as Codex does when a message spawns one.
     """
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
-                 interrupt_delay: float = 0.0, refuse_unload: bool = False) -> None:
+                 interrupt_delay: float = 0.0, refuse_unload: bool = False, spawn_on_turn: bool = False) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
@@ -42,6 +45,8 @@ class LiveCodex:
         self.interrupt_delay = interrupt_delay
         self.refuse_unload = refuse_unload
         self.error_lines = error_lines
+        self.spawn_on_turn = spawn_on_turn
+        self.children: list[tuple[str, str]] = []  # The thread of each helper it named, and the turn it runs.
         self.sent: list[dict] = []
         self.lines: queue.Queue[str] = queue.Queue()
         self.stdin = self
@@ -97,6 +102,8 @@ class LiveCodex:
         turn = {"id": f"live-turn-{self.turns}"}
         self.emit(id=request_id, result={"turn": turn})
         self.emit(method="turn/started", params={"threadId": thread_id, "turn": turn})
+        if self.spawn_on_turn:
+            self.spawn_helper(thread_id, turn["id"])
         if self.crash_on_turn:
             threading.Thread(target=self.crash, daemon=True).start()
             return
@@ -104,6 +111,22 @@ class LiveCodex:
             self.open_turns[turn["id"]] = thread_id
             return
         self.answer(thread_id, turn["id"])
+
+    def spawn_helper(self, thread_id: str, turn_id: str) -> str:
+        """Name one helper of this thread with a completed spawn item, then start the turn it runs. Return its thread.
+
+        The helper's turn stays open until the test ends it: a message can detach while its helper still runs.
+        """
+        count = len(self.children) + 1
+        child = f"live-child-{count}"
+        self.emit(method="item/completed", params={"threadId": thread_id, "turnId": turn_id, "item": {
+            "id": f"live-spawn-{count}", "type": "collabAgentToolCall", "tool": "spawnAgent",
+            "senderThreadId": thread_id, "receiverThreadIds": [child], "prompt": "Check the porch light"}})
+        helper_turn = {"id": f"live-child-turn-{count}"}
+        self.open_turns[helper_turn["id"]] = child
+        self.emit(method="turn/started", params={"threadId": child, "turn": helper_turn})
+        self.children.append((child, helper_turn["id"]))
+        return child
 
     def answer(self, thread_id: str, turn_id: str) -> None:
         """End a turn with an answer."""
@@ -199,6 +222,8 @@ class LiveExchangeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "notify"))
         self.stack.enter_context(patch.object(server, "notify_permission_async"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
+        # A worker of its own: the runtime rows of the helpers start empty here, as after a restart.
+        self.stack.enter_context(patch.object(server, "helper_tracker", helper_activity.HelperTracker()))
         (self.root / "codex").mkdir()
         (self.root / "codex" / "auth.json").write_text("{}", encoding="utf-8")  # Signed in: invented content.
         self.host = server.make_live_codex(**LIMITS)
@@ -223,12 +248,13 @@ class LiveExchangeTests(unittest.TestCase):
         self.started_alone.append(process)
         return process
 
-    def message(self, session_id=None, model=None, fast=None) -> dict:
+    def message(self, session_id=None, model=None, fast=None, task_id: str = "task") -> dict:
         """Queue one message in the chat and run it, as start_background_task does; model and fast as the turn
-        resolved them (fast left out of the settings when None, as in a turn saved before Fast mode existed)."""
+        resolved them (fast left out of the settings when None, as in a turn saved before Fast mode existed), and
+        task_id for a chat other than the first one this class runs."""
         self.turn += 1
         turn_id = f"worker-turn-{self.turn}"
-        task = server.tasks.setdefault("task", {"task_id": "task", "turns": []})
+        task = server.tasks.setdefault(task_id, {"task_id": task_id, "turns": []})
         task.update(status="queued", current_turn_id=turn_id, cancellation_requested=False)
         turn = {"turn_id": turn_id, "message": f"Message {self.turn}"}
         if model:
@@ -236,8 +262,19 @@ class LiveExchangeTests(unittest.TestCase):
             if fast is not None:
                 turn["execution_settings"]["fast"] = fast
         task["turns"].append(turn)
-        server.run_task("task", f"Message {self.turn}", session_id)
-        return dict(server.tasks["task"])
+        server.run_task(task_id, f"Message {self.turn}", session_id)
+        return dict(server.tasks[task_id])
+
+    def get(self, path: str) -> dict:
+        """One authenticated GET of the page, as its json."""
+        response = server.app.test_client().get(path, headers={"Authorization": f"Bearer {server.api_token()}"})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return json.loads(response.get_data())
+
+    def helper_rows(self, chat_id: str | None = None) -> dict:
+        """The runtime rows as the tracker holds them: every chat by default, or one chat when named.
+        Keyed by the message that started each helper."""
+        return server.helper_tracker.snapshot(chat_id)
 
     def log(self) -> str:
         path = server.get_task_dir("task") / "codex.log"
@@ -323,6 +360,34 @@ class LiveExchangeTests(unittest.TestCase):
                     self.assertEqual(
                         [call["params"]["threadId"] for call in live.methods("thread/resume")], [session_id]
                     )
+
+    def test_an_idle_unload_waits_for_a_live_helper(self):
+        """Remote Control release keeps a chat loaded while a helper of it still runs, and can release it once the
+        helper's row settles; this wait is apart from the admission of the next message, so a follow-up still attaches."""
+        tracker = helper_activity.HelperTracker()
+        tracker.rows.append(helper_activity.HelperRow(chat_id="task", child_id="child-1", turn_id="w-1",
+                                                      label="c", started=0.0))
+        paused: list[str] = []
+
+        class IdleChat:
+            working = False
+
+        class FakeHost:
+            def chat(self, task_id):
+                return IdleChat()
+
+            def pause(self, task_id):
+                paused.append(task_id)
+
+            def request_restart(self, reason):
+                pass
+
+        with patch.object(server, "helper_tracker", tracker), patch.object(server, "live_codex", FakeHost()):
+            server.release_live_chat("task")
+            self.assertEqual(paused, [])  # The helper is still running: the chat stays loaded.
+            tracker.settle("task")
+            server.release_live_chat("task")
+            self.assertEqual(paused, ["task"])  # The row settled: the idle unload releases the chat.
 
     def test_option_off_starts_codex_for_each_message(self):
         self.options["warm_start"] = False
@@ -635,6 +700,78 @@ class LiveExchangeTests(unittest.TestCase):
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
+
+    def test_both_reads_carry_the_helpers_of_each_chat(self):
+        """Two chats each start a helper: both authenticated reads carry every row, keyed by the message that
+        started it, and the activity read of a chat shows its helper while the message runs and after it detached."""
+        self.next_live = lambda: LiveCodex(hold=True, spawn_on_turn=True)
+        first = threading.Thread(target=self.message)
+        first.start()
+        self.wait_for(lambda: self.helper_rows())
+        second = threading.Thread(target=self.message, kwargs={"task_id": "other"})
+        second.start()
+        self.wait_for(lambda: self.helper_rows("other"))
+        started = {"worker-turn-1": "task", "worker-turn-2": "other"}
+        # A reload while both messages still run: the rows of both chats, and each helper's turn is addressable.
+        for path in ("/status", "/tasks"):
+            with self.subTest(read=path):
+                helpers = self.get(path)["helpers"]
+                self.assertEqual({turn: entry["chat_id"] for turn, entry in helpers.items()}, started)
+                self.assertEqual([(child["status"], child["addressable"]) for entry in helpers.values()
+                                  for child in entry["children"]], [(RUNNING, True)] * 2)
+        # One chat's activity, while its message has not ended: the row is there before the exchange is saved.
+        live_row = self.get("/tasks/task/activity")["helpers"]["worker-turn-1"]["children"]
+        self.assertEqual([(child["child_id"], child["status"], child["label"]) for child in live_row],
+                         [(self.spawned[0].children[0][0], RUNNING, "Check the porch light")])
+        live = self.spawned[0]
+        parents = [(turn, thread) for turn, thread in list(live.open_turns.items())
+                   if not thread.startswith("live-child-")]
+        self.assertEqual(len(parents), 2)
+        for turn, thread in parents:
+            live.answer(thread, turn)  # Both messages end; their helpers are still running.
+        first.join(10)
+        second.join(10)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(self.host.live_chats(), ["other", "task"], "the chats stay loaded after the detach")
+        self.assertEqual([child["status"] for entry in self.helper_rows().values() for child in entry["children"]],
+                         [RUNNING] * 2)
+        for turn, thread in list(live.open_turns.items()):
+            live.emit(method="turn/completed", params={"threadId": thread, "turn": {"id": turn, "status": "completed"}})
+        self.wait_for(lambda: all(child["status"] == DONE for entry in self.helper_rows().values()
+                                  for child in entry["children"]))
+        # After the detach the host is still reading, so a helper that ends now still settles its row.
+        for path in ("/status", "/tasks", "/tasks/task/activity", "/tasks/other/activity"):
+            with self.subTest(read=path):
+                helpers = self.get(path)["helpers"]
+                self.assertEqual({turn: entry["chat_id"] for turn, entry in helpers.items()}, started)
+                self.assertEqual([(child["status"], child["addressable"]) for entry in helpers.values()
+                                  for child in entry["children"]], [(DONE, False)] * 2)
+                self.assertTrue(all(child["elapsed_ms"] > 0 for entry in helpers.values()
+                                    for child in entry["children"]))
+
+    def test_a_restarted_worker_shows_no_helpers_for_a_finished_message(self):
+        """The rows are the runtime's: a restarted worker has none, and the same saved turn reads empty."""
+        self.next_live = lambda: LiveCodex(spawn_on_turn=True)
+        self.assertEqual(self.message()["status"], "completed")
+        path = "/tasks/task/activity"
+        self.assertEqual([child["status"] for entry in self.helper_rows().values() for child in entry["children"]],
+                         [RUNNING])
+        self.assertEqual([child["status"] for entry in self.get(path)["helpers"].values()
+                          for child in entry["children"]], [RUNNING])
+        # A worker that started again holds no row of the helpers of an earlier message.
+        with patch.object(server, "helper_tracker", helper_activity.HelperTracker()):
+            self.assertEqual(self.get(path)["helpers"], {})
+
+    def test_the_helpers_of_an_earlier_message_survive_a_later_one(self):
+        """The snapshot carries the helpers of the earlier message even when the chat runs a later one now."""
+        self.next_live = lambda: LiveCodex(spawn_on_turn=True)
+        self.assertEqual(self.message()["status"], "completed")
+        child = self.spawned[0].children[0][0]
+        self.assertEqual(self.message()["status"], "completed")
+        helpers = self.get("/tasks/task/activity")["helpers"]
+        self.assertEqual(sorted(helpers), ["worker-turn-1", "worker-turn-2"])
+        self.assertEqual([entry["child_id"] for entry in helpers["worker-turn-1"]["children"]], [child])
+        self.assertEqual(self.helper_rows("other"), {})
 
 
 class EnvironmentRowTests(unittest.TestCase):

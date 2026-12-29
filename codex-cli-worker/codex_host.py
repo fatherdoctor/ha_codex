@@ -14,8 +14,9 @@ What the host does:
   ago, and the selected chat last. A chat with a running exchange is never paused. When every live chat works, `wake`
   raises `AllChatsBusy` and the caller keeps the message in its queue.
 - One reader thread reads the process output for its whole life and gives each line to one place, by the thread id
-  in the line (see `_route`). A Codex sub-agent (a helper) is its own thread; the host maps it to its chat through
-  the parent's `collabAgentToolCall` item, and keeps the turn each helper runs now, so a stop ends those turns too.
+  in the line (see `_route`). A Codex sub-agent (a helper) is its own thread; which chat reserves it, the notices
+  that arrive before that and the row the chat shows are kept by helper_activity.HelperTracker, which the reader
+  feeds. The host keeps the turn each helper runs now, so a stop ends those turns too.
 - A fingerprint of everything that reaches Codex at its start is compared at each message (`ready_for_message`).
   When it differs, a restart is due. A due restart waits until no exchange runs; new messages wait in the queue.
 - A stopped turn that does not end in time makes a restart due, and its chat keeps working (`wait_ended`) until its
@@ -51,6 +52,7 @@ from codex_host_parts import (AllChatsBusy, CRASH_LIMIT, CRASH_PAUSE, CRASH_WIND
                               HostError, HostReader, INTERRUPT_TIMEOUT, LIVE_CHATS_MAX, REPLY_TIMEOUT, READY_TIMEOUT,
                               STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
                               changed_rows, file_signature, fingerprint, spawned_threads)
+from helper_activity import HelperTracker
 
 
 class CodexHost(HostChats, HostReader):
@@ -68,6 +70,8 @@ class CodexHost(HostChats, HostReader):
     - redact(text) hides credentials in text that goes to a log.
     - log(line) writes one line to the worker log. The host never logs a fingerprint value.
     - lock is the worker's reentrant lock, the one that AppServerSession uses.
+    - helpers is the runtime tracker of the helpers (helper_activity.HelperTracker). One tracker serves every host
+      of a worker and the exchanges that run on a process of their own, so the page reads the same rows.
 
     The chats of a process (HostChats) and its reader (HostReader) stand in codex_host_parts.py; what stays here is
     the process itself, the exchanges that run in it, the reply of a host request and the stop of the helpers.
@@ -83,6 +87,7 @@ class CodexHost(HostChats, HostReader):
         session_file: Callable[[str], Path | None], redact: Callable[[str], str], log: Callable[[str], None],
         lock: Any, live_max: int = LIVE_CHATS_MAX, clock: Callable[[], float] = time.monotonic,
         reply_timeout: float = REPLY_TIMEOUT, ready_timeout: float = READY_TIMEOUT,
+        helpers: HelperTracker | None = None,
     ) -> None:
         self.spawn = spawn
         self.reap = reap
@@ -107,8 +112,9 @@ class CodexHost(HostChats, HostReader):
         self._stderr_count = 0  # Lines read from the error output so far, so an exchange copies only its own.
         self._fingerprint: dict[str, str] = {}
         self._threads: dict[str, str] = {}  # thread id -> chat id, for each chat's thread and its sub-agents
-        self._early_turns: dict[str, Any] = {}  # thread id -> turn id, of a helper that no spawn item has named yet
-        self._early_children: dict[str, set[str]] = {}
+        self.helpers = helpers if helpers is not None else HelperTracker(clock=self.clock, redact=self.redact)
+        # The tracker asks this host who holds a thread already, so a spawn cannot take one of another chat's.
+        self.helpers.owner_of = self.chat_for_thread
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
         self._next_id = 0
@@ -295,8 +301,10 @@ class CodexHost(HostChats, HostReader):
             chat.child_threads.clear()
             chat.child_turns.clear()
             chat.stopping = False
-        self._early_turns.clear()
-        self._early_children.clear()
+        # This host's connection is gone, so its own chats' helpers end here. A chat that runs on a process of its own
+        # is another connection: its rows, threads and turn associations stay, and only this host lets them go.
+        for chat in self.chats.values():
+            self.helpers.teardown(chat.chat_id)
         self._threads = {chat.thread_id: chat.chat_id for chat in self.chats.values() if chat.thread_id}
         for event in self._waiting.values():
             event.set()
@@ -394,10 +402,57 @@ class CodexHost(HostChats, HostReader):
             chat.session = session
             session.child_threads = chat.child_threads  # A helper of an earlier message can still ask.
             session.child_turns = chat.child_turns  # The turns of those helpers: a stop ends them too.
+            self.helpers.parent(chat.chat_id, chat.thread_id)  # The tracker reserves this chat's helpers under it.
             chat.turn_done = threading.Event()  # A new one: a process that is still stopping sets the old one.
             chat.turn_lost = False
             chat.stopping = False
             chat.last_used = self.clock()
+
+    # The reader: what the host and the helper tracker follow ------------------------------------------------
+
+    def _note(self, method: Any, params: dict[str, Any]) -> None:
+        """Record what the host itself follows: the tool status, the closed threads and the turns of the chats. Lock held.
+
+        The helper bookkeeping belongs to helper_activity.HelperTracker, which is fed first: it decides which chat
+        reserves a helper thread, replays the notices that arrived before that, and reports the turns its helpers
+        run. This host then puts what it reserved into its own records, and applies its stop policy to each turn.
+        """
+        thread_id = _thread_of(params)
+        with self.lock:
+            notes = self.helpers.note(method, params)
+            if method == "mcpServer/startupStatus/updated":
+                name = params.get("name")
+                if isinstance(name, str):
+                    # Kept by thread, so a wake reads only its own thread's notices (see _tool_report).
+                    key = thread_id if isinstance(thread_id, str) else None
+                    self._tool_status[(key, name)] = str(params.get("status") or "")
+            elif method == "thread/closed" and isinstance(thread_id, str):
+                self._closed_threads.add(thread_id)
+                owner = self.chats.get(self.chat_for_thread(thread_id))
+                if owner is not None:  # A thread that closed runs no turn, so a stop waits for none of its turns.
+                    owner.child_turns.pop(thread_id, None)
+            elif method in ("turn/started", "turn/completed"):
+                chat = self.chats.get(self.chat_for_thread(thread_id))
+                if chat is not None and chat.thread_id == thread_id:
+                    chat.turn_running = method == "turn/started"
+                    if method == "turn/completed":
+                        chat.overdue = chat.overdue and bool(chat.child_turns)
+                        chat.turn_done.set()
+            for chat_id, child in notes.registered:
+                chat = self.chats.get(chat_id)
+                if chat is not None:
+                    self._threads[child] = chat_id
+                    chat.child_threads.add(child)
+            for chat_id, helper_thread, turn_method, turn_id in notes.turns:
+                chat = self.chats.get(chat_id)
+                if chat is not None:
+                    self._helper_turn(chat, helper_thread, turn_method, {"turn": {"id": turn_id}})
+            self._notice.notify_all()
+
+    def _forget_sub_agents(self, chat_id: str, thread_id: str) -> None:
+        """Drop the sub-agent threads of a chat that is no longer loaded, and let the tracker go of them. Lock held."""
+        self.helpers.forget(chat_id)
+        super()._forget_sub_agents(chat_id, thread_id)
 
     def detach(self, chat_id: str) -> None:
         """End an exchange: the chat stays live. Record its session file.

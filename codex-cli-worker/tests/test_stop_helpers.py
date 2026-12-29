@@ -24,6 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from approvals import AppServerSession  # noqa: E402
+from helper_activity import HelperRow  # noqa: E402
 from test_codex_host import HostTest, WAIT, spawn_item, wait_until  # noqa: E402
 
 
@@ -336,6 +337,22 @@ class StopEndsHelpers(HostTest):
         self.host.detach("chat-a")
         self.host.pause("chat-a")
         self.assertEqual(self.host.chat("chat-a").child_turns, {})
+
+    def test_a_host_reap_leaves_the_helpers_of_a_chat_on_its_own_process_alone(self) -> None:
+        """The host's connection going away ends its own chats' helpers, but a chat that runs on a process of its own
+        is another connection: its running helper, thread and turn are left as they were."""
+        self.start()
+        parent = self.wake("chat-a")
+        self.codex.emit(spawn_item(parent, "child-a"))
+        self.assertTrue(wait_until(lambda: self.host.chat("chat-a").child_threads))
+        self.assertTrue(self.host.helpers.live("chat-a"))
+        # A chat on a process of its own has a running helper in the same tracker; this host does not hold it.
+        self.host.helpers.threads["child-ded"] = "chat-ded"
+        self.host.helpers.rows.append(
+            HelperRow(chat_id="chat-ded", child_id="child-ded", turn_id="w-ded", label="ded", started=0.0))
+        self.host.close()
+        self.assertFalse(self.host.helpers.live("chat-a"))  # The host's own helper ended with its connection.
+        self.assertTrue(self.host.helpers.live("chat-ded"))  # The other connection's helper is untouched.
 
     def test_a_stop_wakes_a_cancel_that_waits_for_a_helper_turn(self) -> None:
         """The process going away ends the wait at once; the cancel does not sit out its whole timeout."""

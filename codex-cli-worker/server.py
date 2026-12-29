@@ -47,6 +47,7 @@ from verification import DashboardFiles, Verification, public_check
 from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
 from safety_block import SafetyBlockSession
 import codex_host
+import helper_activity
 import full_access
 import ha_client
 from ha_client import (
@@ -5866,6 +5867,8 @@ def create_approval_session(
     # A turn that names no model and whose chat chose no Fast setting has fast None (turn_fast), so it sends no tier.
     tier_field = turn_service_tier(execution)
     command = latest_turn.get("command")
+    # The exchange that starts now belongs to this worker turn; a spawn binds its row to the message that started it.
+    helper_tracker.begin(task_id, turn_id, str(thread_params.get("threadId") or ""))
     return AppServerSession(
         proc.stdin, lock=lock, thread_params=thread_params, command=command,
         turn_params=command_fields(command, str(latest_turn.get("message") or "")) if command else {
@@ -5881,6 +5884,7 @@ def create_approval_session(
         on_final=lambda text: final_file.write_text(text, encoding="utf-8"),
         is_active=active, redact=approval_redact, owns_connection=open_thread is None,
         unattended=unattended, command_redact=lambda text: approval_redact(text, COMMAND_PASSWORD_RE),
+        helpers=helper_tracker, helper_chat=task_id,
         # Read again: in a Read only chat the turn's own options say read-only too (task_options).
         read_only_option=read_options().get("codex_sandbox") == "read-only",
     )
@@ -6361,6 +6365,11 @@ def remote_control_allowed() -> bool:
     return not remote_control_refusal()
 
 
+# The one runtime tracker of the helpers the chats started. The host feeds it from its reader, an exchange that runs
+# on a process of its own feeds it from its session, and both GET reads and the activity route project its rows.
+helper_tracker = helper_activity.HelperTracker(redact=lambda text: redact(text))
+
+
 def live_host_wiring(**limits: float) -> dict[str, Any]:
     """Return the callables and time limits every host the page runs on is wired with."""
     return {
@@ -6371,6 +6380,7 @@ def live_host_wiring(**limits: float) -> dict[str, Any]:
         "redact": lambda text: redact(text),
         "log": lambda line: print(line, flush=True),
         "lock": lock,
+        "helpers": helper_tracker,
         **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
     }
 
@@ -6748,7 +6758,9 @@ def run_live_exchange(
 def release_live_chat(task_id: str) -> None:
     """Release an idle thread for Remote Control and recover from a failed unsubscribe."""
     with lock:
-        if live_codex.chat(task_id).working:
+        # A helper of this chat is still addressable after the exchange detached, so an idle unload waits for it.
+        # This test is apart from the admission of the next message: an ordinary follow-up may still attach.
+        if live_codex.chat(task_id).working or helper_tracker.live(task_id):
             return
     try:
         live_codex.pause(task_id)
@@ -7137,6 +7149,8 @@ def run_process_exchange(task_id: str, proc: subprocess.Popen[str], session: App
             with lock:
                 if running_processes.get(task_id) is proc:
                     running_processes.pop(task_id, None)
+            # This exchange's process is gone, so a helper of it cannot run any more: its row ends here.
+            helper_tracker.settle(task_id)
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
     return ExchangeEnd(session, returncode, timed_out, stalled, lifecycle_error)
@@ -7695,6 +7709,8 @@ def _run_background_task(
                     with lock:
                         if running_processes.get(task_id) is proc:
                             running_processes.pop(task_id, None)
+                    # The process of a cancelled exchange is reaped here: no helper of it can run any more.
+                    helper_tracker.settle(task_id)
         finally:
             # After the session is closed and its process reaped, so no late event binds a thread again.
             tool_threads.CHATS.release(task_id)
@@ -8103,10 +8119,12 @@ def status() -> Response:
             latest["verification"] = [public_check(check) for check in latest["verification"]]
         queued = len(message_queue)
         working = working_chats_locked()
+        helpers = helper_tracker.snapshot()
     return jsonify(
         {
             "ok": True,
             **working,
+            "helpers": helpers,
             "active_task_count": active_task_count(),
             "queued_message_count": queued,
             "mailbox": copy.deepcopy(MAILBOX_GONE),
@@ -8296,10 +8314,11 @@ def list_tasks() -> Response:
         result = [task_payload(task, summary=summaries, private=private, deletion=deletion) for task in page]
         working = working_chats_locked()
         waiting = queue_payload_locked()
+        helpers = helper_tracker.snapshot()
     next_offset = offset + len(page)
     return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                     "next_offset": next_offset if next_offset < len(ordered) else None,
-                    **working, "queue": waiting})
+                    **working, "helpers": helpers, "queue": waiting})
 
 
 @app.get("/chat-options")
@@ -8515,6 +8534,7 @@ def delete_chat(task_id: str, still_due: Callable[[str], bool] | None = None) ->
             return "failed", "Could not delete the conversation files. Try again."
         tasks.pop(task_id, None)
         task_activity.pop(task_id, None)
+        helper_tracker.clear(task_id)  # The runtime rows of the helpers of this chat go with its files.
         save_task_index()
         if task_waits_on_owner(task):
             dismiss_wait_notice_async(task_id)
@@ -8775,10 +8795,12 @@ def get_activity(task_id: str) -> Response:
         if wanted is not None and wanted not in known:
             return jsonify({"ok": False, "error": "turn not found"}), 404
         record = task_activity.get(task_id)
+        # The helper rows are the runtime's full snapshot, at response time: a saved turn holds none.
+        helpers = helper_tracker.snapshot()
         if record is not None and wanted in (None, record["turn_id"]):
-            return jsonify({"ok": True, **activity_payload_locked(record, after)})
+            return jsonify({"ok": True, **activity_payload_locked(record, after), "helpers": helpers})
         turn_id = wanted or str(task.get("current_turn_id") or "")
-    return jsonify(stored_activity_payload(task_id, turn_id, after))
+    return jsonify({**stored_activity_payload(task_id, turn_id, after), "helpers": helpers})
 
 
 # The marks the chat page shows in front of each kind of step, so a shared
