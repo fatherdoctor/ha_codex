@@ -881,7 +881,7 @@ A report with logs is much easier to fix. On Home Assistant 2026.11:
 1. Note the date and time of the failed interaction, with your time zone.
 2. Open the worker app log: Settings, Apps, Codex for Home Assistant, Log tab. Copy the lines around that time.
 3. Download the integration diagnostics: Settings, Devices & services, Codex, three-dot menu, Download diagnostics. Attach the file to the issue.
-4. For problems that may involve Home Assistant Core, open Settings, System, Logs, type `codex` in the filter box, and copy the matching lines.
+4. For Home Assistant Core logs, open **Settings** > **System** > **Logs**, filter for `codex`, and copy the matching lines. The Codex integration has retired its Core log endpoint. Restart Home Assistant after updating the integration to load this change.
 5. Remove secrets, tokens, device codes, private URLs, and personal configuration before posting, then [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose).
 
 ## Notifications
