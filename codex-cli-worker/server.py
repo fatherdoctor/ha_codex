@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, NamedTuple, TextIO
+from typing import Any, BinaryIO, Callable, NamedTuple
 
 import requests
 import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
@@ -70,6 +70,15 @@ import media_files
 from uploads import Uploads
 import memory_home
 import old_path_scan
+# The account's model list and its usage read (model_usage.py). The moved functions take the worker's names, built
+# below as model_usage_worker, and every moved name stays reachable here as a name of this module, as the tests and
+# the image read it: each name below that needs those names is a small function of this module that passes them.
+import model_usage
+# The moved names that need no name of the worker; reachable here as they were before the move.
+from model_usage import (CodexDefault, FIVE_HOUR_WINDOW_MAX_MINUTES, NO_REMOTE_CONTROL_ENV, USAGE_DEFERRED,
+                         USAGE_FAILURE_MESSAGES, USAGE_UNAVAILABLE, WEEKLY_WINDOW_MIN_MINUTES,
+                         _queue_app_server_lines, _read_app_server_reply, _window_reset, parse_codex_default,
+                         usage_error_text, usage_from_rate_limits, usage_unavailable, without_remote_control)
 from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
 from exchange_wait import reap_approval_process, stall_summary, terminate_and_reap_process, wait_for_exchange
 from turn_answer import apply_status_calls, end_without_question, parse_final
@@ -287,6 +296,8 @@ MIN_INTEGRATION_VERSION = "0.1.69"
 # long after a call, and a worker that has just started gives it this long to call.
 INTEGRATION_CONTACT_SECONDS = 120
 USAGE_REFRESH_INTERVAL_SECONDS = 300
+# How long one account read (`account/rateLimits/read`) may take before the worker abandons it.
+RATE_LIMITS_TIMEOUT_SECONDS = 20
 RUNTIME_PROBE_TIMEOUT_SECONDS = 5
 # The Codex execution probe starts Node, the native CLI, and several Bubblewrap
 # processes. A timeout blocks every task, so allow for slow or busy hardware.
@@ -498,6 +509,60 @@ collect_generated_images = uploads_engine.collect_generated_images
 find_attachment = uploads_engine.find_attachment
 cleanup_attachments = uploads_engine.cleanup_attachments
 migrate_attachments = uploads_engine.migrate_attachments
+
+# What the account's model list and its usage read (model_usage.py) use of the worker, by name. Each one reads the
+# name at the moment of the call, so a test that replaces a name on server reaches the moved code too.
+model_usage_worker = model_usage.WorkerNames(
+    # The usage state and the model list state, with their locks; both stay here.
+    usage_state=lambda: usage_state, usage_lock=lambda: usage_lock,
+    model_list_state=lambda: model_list_state, model_list_lock=lambda: model_list_lock,
+    # The two numbers: how long a usage read stays fresh, and how long one account read may take.
+    usage_refresh_interval_seconds=lambda: USAGE_REFRESH_INTERVAL_SECONDS,
+    rate_limits_timeout_seconds=lambda: RATE_LIMITS_TIMEOUT_SECONDS,
+    # What the worker knows of the account, its sign-in and the chat that runs.
+    codex_binary_path=lambda: codex_binary_path(), codex_env=lambda: codex_env(),
+    codex_workdir=lambda: codex_workdir(), codex_login_status=lambda: codex_login_status(),
+    auth_signature=lambda: _auth_signature(),
+    record_sign_in_check=lambda result, signature: record_sign_in_check(result, signature),
+    active_task_id=lambda: active_task_id(), account_access=lambda: account_access,
+    # The two reads and the list they feed, so a replaced read is the one the next call makes.
+    read_codex_models=lambda codex: read_codex_models(codex),
+    read_codex_rate_limits=lambda codex: read_codex_rate_limits(codex),
+    refresh_models=lambda: refresh_models(), live_models=lambda wait=False: live_models(wait),
+    # The built-in model list, and the rules that read Codex's own answers.
+    chat_model=lambda model, label, efforts, fast: ChatModel(model, label, efforts, fast),
+    builtin_models=lambda: CHAT_MODELS, chat_model_efforts=lambda: CHAT_MODEL_EFFORTS,
+    chat_model_fast=lambda: CHAT_MODEL_FAST, retired_chat_models=lambda: RETIRED_CHAT_MODELS,
+    retired_models=lambda: RETIRED_MODELS, model_id_re=lambda: MODEL_ID_RE, effort_re=lambda: EFFORT_RE,
+    fast_service_tier=lambda: FAST_SERVICE_TIER, model_list_as_is=lambda: model_list_as_is,
+    model_list_max_models=lambda: MODEL_LIST_MAX_MODELS,
+    model_list_timeout_seconds=lambda: MODEL_LIST_TIMEOUT_SECONDS,
+    model_list_max_pages=lambda: MODEL_LIST_MAX_PAGES, model_list_ttl_seconds=lambda: MODEL_LIST_TTL_SECONDS,
+    model_list_retry_seconds=lambda: MODEL_LIST_RETRY_SECONDS,
+    # The log's clock, and the one redacted line a failure may leave in the log.
+    utc_now=lambda: utc_now(), diagnostic_error=lambda value: _diagnostic_error(value),
+)
+
+# The moved functions of the model list and the usage read, as names of this module: each passes those names, so a
+# test that replaces one of the reads or the state above reaches the code that runs.
+usage_status_payload = lambda: model_usage.usage_status_payload(model_usage_worker)  # noqa: E731
+_update_usage_state = lambda **updates: model_usage._update_usage_state(model_usage_worker, **updates)  # noqa: E731
+forget_default_model = lambda: model_usage.forget_default_model(model_usage_worker)  # noqa: E731
+read_codex_models = lambda codex: model_usage.read_codex_models(model_usage_worker, codex)  # noqa: E731
+read_codex_rate_limits = lambda codex: model_usage.read_codex_rate_limits(model_usage_worker, codex)  # noqa: E731
+parse_fast_tier = lambda entry: model_usage.parse_fast_tier(model_usage_worker, entry)  # noqa: E731
+parse_codex_models = lambda entries: model_usage.parse_codex_models(model_usage_worker, entries)  # noqa: E731
+refresh_models = lambda: model_usage.refresh_models(model_usage_worker)  # noqa: E731
+live_models = lambda wait=False: model_usage.live_models(model_usage_worker, wait)  # noqa: E731
+live_default = lambda: model_usage.live_default(model_usage_worker)  # noqa: E731
+chat_models = lambda: model_usage.chat_models(model_usage_worker)  # noqa: E731
+model_efforts = lambda model, wait=False: model_usage.model_efforts(model_usage_worker, model, wait)  # noqa: E731
+model_fast = lambda model: model_usage.model_fast(model_usage_worker, model)  # noqa: E731
+known_efforts = lambda: model_usage.known_efforts(model_usage_worker)  # noqa: E731
+fetch_codex_usage = lambda: model_usage.fetch_codex_usage(model_usage_worker)  # noqa: E731
+_refresh_usage_worker = lambda force=False: model_usage._refresh_usage_worker(model_usage_worker, force)  # noqa: E731
+refresh_usage_status_async = lambda force=False: \
+    model_usage.refresh_usage_status_async(model_usage_worker, force)  # noqa: E731
 
 
 @app.before_request
@@ -1721,427 +1786,6 @@ def expire_saved_approvals(task: dict[str, Any]) -> None:
 def clean_cli_text(text: str) -> str:
     """Remove ANSI escapes and normalize Codex CLI output."""
     return ANSI_RE.sub("", text).replace("\r", "\n")
-
-
-def usage_status_payload() -> dict[str, Any]:
-    """Return a copy of the Codex usage state without the worker's internal fields."""
-    with usage_lock:
-        payload = {k: v for k, v in usage_state.items() if not k.startswith("_")}
-    # Only the fixed texts of USAGE_FAILURE_MESSAGES leave the worker, even from an older cached failure.
-    if payload.get("rate_limits_error"):
-        category = payload.get("rate_limits_error_category")
-        category = category if category in USAGE_FAILURE_MESSAGES else "unavailable"
-        payload["rate_limits_error_category"] = category
-        payload["rate_limits_error"] = USAGE_FAILURE_MESSAGES[category]
-        payload["raw_excerpt"] = ""
-    if payload.get("error"):
-        payload["error"] = usage_error_text(payload.get("rate_limits_error_category", ""))
-        payload["raw_excerpt"] = ""
-    return payload
-
-
-def _update_usage_state(**updates: Any) -> None:
-    """Store new values in the usage state and note when it was updated."""
-    with usage_lock:
-        usage_state.update(updates)
-        usage_state["updated_at"] = utc_now()
-        usage_state["_updated_monotonic"] = time.monotonic()
-
-
-def forget_default_model() -> None:
-    """Forget the model the live list named, as the account may have changed."""
-    with model_list_lock:
-        model_list_state["default"] = None
-
-
-RATE_LIMITS_TIMEOUT_SECONDS = 20
-# A window this long or shorter is the 5-hour one; one of a week or longer is the weekly one.
-FIVE_HOUR_WINDOW_MAX_MINUTES = 24 * 60
-WEEKLY_WINDOW_MIN_MINUTES = 7 * 24 * 60
-
-
-def _queue_app_server_lines(stream: TextIO, lines: queue.Queue[str | None]) -> None:
-    """Put each line the app-server writes on the queue, then None at end of output."""
-    try:
-        for line in stream:
-            lines.put(line)
-    except (OSError, ValueError):
-        pass
-    finally:
-        lines.put(None)
-
-
-def _read_app_server_reply(lines: queue.Queue[str | None], request_id: int, deadline: float) -> dict[str, Any]:
-    """Return the result of one app-server request, skipping notices; raise on an error, a timeout or EOF.
-
-    The lines come from a reader thread, so several messages that arrive in one chunk are each seen
-    at once (a select on the pipe would not see the ones already buffered by the text reader).
-    """
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            line = lines.get(timeout=remaining)
-        except queue.Empty:
-            break
-        if line is None:
-            raise RuntimeError("Codex closed the usage connection")
-        message = json.loads(line)
-        if message.get("id") != request_id:
-            continue
-        if "error" in message:
-            raise RuntimeError(str((message["error"] or {}).get("message") or "usage read failed"))
-        return message.get("result") or {}
-    raise TimeoutError("Codex did not answer the usage read in time")
-
-
-# Codex's own name for the switch that keeps Remote Control out of an app-server. Only the host may offer the house to
-# the ChatGPT app. It is not in codex_env, which the host's own commands use too.
-NO_REMOTE_CONTROL_ENV = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
-
-
-def without_remote_control(env: dict[str, str]) -> dict[str, str]:
-    """Return the environment for a `codex app-server` that the worker starts itself."""
-    return {**env, NO_REMOTE_CONTROL_ENV: "1"}
-
-
-def read_codex_rate_limits(codex: str) -> dict[str, Any]:
-    """Ask `codex app-server` for the account's rate limits (`account/rateLimits/read`) and return its result."""
-    proc = subprocess.Popen(
-        [codex, "app-server", "--config", "check_for_update_on_startup=false"],
-        cwd=codex_workdir(), env=without_remote_control(codex_env()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True, bufsize=1,
-    )
-    try:
-        assert proc.stdin is not None and proc.stdout is not None
-        deadline = time.monotonic() + RATE_LIMITS_TIMEOUT_SECONDS
-        lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=_queue_app_server_lines, args=(proc.stdout, lines), daemon=True).start()
-
-        def send(message: dict[str, Any]) -> None:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {
-            "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}}})
-        _read_app_server_reply(lines, 1, deadline)
-        send({"method": "initialized"})
-        send({"id": 2, "method": "account/rateLimits/read", "params": {}})
-        return _read_app_server_reply(lines, 2, deadline)
-    finally:
-        terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
-
-
-def read_codex_models(codex: str) -> list[dict[str, Any]]:
-    """Ask `codex app-server` for the account's model list (`model/list`, every page) and return its entries."""
-    proc = subprocess.Popen(
-        [codex, "app-server", "--config", "check_for_update_on_startup=false"],
-        cwd=codex_workdir(), env=without_remote_control(codex_env()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, text=True, bufsize=1,
-    )
-    try:
-        assert proc.stdin is not None and proc.stdout is not None
-        deadline = time.monotonic() + MODEL_LIST_TIMEOUT_SECONDS
-        lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=_queue_app_server_lines, args=(proc.stdout, lines), daemon=True).start()
-
-        def send(message: dict[str, Any]) -> None:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {
-            "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}}})
-        _read_app_server_reply(lines, 1, deadline)
-        send({"method": "initialized"})
-        entries: list[dict[str, Any]] = []
-        cursor = None
-        for page in range(MODEL_LIST_MAX_PAGES):
-            send({"id": 2 + page, "method": "model/list", "params": {"cursor": cursor} if cursor else {}})
-            result = _read_app_server_reply(lines, 2 + page, deadline)
-            data = result.get("data")
-            if not isinstance(data, list):
-                raise RuntimeError("Codex sent a model list without entries")
-            entries.extend(entry for entry in data if isinstance(entry, dict))
-            cursor = result.get("nextCursor")
-            if not isinstance(cursor, str) or not cursor:
-                break
-        return entries
-    finally:
-        terminate_and_reap_process(proc, terminate_timeout=3, kill_timeout=2)
-
-
-def parse_fast_tier(entry: dict[str, Any]) -> bool | None:
-    """Return a `model/list` entry's Fast state as ChatModel.fast: None without the Fast tier, else its default."""
-    tiers = entry.get("serviceTiers")
-    if not isinstance(tiers, list) or not any(
-            isinstance(tier, dict) and tier.get("id") == FAST_SERVICE_TIER for tier in tiers):
-        return None
-    return entry.get("defaultServiceTier") == FAST_SERVICE_TIER
-
-
-def parse_codex_models(entries: list[dict[str, Any]]) -> tuple[ChatModel, ...]:
-    """Return a ChatModel for each model the picker shows: not hidden, with a plain id and levels.
-
-    An entry with a field of the wrong type is left out, not guessed at; so is a model with no level.
-    The account's default model comes first, as Codex orders its own picker.
-    """
-    models: list[ChatModel] = []
-    seen: set[str] = set()
-    for entry in sorted(entries, key=lambda item: item.get("isDefault") is not True):
-        model, label, levels = entry.get("id"), entry.get("displayName"), entry.get("supportedReasoningEfforts")
-        if entry.get("hidden") is not False or not isinstance(model, str) or not MODEL_ID_RE.fullmatch(model):
-            continue
-        if model in seen or model in RETIRED_MODELS or not isinstance(levels, list):
-            continue
-        efforts = tuple(dict.fromkeys(
-            level.get("reasoningEffort") for level in levels if isinstance(level, dict)
-            and isinstance(level.get("reasoningEffort"), str) and EFFORT_RE.fullmatch(level["reasoningEffort"])))
-        if not efforts:
-            continue
-        label = label.strip() if isinstance(label, str) and label.strip() and label.isprintable() else model
-        models.append(ChatModel(model, label[:100], efforts, parse_fast_tier(entry)))
-        seen.add(model)
-        if len(models) >= MODEL_LIST_MAX_MODELS:
-            break
-    return tuple(models)
-
-
-class CodexDefault(NamedTuple):
-    """The model Codex's live list marks as the account's default, and the level Codex gives it."""
-
-    model: str
-    effort: str
-
-
-def parse_codex_default(entries: list[dict[str, Any]],
-                        models: tuple[ChatModel, ...]) -> CodexDefault | None:
-    """Return the entry marked isDefault as a CodexDefault, or None when no offered model is marked.
-
-    Its level is defaultReasoningEffort when the model offers it, else medium when offered, else its first level.
-    """
-    offered = {model.id: model.efforts for model in models}
-    for entry in entries:
-        model = entry.get("id")
-        if entry.get("isDefault") is True and model in offered:
-            effort = entry.get("defaultReasoningEffort")
-            efforts = offered[model]
-            if effort not in efforts:
-                effort = "medium" if "medium" in efforts else efforts[0]
-            return CodexDefault(model, effort)
-    return None
-
-
-def refresh_models() -> None:
-    """Read the live model list once and keep it; on a failure keep the last good list (or none)."""
-    codex = codex_binary_path()
-    models = default = None
-    try:
-        if codex:
-            entries = read_codex_models(codex)
-            models = parse_codex_models(entries) or None
-            default = parse_codex_default(entries, models or ())
-    except Exception as exc:  # noqa: BLE001 - any failure leaves the built-in or last good list in use
-        print(f"Could not read the model list from Codex: {_diagnostic_error(exc)}", flush=True)
-    with model_list_lock:
-        model_list_state["reading"] = False
-        model_list_state["tried_at"] = time.monotonic()
-        if models:
-            model_list_state.update(models=models, default=default, read_at=time.monotonic())
-
-
-def live_models(wait: bool = False) -> tuple[ChatModel, ...] | None:
-    """Return the account's live model list, or None until a read succeeded.
-
-    A stale or missing list starts one read in the background, at most one at a time and not more
-    often than MODEL_LIST_RETRY_SECONDS after a failure. With wait=True and no list yet, the caller
-    reads it now (bounded by MODEL_LIST_TIMEOUT_SECONDS), as a check that refuses a model needs it.
-    """
-    now = time.monotonic()
-    with model_list_lock:
-        state = model_list_state
-        fresh = state["read_at"] is not None and now - state["read_at"] < MODEL_LIST_TTL_SECONDS
-        due = not model_list_as_is.get() and not fresh and not state["reading"] and (
-            state["tried_at"] is None or now - state["tried_at"] >= MODEL_LIST_RETRY_SECONDS)
-        if due:
-            state["reading"] = True
-        models = state["models"]
-    if due and wait and models is None:
-        refresh_models()
-        with model_list_lock:
-            return model_list_state["models"]
-    if due:
-        threading.Thread(target=refresh_models, name="model-list", daemon=True).start()
-    return models
-
-
-def live_default() -> CodexDefault | None:
-    """Return the account's default model and level from the live list, or None before a read or when none is marked."""
-    live_models()
-    with model_list_lock:
-        return model_list_state["default"]
-
-
-def chat_models() -> tuple[ChatModel, ...]:
-    """Return the models the chat page offers: the live list when Codex gave one, else the built-in list."""
-    return live_models() or CHAT_MODELS
-
-
-def model_efforts(model: Any, wait: bool = False) -> tuple[str, ...] | None:
-    """Return the levels a model offers, or None for a model neither list knows.
-
-    The live list wins; a model only the built-in list has keeps its levels, so a saved chat on it
-    still runs (Codex itself reports a model the account cannot use). Only a model_pin still asks for a retired one.
-    """
-    if not isinstance(model, str):
-        return None
-    if model in RETIRED_CHAT_MODELS:
-        return RETIRED_CHAT_MODELS[model].efforts
-    live = {entry.id: entry.efforts for entry in live_models(wait=wait and model not in CHAT_MODEL_EFFORTS) or ()}
-    return live.get(model) or CHAT_MODEL_EFFORTS.get(model)
-
-
-def model_fast(model: Any) -> bool | None:
-    """Return a model's ChatModel.fast: from the live list when it has the model, else from the built-in list."""
-    if not isinstance(model, str):
-        return None
-    if model in RETIRED_CHAT_MODELS:
-        return RETIRED_CHAT_MODELS[model].fast
-    live = {entry.id: entry.fast for entry in live_models() or ()}
-    return live[model] if model in live else CHAT_MODEL_FAST.get(model)
-
-
-def known_efforts() -> set[str]:
-    """Return every level that some offered model supports."""
-    return {effort for model in (*CHAT_MODELS, *(live_models() or ())) for effort in model.efforts}
-
-
-def _window_reset(resets_at: Any, weekly: bool, now: datetime) -> tuple[str, str]:
-    """Return a reset time in the form the Codex CLI writes it ("17:22", "13:31 on 15 Nov") and as an ISO time."""
-    try:
-        when = datetime.fromtimestamp(int(resets_at), tz=now.tzinfo)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return "", ""
-    text = f"{when:%H:%M} on {when.day} {when:%b}" if weekly else f"{when:%H:%M}"
-    return text, when.isoformat()
-
-
-def usage_from_rate_limits(result: dict[str, Any], now: datetime | None = None) -> dict[str, str]:
-    """Map an `account/rateLimits/read` result onto the usage fields the sensors read.
-
-    Each window is placed by its length, not by its slot: a plan with one weekly window sends it as
-    `primary` with no `secondary`. Percentages are what is left, as the chat sidebar shows them.
-    The context figures belong to a conversation, not the account, so they stay empty here.
-    """
-    now = now or datetime.now().astimezone()
-    limits = result.get("rateLimits") if isinstance(result.get("rateLimits"), dict) else {}
-    usage = {key: "" for key in ("five_hour_limit", "five_hour_percent", "five_hour_reset", "five_hour_reset_at",
-                                 "weekly_limit", "weekly_percent", "weekly_reset", "weekly_reset_at",
-                                 "context_remaining", "context_percent", "raw_excerpt")}
-    found = []
-    for slot in ("primary", "secondary"):
-        window = limits.get(slot)
-        if not isinstance(window, dict):
-            continue
-        try:
-            minutes = int(window["windowDurationMins"])
-            left = max(0, min(100, 100 - round(float(window["usedPercent"]))))
-        except (KeyError, TypeError, ValueError):
-            continue
-        if minutes <= FIVE_HOUR_WINDOW_MAX_MINUTES:
-            name, label, weekly = "five_hour", "5h", False
-        elif minutes >= WEEKLY_WINDOW_MIN_MINUTES:
-            name, label, weekly = "weekly", "weekly", True
-        else:
-            continue
-        reset, reset_at = _window_reset(window.get("resetsAt"), weekly, now)
-        usage.update({f"{name}_limit": f"{label} {left}%", f"{name}_percent": str(left),
-                      f"{name}_reset": reset, f"{name}_reset_at": reset_at})
-        found.append(f"{label} {left}% left" + (f" (resets {reset})" if reset else ""))
-    usage["raw_excerpt"] = "account/rateLimits/read: " + ("; ".join(found) or "no usage window")
-    return usage
-
-
-USAGE_FAILURE_MESSAGES = {
-    "unavailable": "Codex usage could not be read.",
-    "sign_in_rejected": "Codex reported an expired or revoked sign-in. Sign in again.",
-    "missing_window": "The usage read named no supported usage window.",
-    "no_codex": "The Codex CLI was not found.",
-    "signed_out": "Codex is not signed in.",
-}
-USAGE_UNAVAILABLE = "Codex usage is unavailable."
-USAGE_DEFERRED = "A Codex task is running; usage refresh is deferred until it finishes."
-
-
-def usage_error_text(category: str) -> str:
-    """Return the usage error the page and the sensors show: unavailable, with the reason when one is known."""
-    reason = USAGE_FAILURE_MESSAGES.get(category, "")
-    return f"{USAGE_UNAVAILABLE} {reason}" if reason else USAGE_UNAVAILABLE
-
-
-def usage_unavailable(category: str) -> dict[str, Any]:
-    """Return a usage state with no figures, marked unavailable with the reason for the given failure."""
-    empty = {key: "" for key in ("five_hour_limit", "five_hour_percent", "five_hour_reset", "five_hour_reset_at",
-                                 "weekly_limit", "weekly_percent", "weekly_reset", "weekly_reset_at",
-                                 "context_remaining", "context_percent", "raw_excerpt")}
-    return {"status": "unavailable", "error": usage_error_text(category), **empty, "source": "", "note": "",
-            "rate_limits_error": USAGE_FAILURE_MESSAGES[category], "rate_limits_error_category": category}
-
-
-def fetch_codex_usage() -> dict[str, Any]:
-    """Return the usage state from the account's own rate-limit read, or unavailable with the reason.
-
-    While a task runs the result is "deferred": only the status and its message change, so the last figures stay.
-    """
-    if active_task_id():
-        return {"status": "deferred", "error": USAGE_DEFERRED}
-    codex = codex_binary_path()
-    if not codex:
-        return usage_unavailable("no_codex")
-    if not codex_login_status().get("status_ok"):
-        return usage_unavailable("signed_out")
-    # The sign-in the read is made with; an answer is dropped if auth.json changes before it comes.
-    signature = _auth_signature()
-    try:
-        metadata = read_codex_rate_limits(codex)
-        usage = usage_from_rate_limits(metadata)
-        account_access.observe_metadata(metadata, signature)
-        # OpenAI answered with this sign-in, so it is still accepted.
-        record_sign_in_check("ok", signature)
-        if usage["five_hour_limit"] or usage["weekly_limit"]:
-            return {"status": "ok", "error": "", **usage, "source": "rate_limits", "note": "", "rate_limits_error": "",
-                    "rate_limits_error_category": ""}
-        return usage_unavailable("missing_window")
-    except Exception as exc:  # noqa: BLE001 - any failure leaves usage unavailable
-        # Classify in memory, then discard the upstream text: even a redactor cannot
-        # know every account identifier or future credential spelling.
-        rejected = rejected_sign_in_error(exc) and record_sign_in_check("rejected", signature)
-        return usage_unavailable("sign_in_rejected" if rejected else "unavailable")
-
-
-def _refresh_usage_worker(force: bool = False) -> None:
-    """Fetch and store the usage status, unless a refresh is running or, when not forced, the last one is recent."""
-    with usage_lock:
-        if usage_state.get("_refreshing"):
-            return
-        if not force:
-            last = float(usage_state.get("_updated_monotonic") or 0.0)
-            if last and (time.monotonic() - last) < USAGE_REFRESH_INTERVAL_SECONDS:
-                return
-        usage_state["_refreshing"] = True
-
-    try:
-        result = fetch_codex_usage()
-        _update_usage_state(**result)
-    finally:
-        with usage_lock:
-            usage_state["_refreshing"] = False
-
-
-def refresh_usage_status_async(force: bool = False) -> None:
-    """Start a background thread that refreshes the usage status."""
-    thread = threading.Thread(target=_refresh_usage_worker, args=(force,), daemon=True)
-    thread.start()
 
 
 def write_task_log(task_id: str, stream: str, text: str) -> None:
