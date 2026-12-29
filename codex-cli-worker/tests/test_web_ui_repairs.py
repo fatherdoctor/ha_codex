@@ -1,6 +1,8 @@
 """Regression tests for the web UI repairs."""
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import unittest
 
@@ -292,7 +294,7 @@ def run_js(script: str) -> dict:
         ["node", "-e", full],
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "WEB_ASSETS_DIR": str(ASSETS)},
+        env={"PATH": os.environ["PATH"], "WEB_ASSETS_DIR": str(ASSETS)},
         check=False,
     )
     if proc.returncode != 0:
@@ -300,6 +302,7 @@ def run_js(script: str) -> dict:
     return json.loads(proc.stdout)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed here")
 class WebRepairTests(unittest.TestCase):
     def test_chat_menu_and_slash_idle_check_target_chat_queue(self):
         result = run_js(r"""
