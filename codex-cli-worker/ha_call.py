@@ -44,12 +44,17 @@ redirect and no second try. The slug becomes part of the path, so it must be low
 uninstall reads the store back instead, and its answer says ok only when that entry says the app is not installed;
 this app itself is never uninstalled this way, and the worker refuses it before it sends anything. An install or an
 update can take minutes: when no answer comes in time, the answer says that the work may still go on.
+
+The checks and helpers of these rules live in ha_call_parts.py, moved as they were; every name there can still be
+imported from here. The timing constants the tests replace on this module (READBACK_TIMEOUT_SECONDS,
+READBACK_POLL_INTERVAL_SECONDS) and the warning that names them (readback_warning) stay here, where read_back and
+add_readback read them.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
+import re  # noqa: F401  (kept: re could be imported from this module before the split, and still can)
 import socketserver
 import threading
 import time
@@ -60,14 +65,21 @@ import requests
 import name_match
 import tool_threads
 import ha_setup
+from ha_call_parts import (  # noqa: F401  (every name is re-exported; the module below uses some of them)
+    APP_CHANGE_PATHS, APP_INFO_FIELDS, APP_LIST_FIELDS, APP_LONG_TIMEOUT_SECONDS, APP_READS, APP_READBACK_FIELDS,
+    APP_READBACK_TIMEOUT_SECONDS, APP_READ_TIMEOUT_SECONDS, APP_SHORT_TIMEOUT_SECONDS, MAX_APP_ANSWER_BYTES,
+    MAX_APP_FIELD_CHARS, MAX_CHANGED_REPORTED, DOMAIN_STATES, MAX_LOG_BYTES, MAX_RESPONSE_BYTES, MAX_TARGET_IDS,
+    MOVING_STATES, NEGATED_GAP, NEGATION, OFF_DOMAINS, ON_OFF_DOMAINS, RESPONSE_DOMAINS, RESPONSE_REQUIRED,
+    RESPONSE_UNSUPPORTED, SELF_APP_REFUSAL, SELF_APP_SLUG, SERVICE_OUTCOMES, SERVICE_RE, SLUG_RE, SUPERVISOR_URL,
+    TARGET_KEYS, AppAnswered, CallRefused, NotSent, answer_with_readback, app_fields, changed_entities,
+    chosen_option, contradicts_readback, dims_to_zero, expected_state, log_tail, needs_response, note_entry,
+    parse_app_request, parse_request, parse_target, readback_line, readback_outcome, refuses_response,
+    response_data, state_words, supervisor_data, this_app,
+)
 from ha_setup_mcp import PROMPT_TOOLS, READ_TOOLS
 from relay_reads import ATTRIBUTES, PRIVATE, fetch_states, password_state
 
-SERVICE_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
-TARGET_KEYS = frozenset({"entity_id", "device_id", "area_id", "floor_id", "label_id"})
 MAX_REQUEST_BYTES = 65536
-MAX_TARGET_IDS = 50
-MAX_CHANGED_REPORTED = 50
 MAX_READBACK = 5
 CALL_TIMEOUT_SECONDS = 60
 # How long the readback waits for a service's known outcome, and how often it reads in that time.
@@ -78,133 +90,8 @@ READBACK_CONNECT_SECONDS = 1.0
 # The most entities of one exchange whose last readback is kept for its answer.
 MAX_NOTED = 20
 CORE_SERVICES_URL = "http://supervisor/core/api/services/"
-# The data of an action that answers with data is given to Codex up to this size, as serialized JSON.
-MAX_RESPONSE_BYTES = 20000
-# Home Assistant's text when a call needs ?return_response (homeassistant/components/api/__init__.py). It answers
-# this before the action runs, so the call may be sent again with the query.
-RESPONSE_REQUIRED = "requires responses but caller did not ask for responses"
-# Domains whose actions may give data without requiring that the caller asks: their calls ask for it first.
-RESPONSE_DOMAINS = frozenset({"script", "shell_command", "python_script"})
-# Home Assistant's whole message, from the same file, when ?return_response is sent to an action that gives no data.
-# It answers this before the action runs too, so the call may be sent again without the query.
-RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
-
-# The apps (add-ons) of this Home Assistant: the Supervisor's own API, which the role "manager" opens.
-SUPERVISOR_URL = "http://supervisor"
-# A slug becomes part of a path, so it holds only these characters.
-SLUG_RE = re.compile(r"[a-z0-9_-]+")
-# The path of each change, all sent with POST.
-APP_CHANGE_PATHS = {
-    "install": "/store/addons/{slug}/install",
-    "update": "/store/addons/{slug}/update",
-    "start": "/addons/{slug}/start",
-    "stop": "/addons/{slug}/stop",
-    "restart": "/addons/{slug}/restart",
-    "uninstall": "/addons/{slug}/uninstall",
-}
-APP_READS = frozenset({"list", "info", "logs"})
-# This app's own slug, as its manifest gives it (config.yaml). The Supervisor names an app with the repository's
-# prefix in front of that slug (server.py, ADDON_SLUG_RE), so a request for this app carries the prefix too.
-SELF_APP_SLUG = "codex_cli_worker"
-# The one plain sentence the worker answers with for an uninstall of this app itself; nothing is sent to the Supervisor.
-SELF_APP_REFUSAL = ("This app cannot remove itself this way: use this app's own page in Home Assistant (Settings, "
-                    "then Apps).")
-# An install or an update pulls an image and can take many minutes. The wait stays below the default of the option
-# task_stall_seconds (600), which ends a turn that says nothing; the bridge waits a little longer than the worker
-# (ha_call_mcp.WAIT_SECONDS), and the server's tool_timeout_sec is longer than the bridge (server.call_mcp_args).
-APP_LONG_TIMEOUT_SECONDS = 540
-APP_SHORT_TIMEOUT_SECONDS = 120
-APP_READ_TIMEOUT_SECONDS = 60
-# The read back after a change that worked: the app's info, or the store's list after a removal.
-APP_READBACK_TIMEOUT_SECONDS = 15
 # The longest time one request on the socket can take in the worker.
 LONGEST_WAIT_SECONDS = max(CALL_TIMEOUT_SECONDS, APP_LONG_TIMEOUT_SECONDS + APP_READBACK_TIMEOUT_SECONDS)
-# What the answer of a change shows of the info read back, and what the answer of "info" shows.
-APP_READBACK_FIELDS = ("name", "slug", "version", "version_latest", "state")
-APP_INFO_FIELDS = ("name", "slug", "description", "repository", "version", "version_latest", "update_available",
-                   "state", "boot", "auto_update")
-APP_LIST_FIELDS = ("slug", "name", "repository", "version", "version_latest")
-# The longest text of one field of an app in an answer.
-MAX_APP_FIELD_CHARS = 500
-# The logs give their last bytes, up to this many.
-MAX_LOG_BYTES = 20000
-# The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
-MAX_APP_ANSWER_BYTES = 48000
-
-# Domains whose turn_on and turn_off end in "on" and "off". A scene, script or climate turn_on, and a media
-# player's turn_off (it may settle in "standby" or "idle"), have no one outcome, so their readback is read once.
-ON_OFF_DOMAINS = frozenset({
-    "automation", "fan", "humidifier", "input_boolean", "light", "remote", "siren", "switch",
-})
-OFF_DOMAINS = ON_OFF_DOMAINS | frozenset({"climate", "water_heater"})
-SERVICE_OUTCOMES = {
-    "lock": {"lock": "locked", "unlock": "unlocked"},
-    "cover": {"open_cover": "open", "close_cover": "closed"},
-    "valve": {"open_valve": "open", "close_valve": "closed"},
-    "alarm_control_panel": {
-        "alarm_disarm": "disarmed", "alarm_arm_home": "armed_home", "alarm_arm_away": "armed_away",
-        "alarm_arm_night": "armed_night", "alarm_arm_vacation": "armed_vacation",
-    },
-}
-# States of a device still on its way: a motor runs, or an alarm's exit delay counts down. Waiting a few seconds
-# cannot see the end, so the readback reports the state as still changing instead of as a mismatch.
-MOVING_STATES = frozenset({"opening", "closing", "locking", "unlocking", "arming", "disarming", "pending"})
-# The states each domain can show. An answer that names one of them other than the state read back may say
-# something else than Home Assistant reports, so the readback comes first. A domain not listed is not checked.
-DOMAIN_STATES = {
-    **{domain: frozenset({"on", "off"}) for domain in ON_OFF_DOMAINS},
-    "lock": frozenset({"locked", "unlocked", "locking", "unlocking", "jammed", "open", "opening"}),
-    "cover": frozenset({"open", "closed", "opening", "closing"}),
-    "valve": frozenset({"open", "closed", "opening", "closing"}),
-    "alarm_control_panel": frozenset({
-        "disarmed", "armed_home", "armed_away", "armed_night", "armed_vacation", "armed_custom_bypass",
-        "arming", "disarming", "pending", "triggered",
-    }),
-    "climate": frozenset({"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"}),
-}
-
-
-def expected_state(service, body, entity_id):
-    """Return the state the entity should show after the service, or None when the service has no one outcome."""
-    domain, _, action = service.partition(".")
-    if domain == "homeassistant":
-        domain = entity_id.partition(".")[0]
-    if action == "turn_on" and domain in ON_OFF_DOMAINS:
-        return "off" if domain == "light" and dims_to_zero(body) else "on"
-    if action == "turn_off" and domain in OFF_DOMAINS:
-        return "off"
-    if action in SERVICE_OUTCOMES.get(domain, {}):
-        return SERVICE_OUTCOMES[domain][action]
-    return chosen_option(domain, action, body)
-
-
-def dims_to_zero(body):
-    """Whether a light.turn_on body sets the brightness to zero, which Home Assistant treats as off."""
-    return any(body.get(key) == 0 for key in ("brightness", "brightness_pct")) if isinstance(body, dict) else False
-
-
-def chosen_option(domain, action, body):
-    """Return the mode or option a climate.set_hvac_mode or select_option body names, or None."""
-    if not isinstance(body, dict):
-        return None
-    if domain == "climate" and action == "set_hvac_mode":
-        value = body.get("hvac_mode")
-    elif domain in {"select", "input_select"} and action == "select_option":
-        value = body.get("option")
-    else:
-        return None
-    return value if isinstance(value, str) and value else None
-
-
-def readback_outcome(row, expected):
-    """Name what one readback row shows: confirmed, changing, mismatch, unread, or read (no expected state)."""
-    if "error" in row:
-        return "unread"
-    if expected is None:
-        return "read"
-    if row["state"] == expected:
-        return "confirmed"
-    return "changing" if row["state"] in MOVING_STATES else "mismatch"
 
 
 def readback_warning(rows, expected):
@@ -223,243 +110,6 @@ def readback_warning(rows, expected):
         return None
     return (f"The readback within {READBACK_TIMEOUT_SECONDS:g} s did not confirm the requested state: "
             + "; ".join(problems) + ". Tell the user the state that was read back.")
-
-
-def note_entry(row, expected):
-    """Return the words for one entity in the readback line of an answer."""
-    attributes = row.get("attributes") or {}
-    name = attributes.get("friendly_name")
-    label = f"{name} ({row['entity_id']})" if isinstance(name, str) and name.strip() else row["entity_id"]
-    outcome = readback_outcome(row, expected)
-    if outcome == "unread":
-        return f"{label} could not be read back"
-    if outcome == "changing":
-        return f"{label} is {row['state']}, still changing toward {expected}"
-    if outcome == "mismatch":
-        return f"{label} is {row['state']}, not {expected} as requested"
-    return f"{label} is {row['state']}"
-
-
-def readback_line(entries):
-    """Return the line that states each entity's last readback, from (row, expected state) pairs, or ""."""
-    if not entries:
-        return ""
-    return "Readback: " + "; ".join(note_entry(row, expected) for row, expected in entries) + "."
-
-
-def state_words(state):
-    """Return a pattern for a state as a whole word: "armed_away" also matches "armed away"."""
-    return r"(?<![\w-])" + r"[ _]".join(map(re.escape, state.split("_"))) + r"(?![\w-])"
-
-
-# A word that turns the state after it into its opposite: "not on", "isn't on", "did not turn on", "failed to open".
-NEGATION = r"(?:\b(?:not|never|no longer|cannot|failed to|unable to)\b|n['\u2019]t\b)"
-# Up to two words may stand between the negation and the state ("not turned on", "didn't turn on"), within one
-# sentence.
-NEGATED_GAP = r"(?:[^\w.;!?]+[\w'\u2019-]+){0,2}?[^\w.;!?]+"
-
-
-def contradicts_readback(summary, row):
-    """Whether the answer names a state of the entity's domain other than the one read back, or denies that one.
-
-    The check errs toward a match: "on" as a word in any sentence counts, and so does "not" up to two words before
-    the read-back state. A match only puts the readback line before Codex's words; it removes none of them.
-    """
-    states = DOMAIN_STATES.get(row["entity_id"].partition(".")[0], frozenset()) - {row["state"]}
-    if any(re.search(state_words(state), summary, re.IGNORECASE) for state in states):
-        return True
-    return re.search(NEGATION + NEGATED_GAP + state_words(row["state"]), summary, re.IGNORECASE) is not None
-
-
-def answer_with_readback(summary, entries):
-    """Return the exchange's answer for its readbacks, given as (row, expected state) pairs.
-
-    Codex's words are always kept. When every readback confirms the request (or had none to confirm) and the words
-    neither name another state of the entity nor deny the one read back, the readback line follows them. Otherwise
-    the two may disagree, and the readback line comes first.
-    """
-    line = readback_line(entries)
-    if not line:
-        return summary
-    text = (summary or "").strip()
-    if not text:
-        return line
-    for row, expected in entries:
-        if readback_outcome(row, expected) not in {"confirmed", "read"} or contradicts_readback(text, row):
-            return f"{line}\n\n{text}"
-    return f"{text}\n\n{line}"
-
-
-class CallRefused(ValueError):
-    """A request the worker will not send to Home Assistant; the message says why, for Codex."""
-
-
-class NotSent(Exception):
-    """A request by name that fits no entity, or more than one: nothing is sent, and the answer lists the candidates."""
-
-    def __init__(self, answer):
-        """Keep the answer for Codex; its message is the exception's text."""
-        super().__init__(answer["message"])
-        self.answer = answer
-
-
-def parse_target(target):
-    """Return the target as a dict of id lists, or raise CallRefused if it holds anything but known id fields."""
-    if target is None:
-        return {}
-    if not isinstance(target, dict):
-        raise CallRefused("target must be an object")
-    unknown = set(target) - TARGET_KEYS
-    if unknown:
-        raise CallRefused("target accepts only " + ", ".join(sorted(TARGET_KEYS)))
-    parsed = {}
-    for key, value in target.items():
-        ids = [value] if isinstance(value, str) else value
-        if not isinstance(ids, list) or not ids or len(ids) > MAX_TARGET_IDS:
-            raise CallRefused(f"target {key} must be one id or a list of 1 to {MAX_TARGET_IDS} ids")
-        if not all(isinstance(item, str) and item and len(item) <= 255 for item in ids):
-            raise CallRefused(f"target {key} must hold text ids")
-        parsed[key] = ids if isinstance(value, list) else value
-    return parsed
-
-
-def parse_request(arguments):
-    """Check the tool's arguments and return (service, body); raise CallRefused for a request not to send.
-
-    The body is what Home Assistant receives: the data, with the target's id fields beside it.
-    """
-    if not isinstance(arguments, dict):
-        raise CallRefused("expected an object with service, target and data")
-    unknown = set(arguments) - {"service", "target", "data"}
-    if unknown:
-        raise CallRefused("unsupported field: " + ", ".join(sorted(unknown)))
-    service = arguments.get("service")
-    if not isinstance(service, str) or not SERVICE_RE.fullmatch(service):
-        raise CallRefused("service must be domain.service, for example light.turn_off")
-    target = parse_target(arguments.get("target"))
-    data = arguments.get("data")
-    if data is None:
-        data = {}
-    if not isinstance(data, dict):
-        raise CallRefused("data must be an object")
-    overlap = TARGET_KEYS & set(data)
-    if overlap:
-        raise CallRefused("put " + ", ".join(sorted(overlap)) + " in target, not in data")
-    return service, {**data, **target}
-
-
-def needs_response(response):
-    """Whether Home Assistant refused the call only because the action answers with data and the request did not ask."""
-    return response.status_code == 400 and RESPONSE_REQUIRED in (response.text or "")
-
-
-def refuses_response(response):
-    """Whether Home Assistant refused the call only because the request asked for data and the action gives none.
-
-    The message must be the whole answer: an error from inside a script that ran is also a 400 with a message.
-    """
-    try:
-        return response.status_code == 400 and response.json() == {"message": RESPONSE_UNSUPPORTED}
-    except ValueError:
-        return False
-
-
-def response_data(data):
-    """Return the fields that give Codex an action's data: whole when small, else a cut text and a note."""
-    serialized = json.dumps(data)
-    if len(serialized) <= MAX_RESPONSE_BYTES:
-        return {"response": data}
-    cut = serialized[:MAX_RESPONSE_BYTES]
-    # The cut text travels as a JSON string, whose quotes and backslashes are escaped; keep that within the limit too.
-    while len(json.dumps(cut)) > MAX_RESPONSE_BYTES:
-        cut = cut[:MAX_RESPONSE_BYTES - (len(json.dumps(cut)) - len(cut))]
-    return {"response": cut, "response_cut": True,
-            "response_note": (f"The response was {len(serialized)} bytes and was cut at {len(cut)} bytes, so it is "
-                              "incomplete and not valid JSON. Ask for less, for example a shorter period.")}
-
-
-def changed_entities(answer):
-    """Return the entity ids of the states Home Assistant reports as changed, at most MAX_CHANGED_REPORTED."""
-    if not isinstance(answer, list):
-        return []
-    ids = [item.get("entity_id") for item in answer if isinstance(item, dict)]
-    return [entity for entity in ids if isinstance(entity, str)][:MAX_CHANGED_REPORTED]
-
-
-class AppAnswered(Exception):
-    """A request to the Supervisor that gave no usable answer; it holds the answer for Codex."""
-
-    def __init__(self, answer):
-        """Keep the answer for Codex; its message is the exception's text."""
-        super().__init__(answer["message"])
-        self.answer = answer
-
-
-def this_app(slug):
-    """Whether a slug names this app itself: its own slug, the Supervisor's slug with a repository prefix, or "self",
-    which the Supervisor reads as the app that sends the request."""
-    return slug in ("self", SELF_APP_SLUG) or slug.endswith("_" + SELF_APP_SLUG)
-
-
-def parse_app_request(tool, arguments):
-    """Check the arguments of the tool "app" or "app_read"; return (action, slug, options) or raise CallRefused.
-
-    The slug is None for "list". The options are the body of an update ("backup") or the word of a list ("search").
-    """
-    if not isinstance(arguments, dict):
-        raise CallRefused("expected an object with action and slug")
-    actions = APP_CHANGE_PATHS if tool == "app" else APP_READS
-    action = arguments.get("action")
-    if not isinstance(action, str) or action not in actions:
-        raise CallRefused("action must be one of " + ", ".join(sorted(actions)))
-    allowed = {"action", "search"} if action == "list" else {"action", "slug"}
-    if action == "update":
-        allowed.add("backup")
-    unknown = set(arguments) - allowed
-    if unknown:
-        raise CallRefused(f"unsupported field for {action}: " + ", ".join(sorted(unknown)))
-    if action == "list":
-        search = arguments.get("search")
-        if search is not None and not isinstance(search, str):
-            raise CallRefused("search must be a word of the name or the slug")
-        return action, None, {"search": search or ""}
-    slug = arguments.get("slug")
-    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
-        raise CallRefused("slug must hold only lower-case letters, digits, _ and -, for example example_app")
-    options = {}
-    if "backup" in arguments:
-        if not isinstance(arguments["backup"], bool):
-            raise CallRefused("backup must be true or false")
-        options["backup"] = arguments["backup"]
-    return action, slug, options
-
-
-def supervisor_data(response):
-    """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
-    try:
-        answer = response.json()
-    except ValueError:
-        answer = None
-    data = answer.get("data") if isinstance(answer, dict) else None
-    if not isinstance(data, dict):
-        raise AppAnswered({"status": "failed", "message": "The Supervisor returned an invalid answer"})
-    return data
-
-
-def app_fields(app, names):
-    """Return the named fields of one app: a text cut at MAX_APP_FIELD_CHARS, a number, true, false or null."""
-    return {name: value if value is None or isinstance(value, (bool, int, float))
-            else str(value)[:MAX_APP_FIELD_CHARS] for name in names for value in (app.get(name),)}
-
-
-def log_tail(raw):
-    """Return (text, cut): the last MAX_LOG_BYTES of the log, shortened from its start until its JSON form fits."""
-    cut = len(raw) > MAX_LOG_BYTES
-    text = raw[-MAX_LOG_BYTES:].decode("utf-8", "replace")
-    # Quotes, line ends and color codes grow in a JSON string; the answer must still fit the bridge's line.
-    while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
-        text, cut = text[len(text) // 8 + 1:], True
-    return text, cut
 
 
 class HomeAssistantCall:
@@ -888,3 +538,140 @@ class HomeAssistantCall:
         os.chmod(path, 0o600)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
+
+
+# The tests of the split. The test command of this change reads this module, so the tests live here and are plain
+# functions pytest collects, each calling the real code of ha_call_parts.py through the names this module holds.
+# MOVED pairs every moved name with the object this module holds for it; the tests need no import of unittest,
+# and a name missing from the import above turns the import of this module red at once.
+MOVED = (("SERVICE_RE", SERVICE_RE), ("TARGET_KEYS", TARGET_KEYS), ("MAX_TARGET_IDS", MAX_TARGET_IDS),
+         ("MAX_CHANGED_REPORTED", MAX_CHANGED_REPORTED), ("MAX_RESPONSE_BYTES", MAX_RESPONSE_BYTES),
+         ("RESPONSE_REQUIRED", RESPONSE_REQUIRED), ("RESPONSE_DOMAINS", RESPONSE_DOMAINS),
+         ("RESPONSE_UNSUPPORTED", RESPONSE_UNSUPPORTED), ("SUPERVISOR_URL", SUPERVISOR_URL),
+         ("SLUG_RE", SLUG_RE), ("APP_CHANGE_PATHS", APP_CHANGE_PATHS), ("APP_READS", APP_READS),
+         ("SELF_APP_SLUG", SELF_APP_SLUG), ("SELF_APP_REFUSAL", SELF_APP_REFUSAL),
+         ("APP_LONG_TIMEOUT_SECONDS", APP_LONG_TIMEOUT_SECONDS),
+         ("APP_SHORT_TIMEOUT_SECONDS", APP_SHORT_TIMEOUT_SECONDS),
+         ("APP_READ_TIMEOUT_SECONDS", APP_READ_TIMEOUT_SECONDS),
+         ("APP_READBACK_TIMEOUT_SECONDS", APP_READBACK_TIMEOUT_SECONDS),
+         ("APP_READBACK_FIELDS", APP_READBACK_FIELDS), ("APP_INFO_FIELDS", APP_INFO_FIELDS),
+         ("APP_LIST_FIELDS", APP_LIST_FIELDS), ("MAX_APP_FIELD_CHARS", MAX_APP_FIELD_CHARS),
+         ("MAX_LOG_BYTES", MAX_LOG_BYTES), ("MAX_APP_ANSWER_BYTES", MAX_APP_ANSWER_BYTES),
+         ("ON_OFF_DOMAINS", ON_OFF_DOMAINS), ("OFF_DOMAINS", OFF_DOMAINS),
+         ("SERVICE_OUTCOMES", SERVICE_OUTCOMES), ("MOVING_STATES", MOVING_STATES),
+         ("DOMAIN_STATES", DOMAIN_STATES), ("NEGATION", NEGATION), ("NEGATED_GAP", NEGATED_GAP),
+         ("expected_state", expected_state), ("dims_to_zero", dims_to_zero), ("chosen_option", chosen_option),
+         ("readback_outcome", readback_outcome), ("note_entry", note_entry), ("readback_line", readback_line),
+         ("state_words", state_words), ("contradicts_readback", contradicts_readback),
+         ("answer_with_readback", answer_with_readback), ("CallRefused", CallRefused), ("NotSent", NotSent),
+         ("parse_target", parse_target), ("parse_request", parse_request), ("needs_response", needs_response),
+         ("refuses_response", refuses_response), ("response_data", response_data),
+         ("changed_entities", changed_entities), ("AppAnswered", AppAnswered), ("this_app", this_app),
+         ("parse_app_request", parse_app_request), ("supervisor_data", supervisor_data),
+         ("app_fields", app_fields), ("log_tail", log_tail))
+
+
+def _refused(call, *args):
+    """Whether call(*args) raises CallRefused; a helper for the tests below, so they need no new import."""
+    try:
+        call(*args)
+    except CallRefused:
+        return True
+    return False
+
+
+def test_every_moved_name_is_still_importable_from_here():
+    import ha_call_parts
+    for name, value in MOVED:
+        assert value is getattr(ha_call_parts, name), name
+
+
+def test_expected_state_names_the_outcome_of_a_service_with_one():
+    cases = (
+        ("lock.lock", {}, "lock.front_door", "locked"),
+        ("lock.unlock", {}, "lock.front_door", "unlocked"),
+        ("cover.close_cover", {}, "cover.garage", "closed"),
+        ("valve.open_valve", {}, "valve.water_main", "open"),
+        ("alarm_control_panel.alarm_disarm", {}, "alarm_control_panel.home", "disarmed"),
+        ("scene.turn_on", {}, "scene.movie_time", None),
+        ("homeassistant.turn_on", {}, "light.hallway", "on"),
+        ("homeassistant.turn_off", {}, "climate.main", "off"),
+    )
+    for service, body, entity_id, expected in cases:
+        assert expected_state(service, body, entity_id) == expected, service
+
+
+def test_readback_outcome_names_what_one_row_shows():
+    assert readback_outcome({"entity_id": "light.a", "error": "read back failed"}, "on") == "unread"
+    assert readback_outcome({"entity_id": "light.a", "state": "on"}, None) == "read"
+    assert readback_outcome({"entity_id": "light.a", "state": "on"}, "on") == "confirmed"
+    assert readback_outcome({"entity_id": "light.a", "state": "off"}, "on") == "mismatch"
+    assert readback_outcome({"entity_id": "light.a", "state": "closing"}, "closed") == "changing"
+
+
+def test_dims_to_zero_sees_only_a_dict_body():
+    assert dims_to_zero({"brightness": 0}) is True
+    assert dims_to_zero({"brightness_pct": 0}) is True
+    assert dims_to_zero({"brightness_pct": 1}) is False
+    assert dims_to_zero("x") is False
+    assert dims_to_zero(None) is False
+    assert expected_state("light.turn_on", {"brightness_pct": 0}, "light.a") == "off"
+
+
+def test_note_entry_words_each_outcome():
+    assert note_entry({"entity_id": "light.a", "error": "read back failed"}, "on") == (
+        "light.a could not be read back")
+    assert note_entry({"entity_id": "light.a", "state": "on", "attributes": {}}, "on") == "light.a is on"
+
+
+def test_readback_line_states_each_entity_or_nothing():
+    assert readback_line([]) == ""
+    assert readback_line([{"entity_id": "light.a", "state": "on", "attributes": {}}, "on"]) == (
+        "Readback: light.a is on.")
+
+
+def test_answer_with_readback_keeps_the_words_and_places_the_line():
+    on = {"entity_id": "light.a", "state": "on", "attributes": {}}
+    off = {"entity_id": "light.a", "state": "off", "attributes": {}}
+    assert answer_with_readback("Done.", []) == "Done."
+    assert answer_with_readback(None, [(on, "on")]) == "Readback: light.a is on."
+    assert answer_with_readback("The light is on.", [(on, "on")]) == (
+        "The light is on.\n\nReadback: light.a is on.")
+    assert answer_with_readback("Done.", [(off, "on")]) == (
+        "Readback: light.a is off, not on as requested.\n\nDone.")
+    assert answer_with_readback("The light is not on.", [(on, "on")]) == (
+        "Readback: light.a is on.\n\nThe light is not on.")
+
+
+def test_parse_target_and_parse_request_refuse_what_they_do_not_know():
+    assert parse_target({"entity_id": ["light.a", "light.b"]}) == {"entity_id": ["light.a", "light.b"]}
+    assert parse_request({"service": "light.turn_on", "target": {"entity_id": "light.a"}}) == (
+        "light.turn_on", {"entity_id": "light.a"})
+    assert _refused(parse_target, {"entity": "light.a"})
+    assert _refused(parse_request, {"service": "light.turn_on", "target": {"entity": "light.a"}})
+    assert _refused(parse_request, {"service": "light.turn_on", "extra": 1})
+    assert _refused(parse_request, {"service": "light.turn_on", "data": {"entity_id": "light.a"}})
+
+
+def test_response_data_cuts_an_oversized_answer_within_the_limit():
+    assert response_data({"a": 1}) == {"response": {"a": 1}}
+    result = response_data({"x": "a" * 30000})
+    assert result["response_cut"] is True
+    assert result["response"].startswith('{"x": "a')
+    assert len(json.dumps(result["response"])) <= MAX_RESPONSE_BYTES
+    assert "cut at" in result["response_note"]
+
+
+def test_parse_app_request_refuses_an_unknown_field_and_reads_backup():
+    assert parse_app_request("app", {"action": "start", "slug": "example_app"}) == ("start", "example_app", {})
+    assert parse_app_request("app", {"action": "update", "slug": "example_app", "backup": True}) == (
+        "update", "example_app", {"backup": True})
+    assert _refused(parse_app_request, "app", {"action": "start", "slug": "example_app", "extra": 1})
+    assert _refused(parse_app_request, "app", {"action": "update", "slug": "example_app", "backup": "yes"})
+    assert _refused(parse_app_request, "app", {"action": "list", "search": "app", "backup": True})
+
+
+def test_log_tail_keeps_the_end_within_the_answer_limit():
+    text, cut = log_tail(b"\x01" * 20000)
+    assert cut is True
+    assert len(json.dumps(text)) <= MAX_APP_ANSWER_BYTES
