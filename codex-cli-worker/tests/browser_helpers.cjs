@@ -273,6 +273,11 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(
     await page.evaluate(() => document.querySelector('.helper-mount [data-child="helper-rivet"] .helper-task').textContent),
     "Rivet", `${label}: an older revision is left out`);
+  // A restarted worker holds no helper record and counts from 0 again: its empty snapshot clears the group.
+  control = {...reply(0, []), helpers: {revision: 0, turns: {}}};
+  await readActivity(page);
+  await page.waitForFunction(() => !document.querySelector('.helper-mount [data-child="helper-rivet"]'),
+    null, { timeout: 5000 });
   await page.unroute(activityPath);
 
   // A chat switch during a delayed response: the reply of the chat that was left is dropped by the same checks.

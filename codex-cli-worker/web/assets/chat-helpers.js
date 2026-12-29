@@ -51,7 +51,9 @@ function applyHelperSnapshot(id, data) {
   if (!id) return false;
   const snapshot = helperSnapshotOf(data);
   const seen = state.helperSnapshots.get(id)?.revision ?? -1;
-  if (snapshot.revision < seen) return false;
+  // Revision 0 with no rows is a worker that holds no record of this chat's helpers, as after a restart: take it.
+  const reset = snapshot.revision === 0 && !Object.keys(snapshot.turns).length;
+  if (snapshot.revision < seen && !reset) return false;
   state.helperSnapshots.set(id, snapshot);
   for (const [turnId, rows] of Object.entries(snapshot.turns)) {
     for (const row of Array.isArray(rows) ? rows : []) {
