@@ -17,6 +17,7 @@ import threading
 import time
 import tomllib
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -33,6 +34,32 @@ import remote_host
 ADMIN = ({"user_id": "rivet-id"}, "")
 OTHER_PERSON = (None, "Only a Home Assistant administrator can do this.")
 HOUSE_ACCESS = ("HA_TOKEN", "HA_URL")
+
+
+def flat_servers(config: dict) -> dict:
+    """Return every mcp_servers value of a parsed config.toml, as "mcp_servers.<server>.<key>" keys."""
+    found = {}
+
+    def walk(key: str, value) -> None:
+        if isinstance(value, dict):
+            for name, item in value.items():
+                walk(f"{key}.{name}", item)
+        else:
+            found[key] = value
+
+    for name, block in (config.get("mcp_servers") or {}).items():
+        walk(f"mcp_servers.{name}", block)
+    return found
+
+
+def page_server_settings() -> dict:
+    """Return the settings build_app_server_args passes to the page's process, as "mcp_servers.<server>.<key>" keys."""
+    found = {}
+    for flag, entry in pairwise(server.build_app_server_args()):
+        if flag == "--config" and entry.startswith("mcp_servers."):
+            key, value = entry.split("=", 1)
+            found[key] = json.loads(value)
+    return found
 
 
 class FakeCodex:
@@ -220,9 +247,49 @@ class ConfigTests(RemoteCase):
         tools = block.pop("tools")
         found = {**block, **{f"tools.{tool}.{key}": value for tool, values in tools.items() for key, value in values.items()}}
         self.assertEqual(found, hass_mcp.settings(sys.executable))
-        self.assertEqual(config["mcp_servers"], {})
+        # The page's own tool servers stay in the file whatever this option says.
+        self.assertEqual(set(config["mcp_servers"]), {"home_assistant_data", "codex_scheduling", "codex_github"})
         _, config = self.written(home_assistant_mcp=False)
-        self.assertNotIn("mcp_servers", config)
+        self.assertNotIn(hass_mcp.SERVER_NAME, config["mcp_servers"])
+
+    def test_the_page_tools_join_the_file_and_stay_optional_for_the_host(self) -> None:
+        """The data, scheduling and GitHub servers carry the settings the page's launch passes, made optional:
+        a tool program that cannot start must never stop the Remote Control host."""
+        with patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)):
+            page = page_server_settings()
+            _, config = self.written()
+        found = flat_servers(config)
+        self.assertTrue(page, "the page's launch registers no tool server")
+        self.assertEqual(set(found), set(page))
+        for key, value in page.items():
+            with self.subTest(key=key):
+                self.assertEqual(found[key], False if key.endswith(".required") else value)
+
+    def test_the_config_carries_no_version_of_its_own(self) -> None:
+        """Remote Control is part of every version: the file is the same in a beta and in a full release, and the
+        owner's saved choice and `enabled` decide, not the version."""
+        value = secrets.token_hex(16)
+        options = {HOUSE_ACCESS[0]: value, "home_assistant_mcp": True}
+        _, as_here = self.written(**options)  # The file with the version this computer reports.
+        texts = []
+        for version in ("0.8.0-beta.1", "0.8.0"):
+            with self.subTest(version=version), patch.dict(server.os.environ, {"ADDON_VERSION": version}):
+                text, config = self.written(**options)
+                texts.append(text)
+                # The same content in both and in whatever version this is: a version that got a shorter or an empty
+                # file would still compare equal with the other version, and the promise is the content, not the pair.
+                self.assertEqual(config, as_here)
+                # The content is the page's: its three tool servers, made optional for the host, and the Home
+                # Assistant block this option asks for, in a beta and in a full release alike.
+                self.assertEqual(set(config.get("mcp_servers") or {}), {"home_assistant_data", "codex_scheduling",
+                                                                        "codex_github", hass_mcp.SERVER_NAME})
+                found = flat_servers(config)
+                required = [item for key, item in found.items() if key.endswith(".required")]
+                self.assertTrue(required, "the file names no tool program of the page")
+                self.assertNotIn(True, required)  # None of them is required: the host starts without any of them.
+        self.assertEqual(texts[0], texts[1])
+        for text in texts:
+            self.assertNotIn(value, text)  # The option's value is a fixture here; no credential is in the file.
 
     def test_the_file_holds_no_credential(self) -> None:
         option, supervisor, worker = (secrets.token_hex(16) for _ in range(3))
