@@ -210,7 +210,11 @@ class ActivityApiTests(unittest.TestCase):
         """Activity shows live steps during a run, the stored steps after it, and none once a new exchange starts."""
         task_id = self.create()
         turn_id = server.tasks[task_id]["current_turn_id"]
-        self.assertEqual(self.get(task_id).json, {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": []})
+        self.assertEqual(
+            self.get(task_id).json,
+            {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": [],
+             "helpers": {"revision": 0, "turns": {}}},
+        )
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         server.record_activity_event(task_id, item("reasoning", "r0", text="Looking"))
