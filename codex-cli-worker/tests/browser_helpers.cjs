@@ -456,11 +456,30 @@ async function checkHelpers(browser, errors, viewport) {
   assert.equal(await page.evaluate(() =>
     document.querySelector('.helper-mount [data-child="helper-juniper"] .helper-stop').disabled), false,
     `${label}: the action comes back when a retry may work`);
+  // A proxy's own error page is no word of the worker, so the action comes back.
+  await page.route(stopPath, (route) => route.fulfill({status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>"}), {times: 1});
+  await pressStop();
+  await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').filter({hasText: "HTTP 502"}).waitFor();
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), false, label);
   stopReply = {ok: false, error: "The helper could not be stopped.", retryable: false};
   await pressStop();
   await page.locator('.helper-mount [data-child="helper-juniper"] .helper-error').waitFor();
   assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), true, label);
   await page.unroute(stopPath);
+
+  // That refusal is out of date once another stop waits: when it fails too, the worker's retry brings the action back.
+  // The snapshots keep the revision, so the real reads that follow still land.
+  const shown = await page.evaluate(() => ({turnId: state.activity.turnId, helpers: state.helperSnapshots.get(state.id)}));
+  const juniper = shown.helpers.turns[shown.turnId].find((row) => row.child_id === "helper-juniper");
+  const readsPath = /\/tasks\/preview-01\/activity/;
+  await page.route(readsPath, (route) =>
+    route.fulfill({ json: { ok: true, turn_id: shown.turnId, seq: 0, steps: [], running: false, helpers: shown.helpers } }));
+  juniper.status = "Stopping";
+  await readActivity(page);
+  Object.assign(juniper, {status: "Running", stop_error: {error: "The stop did not work.", retryable: true}});
+  await readActivity(page);
+  assert.equal(await page.locator('.helper-mount [data-child="helper-juniper"] .helper-stop').isDisabled(), false, label);
+  await page.unroute(readsPath);
 
   // The reads stop when the parent and all children settle: no read goes out any more, and the group stays folded.
   assert.equal((await fixturePost(page, "fixture/helpers/end", {task_id: "preview-01", child_id: "helper-juniper", status: "Done"})).ok, true, label);

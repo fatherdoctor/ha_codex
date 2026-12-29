@@ -78,6 +78,7 @@ function applyHelperSnapshot(id, data, read) {
     for (const row of Array.isArray(rows) ? rows : []) {
       const key = helperRowKey(id, turnId, row);
       const clock = state.helperClocks.get(key) || {};
+      if (row.status === "Stopping") state.helperFailures.delete(key); // A stop waits: an earlier refusal is out of date.
       if (HELPER_ACTIVE.has(row.status)) {
         const startedAt = Date.now() - (Number(row.elapsed_ms) || 0);
         if (clock.frozen !== undefined || clock.startedAt === undefined || Math.abs(startedAt - clock.startedAt) > 1500)
@@ -144,7 +145,8 @@ async function stopHelper(id, turnId, row) {
     const data = await response.json().catch(() => null);
     snapshot = data?.helpers;
     if (!response.ok || !data?.ok)
-      failure = {text: data?.error || `The worker returned HTTP ${response.status}.`, retryable: Boolean(data?.retryable)};
+      // A reply with no JSON is not the worker's word (a proxy's error page): a retry is safe, as after a lost request.
+      failure = {text: data?.error || `The worker returned HTTP ${response.status}.`, retryable: data ? Boolean(data.retryable) : true};
   } catch (error) {
     failure = {text: String(error?.message || error), retryable: true};
   }
