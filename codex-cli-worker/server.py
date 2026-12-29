@@ -10,7 +10,6 @@ import hashlib
 import json
 import math
 import os
-import queue
 import re
 import secrets
 import shutil
@@ -23,7 +22,7 @@ import threading
 import time
 import uuid
 from contextvars import ContextVar
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple
@@ -57,7 +56,7 @@ import schedule_api
 import scheduling
 import github_access
 import github_mcp
-from account_access import AccountAccess, rejected_sign_in_error
+from account_access import AccountAccess
 # The Codex device sign-in (worker_signin.py). The moved functions take the worker's names, built below as
 # signin_worker, and every moved name stays reachable here as a name of this module, as the tests and the image
 # read it: each name below that needs those names is a small function of this module that passes them.
@@ -437,7 +436,6 @@ def set_auth_process(process: subprocess.Popen | None) -> None:
     auth_process = process
 
 
-event_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
 usage_lock = threading.RLock()
 usage_state: dict[str, Any] = {
     "status": "unavailable",
@@ -867,7 +865,7 @@ def configured_model(options: dict[str, Any]) -> str:
     pin = model_pin(options)
     if pin:
         return pin
-    choice = options.get("model_choice", "Account default")
+    choice = str(options.get("model_choice") or "").strip() or "Account default"
     if choice in {"Account default", "custom"}:
         choice = str(options.get("codex_model") or "").strip() or "default"
     return current_model(choice)
@@ -979,8 +977,8 @@ def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> 
         if settings.get("model"):
             raise ValueError("The selected reasoning level is not supported by this model.")
         # The chat follows the add-on's model, which can change under a saved level.
-        # The chat then shows Medium, so the run uses it.
-        effort = "medium"
+        # The chat then shows Medium, so the run uses it (or the first level the model offers).
+        effort = "medium" if "medium" in efforts else efforts[0]
     if effort is None:
         effort = default_effort(options, model, efforts)
     return {"model": model, "reasoning_effort": effort, "fast": turn_fast(settings.get("fast"), model, named)}
@@ -1018,7 +1016,7 @@ def default_effort(options: dict[str, Any], model: str, efforts: tuple[str, ...]
         effort = "medium"
     # The level may not suit the model: none offered supports minimal, and
     # neither does the model the CLI picks for default, which gets it unchanged.
-    return effort if effort in efforts else "medium"
+    return effort if effort in efforts else ("medium" if "medium" in efforts else efforts[0])
 
 
 def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1303,10 +1301,18 @@ def api_token() -> str:
 
 def set_api_token(token: str) -> bool:
     """Store the worker API token in private app storage."""
-    if len(token) < 32:
+    if not isinstance(token, str) or len(token) < 32:
         return False
-    WORKER_TOKEN_PATH.write_text(token, encoding="utf-8")
-    WORKER_TOKEN_PATH.chmod(0o600)
+    WORKER_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{WORKER_TOKEN_PATH.name}-", dir=WORKER_TOKEN_PATH.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(token)
+        os.replace(temporary, WORKER_TOKEN_PATH)
+    except OSError:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -2024,7 +2030,7 @@ def activity_step_from_item(item: dict[str, Any]) -> dict[str, Any] | None:
             step["status"] = "failed"
     elif kind == "file_change":
         changes = [
-            {"path": display_config_path(change.get("path")), "kind": str(change.get("kind") or "update")}
+            {"path": redact(display_config_path(change.get("path"))), "kind": str(change.get("kind") or "update")}
             for change in item.get("changes") or []
             if isinstance(change, dict)
         ][:50]
@@ -2300,24 +2306,26 @@ def finish_activity(task_id: str) -> None:
         status = str(task.get("status") or "")
         summary = str(task.get("summary") or "").strip()
         end = time.monotonic()
+        def close_running(next_status: str, *, phases_only: bool) -> None:
+            for step in record["steps"]:
+                if step.get("status") != "running" or (phases_only and step.get("kind") != "phase"):
+                    continue
+                record["seq"] += 1
+                if step.get("duration_ms") is None and step.get("id") in record["clock"]:
+                    step["duration_ms"] = int((end - record["clock"].pop(step["id"])) * 1000)
+                step.update(status=next_status, seq=record["seq"])
+
         if status in {"cancelled", "failed"}:
             if status == "cancelled":
                 outcome = "Stopped"
             else:
                 outcome = f"Failed: {summary}" if summary else "Failed"
-            for step in record["steps"]:
-                if step.get("status") == "running":
-                    step["status"] = "failed"
-            append_activity_step(task_id, {"id": "", "kind": "outcome", "status": "failed", "text": outcome},
+            close_running("failed", phases_only=False)
+            append_activity_step(task_id, {"id": "", "kind": "outcome", "status": "failed", "text": redact(outcome)},
                                  force=True)
         else:
             # A worker step still open when the exchange ends well has simply finished.
-            for step in record["steps"]:
-                if step.get("kind") == "phase" and step.get("status") == "running":
-                    record["seq"] += 1
-                    if step.get("duration_ms") is None and step.get("id") in record["clock"]:
-                        step["duration_ms"] = int((end - record["clock"].pop(step["id"])) * 1000)
-                    step.update(status="done", seq=record["seq"])
+            close_running("done", phases_only=True)
         timings = None
         if record["timings"] is None:
             timings = record["timings"] = summarize_turn_timings(record, now=end)
@@ -2500,14 +2508,14 @@ def task_payload(
     if summary:
         fields = ("task_id", "title", "status", "created_at", "updated_at", "summary", "question")
         result = {key: task.get(key, "") for key in fields}
-        result["summary"] = str(result["summary"])[:240]
+        result["summary"] = str(result["summary"] or "")[:240]
         result["pinned"] = bool(task.get("pinned"))
         result["archived"] = bool(task.get("archived"))
         result["unread"] = bool(task.get("unread"))
     else:
         result = copy.deepcopy(task)
         result.pop("token_usage", None)  # Only the status card shows it.
-        result["chat_settings"] = current_chat_settings(task.get("chat_settings", DEFAULT_CHAT_SETTINGS))
+        result["chat_settings"] = current_chat_settings(task.get("chat_settings") or DEFAULT_CHAT_SETTINGS)
         result["turns"] = task_turns(task)
         result["history_incomplete"] = task.get("history_incomplete", "turns" not in task)
         if not private:
@@ -2532,15 +2540,6 @@ def update_task(task_id: str, **updates: Any) -> bool:
     unless the update sets the cancelled status or clears the request.
     """
     return store.update(task_id, updates, touch=True)
-
-
-def update_task_evidence(task_id: str, **updates: Any) -> bool:
-    """Record evidence on an existing chat's current exchange without touching updated_at.
-
-    A dashboard inspection retried after the exchange ended must neither move
-    the chat in the recent list nor make it the integration's latest task.
-    """
-    return store.update(task_id, updates, touch=False)
 
 
 def normalize_title(value: Any) -> str:
@@ -2664,7 +2663,12 @@ def handle_stdin_message(message: dict[str, Any]) -> None:
     command = str(message.get("command") or "")
     if command == "set_api_token":
         token = str(message.get("token") or "")
-        if set_api_token(token):
+        try:
+            saved = set_api_token(token)
+        except OSError as exc:
+            print(f"Could not save worker API token from Home Assistant: {redact(str(exc))}", flush=True)
+            return
+        if saved:
             print("Updated worker API token from Home Assistant.", flush=True)
         else:
             print("Rejected invalid worker API token from Home Assistant.", flush=True)
@@ -2779,14 +2783,22 @@ def config_entries(root_path: Path, own_dir: str) -> list[tuple[str, Path, os.st
 def create_snapshot(task_id: str) -> dict[str, Any]:
     """Archive the configuration files before an exchange; only done when full snapshots are turned on."""
     task_dir = get_run_dir(task_id)
+    task_dir.mkdir(parents=True, exist_ok=True)
     snapshot_path = task_dir / SNAPSHOT_FILE
     file_count = 0
-    with tarfile.open(snapshot_path, "w:gz") as tar:
-        for rel, path, _stat in sorted(config_entries(CONFIG_ROOT, str(task_root())), key=lambda entry: entry[0]):
-            if not secret_file_path(rel) and path.exists():
-                tar.add(path, arcname=rel, recursive=False)
-                file_count += 1
-    snapshot_path.chmod(0o600)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{SNAPSHOT_FILE}-", dir=task_dir)
+    try:
+        with os.fdopen(descriptor, "wb") as raw:
+            os.fchmod(raw.fileno(), 0o600)
+            with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+                for rel, path, _stat in sorted(config_entries(CONFIG_ROOT, str(task_root())), key=lambda entry: entry[0]):
+                    if not secret_file_path(rel) and path.exists():
+                        tar.add(path, arcname=rel, recursive=False)
+                        file_count += 1
+        os.replace(temporary, snapshot_path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return {"path": str(snapshot_path), "file_count": file_count, "created_at": utc_now()}
 
 
@@ -3187,6 +3199,8 @@ def notify_question(task_id: str, turn_id: str, question: str, choices: list[str
     """
     title = "Codex needs input"
     notice_id = wait_notification_id(task_id)
+    question = redact(question)
+    choices = [redact(choice) for choice in choices]
 
     def still_waiting() -> bool:
         """Whether the question still waits; read without the worker lock, which the caller may hold."""
@@ -3649,7 +3663,7 @@ def _exchange_info_env_signature(task_id: str, permissions: str) -> tuple[Any, .
         permissions,
         bool(private_writable_root(chat_files_dir(task_id))),
         docs_sig,
-        github_service.current_state(),
+        (github_service.current_state(), bool(github_service.can_work())),
     )
 
 
@@ -4617,6 +4631,10 @@ def run_live_exchange(
             session.start()
         except (OSError, ValueError) as exc:
             # turn/start did not reach Codex, so nothing ran: the start path takes the message.
+            # session.start() emits thread.started before writing turn/start, so clear any provisional new-chat id.
+            if not session_id and session_holder.get("session_id"):
+                session_holder.pop("session_id", None)
+                update_task(task_id, session_id="")
             write_task_log(task_id, "worker", f"The live Codex process could not start the turn ({exc}); "
                                               "starting Codex for it.")
             session.close()
@@ -4984,6 +5002,14 @@ def run_process_exchange(task_id: str, proc: subprocess.Popen[str], session: App
                     running_processes.pop(task_id, None)
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
+        for thread, stream in ((stdout_thread, proc.stdout), (stderr_thread, proc.stderr)):
+            if not thread.is_alive():
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except (OSError, ValueError):
+                        pass
     return ExchangeEnd(session, returncode, timed_out, stalled, lifecycle_error)
 
 
@@ -5858,14 +5884,15 @@ def status() -> Response:
             latest["verification"] = [public_check(check) for check in latest["verification"]]
         queued = len(message_queue)
         working = working_chats_locked()
+        active_count = len(working["active_task_ids"])
     return jsonify(
         {
             "ok": True,
             **working,
-            "active_task_count": active_task_count(),
+            "active_task_count": active_count,
             "queued_message_count": queued,
             "mailbox": copy.deepcopy(MAILBOX_GONE),
-            "task_count": active_task_count(),
+            "task_count": active_count,
             "total_task_count": len(task_values),
             "latest_task": latest,
             "codex_login": login,
@@ -5957,8 +5984,8 @@ def get_starter_agents() -> Response:
 @require_auth
 def save_agents() -> Response:
     """Replace the content of the workspace instructions file."""
-    payload = request.get_json(silent=True) or {}
-    if "content" not in payload:
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "content" not in payload:
         return jsonify({"ok": False, "error": "content is required"}), 400
     try:
         size = write_agents_file(str(payload.get("content") or ""))
@@ -5973,7 +6000,8 @@ def save_agents() -> Response:
 @require_auth
 def start_auth() -> Response:
     """Start the Codex sign-in flow and return its state; with "force" also when Codex is already logged in."""
-    payload = request.get_json(silent=True) or {}
+    raw_payload = request.get_json(silent=True)
+    payload = raw_payload if isinstance(raw_payload, dict) else {}
     if active_task_id():
         return jsonify({"ok": False, "error": "Wait for the working chats to finish before signing in."}), 409
     return jsonify({"ok": True, "auth": start_codex_login_flow(bool(payload.get("force")))})
@@ -6163,11 +6191,13 @@ def archive_task(task_id):
         task = tasks.get(task_id)
         if task is None:
             return jsonify({'ok': False, 'error': 'task not found'}), 404
-        if task.get('status') in {'queued', 'running'} or queue_payload_locked(task_id):
+        if task.get('status') in {'queued', 'running'} or task_id in _active_task_ids_locked() or queue_payload_locked(task_id):
             return jsonify({'ok': False, 'error': 'Wait for this task and its queued message to finish.'}), 409
         updated = {**task, 'archived': payload['archived']}
         try:
-            task_store.atomic_json_write(get_task_dir(task_id) / 'task.json', updated)
+            task_dir = get_task_dir(task_id)
+            task_dir.mkdir(parents=True, exist_ok=True)
+            task_store.atomic_json_write(task_dir / 'task.json', updated)
         except OSError:
             return jsonify({'ok': False, 'error': 'Could not save the archive choice.'}), 500
         tasks[task_id] = updated
@@ -6248,6 +6278,10 @@ def delete_chat(task_id: str, still_due: Callable[[str], bool] | None = None) ->
             sync_message_queue()
         session_id = str(task.get("session_id") or "")
         clear_exchange_info_cache(task_id)
+    try:
+        live_codex.pause(task_id)
+    except codex_host.HostError:
+        live_codex.request_restart("a deleted chat could not unload")
     remove_session_files(session_id)
     return "deleted", ""
 
@@ -6301,10 +6335,29 @@ def create_task() -> Response:
         active_task_runners.add(task_id)
     try:
         turn["prompt_attachments"] = store_uploads(task_id, turn["turn_id"], uploads)
+    except Exception as exc:
+        print(f"Could not save the files attached to a message for {task_id}: {redact(str(exc))}", flush=True)
+        shutil.rmtree(upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
+        try:
+            (ATTACHMENTS_ROOT / task_id).rmdir()
+        except OSError:
+            pass
+        with lock:
+            active_task_runners.discard(task_id)
+        start_next_queued()
+        return jsonify(
+            {
+                "ok": False,
+                "error": "could not start the Codex task worker",
+                "task_id": task_id,
+            }
+        ), 500
+    try:
         open_task(task_id, title, prompt, settings, turn)
         start_background_task(task_id, prompt)
     except Exception as exc:
         record_background_start_failure(task_id, exc)
+        start_next_queued()
         return jsonify(
             {
                 "ok": False,
@@ -7030,13 +7083,14 @@ def return_full_access_chats_to_default() -> None:
     Runs when Full access is turned off, so turning it on again later starts
     every chat at Ask for approval. The turns already run keep the mode they ran with.
     """
-    changed = False
+    tasks_changed = False
+    queue_changed = False
     with lock:
         for task_id, task in tasks.items():
             if task.get("permission_mode") != protected_policy.FULL_ACCESS_MODE:
                 continue
             task["permission_mode"] = protected_policy.DEFAULT_MODE
-            changed = True
+            tasks_changed = True
             try:
                 task_dir = get_task_dir(task_id)
                 task_dir.mkdir(parents=True, exist_ok=True)
@@ -7046,14 +7100,17 @@ def return_full_access_chats_to_default() -> None:
         for entry in message_queue:
             if entry.get("permission_mode") == protected_policy.FULL_ACCESS_MODE:
                 entry["permission_mode"] = protected_policy.DEFAULT_MODE
-                changed = True
-    if not changed:
-        return
-    try:
-        save_task_index()
-        save_message_queue()
-    except OSError as exc:
-        print(f"Could not save the chats returned to Ask for approval: {exc}", flush=True)
+                queue_changed = True
+    if tasks_changed:
+        try:
+            save_task_index()
+        except OSError as exc:
+            print(f"Could not save the chats returned to Ask for approval: {exc}", flush=True)
+    if queue_changed:
+        try:
+            save_message_queue()
+        except OSError as exc:
+            print(f"Could not save the queued messages returned to Ask for approval: {exc}", flush=True)
 
 
 @app.get("/full-access")

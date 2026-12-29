@@ -828,8 +828,3 @@ a.ha-nav-row:focus-visible {
   min-width: 0;
   margin-left: 4px;
 }
-#remote-control-name {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-}

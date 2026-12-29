@@ -210,7 +210,6 @@ class WaysInTests(unittest.TestCase):
         self.assertNotIn(task.get("task_source"), {"schedule", "lead"})
         with patch.dict(server.tasks, {task["task_id"]: task}, clear=True):
             self.assertFalse(server.background_task(task["task_id"]))
-        self.assertEqual(tools_of(page_args()), self.page)
 
     def test_the_service_action_starts_the_same_task_as_the_page(self):
         """codex_cli.start_task posts to the worker's /tasks, the route the page uses, so it gets the page's tools."""

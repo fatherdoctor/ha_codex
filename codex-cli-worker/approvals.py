@@ -224,7 +224,9 @@ def _question_fields(schema: Any) -> list[dict[str, Any]]:
     if not isinstance(schema, dict) or schema.get("type") != "object" or not set(schema) <= {
             "$schema", "type", "properties", "required"}:
         raise ValueError("unsupported form")
-    properties, required = schema.get("properties"), schema.get("required") or []
+    properties, required = schema.get("properties"), schema.get("required")
+    if required is None:
+        required = []
     if (not isinstance(properties, dict) or len(properties) > QUESTION_FIELD_LIMIT or not isinstance(required, list)
             or not all(isinstance(name, str) and name in properties for name in required)):
         raise ValueError("unsupported form")

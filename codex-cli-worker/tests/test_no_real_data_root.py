@@ -37,9 +37,10 @@ class RealDataRootTests(unittest.TestCase):
         return changes(before, snapshot((REAL_DATA_ROOT,))), result
 
     def test_chat_tests_write_nothing_under_the_real_data_root(self):
-        changed, _ = self.changes_after(CHAT_MODULES)
+        changed, result = self.changes_after(CHAT_MODULES)
         self.assertEqual(changed, [],
                          f"a chat test wrote under the real {REAL_DATA_ROOT}; patch server.DATA_ROOT in its setUp")
+        self.assertTrue(result.wasSuccessful(), [str(test) for test, _ in result.errors + result.failures])
 
     def test_launch_tests_write_nothing_under_the_real_data_root(self):
         """Where /data cannot be made, a launch test that writes there fails instead, so the run must also pass."""

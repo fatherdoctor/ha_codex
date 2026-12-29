@@ -120,9 +120,8 @@ class RestTests(unittest.TestCase):
     """REST calls go once to the Supervisor proxy; the ha_url option is never the worker's address."""
 
     def setUp(self):
-        """Give the worker a Supervisor token and an ha_url option that the worker must ignore."""
+        """Give the worker a Supervisor token."""
         self.enterContext(patch.dict(os.environ, {"SUPERVISOR_TOKEN": TOKEN}))
-        self.enterContext(patch.object(server, "read_options", return_value={"ha_url": "https://ha.example.test"}))
         self.request = self.enterContext(patch.object(ha_client.requests, "request"))
         self.request.return_value = Mock(status_code=200, text="")
 

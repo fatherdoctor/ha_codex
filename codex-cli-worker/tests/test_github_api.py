@@ -18,6 +18,7 @@ from test_github_access import (  # noqa: E402  (it puts the worker folder on th
 )
 
 import github_access as gh  # noqa: E402
+import github_api  # noqa: E402
 
 BASE = f"{gh.API}/repos/{REPO}"
 COMMIT = "c" * 40
@@ -324,6 +325,15 @@ class WritingTests(ServiceCase):
         self.assertIn(value, str(sent["headers"]))
         self.assertEqual(sent["headers"], session.get.call_args.kwargs["headers"])
         self.assertEqual((sent["json"], sent["allow_redirects"]), (TEXTS, False))
+
+
+class GitHubApiBoolCountTests(unittest.TestCase):
+    """_count ignores boolean values instead of treating True as 1."""
+
+    def test_count_rejects_bool(self):
+        self.assertEqual(github_api._count(True), 0)
+        self.assertEqual(github_api._count(False), 0)
+        self.assertEqual(github_api._count(3), 3)
 
 
 if __name__ == "__main__":

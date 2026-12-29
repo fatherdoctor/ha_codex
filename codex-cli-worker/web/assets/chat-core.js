@@ -4,8 +4,7 @@
 // It uses no name of the later files.
 /** Return the page element with the given id. */
 const $ = (id) => document.getElementById(id);
-// Remote Control is paused in this version: the worker marks the page root (server.mark_remote_paused), the page
-// hides every part of it and sends no remote-control request.
+// When the page root carries data-remote-paused, every Remote Control part is hidden and no remote-control request runs.
 const REMOTE_PAUSED = document.documentElement.hasAttribute("data-remote-paused");
 const labels = {
   queued: "Starting",
@@ -78,6 +77,11 @@ const state = {
   // The saved steps of earlier answers, by "<chat id>/<turn id>", loaded the first time their line opens.
   earlierSteps: new Map(),
 };
+/** Whether the chat has a message waiting in the queue. */
+function chatQueued(id) {
+  return (id === state.id && Boolean(state.task?.queued_message)) ||
+    state.queue.some((entry) => entry.task_id === id);
+}
 const effortLabels = {
   low: "Low",
   medium: "Medium",
@@ -438,7 +442,6 @@ function workedLabel(turn) {
   if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
   return `Worked for ${elapsedLabel(completed - started)}`;
 }
-/** Build the small pin icon shown beside pinned chat titles. */
 /** One 24 px Material Design icon, the set Home Assistant uses, filled with the text color. */
 function mdiIcon(path, className) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

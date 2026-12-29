@@ -207,6 +207,7 @@ class ModulesFindTheChat(TwoChats):
     def test_no_running_exchange_is_refused(self):
         for outcome in ("ended", "canceled", "completed", "released"):
             with self.subTest(outcome=outcome):
+                self.doCleanups()
                 self.setUp()
                 if outcome == "ended":
                     self.data.end("a")
@@ -368,6 +369,7 @@ class TheWorkerBindsAndReleases(TwoChats):
     def test_a_model_written_target_cannot_take_another_chat(self):
         for tool in ("sendInput", "wait"):
             with self.subTest(tool=tool):
+                self.doCleanups()
                 self.setUp()
                 session, _holder = self.exchange("a", CHAT)
                 session._item("item/started", collab_item(tool, [OTHER]))

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import ExitStack
@@ -321,6 +322,101 @@ class LiveListTests(unittest.TestCase):
                     self.assertEqual(reads, ["synthetic-codex"])
                 else:
                     self.assertEqual(reads, [])
+
+
+class ModelUsagePipeCleanupTests(unittest.TestCase):
+    """read_codex_rate_limits and read_codex_models close child pipes when safe without blocking."""
+
+    def _run_with_fake_proc(self, call, reply_result, block_eof: threading.Event | None = None):
+        class FakeStdin:
+            def __init__(self):
+                self.closed = False
+                self.messages = []
+
+            def write(self, data):
+                self.messages.append(json.loads(data))
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeStdout:
+            def __init__(self, lines):
+                self._lines = iter(lines)
+                self.closed = False
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                try:
+                    return next(self._lines)
+                except StopIteration:
+                    if block_eof is not None:
+                        block_eof.wait(timeout=5)
+                    raise
+
+            def close(self):
+                if block_eof is not None and not block_eof.is_set():
+                    block_eof.wait(timeout=5)
+                self.closed = True
+
+        class FakeProc:
+            def __init__(self, lines):
+                self.stdin = FakeStdin()
+                self.stdout = FakeStdout(lines)
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        lines = [
+            json.dumps({"id": 1, "result": {"userAgent": "fake"}}) + "\n",
+            json.dumps({"id": 2, "result": reply_result}) + "\n",
+        ]
+        proc = FakeProc(lines)
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(model_usage.subprocess, "Popen", return_value=proc),
+              patch.object(server, "codex_workdir", return_value=folder),
+              patch.object(server, "codex_env", return_value={})):
+            result = call()
+        return result, proc
+
+    def test_rate_limits_and_models_close_pipes_after_completion(self):
+        rate_result, rate_proc = self._run_with_fake_proc(
+            lambda: server.read_codex_rate_limits("codex"),
+            {"rateLimits": {}},
+        )
+        self.assertEqual(rate_result, {"rateLimits": {}})
+        self.assertTrue(rate_proc.stdin.closed)
+        self.assertTrue(rate_proc.stdout.closed)
+
+        models_result, models_proc = self._run_with_fake_proc(
+            lambda: server.read_codex_models("codex"),
+            {"data": [{"id": "gpt-6-sol"}], "nextCursor": None},
+        )
+        self.assertEqual(models_result, [{"id": "gpt-6-sol"}])
+        self.assertTrue(models_proc.stdin.closed)
+        self.assertTrue(models_proc.stdout.closed)
+
+    def test_hanging_reader_skips_stdout_close_and_returns(self):
+        release_reader = threading.Event()
+        self.addCleanup(release_reader.set)
+        started = time.monotonic()
+        rate_result, rate_proc = self._run_with_fake_proc(
+            lambda: server.read_codex_rate_limits("codex"),
+            {"rateLimits": {}},
+            block_eof=release_reader,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(rate_result, {"rateLimits": {}})
+        self.assertTrue(rate_proc.stdin.closed)
+        self.assertFalse(rate_proc.stdout.closed)
+        self.assertLess(elapsed, 3.0)
 
 
 if __name__ == "__main__":
