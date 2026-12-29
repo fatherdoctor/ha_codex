@@ -92,6 +92,8 @@ from exchange_wait import reap_approval_process, stall_summary, terminate_and_re
 from turn_answer import apply_status_calls, end_without_question, parse_final
 from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT
 from start_files import OLD_CONTROL_FOLDER_NAME, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles  # noqa: F401
+from notices import (GITHUB_WAITS, MOBILE_APP_NOTIFY_PREFIX, NEEDS_YES_MAX,  # noqa: F401
+                     PERMISSION_REASON_MAX, WAIT_NOTIFY_PREFIX, Notices)
 
 # Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
 # configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
@@ -2473,282 +2475,45 @@ def forget_secret_diffs(records: list[dict[str, Any]]) -> None:
 # Every notification replaces the same persistent notification, so the last one delivered is the
 # one the user sees. They are delivered one at a time, in the order they were asked for.
 notification_lock = threading.RLock()
-# Only the companion app's notify services take buttons, a tag, and the clear_notification message.
-MOBILE_APP_NOTIFY_PREFIX = "notify.mobile_app_"
-
-
-def notify(title: str, message: str, *, still_wanted: Callable[[], bool] | None = None,
-           notification_id: str = "codex_cli_worker", push_tag: str = "") -> None:
-    """Send a notification through the configured notify service; without one, or when it fails, show a persistent one.
-
-    Notifications go out one at a time, so one that is slow to deliver cannot
-    arrive after a later one. `still_wanted` is asked before each attempt, and a
-    notification that is out of date by then is dropped. It is asked while the
-    notification lock is held and must not take the worker lock, which some
-    callers hold while they send their notification. A `push_tag` tags a push to
-    the companion app, so that the push can be cleared later.
-    """
-    with notification_lock:
-        service = str(read_options().get("notify_service") or "")
-        if service:
-            if still_wanted is not None and not still_wanted():
-                return
-            data: dict[str, Any] = {"title": title, "message": message}
-            if push_tag and service.startswith(MOBILE_APP_NOTIFY_PREFIX):
-                data["data"] = {"tag": push_tag}
-            ok, detail = call_ha_service(service, data)
-            if ok:
-                return
-            print(f"Notification through {service} failed: {detail}", flush=True)
-        if still_wanted is not None and not still_wanted():
-            return
-        call_ha_service(
-            "persistent_notification.create",
-            {"title": title, "message": message, "notification_id": notification_id},
-        )
-
-
 # The task sources of unattended work. 'lead' marks a task the lead agent channel started in version 0.3 or
 # earlier; that channel is gone, but such a task may still be in the saved chats and keeps the same limits.
 BACKGROUND_SOURCES = frozenset({'schedule', 'lead'})
-
-
-def current_turn(task: dict[str, Any]) -> dict[str, Any]:
-    """Return the chat's current exchange, or an empty dict when its exchange list does not hold it."""
-    return next((item for item in task.get('turns') or [] if item.get('turn_id') == task.get('current_turn_id')), {})
-
-
-def exchange_source(task: dict[str, Any]) -> str | None:
-    """Return the task_source of the chat's current exchange: the exchange's own, else the chat's."""
-    return current_turn(task).get('task_source') or task.get('task_source')
-
-
-def unattended_mode(task: dict[str, Any]) -> str | None:
-    """Return the schedule's saved mode (a key of protected_policy.MODES) for the chat's current exchange, or None.
-
-    A chat that a schedule started is unattended for good. A scheduled run in a
-    chat the owner made marks only its own exchange, so the owner's next message
-    runs in the chat's own mode again. The mode an exchange really runs in comes
-    from exchange_mode: a person's later message runs in the chat's saved mode,
-    also in a chat that a schedule started.
-    """
-    turn = current_turn(task)
-    if turn.get('task_source') in BACKGROUND_SOURCES:
-        return turn.get('background_mode') or task.get('background_mode') or 'default'
-    if task.get('task_source') in BACKGROUND_SOURCES:
-        return task.get('background_mode') or 'default'
-    return None
-
-
-def background_task(task_id: str) -> bool:
-    with lock:
-        return unattended_mode(tasks.get(task_id, {})) is not None
-
-
-def unattended_run(task: dict[str, Any]) -> bool:
-    """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
-
-    unattended_mode also holds for a person's later message in a chat that a schedule opened. But a person sent that
-    message and can answer, so it runs in the chat's own mode (exchange_mode) and its requests wait for the answer. In
-    such a chat only the first exchange, or one that carries the source itself, is the schedule's.
-    """
-    if unattended_mode(task) is None:
-        return False
-    turn = current_turn(task)
-    return not turn or turn.get('task_source') in BACKGROUND_SOURCES or turn is task['turns'][0]
-
-
-NEEDS_YES_MAX = 5
-
-
-def needs_yes_steps(records: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Return the first refused steps of a scheduled run, in the plain words of their (redacted) confirmation."""
-    refused = [item for item in records if item.get("status") == "needs_yes"]
-    return [{"approval_id": item["approval_id"], **{key: item["confirmation"][key] for key in ("what", "where", "effect")}}
-            for item in refused[:NEEDS_YES_MAX]]
-
-
-def schedule_name(task_id: str, turn_id: str) -> str:
-    """Return the name of the schedule that started this exchange, else the chat's title."""
-    try:
-        name = schedule_service.engine().store.schedule_name(task_id, turn_id)
-    except Exception as exc:
-        print(f"Could not read the schedule's name: {redact(str(exc))}", flush=True)
-        name = ""
-    return redact(name or str(tasks.get(task_id, {}).get("title") or "A scheduled run"))
-
-
-# What the notice of a scheduled run says when the step that needs a yes is a call of one of these tools.
-GITHUB_WAITS = {f"{github_mcp.SERVER_NAME}.{github_mcp.PUSH_TOOL}": "a push to GitHub waits for your answer",
-                f"{github_mcp.SERVER_NAME}.{github_mcp.WRITE_TOOL}": "a text for GitHub waits for your answer"}
-
-
-def notify_stopped_early(task_id: str, question: str = "") -> None:
-    """Send the one notice of a scheduled run that ended with a step that needs a yes, or else with a question.
-
-    When a refused step is a push or a text for GitHub, the notice says so. Any other run sends none. A person's
-    message in a chat that a schedule opened is not a run: its question waits.
-    """
-    with lock:
-        task = tasks.get(task_id, {})
-        turn = current_turn(task)
-        turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
-        asked = bool(question) and unattended_run(task)
-        tools = {item.get("tool") for item in task.get("approvals") or []
-                 if item.get("status") == "needs_yes" and item.get("turn_id") == turn_id}
-    if refused:
-        title = "Codex needs permission"
-        step = next((words for tool, words in GITHUB_WAITS.items() if tool in tools), "a step needs your yes")
-        text = f"stopped early: {step}. Open the Codex chat to review it."
-    elif asked:
-        title = "Codex needs input"
-        text = f"ended with a question: {redact(question)} Open the Codex chat to answer it."
-    else:
-        return
-    notice_id = wait_notification_id(task_id)
-    notify(title, f"{schedule_name(task_id, turn_id)} {text} Task: {task_id}",
-           notification_id=notice_id, push_tag=notice_id)
-
-
-def notify_task_outcome(task_id, status, summary, turn_id='', question='', choices=None):
-    """Notify about a finished turn only when it waits on the owner: a question.
-
-    A completed answer and a failure send nothing; the owner reads both in the
-    chat. Background work reports in its run log; it pushes once, at its end,
-    when a step was refused because it needs a yes or when it ended with a question.
-    """
-    asked = (question or 'Codex needs your input.') if status == 'needs_input' else ''
-    if background_task(task_id):
-        notify_stopped_early(task_id, asked)
-        return
-    if asked:
-        notify_question(task_id, turn_id, asked, choices or [])
-
-
-# A chat that waits on the owner, for an answer or for a permission decision, has one notice, under its own id.
-# The notice is dismissed as soon as the chat no longer waits. A failure or a finished answer makes no notice.
-WAIT_NOTIFY_PREFIX = "codex_cli_wait_"
-
-
-def wait_notification_id(task_id: str) -> str:
-    """Return the id of the one notice a waiting chat has."""
-    return f"{WAIT_NOTIFY_PREFIX}{task_id}"
-
-
-def task_waits_on_owner(task: dict[str, Any] | None) -> bool:
-    """Return whether a chat waits on the owner: a question to answer, or a permission request still pending."""
-    if not task:
-        return False
-    status = task.get("status")
-    if status == "waiting_for_input":
-        return True
-    if status in {"completed", "failed", "cancelled"}:
-        return False
-    return any(isinstance(item, dict) and item.get("status") == "pending" for item in task.get("approvals") or [])
-
-
-def dismiss_wait_notice(task_id: str) -> None:
-    """Dismiss the notice of a chat that no longer waits, and clear its push on the companion app.
-
-    It takes the notification lock, so a notice that was being sent when the
-    wait ended is sent first and then dismissed; one that was not sent yet sees
-    that the wait ended and is dropped. The dismissal runs late, on its own
-    thread: if the chat waits again by then, its new notice stays. A dismissal
-    that fails is not tried again.
-    """
-    notice_id = wait_notification_id(task_id)
-    with notification_lock:
-        # Read without the worker lock, as still_waiting in notify_question does.
-        if task_waits_on_owner(tasks.get(task_id)):
-            return
-        dismiss_persistent_notification(notice_id)
-        service = str(read_options().get("notify_service") or "")
-        if service.startswith(MOBILE_APP_NOTIFY_PREFIX):
-            call_ha_service(service, {"message": "clear_notification", "data": {"tag": notice_id}})
-
-
-def dismiss_wait_notice_async(task_id: str) -> None:
-    """Dismiss the notice from its own thread, so a slow Home Assistant cannot hold up the caller."""
-    threading.Thread(target=dismiss_wait_notice, args=(task_id,), daemon=True).start()
-
-
-def notify_question(task_id: str, turn_id: str, question: str, choices: list[str]) -> None:
-    """Notify that Codex waits for an answer, and offer its choices.
-
-    A mobile app notify service gets one button per choice; the Codex
-    integration sends the tapped one back as the reply. Any other service, and
-    the persistent notification, lists the choices in the text.
-    """
-    title = "Codex needs input"
-    notice_id = wait_notification_id(task_id)
-    question = redact(question)
-    choices = [redact(choice) for choice in choices]
-
-    def still_waiting() -> bool:
-        """Whether the question still waits; read without the worker lock, which the caller may hold."""
-        task = tasks.get(task_id)
-        return task_waits_on_owner(task) and str((task or {}).get("current_turn_id") or "") == turn_id
-
-    with notification_lock:
-        if not still_waiting():
-            return
-        service = str(read_options().get("notify_service") or "")
-        if choices and turn_id and service.startswith(MOBILE_APP_NOTIFY_PREFIX):
-            actions = [
-                {"action": f"{CHOICE_ACTION_PREFIX}{index}_{turn_id}_{task_id}", "title": choice}
-                for index, choice in enumerate(choices)
-            ]
-            push = {"actions": actions, "tag": notice_id}
-            ok, detail = call_ha_service(
-                service, {"title": title, "message": f"{question} Task: {task_id}", "data": push}
-            )
-            if ok:
-                return
-            print(f"Notification with choices through {service} failed: {detail}", flush=True)
-        options = f" Options: {'; '.join(choices)}." if choices else ""
-        notify(title, f"{question}{options} Task: {task_id}", still_wanted=still_waiting,
-               notification_id=notice_id, push_tag=notice_id)
-
-
-PERMISSION_REASON_MAX = 200
-
-
-def notify_permission(task_id: str, approval: dict[str, Any], withdrawn: threading.Event) -> None:
-    """Notify that a task waits for a permission decision.
-
-    The notification only points to the chat: the decision needs the complete
-    action, which the chat shows. It carries the already redacted reason and
-    never the command or the diff. `withdrawn` is set once the request no longer
-    waits; a notification not delivered by then is dropped, so it cannot replace
-    a later one about the task's question or failure.
-    """
-    subject = {"file_change": "a file change", "tool": "a tool request",
-               "question": "a question from a tool"}.get(approval.get("kind"), "a command")
-    reason = " ".join(str(approval.get("reason") or "").split())
-    if len(reason) > PERMISSION_REASON_MAX:
-        reason = reason[:PERMISSION_REASON_MAX].rstrip() + "…"
-    if reason and reason[-1] not in ".!?…":
-        reason += "."
-    detail = f" Reason: {reason}" if reason else ""
-    notice_id = wait_notification_id(task_id)
-    notify(
-        "Codex needs permission",
-        f"Codex is waiting for your decision on {subject}.{detail} Open the Codex chat to review it. Task: {task_id}",
-        still_wanted=lambda: not withdrawn.is_set(),
-        notification_id=notice_id,
-        push_tag=notice_id,
-    )
-
-
-def notify_permission_async(task_id: str, approval: dict[str, Any], withdrawn: threading.Event) -> None:
-    """Send the permission notification from its own thread.
-
-    Requests are saved while the worker lock is held, and a slow Home
-    Assistant must not hold up the lock or the exchange.
-    """
-    threading.Thread(
-        target=notify_permission, args=(task_id, copy.deepcopy(approval), withdrawn), daemon=True,
-    ).start()
+# The notifications (notices.py). Each reader reads the name in server.py at the moment of the call, so a test
+# that replaces a name on server reaches the moved code too.
+notices_engine = Notices(
+    notification_lock=lambda: notification_lock,
+    tasks=lambda: tasks,
+    lock=lambda: lock,
+    read_options=lambda: read_options(),
+    call_ha_service=lambda service, data: call_ha_service(service, data),
+    dismiss_persistent_notification=lambda notification_id: dismiss_persistent_notification(notification_id),
+    redact=lambda text: redact(text),
+    schedule_service=lambda: schedule_service,
+    choice_action_prefix=lambda: CHOICE_ACTION_PREFIX,
+    background_sources=lambda: BACKGROUND_SOURCES,
+    notify_fn=lambda *args, **kwargs: notify(*args, **kwargs),
+    background_task_fn=lambda task_id: background_task(task_id),
+    schedule_name_fn=lambda task_id, turn_id: schedule_name(task_id, turn_id),
+    notify_question_fn=lambda task_id, turn_id, question, choices: notify_question(task_id, turn_id, question, choices),
+    notify_permission_fn=lambda: notify_permission,
+)
+notify = notices_engine.notify
+current_turn = notices_engine.current_turn
+exchange_source = notices_engine.exchange_source
+unattended_mode = notices_engine.unattended_mode
+background_task = notices_engine.background_task
+unattended_run = notices_engine.unattended_run
+needs_yes_steps = notices_engine.needs_yes_steps
+schedule_name = notices_engine.schedule_name
+notify_stopped_early = notices_engine.notify_stopped_early
+notify_task_outcome = notices_engine.notify_task_outcome
+wait_notification_id = notices_engine.wait_notification_id
+task_waits_on_owner = notices_engine.task_waits_on_owner
+dismiss_wait_notice = notices_engine.dismiss_wait_notice
+dismiss_wait_notice_async = notices_engine.dismiss_wait_notice_async
+notify_question = notices_engine.notify_question
+notify_permission = notices_engine.notify_permission
+notify_permission_async = notices_engine.notify_permission_async
 
 
 # The sign-in flow (worker_signin.py): the device sign-in, the sign-in state the page reads, the checks that

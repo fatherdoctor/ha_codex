@@ -17,7 +17,7 @@ OPTIONS = {
     "reasoning_summary": ("reasoning headlines in the activity list", "server.py", "test_activity.py"),
     "codex_sandbox": ("sandbox mode for a run", "server.py", "test_approvals_approval_api.py"),
     "working_folder": ("the folder Codex starts in", "start_files.py", "test_codex_workdir.py"),
-    "notify_service": ("questions and failures sent to a notify service", "server.py", "test_choices.py"),
+    "notify_service": ("questions and failures sent to a notify service", "notices.py", "test_choices.py"),
     "git_author_name": ("commit author and committer", "start_files.py", "test_git_author.py"),
     "git_author_email": ("commit author and committer", "start_files.py", "test_git_author.py"),
     "github_client_id": ("GitHub sign-in", "server.py", "test_github_routes.py"),
