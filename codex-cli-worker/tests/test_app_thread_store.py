@@ -494,8 +494,8 @@ class StatusCallTests(unittest.TestCase):
         ask = server.status_call(ASK)
         other_ask = {**ask, "question": "Which one?", "choices": []}
         failure = server.status_call(FAIL)
-        worker_failure = {"status": "failed", "summary": "Codex exited before writing the final response file.",
-                          "details": "returncode=1"}
+        worker_failure = {"status": "failed", "summary": "Codex stopped before it answered.",
+                          "details": "The last lines of the log."}
 
         self.assertEqual(server.apply_status_calls(worker_failure, [failure, ask]), (worker_failure, ""))
         final, reason = server.apply_status_calls(answer, [ask, failure, other_ask])
@@ -524,16 +524,35 @@ class StatusCallTests(unittest.TestCase):
             final_file.write_text("```json\n" + json.dumps(old) + "\n```")
             self.assertEqual(server.parse_final(final_file, 0), old)
 
-    def test_a_non_zero_exit_code_fails_the_answer_and_names_the_code(self):
-        """A timeout or a broken exchange passes a non-zero code; the answer is then failed, also without a file."""
+    def test_a_non_zero_exit_code_fails_a_written_answer(self):
+        """A timeout or a broken exchange passes a non-zero code; the answer is then failed and keeps its text."""
         with tempfile.TemporaryDirectory() as folder:
             final_file = Path(folder) / "final.json"
-            missing = server.parse_final(final_file, -1)
-            self.assertEqual(missing["status"], "failed")
-            self.assertIn("returncode=-1", missing["summary"])
             final_file.write_text("Partly done.")
             self.assertEqual(server.parse_final(final_file, 1),
-                             {"status": "failed", "summary": "Partly done.", "details": "returncode=1"})
+                             {"status": "failed", "summary": "Partly done.", "details": ""})
+
+    def test_a_missing_answer_file_is_told_in_plain_words(self):
+        """The summary is one short plain sentence; details holds the end of the log, or nothing without a log."""
+        long_log = "first line\n" + "x" * 3000 + "\nlast line\n"
+        cases = [
+            # exit code, log text (None: no log file), status, details
+            (-1, None, "failed", ""),
+            (1, " \n", "failed", ""),
+            (1, "stderr: connection lost\n", "failed", "stderr: connection lost"),
+            (1, long_log, "failed", long_log[-2000:].strip()),
+            (0, None, "completed", ""),
+            (0, "stderr: connection lost\n", "completed", "stderr: connection lost"),
+        ]
+        for returncode, log, status, details in cases:
+            with self.subTest(returncode=returncode, log=log and log[:30]), tempfile.TemporaryDirectory() as folder:
+                if log is not None:
+                    (Path(folder) / "codex.log").write_text(log, encoding="utf-8")
+                missing = server.parse_final(Path(folder) / "final.json", returncode)
+                self.assertEqual((missing["status"], missing["details"]), (status, details))
+                self.assertIn("Codex", missing["summary"])
+                self.assertLessEqual(len(missing["summary"].split()), 12)
+                self.assertNotRegex(missing["summary"], r"(?i)returncode|response file|\d")
 
     def test_an_example_of_the_old_answer_inside_a_plain_answer_stays_plain(self):
         """Only a whole answer is read as an old JSON answer, so an example of one does not set the status."""
