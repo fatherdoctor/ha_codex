@@ -431,7 +431,7 @@ class TheWorkerBindsAndReleases(TwoChats):
         self.assertEqual(self.calls.task_for({"capability": None, "thread_id": CHAT, "arguments": {}}), "a")
         self.assertIsNone(self.calls.task_for({"capability": None, "thread_id": "unbound", "arguments": {}}))
 
-    def test_a_follow_up_binds_its_thread_at_the_start(self):
+    def test_a_follow_up_leaves_its_thread_unbound_during_preparation(self):
         follow_up = "cccccccc-dddd-4eee-8fff-000000000000"
         server.tasks["c"] = {"task_id": "c", "status": "queued", "current_turn_id": "turn-c", "session_id": follow_up}
         seen = []
@@ -445,7 +445,7 @@ class TheWorkerBindsAndReleases(TwoChats):
             with self.assertRaises(StopRun):
                 server.run_task("c", "And the back door?", follow_up, "And the back door?")
         tool_threads.CHATS.release("c")
-        self.assertEqual(seen, ["c"])
+        self.assertEqual(seen, [None])
 
     def test_the_end_of_the_exchange_releases_every_thread(self):
         def run(task_id, *_args):

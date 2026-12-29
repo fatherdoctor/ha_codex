@@ -1655,17 +1655,38 @@ def ensure_runtime_files() -> None:
     )
 
 
+def mcp_config_lines(args: list[str], *, optional: bool = False) -> list[str]:
+    """Return config.toml lines for the "--config mcp_servers.<server>.<key>=<value>" pairs of one launch.
+
+    The Remote Control host takes no command line options, so each pair becomes a line with the same key and value.
+    With `optional`, a server the launch marks required is made optional for the host instead: a tool program that
+    cannot start must never stop the host from starting, and the page checks the tools it needs at wake.
+    """
+    lines = []
+    for flag, entry in zip(args[::2], args[1::2]):
+        if flag != "--config" or not entry.startswith("mcp_servers."):
+            continue
+        key, value = entry.split("=", 1)
+        lines.append(f"{key} = false" if optional and key.endswith(".required") else f"{key} = {value}")
+    return lines
+
+
 def remote_host_config_lines() -> list[str]:
     """Return the config.toml lines that the Remote Control host needs, since it takes no command line options.
 
-    The Home Assistant MCP server, when its option is on, has the name and the values that the terminal and each chat
-    of the page pass as options, so no chat gets it twice. No credential is in them: hass_mcp_launch.py reads it.
-    The writable folders are a table, so they come last: a plain line after a table would belong to that table.
+    The data, scheduling and GitHub tool servers get the settings that build_app_server_args passes to the page's
+    process, made optional for the host (mcp_config_lines). The Home Assistant MCP server, when its option is on,
+    has the name and the values that the terminal and each chat of the page pass as options, so no chat gets it
+    twice. No credential is in any of them: hass_mcp_launch.py reads it. The writable folders are a table, so they
+    come last: a plain line after a table would belong to that table.
     """
     server_lines = []
     if hass_mcp.enabled(read_options()):
         server_lines = [f"mcp_servers.{hass_mcp.SERVER_NAME}.{name} = {json.dumps(value)}"
                         for name, value in hass_mcp.settings(sys.executable).items()]
+    server_lines += [*mcp_config_lines(data_mcp_args(), optional=True),
+                     *mcp_config_lines(scheduling_mcp_args(), optional=True),
+                     *mcp_config_lines(github_mcp_args(), optional=True)]
     # A TOML text refuses the surrogate pairs that json.dumps writes for some letters, so the letters stay as they are.
     roots = json.dumps(relay_writable_roots(), ensure_ascii=False)
     return [*server_lines, "", "[sandbox_workspace_write]", f"writable_roots = {roots}"]
@@ -5780,6 +5801,7 @@ def create_approval_session(
             session_holder["session_id"] = found
             update_task(task_id, session_id=found)
         if found:
+            # The session emits thread.started just before sending the turn, after preparation.
             bind_chat_thread(task_id, found)
         if event.get("type") == "agent.threads" and event.get("parent") == session_holder.get("session_id"):
             # A sub-agent of this chat: its tool calls name its own thread.
@@ -6506,15 +6528,12 @@ class PreparedExchange(NamedTuple):
     exchange_info_revision: str = ""
 
 
-def begin_exchange(task_id: str, session_id: str | None) -> None:
-    """Mark the task running and open its tools, its thread and its activity record."""
+def begin_exchange(task_id: str) -> None:
+    """Mark the task running and prepare its tool state and activity record."""
     update_task(task_id, status="running", started_at=utc_now(), error="")
     note_task_sign_in(task_id)
     verification.begin(task_id)
     ha_data.begin(task_id)
-    # A follow-up names its thread now; a new chat's thread is bound when Codex reports it (create_approval_session).
-    if session_id:
-        bind_chat_thread(task_id, session_id)
     with lock:
         current_turn_id = str(tasks.get(task_id, {}).get("current_turn_id") or "")
     start_activity(task_id, current_turn_id)
@@ -6613,7 +6632,7 @@ def prepare_exchange(task_id: str, prompt: str, session_id: str | None, reply: s
     task_dir.mkdir(parents=True, exist_ok=True)
     final_file = task_dir / ("final-resume.json" if reply else "final.json")
     prompt_file = task_dir / ("prompt-resume.txt" if reply else "prompt.txt")
-    begin_exchange(task_id, session_id)
+    begin_exchange(task_id)
     checkpoint(task_id)
     options = task_options(task_id)
     record_diagnostic("model", task_id, latest_execution(task_id, options).get("model", "default"))
