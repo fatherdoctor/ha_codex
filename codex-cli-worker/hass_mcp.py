@@ -9,19 +9,14 @@ What Codex is offered:
 - The tools in READ_TOOLS. They read states, history, statistics, the error log, automations and
   dashboards, and change nothing, so each is approved ahead ("approve"), like the app's own read tools.
 - The tools in WRITE_TOOLS, each with the approval mode "prompt": Codex asks before every call and keeps no
-  remembered answer, the same as home_assistant_call. The question becomes a card on the chat page with the
+  remembered answer. The question becomes a card on the chat page with the
   tool's arguments in full and plain words for what the call does (approvals.py, TOOL_CARDS). The permission
-  mode of the chat decides who answers it, as for home_assistant_call.
+  mode of the chat decides who answers it.
 - A tool that a later hass-mcp adds is in neither list, so enabled_tools leaves it out, and the test of the
   pinned tool list fails until someone sorts it.
 
-The server needs a Home Assistant token. No command that Codex runs in the sandbox can read it: the
-launcher (hass_mcp_launch.py) reads the Supervisor token from s6's container environment,
-/run/s6/container_environment, which codex-bwrap hides from every sandboxed command. Codex starts the
-launcher outside the sandbox, so the chat's own launch holds no key.
-
-A command that runs outside the sandbox (Full access, or an approved request for more access) can read the
-token: from /run/s6/container_environment in a chat. AUDITING.md says the same.
+The launcher (hass_mcp_launch.py) starts hass-mcp with the Supervisor credential and the
+http://supervisor/core address. Codex starts the launcher outside the sandbox.
 
 Every chat gets the server: a page chat, a codex_cli.start_task task, a scheduled run (a normal chat that a
 schedule wakes up).
