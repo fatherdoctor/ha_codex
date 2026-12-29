@@ -68,7 +68,8 @@ class ReviewTests(unittest.TestCase):
         def run(arguments,**_options):
             ran[tuple(arguments)]=host.lock._is_owned()
             return 0,json.dumps({'status':STATUS[tuple(arguments)]})
-        with tempfile.TemporaryDirectory() as tmp,patch.object(remote_host.threading,'Thread'):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote_host.threading, 'Thread'), \
+                patch.dict(os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}):
             host=sample_host(tmp,run)
             host.start();host._start(host.starting)  # The start's own thread is replaced, so its work runs here.
             self.assertEqual(host.snapshot()['state'],'ready')
@@ -92,7 +93,7 @@ class RemoteHostStopTests(unittest.TestCase):
             if len(ran)==1:  # The start is still at its first step, before the host's own start command.
                 stopper.start();asked.set();cancelled.wait(10)
             return 0,json.dumps({'status':STATUS[tuple(arguments)]})
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ADDON_VERSION": "0.6.0-beta.1"}):
             host=sample_host(tmp,run);stopper=threading.Thread(target=host.stop,daemon=True)
             host.start()
             self.assertTrue(asked.wait(10));stopper.join(20)

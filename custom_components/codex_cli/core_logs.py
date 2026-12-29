@@ -17,6 +17,11 @@ from yarl import URL
 
 from .const import DOMAIN
 
+# The bound the run fixes: the view asks Supervisor for the last 100 Core log lines, and keeps the newest
+# 32768 bytes of them. The view does not guess these numbers.
+LOG_LINES = 100
+KEEP_BYTES = 32768
+
 # This import, _supervisor_logs and the failed-request answer in DiagnosticView.post are adapted from
 # https://github.com/moryoav/home-assistant-codex (custom_components/codex_cli/browser_auth.py),
 # commit 2baae5b68b95, MIT License.
@@ -81,10 +86,11 @@ class DiagnosticView(HomeAssistantView):
             raise web.HTTPForbidden
 
     async def post(self, request: web.Request) -> web.Response:
-        """Return the last 100 Core log lines from Supervisor, cut off at 32768 bytes, to the paired worker.
+        """Return the newest 32768 bytes of the last 100 Core log lines from Supervisor to the paired worker.
 
-        Only the "core" target is accepted. A Supervisor answer other than HTTP 200, or a failed request, is
-        reported as HTTP 502.
+        The read runs on within the fixed bound of the 100 lines the request asks for, and keeps the last part of
+        the log, so the newest lines survive a log whose last lines are longer than 32768 bytes. Only the "core"
+        target is accepted. A Supervisor answer other than HTTP 200, or a failed request, is reported as HTTP 502.
         """
         data = await self.payload(request)
         self.check_caller(request, data)
@@ -93,21 +99,24 @@ class DiagnosticView(HomeAssistantView):
             raise web.HTTPBadRequest
         session, url, headers = _supervisor_logs(self.hass)
         content = bytearray()
+        total = 0
         try:
             async with session.get(
-                url, params={"lines": 100}, headers=headers, timeout=15, allow_redirects=False,
+                url, params={"lines": LOG_LINES}, headers=headers, timeout=15, allow_redirects=False,
             ) as response:
                 if response.status != 200:
-                    return self.json({"error": f"Log read returned HTTP {response.status}"}, status_code=502)
+                    return web.json_response({"error": f"Log read returned HTTP {response.status}"}, status=502)
                 async for chunk in response.content.iter_chunked(4096):
+                    total += len(chunk)
                     content.extend(chunk)
-                    if len(content) > 32768:
-                        break
+                    # Keep only the newest bytes: drop the older ones once the read passes the limit.
+                    if len(content) > KEEP_BYTES:
+                        del content[:-KEEP_BYTES]
         except (ClientError, TimeoutError):
-            return self.json({"error": "Could not read Core logs from Supervisor"}, status_code=502)
+            return web.json_response({"error": "Could not read Core logs from Supervisor"}, status=502)
         # Final redaction is applied by the worker before persistence or model access.
-        return self.json({"text": bytes(content[:32768]).decode("utf-8", "replace"),
-                          "truncated": len(content) > 32768}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"text": bytes(content).decode("utf-8", "replace"),
+                                  "truncated": total > KEEP_BYTES}, headers={"Cache-Control": "no-store"})
 
     async def payload(self, request: web.Request) -> dict[str, Any]:
         """Read the request body as a JSON object, refusing bodies over 4096 bytes or anything that is not an object."""

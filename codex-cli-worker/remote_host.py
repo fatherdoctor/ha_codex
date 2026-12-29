@@ -28,6 +28,8 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
+UNAVAILABLE = "Remote Control is not in this version."
+
 START = ("remote-control", "start", "--json")
 PAIR = ("remote-control", "pair", "--json")
 STOP = ("remote-control", "stop", "--json")
@@ -58,7 +60,7 @@ OFF = "Remote Control is off."
 STARTING = "Starting Remote Control…"
 READY = "The ChatGPT app can reach this house."
 STOP_FAILED = "Remote Control could not be stopped. Turn it on and off again, or restart the app."
-SIGNED_OUT_STOP = "Remote Control stopped because Codex is signed out."
+KEPT_CHOICE_STOP = "Remote Control stopped; the saved choice stays."
 BUSY = "Remote Control is busy with another step. Try again in a moment."
 TURN_ON_FIRST = "Turn Remote Control on first."
 NO_PAIRING = "Codex could not provide a new pairing code. Check that Remote Control is on and ready, then try again."
@@ -206,6 +208,7 @@ class RemoteHost:
         self.code_end = 0.0
         self.down_since: float | None = None
         self.down_reason = ""
+        self.cut_off: float | None = None  # When a stop that keeps the choice began, until the host is back.
 
     def prepare(self) -> None:
         """Make the socket's folders, mode 0700, before any sandbox starts: codex-bwrap hides only what exists."""
@@ -220,8 +223,15 @@ class RemoteHost:
 
     # Saved choice -------------------------------------------------------------------------------
 
+    @property
+    def available(self) -> bool:
+        """Remote Control is available in beta versions of the app."""
+        return "-beta." in os.environ.get("ADDON_VERSION", "")
+
     def enabled(self) -> bool:
-        """Return whether the owner turned Remote Control on; off when nothing was saved."""
+        """Return whether this version can use the owner's saved choice."""
+        if not self.available:
+            return False
         try:
             return json.loads(self.state_path.read_text(encoding="utf-8")).get("enabled") is True
         except (OSError, ValueError, AttributeError):
@@ -245,6 +255,8 @@ class RemoteHost:
 
     def start(self) -> dict[str, Any]:
         """Save the choice and start the host in a thread; a start that is under way goes on."""
+        if not self.available:
+            return {**self.snapshot(), "error": UNAVAILABLE}
         with self.lock:
             self._save_enabled(True)
             self._begin()
@@ -254,12 +266,15 @@ class RemoteHost:
         """Save the choice off, end a command that still runs, and stop the host."""
         return self._stop(keep_choice=False)
 
-    def stop_for_sign_out(self) -> dict[str, Any]:
-        """Stop the host before Codex signs out; the owner's choice stays."""
+    def stop_keeping_choice(self) -> dict[str, Any]:
+        """Stop the host and keep the owner's saved choice: before Codex signs out, and when the page takes a
+        chat back from the phone."""
         return self._stop(keep_choice=True)
 
     def pair(self) -> tuple[bool, dict[str, Any]]:
         """Ask the host for a pairing code; the state has a plain `error` when there is none."""
+        if not self.available:
+            return False, {**self.snapshot(), "error": UNAVAILABLE}
         with self.lock:
             if not self.enabled():
                 return False, {**self.snapshot(), "error": TURN_ON_FIRST}
@@ -402,10 +417,11 @@ class RemoteHost:
             self.cancel.set()
             self.cancel = threading.Event()
             self.starting = None
+            self.cut_off = self.ticks() if keep_choice else None
             starts = self.starts
             # Until the stop has answered: a start that gets the turn first then stops the host itself.
             self.host = "old"
-            off = SIGNED_OUT_STOP if keep_choice and self.enabled() else OFF
+            off = KEPT_CHOICE_STOP if keep_choice and self.enabled() else OFF
             self._set_off(off)
         with self.turn:
             with self.lock:
@@ -517,6 +533,9 @@ class RemoteHost:
         """Record a good start or a good check; the caller holds the lock."""
         if self.state != "ready":
             self.log.append(READY)
+        if self.cut_off is not None:
+            self.log.append(f"The phone was cut off for {self.ticks() - self.cut_off:.0f} seconds.")
+            self.cut_off = None
         self.host = "up"
         self.state, self.message = "ready", READY
         self.down_since, self.down_reason = None, ""
@@ -569,7 +588,7 @@ class RemoteHost:
             "pairing_qr": qr_data_url(url or code) if code else "",
             "name_warning": warning,
             "policy_warning": "",
-            "available": True,
+            "available": self.available,
             "log": log,
             "down_since": "" if since is None else datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds"),
             "down_reason": reason,

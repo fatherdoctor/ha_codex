@@ -64,15 +64,14 @@ WAYS_IN = {
         PAGE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info"),
         SERVICE: ("home_assistant_data.ask_owner", "home_assistant_data.report_failure", "home_assistant_data.exchange_info")},
     "Work with a GitHub repository": {PAGE: ("codex_github.github_git",), SERVICE: ("codex_github.github_git",)},
+    # github_write joins the tools of both ways in while the owner has turned on pull requests or issues; github_push is
+    # always listed, so its row stands here like the others.
+    "Push to a GitHub repository": {
+        PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",), "ChatGPT app": ()},
+    "Propose a schedule": {
+        PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
+        SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")},
 }
-
-# github_write is listed too while the owner has turned on pull requests or issues, so the table leaves it out.
-WAYS_IN["Push to a GitHub repository"] = {
-    PAGE: ("codex_github.github_push",), SERVICE: ("codex_github.github_push",)}
-
-WAYS_IN["Propose a schedule"] = {
-    PAGE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules"),
-    SERVICE: ("codex_scheduling.propose_schedule", "codex_scheduling.list_schedules")}
 
 
 # Every tool Codex asks about before each call ("prompt"); every other tool is approved ahead.

@@ -5,6 +5,9 @@ The version may move on main before it is released: its changelog heading then r
 a release: when --release is given, or when GitHub Actions runs for a tag (GITHUB_REF_TYPE=tag). So a tag whose
 changelog still says "(unreleased)" builds nothing.
 
+The changelog holds one version and a link to the earlier ones. A second version is refused, and the link does not go
+into the release notes.
+
 A beta tag (v0.2.0-beta.1) is checked the same way. The release workflow publishes it as a GitHub pre-release.
 """
 
@@ -26,6 +29,8 @@ TAG_PATTERN = re.compile(rf"v(?:{VERSION})")
 DOMAIN = "codex_cli"
 ASSET_NAME = "codex_cli.zip"
 CHANGELOG = ROOT / "codex-cli-worker" / "CHANGELOG.md"
+# The last line of the changelog, the same as in scripts/changelog_notes.py.
+EARLIER_LINE = "[Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)"
 
 
 def build(tag: str, output_dir: Path, allow_unreleased: bool = False) -> Path:
@@ -60,8 +65,12 @@ def build(tag: str, output_dir: Path, allow_unreleased: bool = False) -> Path:
                 "remove the mark before tagging"
             )
         start = marked
-    end = next((index for index in range(start, len(lines)) if lines[index].startswith("## ")), len(lines))
-    notes = "\n".join(lines[start:end]).strip()
+    if sum(line.startswith("## ") for line in lines) > 1:
+        raise ValueError(
+            f"{CHANGELOG.relative_to(ROOT)} holds more than one version; keep only {version} "
+            "(scripts/changelog_notes.py join does this)"
+        )
+    notes = "\n".join(line for line in lines[start:] if line.strip() != EARLIER_LINE).strip()
     if not notes:
         raise ValueError(f"{CHANGELOG.relative_to(ROOT)} has no notes for {tag}")
 

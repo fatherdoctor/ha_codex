@@ -113,6 +113,7 @@ class AdministratorPairingTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 403)
                     call.assert_not_called()
 
+    @patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"})
     def test_administrator_can_use_each_mutator(self):
         for action in ("pair", "start", "stop"):
             with self.subTest(action=action), patch.object(self.server.remote_control_supervisor, action) as call:
@@ -180,6 +181,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         start.assert_not_called()
 
+    @patch.dict(server.os.environ, {"ADDON_VERSION": "0.6.0-beta.1"})
     def test_page_start_returns_the_state(self) -> None:
         with patch.object(server.remote_control_supervisor, "start", return_value={"state": "starting"}):
             response = self.client.post("/remote-control/start", json={}, **self.ingress)

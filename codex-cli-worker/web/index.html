@@ -185,7 +185,7 @@
           <div class="settings-actions"><button id="github-banner-open">Open GitHub settings</button></div>
         </section>
         <section id="restart-banner" class="page-banner" role="status" hidden>
-          <p><strong id="restart-banner-text">Restart Home Assistant to finish.</strong></p>
+          <p><strong id="restart-banner-text">The chat works now; restart Home Assistant when it suits you to load the integration.</strong></p>
           <div class="settings-actions"><button id="restart-banner-dismiss" class="subtle">Dismiss</button></div>
         </section>
         <section id="update-banner" class="page-banner" role="status" hidden>
@@ -561,7 +561,7 @@
           <p id="github-headline" class="github-headline" hidden></p>
           <p id="github-status" class="muted signin-hide">Loading GitHub status…</p>
           <ol id="github-steps" class="github-steps" aria-label="Connect GitHub" hidden></ol>
-          <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it, and every push goes through the push guard first.</p>
+          <p class="muted signin-hide">Lets the assistant fetch, pull and push the GitHub repositories you choose. The add-on keeps the sign-in; the assistant never sees it and every push goes through the push guard first, except in Full access, where a command runs with no sandbox.</p>
           <dl id="github-details" class="github-details signin-hide" hidden></dl>
           <ul id="github-repositories" class="github-repositories signin-hide" hidden></ul>
           <p id="github-add-repositories" class="muted signin-hide" hidden>Codex reaches only the repositories that the GitHub App is installed on. After you add one on GitHub, press Accept this access when it appears.</p>
@@ -586,7 +586,7 @@
           </details>
           <details id="github-local" class="disclosure signin-hide" hidden>
             <summary>Repositories on this box</summary>
-            <p class="muted">Git on this box uses the add-on's sign-in only through the add-on. No credential is written into a repository.</p>
+            <p class="muted">Git on this box uses the add-on's sign-in only through the add-on, except in Full access. No credential is written into a repository.</p>
             <form id="github-clone-form" class="github-form" autocomplete="off">
               <label>Repository<select id="github-clone-repository" name="repository" required></select></label>
               <label>New folder under /share<input id="github-clone-folder" name="folder" autocomplete="off" spellcheck="false" placeholder="repository name" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,99}" required></label>
