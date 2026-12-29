@@ -428,7 +428,10 @@ class AppServerSession(SessionCards):
                 # this session the host's set by reference, so an update here could undo the host's ownership check.
                 self.child_threads.update(
                     spawned_threads(method, params.get("item"), (self.thread_id, *self.child_threads)))
-                self.helpers.note(method, params)
+                if self.helper_chat:
+                    notes = self.helpers.note(method, params, connection=self)
+                    self.child_threads.update(
+                        child for chat_id, child in notes.registered if chat_id == self.helper_chat)
             if method == "serverRequest/resolved":
                 changed = False
                 if params.get("threadId") == self.thread_id:
@@ -535,6 +538,8 @@ class AppServerSession(SessionCards):
             self._start_turn({**self.turn_params, "threadId": self.thread_id})
         elif method == self._turn_method != COMPACT_REQUEST:  # The id of a compact's turn comes with turn/started.
             self.turn_id = result["turn"]["id"]
+            if self.helper_chat and self.owns_connection:
+                self.helpers.parent_turn(self.helper_chat, self.turn_id)
 
     def _cache_file_changes(self, item_id: str, raw_changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Bound and redact complete file actions, refusing to replace a pending review; a missing diff stays empty."""

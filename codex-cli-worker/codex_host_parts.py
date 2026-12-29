@@ -206,7 +206,7 @@ class HostChats:
                     return chat.thread_id
                 victim = self._victim_for(chat_id)
             if victim:
-                self._pause_locked_out(victim)
+                self._pause_locked_out(victim, idle_only=True)
             with self.lock:
                 self._tool_status = {}
                 params = dict(thread_params)
@@ -240,6 +240,7 @@ class HostChats:
                 if not failed and not waiting:
                     chat.live = True
                     chat.file_signature = file_signature(self.session_file(thread_id))
+                    self.helpers.parent(chat_id, thread_id)
                     return thread_id
             self._unload_after_failed_wake(chat_id, thread_id)
             if failed:
@@ -275,15 +276,24 @@ class HostChats:
                 self.restart_due = True
                 self.log("Codex host: a chat that did not wake did not unload; restart due.")
 
+    def _can_idle_unload(self, chat: Chat) -> bool:
+        """Whether a live chat is idle enough to unload: no exchange runs and no known helper is live.
+
+        Kept separate from chat.working (parent-turn admission), so an ordinary follow-up can attach while a
+        helper runs, and separate from _anyone_working() (stop/restart policy). Lock held.
+        """
+        return not chat.working and not self.helpers.live(chat.chat_id)
+
     def _victim_for(self, chat_id: str) -> str:
         """Return the chat to pause so that one more can be live, or "" when there is room. Lock held.
 
-        The idle live chat used longest ago goes first, the selected chat last, a working chat never.
+        The idle live chat used longest ago goes first, the selected chat last, a working chat or one with a live
+        helper never.
         """
         live = [chat for chat in self.chats.values() if chat.live and chat.chat_id != chat_id]
         if len(live) < self.live_max:
             return ""
-        idle = [chat for chat in live if not chat.working]
+        idle = [chat for chat in live if self._can_idle_unload(chat)]
         if not idle:
             raise AllChatsBusy("every live chat is working")
         idle.sort(key=lambda chat: (chat.chat_id == self.selected, chat.last_used))
@@ -312,12 +322,15 @@ class HostChats:
                 chat.tool_names = ()
                 chat.file_signature = None
 
-    def pause(self, chat_id: str) -> None:
-        """Unload a live chat that does not work. Its history stays in its session file."""
-        with self._wake_lock:
-            self._pause_locked_out(chat_id)
+    def pause(self, chat_id: str, *, idle_only: bool = False) -> None:
+        """Unload a live chat that does not work. Its history stays in its session file.
 
-    def _pause_locked_out(self, chat_id: str) -> None:
+        With idle_only=True, a chat with a live helper is also kept loaded (eviction and Remote Control release).
+        """
+        with self._wake_lock:
+            self._pause_locked_out(chat_id, idle_only=idle_only)
+
+    def _pause_locked_out(self, chat_id: str, *, idle_only: bool = False) -> None:
         """Pause a chat; the caller holds the wake lock, not the worker lock.
 
         The chat stops being live in the same step as the check that it does not work, before the unload lets go
@@ -330,6 +343,8 @@ class HostChats:
                 return
             if chat.working:
                 raise HostError("a working chat is never paused")
+            if idle_only and self.helpers.live(chat_id):
+                raise HostError("a chat with a live helper is not unloaded as idle")
             thread_id = chat.thread_id
             generation = self._generation
             chat.live = False
@@ -356,7 +371,8 @@ class HostChats:
                                          self.reply_timeout)
 
     def _forget_sub_agents(self, chat_id: str, thread_id: str) -> None:
-        """Drop the sub-agent threads of a chat that is no longer loaded. Lock held."""
+        """Drop the sub-agent threads of a chat that is no longer loaded, and settle its helpers. Lock held."""
+        self.helpers.forget(chat_id)
         for sub, owner in list(self._threads.items()):
             if owner == chat_id and sub != thread_id:
                 del self._threads[sub]
@@ -424,8 +440,14 @@ class HostReader:
             session.fail(f"Codex permission connection failed: {exc}")
 
     def _note(self, method: Any, params: dict[str, Any]) -> None:
-        """Record what the host itself follows: tool status, closed threads, turns, sub-agents. Lock held."""
+        """Record what the host itself follows: tool status, closed threads, chat turns and helpers. Lock held.
+
+        The helper bookkeeping belongs to helper_activity.HelperTracker, which is fed first: it validates each
+        spawn, replays early notices in arrival order and reports reserved threads and helper turns. This host
+        then puts reserved ids into its own routing map and applies its stop policy to each helper turn.
+        """
         thread_id = _thread_of(params)
+        notes = self.helpers.note(method, params, connection=self)
         if method == "mcpServer/startupStatus/updated":
             name = params.get("name")
             if isinstance(name, str):
@@ -434,26 +456,9 @@ class HostReader:
                 self._tool_status[(key, name)] = str(params.get("status") or "")
         elif method == "thread/closed" and isinstance(thread_id, str):
             self._closed_threads.add(thread_id)
-            self._early_turns.pop(thread_id, None)
             owner = self.chats.get(self.chat_for_thread(thread_id))
             if owner is not None:  # A thread that closed runs no turn, so a stop waits for none of its turns.
                 owner.child_turns.pop(thread_id, None)
-        elif method in ("item/started", "item/completed"):
-            item = params.get("item") if isinstance(params.get("item"), dict) else {}
-            if item.get("type") == "collabAgentToolCall":
-                owner = self.chat_for_thread(item.get("senderThreadId"))
-                receivers = item.get("receiverThreadIds")
-                if owner and isinstance(receivers, list):
-                    for child in receivers:
-                        if isinstance(child, str) and child and child not in self._threads:
-                            self._threads[child] = owner
-                sender = item.get("senderThreadId")
-                if isinstance(sender, str):
-                    children = spawned_threads(method, item, (sender,))
-                    if owner:
-                        self._register_helpers(self.chats[owner], children)
-                    elif children:
-                        self._early_children.setdefault(sender, set()).update(children)
         elif method in ("turn/started", "turn/completed"):
             chat = self.chats.get(self.chat_for_thread(thread_id))
             if chat is not None and chat.thread_id == thread_id:
@@ -461,24 +466,13 @@ class HostReader:
                 if method == "turn/completed":
                     chat.overdue = chat.overdue and bool(chat.child_turns)  # A helper's turn can still need the restart.
                     chat.turn_done.set()
-            elif chat is not None and isinstance(thread_id, str) and thread_id in chat.child_threads:
-                self._helper_turn(chat, thread_id, method, params)
-            elif isinstance(thread_id, str):
-                # A helper's turn can start before the completed spawn item names its thread: keep the id until then.
-                self._early_turns.pop(thread_id, None)
-                if method == "turn/started" and isinstance(params.get("turn"), dict):
-                    self._early_turns[thread_id] = params["turn"].get("id")
+        for chat_id, child in notes.registered:
+            chat = self.chats.get(chat_id)
+            if chat is not None:
+                self._threads[child] = chat_id
+                chat.child_threads.add(child)
+        for chat_id, helper_thread, turn_method, turn_id in notes.turns:
+            chat = self.chats.get(chat_id)
+            if chat is not None:
+                self._helper_turn(chat, helper_thread, turn_method, {"turn": {"id": turn_id}})
         self._notice.notify_all()
-
-    def _register_helpers(self, chat: Chat, children: list[str]) -> None:
-        """Recover spawn notices that arrived before their sender was mapped. Lock held."""
-        pending = list(children)
-        while pending:
-            child = pending.pop()
-            if child == chat.thread_id or child in chat.child_threads or self._threads.get(child, chat.chat_id) != chat.chat_id:
-                continue
-            self._threads[child] = chat.chat_id
-            chat.child_threads.add(child)
-            turn_id = self._early_turns.pop(child, None)
-            self._helper_turn(chat, child, "turn/started", {"turn": {"id": turn_id}})
-            pending.extend(self._early_children.pop(child, ()))

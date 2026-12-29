@@ -17,7 +17,7 @@ from unittest.mock import patch
 from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
-from helper_activity import RUNNING
+from helper_activity import DONE, RUNNING
 
 
 ADMIN_ID = "a" * 32
@@ -445,24 +445,38 @@ class ApprovalTests(unittest.TestCase):
         return self.session
 
     def test_the_dedicated_connection_feeds_the_tracker_and_the_shared_one_leaves_it_to_the_host(self):
-        """A session on a connection it owns feeds the tracker, registers its helpers and keeps declining a request
-        of one; on the shared connection it feeds and registers nothing, so the host's ownership check stands."""
+        """A session on a connection it owns feeds the tracker, registers its helpers and keeps its parent-only guards;
+        on the shared connection it feeds nothing and leaves the host's child_threads set untouched."""
         self.start_session(helper_chat="task")
         self.collab("thread", "child-1")
         self.session.receive({"method": "turn/started", "params": {"threadId": "child-1", "turn": {"id": "turn-c"}}})
         self.assertEqual(self.session.child_threads, {"child-1"})
-        (row,) = self.session.helpers.snapshot("task")["worker-turn-1"]["children"]
+        (row,) = self.session.helpers.snapshot("task")["turns"]["worker-turn-1"]
         self.assertEqual((row["child_id"], row["status"], row["addressable"]), ("child-1", RUNNING, True))
-        # The guards stay with it: a request of the helper is declined without a card, and no record is made.
-        self.request(request_id="ask", threadId="child-1", turnId="other-turn")
+        # Parent-only guards stay intact: helper approval is declined, and helper usage / auto-review are ignored.
+        self.request(request_id="ask", threadId="child-1", turnId="turn-c")
         self.assertEqual(self.writer.messages()[-1], {"id": "ask", "result": {"decision": "decline"}})
         self.assertFalse(self.records)
+        before_events = len(self.events)
+        self.session.receive({"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "child-1", "turnId": "turn-c",
+            "tokenUsage": {"last": {"totalTokens": 5}, "total": {"totalTokens": 5}, "modelContextWindow": 100}}})
+        self.session.receive({"method": "item/autoApprovalReview/started", "params": {
+            "threadId": "child-1", "turnId": "turn-c", "reviewId": "r1"}})
+        self.assertEqual(len(self.events), before_events)
+        self.session.receive({"method": "turn/completed", "params": {
+            "threadId": "child-1", "turn": {"id": "turn-c", "status": "completed"}}})
+        (settled,) = self.session.helpers.snapshot("task")["turns"]["worker-turn-1"]
+        self.assertEqual((settled["status"], settled["addressable"]), (DONE, False))
 
-        # shared_session() replaces self.session, so keep the dedicated one: its row stays, the shared one fed nothing.
+        # On the shared connection, attach gives the session the host's child_threads set by reference: the session
+        # must neither mutate it nor feed the tracker, so it cannot undo the host's ownership checks.
         dedicated = self.session
         shared = self.shared_session()
+        host_children: set[str] = set()
+        shared.child_threads = host_children
         self.collab("thread", "child-1")
-        self.assertEqual((shared.child_threads, shared.helpers.snapshot("task")), (set(), {}))
+        self.assertEqual((host_children, shared.helpers.snapshot("task")), (set(), {"revision": 0, "turns": {}}))
         self.assertNotEqual(dedicated.helpers.snapshot("task"), shared.helpers.snapshot("task"))
 
     def test_a_request_from_any_other_thread_still_stops(self):

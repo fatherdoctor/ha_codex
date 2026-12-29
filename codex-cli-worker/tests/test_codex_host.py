@@ -591,6 +591,84 @@ class CapTests(HostTest):
             self.assertEqual(len(self.host.live_chats()), cap)
 
 
+class HelperLifecycleHostTests(HostTest):
+    """Host helper validation, idle eviction guard, follow-up admission, pause, and connection teardown."""
+
+    live_max = 2
+
+    def test_non_spawn_collab_items_do_not_register_threads(self) -> None:
+        self.start()
+        parent = self.wake("chat-a")
+        for method, tool in (("item/started", "spawnAgent"), ("item/completed", "sendInput")):
+            self.codex.emit({"method": method, "params": {"threadId": parent, "turnId": "turn-1", "item": {
+                "type": "collabAgentToolCall", "id": "item-1", "tool": tool,
+                "senderThreadId": parent, "receiverThreadIds": [f"bad-{tool}"]}}})
+        self.codex.emit(spawn_item(parent, "good-child"))
+        self.assertTrue(wait_until(lambda: self.host.chat_for_thread("good-child") == "chat-a"))
+        self.assertEqual(self.host.chat_for_thread("bad-spawnAgent"), "")
+        self.assertEqual(self.host.chat_for_thread("bad-sendInput"), "")
+
+    def test_live_helper_blocks_idle_eviction_but_allows_follow_up_and_capacity(self) -> None:
+        self.start()
+        self.clock.now += 1
+        self.begin("chat-a")
+        parent_a = self.host.chat("chat-a").thread_id
+        self.codex.emit(spawn_item(parent_a, "child-a"))
+        self.codex.emit({"method": "turn/started", "params": {"threadId": "child-a", "turn": {"id": "ct-a"}}})
+        self.assertTrue(wait_until(lambda: self.host.chat("chat-a").child_turns.get("child-a") == "ct-a"))
+        self.host.detach("chat-a")
+        self.clock.now += 1
+        self.wake("chat-b")
+        # chat-a is oldest, but its helper is live, so idle chat-b is evicted instead.
+        self.clock.now += 1
+        parent_c = self.wake("chat-c")
+        self.assertEqual(self.host.live_chats(), ["chat-a", "chat-c"])
+        # Ordinary follow-up still attaches to chat-a while its helper runs.
+        self.host.attach("chat-a", FakeSession("worker-follow"))
+        self.host.detach("chat-a")
+        # When every live chat has a live helper, capacity holds and wake raises AllChatsBusy.
+        self.codex.emit(spawn_item(parent_c, "child-c"))
+        self.assertTrue(wait_until(lambda: self.host.helpers.live("chat-c")))
+        with self.assertRaises(AllChatsBusy):
+            self.wake("chat-d")
+        # Once chat-a's helper finishes, chat-a can be evicted again.
+        self.codex.emit({"method": "turn/completed", "params": {
+            "threadId": "child-a", "turn": {"id": "ct-a", "status": "completed"}}})
+        self.assertTrue(wait_until(lambda: not self.host.helpers.live("chat-a")))
+        self.wake("chat-d")
+        self.assertEqual(self.host.live_chats(), ["chat-c", "chat-d"])
+
+    def test_pause_and_restart_settle_helpers_and_discard_unmatched(self) -> None:
+        self.start()
+        self.begin("chat-a")
+        parent_a = self.host.chat("chat-a").thread_id
+        self.codex.emit(spawn_item(parent_a, "child-a"))
+        self.codex.emit({"method": "turn/started", "params": {"threadId": "child-a", "turn": {"id": "ct-a"}}})
+        self.assertTrue(wait_until(lambda: self.host.chat("chat-a").child_turns.get("child-a") == "ct-a"))
+        self.host.detach("chat-a")
+        # Idle pause refuses while a helper is live; explicit pause unloads and settles it as Ended.
+        with self.assertRaises(HostError):
+            self.host.pause("chat-a", idle_only=True)
+        self.host.pause("chat-a")
+        self.assertFalse(self.host.helpers.live("chat-a"))
+        (row_a,) = next(iter(self.host.helpers.snapshot("chat-a")["turns"].values()))
+        self.assertEqual((row_a["status"], row_a["addressable"]), ("Ended", False))
+        # Unmatched early notices and live helpers settle cleanly on due restart (no parent working).
+        self.begin("chat-b")
+        parent_b = self.host.chat("chat-b").thread_id
+        self.codex.emit({"method": "turn/started", "params": {"threadId": "orphan-child", "turn": {"id": "ct-o"}}})
+        self.codex.emit(spawn_item(parent_b, "child-b"))
+        self.assertTrue(wait_until(lambda: self.host.helpers.live("chat-b") and "orphan-child" in self.host.helpers.pending))
+        self.host.detach("chat-b")
+        self.host.request_restart("options saved")
+        self.assertTrue(self.host.ready_for_message())
+        self.assertEqual(len(self.processes), 2)
+        self.assertFalse(self.host.helpers.live("chat-b"))
+        self.assertNotIn("orphan-child", self.host.helpers.pending)
+        (row_b,) = next(iter(self.host.helpers.snapshot("chat-b")["turns"].values()))
+        self.assertEqual((row_b["status"], row_b["addressable"]), ("Ended", False))
+
+
 def spawn_item(parent: str, child: str) -> dict:
     """The item that reserves one helper: a completed spawnAgent item of the parent thread, as Codex reports it.
 

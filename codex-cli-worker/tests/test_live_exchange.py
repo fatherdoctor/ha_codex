@@ -19,7 +19,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
 import helper_activity
-from helper_activity import DONE, RUNNING
+from helper_activity import DONE, ENDED, RUNNING
 
 LIMITS = {"reply_timeout": 3.0, "ready_timeout": 3.0}
 
@@ -271,9 +271,8 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         return json.loads(response.get_data())
 
-    def helper_rows(self, chat_id: str | None = None) -> dict:
-        """The runtime rows as the tracker holds them: every chat by default, or one chat when named.
-        Keyed by the message that started each helper."""
+    def helper_rows(self, chat_id: str) -> dict:
+        """The runtime helper snapshot of one chat: revision and rows keyed by originating worker turn id."""
         return server.helper_tracker.snapshot(chat_id)
 
     def log(self) -> str:
@@ -376,7 +375,7 @@ class LiveExchangeTests(unittest.TestCase):
             def chat(self, task_id):
                 return IdleChat()
 
-            def pause(self, task_id):
+            def pause(self, task_id, **_kwargs):
                 paused.append(task_id)
 
             def request_restart(self, reason):
@@ -702,76 +701,120 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
 
     def test_both_reads_carry_the_helpers_of_each_chat(self):
-        """Two chats each start a helper: both authenticated reads carry every row, keyed by the message that
-        started it, and the activity read of a chat shows its helper while the message runs and after it detached."""
+        """Two chats each start a helper: both authenticated task and activity reads carry only that chat's rows,
+        mid-run and after detach completion, without changing the activity cursor or parent running flag."""
         self.next_live = lambda: LiveCodex(hold=True, spawn_on_turn=True)
         first = threading.Thread(target=self.message)
         first.start()
-        self.wait_for(lambda: self.helper_rows())
+        self.wait_for(lambda: any(c["addressable"] for rows in self.helper_rows("task")["turns"].values() for c in rows))
         second = threading.Thread(target=self.message, kwargs={"task_id": "other"})
         second.start()
-        self.wait_for(lambda: self.helper_rows("other"))
-        started = {"worker-turn-1": "task", "worker-turn-2": "other"}
-        # A reload while both messages still run: the rows of both chats, and each helper's turn is addressable.
-        for path in ("/status", "/tasks"):
-            with self.subTest(read=path):
-                helpers = self.get(path)["helpers"]
-                self.assertEqual({turn: entry["chat_id"] for turn, entry in helpers.items()}, started)
-                self.assertEqual([(child["status"], child["addressable"]) for entry in helpers.values()
-                                  for child in entry["children"]], [(RUNNING, True)] * 2)
-        # One chat's activity, while its message has not ended: the row is there before the exchange is saved.
-        live_row = self.get("/tasks/task/activity")["helpers"]["worker-turn-1"]["children"]
-        self.assertEqual([(child["child_id"], child["status"], child["label"]) for child in live_row],
-                         [(self.spawned[0].children[0][0], RUNNING, "Check the porch light")])
+        self.wait_for(lambda: any(c["addressable"] for rows in self.helper_rows("other")["turns"].values() for c in rows))
+        # Reload mid-run: both reads isolate each chat and report its running, addressable helper.
+        for chat_id, turn_id, idx in (("task", "worker-turn-1", 0), ("other", "worker-turn-2", 1)):
+            with self.subTest(phase="mid-run", chat=chat_id):
+                task_helpers = self.get(f"/tasks/{chat_id}")["task"]["helpers"]
+                activity = self.get(f"/tasks/{chat_id}/activity")
+                for helpers in (task_helpers, activity["helpers"]):
+                    self.assertEqual(list(helpers["turns"]), [turn_id])
+                    (child,) = helpers["turns"][turn_id]
+                    self.assertEqual((child["child_id"], child["label"], child["status"], child["addressable"]),
+                                     (self.spawned[0].children[idx][0], "Check the porch light", RUNNING, True))
         live = self.spawned[0]
         parents = [(turn, thread) for turn, thread in list(live.open_turns.items())
                    if not thread.startswith("live-child-")]
         self.assertEqual(len(parents), 2)
         for turn, thread in parents:
-            live.answer(thread, turn)  # Both messages end; their helpers are still running.
+            live.answer(thread, turn)  # Both messages end; their helpers keep running after detach.
         first.join(10)
         second.join(10)
         self.assertFalse(first.is_alive() or second.is_alive())
-        self.assertEqual(self.host.live_chats(), ["other", "task"], "the chats stay loaded after the detach")
-        self.assertEqual([child["status"] for entry in self.helper_rows().values() for child in entry["children"]],
-                         [RUNNING] * 2)
+        server.finish_activity("task")
+        server.finish_activity("other")
+        self.assertEqual(self.host.live_chats(), ["other", "task"])
+        before = self.get("/tasks/task/activity")
+        self.assertFalse(before["running"])
         for turn, thread in list(live.open_turns.items()):
             live.emit(method="turn/completed", params={"threadId": thread, "turn": {"id": turn, "status": "completed"}})
-        self.wait_for(lambda: all(child["status"] == DONE for entry in self.helper_rows().values()
-                                  for child in entry["children"]))
-        # After the detach the host is still reading, so a helper that ends now still settles its row.
-        for path in ("/status", "/tasks", "/tasks/task/activity", "/tasks/other/activity"):
-            with self.subTest(read=path):
-                helpers = self.get(path)["helpers"]
-                self.assertEqual({turn: entry["chat_id"] for turn, entry in helpers.items()}, started)
-                self.assertEqual([(child["status"], child["addressable"]) for entry in helpers.values()
-                                  for child in entry["children"]], [(DONE, False)] * 2)
-                self.assertTrue(all(child["elapsed_ms"] > 0 for entry in helpers.values()
-                                    for child in entry["children"]))
+        self.wait_for(lambda: all(
+            child["status"] == DONE for cid in ("task", "other")
+            for rows in self.helper_rows(cid)["turns"].values() for child in rows))
+        # Post-detach completion reaches both task and saved-step activity reads and advances helper revision alone.
+        for chat_id, turn_id in (("task", "worker-turn-1"), ("other", "worker-turn-2")):
+            with self.subTest(phase="post-detach", chat=chat_id):
+                task_helpers = self.get(f"/tasks/{chat_id}")["task"]["helpers"]
+                activity = self.get(f"/tasks/{chat_id}/activity")
+                self.assertFalse(activity["running"])
+                if chat_id == "task":
+                    self.assertEqual(activity["seq"], before["seq"])
+                    self.assertGreater(activity["helpers"]["revision"], before["helpers"]["revision"])
+                for helpers in (task_helpers, activity["helpers"]):
+                    self.assertEqual(list(helpers["turns"]), [turn_id])
+                    (child,) = helpers["turns"][turn_id]
+                    self.assertEqual((child["status"], child["addressable"]), (DONE, False))
+                    self.assertGreaterEqual(child["elapsed_ms"], 0)
+        # Deleting one chat clears its runtime helper rows and spares the other chat.
+        deleted = server.app.test_client().delete("/tasks/other", headers={"Authorization": f"Bearer {server.api_token()}"})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self.helper_rows("other"), {"revision": 0, "turns": {}})
+        self.assertIn("worker-turn-1", self.helper_rows("task")["turns"])
 
     def test_a_restarted_worker_shows_no_helpers_for_a_finished_message(self):
-        """The rows are the runtime's: a restarted worker has none, and the same saved turn reads empty."""
+        """The rows are runtime-only: a restarted worker yields empty helper rows on both task and activity reads."""
         self.next_live = lambda: LiveCodex(spawn_on_turn=True)
         self.assertEqual(self.message()["status"], "completed")
-        path = "/tasks/task/activity"
-        self.assertEqual([child["status"] for entry in self.helper_rows().values() for child in entry["children"]],
-                         [RUNNING])
-        self.assertEqual([child["status"] for entry in self.get(path)["helpers"].values()
-                          for child in entry["children"]], [RUNNING])
-        # A worker that started again holds no row of the helpers of an earlier message.
+        server.finish_activity("task")
+        self.assertIn("worker-turn-1", self.get("/tasks/task")["task"]["helpers"]["turns"])
+        self.assertIn("worker-turn-1", self.get("/tasks/task/activity")["helpers"]["turns"])
         with patch.object(server, "helper_tracker", helper_activity.HelperTracker()):
-            self.assertEqual(self.get(path)["helpers"], {})
+            self.assertEqual(self.get("/tasks/task")["task"]["helpers"], {"revision": 0, "turns": {}})
+            self.assertEqual(self.get("/tasks/task/activity")["helpers"], {"revision": 0, "turns": {}})
 
     def test_the_helpers_of_an_earlier_message_survive_a_later_one(self):
-        """The snapshot carries the helpers of the earlier message even when the chat runs a later one now."""
+        """Both reads carry the helpers of earlier originating turns even when the chat ran a later message."""
         self.next_live = lambda: LiveCodex(spawn_on_turn=True)
         self.assertEqual(self.message()["status"], "completed")
         child = self.spawned[0].children[0][0]
         self.assertEqual(self.message()["status"], "completed")
-        helpers = self.get("/tasks/task/activity")["helpers"]
-        self.assertEqual(sorted(helpers), ["worker-turn-1", "worker-turn-2"])
-        self.assertEqual([entry["child_id"] for entry in helpers["worker-turn-1"]["children"]], [child])
-        self.assertEqual(self.helper_rows("other"), {})
+        for helpers in (self.get("/tasks/task")["task"]["helpers"], self.get("/tasks/task/activity")["helpers"]):
+            self.assertEqual(sorted(helpers["turns"]), ["worker-turn-1", "worker-turn-2"])
+            self.assertEqual([entry["child_id"] for entry in helpers["turns"]["worker-turn-1"]], [child])
+        self.assertEqual(self.helper_rows("other"), {"revision": 0, "turns": {}})
+
+    def test_dedicated_process_settles_helpers_on_exit_and_cancel(self):
+        """On the dedicated-process fallback, confirmed exit in run_process_exchange and cancel_task settles rows."""
+        self.options["warm_start"] = False
+        sid = "019fc242-910a-7c92-a17d-54c014e19fc4"
+
+        def spawn_with_helper(*_args, **_kwargs):
+            proc = StubAppServer(sid, {"status": "completed", "summary": "Done"})
+
+            def emit_helper():
+                proc.emit(method="item/completed", params={"threadId": sid, "turnId": proc.turn_id, "item": {
+                    "id": "ded-spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
+                    "senderThreadId": sid, "receiverThreadIds": ["ded-child"], "prompt": "Check porch"}})
+                proc.emit(method="turn/started", params={"threadId": "ded-child", "turn": {"id": "ded-ct"}})
+
+            proc.on_turn = emit_helper
+            return proc
+
+        with patch.object(server.subprocess, "Popen", side_effect=spawn_with_helper):
+            self.assertEqual(self.message()["status"], "completed")
+        for helpers in (self.get("/tasks/task")["task"]["helpers"], self.get("/tasks/task/activity")["helpers"]):
+            (row,) = helpers["turns"]["worker-turn-1"]
+            self.assertEqual((row["child_id"], row["status"], row["addressable"]), ("ded-child", ENDED, False))
+        # Cancellation reap path settles remaining running rows once process exit is confirmed.
+        server.tasks["ded-cancel"] = {"task_id": "ded-cancel", "status": "running", "current_turn_id": "w-cancel"}
+        server.helper_tracker.begin("ded-cancel", "w-cancel", sid)
+        server.helper_tracker.note("item/completed", {"threadId": sid, "turnId": "p-c", "item": {
+            "id": "s-c", "type": "collabAgentToolCall", "tool": "spawnAgent",
+            "senderThreadId": sid, "receiverThreadIds": ["cancel-child"]}})
+        server.running_processes["ded-cancel"] = LiveCodex(hold=True)
+        resp = server.app.test_client().post("/tasks/ded-cancel/cancel",
+                                             headers={"Authorization": f"Bearer {server.api_token()}"})
+        self.assertEqual(resp.status_code, 200)
+        (cancelled_row,) = self.helper_rows("ded-cancel")["turns"]["w-cancel"]
+        self.assertEqual((cancelled_row["status"], cancelled_row["addressable"]), (ENDED, False))
 
 
 class EnvironmentRowTests(unittest.TestCase):

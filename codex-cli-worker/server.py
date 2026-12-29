@@ -6763,10 +6763,10 @@ def release_live_chat(task_id: str) -> None:
         if live_codex.chat(task_id).working or helper_tracker.live(task_id):
             return
     try:
-        live_codex.pause(task_id)
+        live_codex.pause(task_id, idle_only=True)
     except codex_host.HostError:
         with lock:
-            if live_codex.chat(task_id).working:
+            if live_codex.chat(task_id).working or helper_tracker.live(task_id):
                 return
         live_codex.request_restart("a chat could not unload for Remote Control")
 
@@ -7149,8 +7149,8 @@ def run_process_exchange(task_id: str, proc: subprocess.Popen[str], session: App
             with lock:
                 if running_processes.get(task_id) is proc:
                     running_processes.pop(task_id, None)
-            # This exchange's process is gone, so a helper of it cannot run any more: its row ends here.
-            helper_tracker.settle(task_id)
+            # This exchange's process is gone, so a helper of it cannot run any more: settle rows and clear handles.
+            helper_tracker.teardown(task_id, connection=session)
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
     return ExchangeEnd(session, returncode, timed_out, stalled, lifecycle_error)
@@ -7710,7 +7710,7 @@ def _run_background_task(
                         if running_processes.get(task_id) is proc:
                             running_processes.pop(task_id, None)
                     # The process of a cancelled exchange is reaped here: no helper of it can run any more.
-                    helper_tracker.settle(task_id)
+                    helper_tracker.teardown(task_id, connection=approval_session)
         finally:
             # After the session is closed and its process reaped, so no late event binds a thread again.
             tool_threads.CHATS.release(task_id)
@@ -8119,12 +8119,10 @@ def status() -> Response:
             latest["verification"] = [public_check(check) for check in latest["verification"]]
         queued = len(message_queue)
         working = working_chats_locked()
-        helpers = helper_tracker.snapshot()
     return jsonify(
         {
             "ok": True,
             **working,
-            "helpers": helpers,
             "active_task_count": active_task_count(),
             "queued_message_count": queued,
             "mailbox": copy.deepcopy(MAILBOX_GONE),
@@ -8314,11 +8312,10 @@ def list_tasks() -> Response:
         result = [task_payload(task, summary=summaries, private=private, deletion=deletion) for task in page]
         working = working_chats_locked()
         waiting = queue_payload_locked()
-        helpers = helper_tracker.snapshot()
     next_offset = offset + len(page)
     return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                     "next_offset": next_offset if next_offset < len(ordered) else None,
-                    **working, "helpers": helpers, "queue": waiting})
+                    **working, "queue": waiting})
 
 
 @app.get("/chat-options")
@@ -8623,8 +8620,10 @@ def get_task(task_id: str) -> Response:
         task = tasks.get(task_id)
         queued = next(iter(queue_payload_locked(task_id)), None)
         result = task_payload(task, private=is_ingress_request(), deletion=deletion) if task else None
+        helpers = helper_tracker.snapshot(task_id)
         if result is not None:
             result["queued_message"] = queued
+            result["helpers"] = helpers
         elif queued and queued.get("new_chat"):
             # A chat that is still waiting for its first message to start.
             result = {
@@ -8632,6 +8631,7 @@ def get_task(task_id: str) -> Response:
                 "created_at": queued["created_at"], "updated_at": queued["updated_at"],
                 "chat_settings": queued["chat_settings"], "turns": [],
                 "history_incomplete": False, "can_continue": False, "queued_message": queued,
+                "helpers": helpers,
             }
     if result is None:
         return jsonify({"ok": False, "error": "task not found"}), 404
@@ -8795,8 +8795,8 @@ def get_activity(task_id: str) -> Response:
         if wanted is not None and wanted not in known:
             return jsonify({"ok": False, "error": "turn not found"}), 404
         record = task_activity.get(task_id)
-        # The helper rows are the runtime's full snapshot, at response time: a saved turn holds none.
-        helpers = helper_tracker.snapshot()
+        # The helper rows are the runtime's full snapshot for this chat, at response time: saved turns hold none.
+        helpers = helper_tracker.snapshot(task_id)
         if record is not None and wanted in (None, record["turn_id"]):
             return jsonify({"ok": True, **activity_payload_locked(record, after), "helpers": helpers})
         turn_id = wanted or str(task.get("current_turn_id") or "")
@@ -9005,9 +9005,11 @@ def cancel_task(task_id: str) -> Response:
     on_live_process = session is not None and not session.owns_connection
     if proc is not None:
         if session is not None:
-            reap_approval_process(proc)
+            reaped = reap_approval_process(proc)
         else:
-            terminate_and_reap_process(proc)
+            reaped = terminate_and_reap_process(proc)
+        if reaped:
+            helper_tracker.teardown(task_id, connection=session)
     if not on_live_process:
         # run_task returns early for a stopped exchange, so the copies of secret files go here, once Codex has
         # stopped. On the live process the turn can run on after the interrupt: end_live_turn removes them then.

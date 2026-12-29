@@ -83,24 +83,23 @@ class Feed:
             self.tracker.begin(chat_id, turn_id, thread_id)
             self.held[thread_id] = chat_id
 
-    def send(self, *notices: dict) -> list[tuple]:
+    def send(self, *notices: dict, connection=None) -> list[tuple]:
         """Feed each notice in arrival order and return the turns the host would put in its own records."""
         turns: list[tuple] = []
         for notice in notices:
-            turns.extend(self.tracker.note(notice["method"], notice["params"]).turns)
+            turns.extend(self.tracker.note(notice["method"], notice["params"], connection=connection).turns)
         return turns
 
-    def rows(self, chat_id: str | None = CHAT) -> tuple:
+    def rows(self, chat_id: str = CHAT) -> tuple:
         """The rows as the API sends them: one (child id, status, addressable) per helper, in order."""
         shown: list[tuple] = []
-        for entry in self.tracker.snapshot(chat_id).values():
-            shown.extend((child["child_id"], child["status"], child["addressable"])
-                         for child in entry["children"])
+        for children in self.tracker.snapshot(chat_id)["turns"].values():
+            shown.extend((child["child_id"], child["status"], child["addressable"]) for child in children)
         return tuple(shown)
 
-    def children(self, turn_id: str = "worker-turn-1") -> list[dict]:
+    def children(self, turn_id: str = "worker-turn-1", chat_id: str = CHAT) -> list[dict]:
         """The rows of one originating turn, as the API sends each of them."""
-        return self.tracker.snapshot(CHAT)[turn_id]["children"]
+        return self.tracker.snapshot(chat_id)["turns"][turn_id]
 
 
 def ended(feed: Feed) -> None:
@@ -115,6 +114,9 @@ LIFECYCLE = (
          (spawn(PARENT, "child-1"), turn_started("child-1", "child-turn")), (("child-1", RUNNING, True),)),
     case("the notices arrive in the other order: the start is kept until the spawn names the thread",
          (turn_started("child-1", "child-turn"), spawn(PARENT, "child-1")), (("child-1", RUNNING, True),)),
+    case("early start and completion before spawn replay in arrival order",
+         (turn_started("child-1", "child-turn"), turn_completed("child-1", "child-turn"), spawn(PARENT, "child-1")),
+         (("child-1", DONE, False),)),
     case("a completion without a start still settles the row",
          (spawn(PARENT, "child-1"), turn_completed("child-1", "child-turn")), (("child-1", DONE, False),)),
     case("the status the child turn reported is the status of the row",
@@ -141,6 +143,10 @@ LIFECYCLE = (
          (spawn(PARENT, STRANGER),), ()),
     case("an id this chat's parent thread has is refused",
          (spawn(PARENT, PARENT),), ()),
+    case("a helper cannot claim its own chat's parent thread",
+         (spawn(PARENT, "child-1"), spawn("child-1", PARENT)), (("child-1", RUNNING, False),)),
+    case("another chat cannot steal an already-reserved helper",
+         (spawn(PARENT, "child-1"), spawn(STRANGER, "child-1")), (("child-1", RUNNING, False),)),
     case("a spawn of a helper stays under its chat and its original message",
          (spawn(PARENT, "child-1"), spawn("child-1", "child-2"), turn_started("child-2", "child-turn-2")),
          (("child-1", RUNNING, False), ("child-2", RUNNING, True))),
@@ -164,6 +170,8 @@ class LifecycleTests(unittest.TestCase):
                 if after is not None:
                     after(feed)
                 self.assertEqual(feed.rows(), expected)
+                if label == "another chat cannot steal an already-reserved helper":
+                    self.assertEqual(feed.rows(OTHER), ())
 
 
 class RowTests(unittest.TestCase):
@@ -177,7 +185,7 @@ class RowTests(unittest.TestCase):
         self.feed.send(spawn(PARENT, "0123456789abcdef", prompt=f"Check the porch light with {value}\nAnd the gate"))
         (child,) = self.feed.children()
         self.assertEqual(child["label"], "Check the porch light with [hidden]")
-        self.assertNotIn(value, str(self.feed.tracker.snapshot()))
+        self.assertNotIn(value, str(self.feed.tracker.snapshot(CHAT)))
         self.assertEqual(sorted(child), ["addressable", "child_id", "elapsed_ms", "label", "revision", "status"])
 
     def test_a_spawn_with_no_prompt_falls_back_to_the_short_child_id(self) -> None:
@@ -185,21 +193,24 @@ class RowTests(unittest.TestCase):
         self.feed.send(spawn(PARENT, "0123456789abcdef"))
         self.assertEqual(self.feed.children()[0]["label"], "01234567")
 
-    def test_the_elapsed_time_freezes_at_the_end_that_was_seen(self) -> None:
-        """A running helper is timed to now; one that ended keeps the time it ended at."""
+    def test_silence_leaves_state_elapsed_freezes_at_end_and_restart_refreshes_timer(self) -> None:
+        """Silence keeps the last known state while elapsed advances; completion freezes it; restart resets it."""
         self.feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"))
         self.feed.clock.move(2.5)
-        self.assertEqual(self.feed.children()[0]["elapsed_ms"], 2500)
+        self.assertEqual((self.feed.children()[0]["status"], self.feed.children()[0]["elapsed_ms"]), (RUNNING, 2500))
         self.feed.send(turn_completed("child-1", "child-turn"))
         self.feed.clock.move(60.0)
-        self.assertEqual(self.feed.children()[0]["elapsed_ms"], 2500)
+        self.assertEqual((self.feed.children()[0]["status"], self.feed.children()[0]["elapsed_ms"]), (DONE, 2500))
+        self.feed.send(turn_started("child-1", "child-turn-2"))
+        self.feed.clock.move(1.0)
+        self.assertEqual((self.feed.children()[0]["status"], self.feed.children()[0]["elapsed_ms"]), (RUNNING, 1000))
 
     def test_a_helper_only_update_advances_the_revision_of_the_chat(self) -> None:
         """A change that changed no step still reaches the page, so a stale action can be refused."""
         self.feed.send(spawn(PARENT, "child-1"))
-        before = self.feed.tracker.snapshot(CHAT)["worker-turn-1"]["revision"]
+        before = self.feed.tracker.snapshot(CHAT)["revision"]
         self.feed.send(turn_started("child-1", "child-turn"))
-        after = self.feed.tracker.snapshot(CHAT)["worker-turn-1"]["revision"]
+        after = self.feed.tracker.snapshot(CHAT)["revision"]
         self.assertGreater(after, before)
         self.assertEqual([child["revision"] for child in self.feed.children()], [2])
 
@@ -208,24 +219,25 @@ class RowTests(unittest.TestCase):
         self.feed.send(spawn(PARENT, "child-1"))
         self.feed.tracker.begin(CHAT, "worker-turn-3", PARENT)
         self.feed.send(spawn(PARENT, "child-2"))
-        snapshot = self.feed.tracker.snapshot(CHAT)
-        self.assertEqual(sorted(snapshot), ["worker-turn-1", "worker-turn-3"])
-        self.assertEqual([child["child_id"] for child in snapshot["worker-turn-1"]["children"]], ["child-1"])
-        self.assertEqual([child["child_id"] for child in snapshot["worker-turn-3"]["children"]], ["child-2"])
+        turns = self.feed.tracker.snapshot(CHAT)["turns"]
+        self.assertEqual(sorted(turns), ["worker-turn-1", "worker-turn-3"])
+        self.assertEqual([child["child_id"] for child in turns["worker-turn-1"]], ["child-1"])
+        self.assertEqual([child["child_id"] for child in turns["worker-turn-3"]], ["child-2"])
 
-    def test_a_replayed_nested_spawn_keeps_the_message_that_started_it(self) -> None:
-        """A spawn of a helper that arrived before its sender was reserved keeps the turn it carried, so its row stays
-        under the message that started it, even when the chat runs a later message now."""
-        self.feed.send(turn_started(PARENT, "mt-1"))  # The app-server turn of the message that is running now.
-        self.feed.tracker.begin(CHAT, "worker-turn-9", PARENT)  # The chat moves on to a later message.
-        # A nested spawn of child-2 from child-1 arrives before child-1 is reserved: it is kept, with its turn.
-        self.feed.send({"method": "item/completed", "params": {"threadId": "child-1", "turnId": "mt-1", "item": {
-            "id": "item-child-2", "type": "collabAgentToolCall", "tool": "spawnAgent",
-            "senderThreadId": "child-1", "receiverThreadIds": ["child-2"]}}})
-        self.feed.send(spawn(PARENT, "child-1"))  # child-1 is reserved now, and the kept spawn replays with it.
-        snapshot = self.feed.tracker.snapshot(CHAT)
-        self.assertEqual(sorted(snapshot), ["worker-turn-1", "worker-turn-9"])
-        self.assertEqual([child["child_id"] for child in snapshot["worker-turn-1"]["children"]], ["child-2"])
+    def test_nested_spawns_keep_the_message_that_started_them(self) -> None:
+        """Both a live nested spawn and an early replayed one bind to the original exchange after a newer turn starts."""
+        self.feed.send(turn_started(PARENT, "mt-1"))
+        self.feed.send(spawn(PARENT, "child-live", turn="mt-1"))
+        self.feed.tracker.begin(CHAT, "worker-turn-9", PARENT)
+        # Nested spawn from child-live (even without a matching turnId) stays on worker-turn-1.
+        self.feed.send(spawn("child-live", "grandchild-live", turn=""))
+        # Early nested spawn from child-early arrives before child-early is reserved, carrying mt-1.
+        self.feed.send(spawn("child-early", "grandchild-early", turn="mt-1"))
+        self.feed.send(spawn(PARENT, "child-early", turn="mt-1"))
+        turns = self.feed.tracker.snapshot(CHAT)["turns"]
+        self.assertEqual(sorted(turns), ["worker-turn-1"])
+        self.assertEqual([child["child_id"] for child in turns["worker-turn-1"]],
+                         ["child-live", "grandchild-live", "child-early", "grandchild-early"])
 
     def test_the_parent_finishing_leaves_the_rows_of_its_helpers_alone(self) -> None:
         """The message is over; the helper it started is still shown as running."""
@@ -234,14 +246,19 @@ class RowTests(unittest.TestCase):
         self.assertEqual(self.feed.rows(), (("child-1", RUNNING, True),))
         self.assertTrue(self.feed.tracker.live(CHAT))
 
-    def test_the_end_of_a_connection_clears_the_live_handles(self) -> None:
-        """Nothing is addressable any more, and a notice of a thread that is gone changes nothing."""
-        self.feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"))
-        self.feed.tracker.teardown()
+    def test_the_end_of_a_connection_clears_handles_and_discards_unmatched_notices(self) -> None:
+        """Connection teardown settles live rows, drops unmatched data for that connection, and spares other ones."""
+        self.feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"),
+                       turn_started("orphan-a", "orphan-turn"), connection="conn-a")
+        self.feed.send(spawn(STRANGER, "child-b"), turn_started("orphan-b", "orphan-turn-b"), connection="conn-b")
+        self.feed.tracker.teardown(CHAT, connection="conn-a")
         self.assertFalse(self.feed.tracker.live(CHAT))
-        self.assertEqual(self.feed.rows(), (("child-1", ENDED, False),))
-        self.assertEqual(self.feed.send(turn_started("child-1", "child-turn-2")), [])
-        self.assertEqual(self.feed.rows(), (("child-1", ENDED, False),))
+        self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
+        self.assertNotIn("orphan-a", self.feed.tracker.pending)
+        self.assertIn("orphan-b", self.feed.tracker.pending)
+        self.assertEqual(self.feed.rows(OTHER), (("child-b", RUNNING, False),))
+        self.assertEqual(self.feed.send(turn_started("child-1", "child-turn-2"), connection="conn-a"), [])
+        self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
 
     def test_one_notice_reports_what_the_host_puts_in_its_own_records(self) -> None:
         """The tracker writes nothing of the host or of a session: it reports what a spawn reserved and which turns
@@ -252,10 +269,10 @@ class RowTests(unittest.TestCase):
         self.assertEqual(turns, [(CHAT, "child-2", "turn/started", "child-turn-2")])
 
     def test_deleting_a_chat_clears_its_rows_and_keeps_another_chat(self) -> None:
-        """The rows go with the chat; the helpers of another chat are untouched."""
+        """The rows and revision go with the chat; the helpers of another chat are untouched."""
         self.feed.send(spawn(PARENT, "child-1"), spawn(STRANGER, "child-2"))
         self.feed.tracker.clear(CHAT)
-        self.assertEqual(self.feed.rows(CHAT), ())
+        self.assertEqual(self.feed.tracker.snapshot(CHAT), {"revision": 0, "turns": {}})
         self.assertEqual(self.feed.rows(OTHER), (("child-2", RUNNING, False),))
 
 
