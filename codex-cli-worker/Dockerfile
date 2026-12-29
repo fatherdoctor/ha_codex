@@ -123,9 +123,9 @@ COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
 COPY turn_answer.py /
 # The masks of every text the worker writes (masking.py), the checks at its door (request_access.py), the
-# attachment storage (uploads.py) and the account's model list with its usage read (model_usage.py), which
-# server.py imports by name.
-COPY masking.py request_access.py uploads.py model_usage.py /
+# attachment storage (uploads.py), the account's model list with its usage read (model_usage.py) and the
+# Codex device sign-in (worker_signin.py), which server.py imports by name.
+COPY masking.py request_access.py uploads.py model_usage.py worker_signin.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/

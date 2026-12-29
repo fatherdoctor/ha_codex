@@ -22,7 +22,6 @@ import tempfile
 import threading
 import time
 import uuid
-import xml.etree.ElementTree as ET
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -59,6 +58,14 @@ import scheduling
 import github_access
 import github_mcp
 from account_access import AccountAccess, rejected_sign_in_error
+# The Codex device sign-in (worker_signin.py). The moved functions take the worker's names, built below as
+# signin_worker, and every moved name stays reachable here as a name of this module, as the tests and the image
+# read it: each name below that needs those names is a small function of this module that passes them.
+import worker_signin
+# The moved names that need no name of the worker; reachable here as they were before the move.
+from worker_signin import (CLEARED_SIGN_IN_CODE, SIGN_IN_EXPIRED_MESSAGE, SIGN_IN_EXPIRED_SUMMARY,  # noqa: F401
+                           SIGN_IN_PENDING, SIGN_IN_REJECTED_RE, _SIGNATURE_NOW, code_expiry_updates, login_qr_svg,
+                           sign_in_rejected)
 # The masks and the door checks (masking.py, request_access.py). The fixed texts come back by name: server.py and the
 # tests keep every moved name reachable as a name of this module.
 from masking import (SENSITIVE_REPLACEMENTS, SHARE_DOUBLE_QUOTED, SHARE_MAX_LINES, SHARE_QUOTED_BODY,  # noqa: F401
@@ -417,6 +424,19 @@ active_task_runners = store.active_runners
 message_queue: list[dict[str, Any]] = []
 auth_state: dict[str, Any] = {}
 auth_process: subprocess.Popen | None = None
+
+
+def get_auth_process() -> subprocess.Popen | None:
+    """Return the sign-in process the worker holds, or None; the moved sign-in code reaches it only through this."""
+    return auth_process
+
+
+def set_auth_process(process: subprocess.Popen | None) -> None:
+    """Store the sign-in process the worker holds; the moved sign-in code reaches it only through this, never a copy."""
+    global auth_process
+    auth_process = process
+
+
 event_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
 usage_lock = threading.RLock()
 usage_state: dict[str, Any] = {
@@ -3235,101 +3255,57 @@ def notify_permission_async(task_id: str, approval: dict[str, Any], withdrawn: t
     ).start()
 
 
-# `codex login status` only reads the local auth.json, so a sign-in that OpenAI has revoked
-# still reads as signed in. Task failures share the explicit passive sign-in
-# markers; retain only this exact additional phrase observed on a revoked sign-in.
-# A generic HTTP 401 from the task's own work is not a ChatGPT sign-in signal.
-SIGN_IN_REJECTED_RE = re.compile(
-    r"\bworkspace routing discovery unauthorized \(401\)(?!\w)",
-    re.IGNORECASE,
+# The sign-in flow (worker_signin.py): the device sign-in, the sign-in state the page reads, the checks that
+# record what OpenAI last said, the cancel and the sign-out. What stays here is the state above (auth_state with
+# auth_lock, the sign-in process through get_auth_process and set_auth_process), the check of OpenAI's last answer
+# with its lock, the mark of an automatic sign-in (AUTO_SIGN_IN_MARK) and all the routes. The moved functions take
+# the names below and read them at the moment of the call, so a test that replaces a name on server reaches them.
+signin_worker = worker_signin.WorkerNames(
+    # The sign-in state and its lock, the sign-in process through the one getter and the one setter, and the
+    # check of OpenAI's last answer with its lock; all stay here, and the module never keeps a copy.
+    auth_state=lambda: auth_state, auth_lock=lambda: auth_lock,
+    auth_process=lambda: get_auth_process(), set_auth_process=lambda process: set_auth_process(process),
+    sign_in_check=lambda: sign_in_check, sign_in_check_lock=lambda: sign_in_check_lock,
+    auto_sign_in_mark=lambda: AUTO_SIGN_IN_MARK,
+    # Codex and the worker around it.
+    codex_home=lambda: CODEX_HOME, codex_binary=lambda: CODEX_BINARY,
+    codex_binary_path=lambda: codex_binary_path(), codex_env=lambda: codex_env(),
+    codex_workdir=lambda: codex_workdir(), redact=lambda text: redact(text),
+    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
+    active_task_id=lambda: active_task_id(), stop_remote_control_for_sign_out=lambda: stop_remote_control_for_sign_out(),
+    forget_default_model=lambda: forget_default_model(), refresh_usage_status_async=lambda force=False: refresh_usage_status_async(force),
+    # The log's clock, the text cleaner, and the rules that read `codex login` output.
+    utc_now=lambda: utc_now(), clean_cli_text=lambda text: clean_cli_text(text),
+    url_re=lambda: URL_RE, device_code_re=lambda: DEVICE_CODE_RE,
+    code_lifetime_re=lambda: CODE_LIFETIME_RE, sign_in_error_line_re=lambda: SIGN_IN_ERROR_LINE_RE,
+    # The three notifications and the id they are posted under.
+    notify=lambda title, message, **kwargs: notify(title, message, **kwargs),
+    create_persistent_notification=lambda title, message, notification_id: create_persistent_notification(
+        title, message, notification_id),
+    dismiss_persistent_notification=lambda notification_id: dismiss_persistent_notification(notification_id),
+    auth_notify_id=lambda: AUTH_NOTIFY_ID,
+    # The functions tests replace on server: read at the moment of the call, so a replaced name is the one
+    # the moved code uses.
+    auth_signature=lambda: _auth_signature(), codex_login_status=lambda: codex_login_status(),
+    codex_local_login_status=lambda: codex_local_login_status(),
+    start_codex_login_flow=lambda force=False: start_codex_login_flow(force),
+    update_auth_state=lambda **updates: update_auth_state(**updates),
+    auth_status_payload=lambda: auth_status_payload(),
 )
-SIGN_IN_EXPIRED_SUMMARY = "Your ChatGPT sign-in has expired or was revoked. Sign in again from the worker page."
-SIGN_IN_EXPIRED_MESSAGE = "Signed out: OpenAI no longer accepts this sign-in (it expired or was revoked). Sign in again."
 sign_in_check_lock = threading.Lock()
 # What OpenAI last said about the sign-in in auth.json, tied to that file's size and change time:
 # a new sign-in or a sign-out writes the file, which makes the old answer stale.
 sign_in_check: dict[str, Any] = {"result": "", "auth_signature": None, "checked_at": ""}
 
 
-def sign_in_rejected(text: Any) -> bool:
-    """Return True when an error text says OpenAI refused the sign-in (revoked or expired), not a network fault."""
-    return rejected_sign_in_error(text) or bool(SIGN_IN_REJECTED_RE.search(str(text or "")))
-
-
-def _auth_signature() -> tuple[int, int] | None:
-    """Return the size and change time of auth.json, or None when it does not exist."""
-    try:
-        info = (CODEX_HOME / "auth.json").stat()
-    except OSError:
-        return None
-    return (info.st_size, info.st_mtime_ns)
-
-
-_SIGNATURE_NOW = object()
-
-
-def record_sign_in_check(result: str, signature: Any = _SIGNATURE_NOW) -> bool:
-    """Remember what OpenAI said about a sign-in: "ok" or "rejected".
-
-    `signature` is the auth.json signature taken when the request that got the answer started.
-    When the file has changed since (the user signed in again or out while it ran), the answer
-    was about the old sign-in and is dropped. Returns whether the answer was kept.
-    """
-    with sign_in_check_lock:
-        current = _auth_signature()
-        if signature is not _SIGNATURE_NOW and signature != current:
-            return False
-        sign_in_check.update(result=result, auth_signature=current, checked_at=utc_now())
-        return True
-
-
-def sign_in_server_state() -> dict[str, str]:
-    """Return OpenAI's last answer for the current auth.json ("ok", "rejected" or "unchecked") and when it came."""
-    with sign_in_check_lock:
-        current = sign_in_check["auth_signature"] is not None and sign_in_check["auth_signature"] == _auth_signature()
-        if not current or not sign_in_check["result"]:
-            return {"result": "unchecked", "checked_at": ""}
-        return {"result": str(sign_in_check["result"]), "checked_at": str(sign_in_check["checked_at"])}
-
-
-def codex_login_status() -> dict[str, Any]:
-    """Return whether Codex is signed in: the CLI's local check, overruled when OpenAI last refused this sign-in.
-
-    `server_check` says what OpenAI last answered for the current auth.json: "ok", "rejected" or
-    "unchecked". The answer comes from the usage read and from task errors, so this never calls out.
-    """
-    result = codex_local_login_status()
-    server = sign_in_server_state()
-    result["server_check"] = server["result"]
-    result["server_checked_at"] = server["checked_at"]
-    if result["status_ok"] and server["result"] == "rejected":
-        result["status_ok"] = False
-        result["message"] = SIGN_IN_EXPIRED_MESSAGE
-    return result
-
-
-def codex_local_login_status() -> dict[str, Any]:
-    """Ask the Codex CLI whether it is logged in; return that, whether auth.json exists, and the CLI's message."""
-    auth_file = CODEX_HOME / "auth.json"
-    result = {"has_auth_file": auth_file.exists(), "status_ok": False, "message": ""}
-    codex = codex_binary_path()
-    if not codex:
-        result["message"] = "codex binary not found"
-        return result
-    try:
-        proc = subprocess.run(
-            [codex, "login", "status"],
-            cwd=codex_workdir(),
-            env=codex_env(),
-            text=True,
-            capture_output=True,
-            timeout=20,
-        )
-        result["status_ok"] = proc.returncode == 0
-        result["message"] = redact((proc.stdout or proc.stderr or "").strip())
-    except Exception as exc:
-        result["message"] = str(exc)
-    return result
+# The moved functions of the sign-in flow, as names of this module: each passes those names, so a test that
+# replaces one of the names above reaches the code that runs.
+_auth_signature = lambda: worker_signin._auth_signature(signin_worker)  # noqa: E731
+record_sign_in_check = lambda result, signature=_SIGNATURE_NOW: \
+    worker_signin.record_sign_in_check(signin_worker, result, signature)  # noqa: E731
+sign_in_server_state = lambda: worker_signin.sign_in_server_state(signin_worker)  # noqa: E731
+codex_login_status = lambda: worker_signin.codex_login_status(signin_worker)  # noqa: E731
+codex_local_login_status = lambda: worker_signin.codex_local_login_status(signin_worker)  # noqa: E731
 
 
 
@@ -3352,394 +3328,20 @@ def record_successful_sign_in(task_id):
     """Clear a remembered rejection only for the sign-in that started this successful task."""
     account_access.successful_turn(take_task_sign_in(task_id))
 
-def auth_status_payload() -> dict[str, Any]:
-    """Return the sign-in flow's state for the API, with whether its process is running and the Codex login status."""
-    with auth_lock:
-        state = dict(auth_state)
-        proc = auth_process
-        if proc is not None and proc.poll() is None:
-            state["process_running"] = True
-        else:
-            state["process_running"] = False
-    if state.get("output"):
-        parsed = parse_login_output(str(state["output"]))
-        if parsed["url"] and not state.get("verification_url"):
-            state["verification_url"] = parsed["url"]
-        if parsed["code"] and not state.get("user_code"):
-            state["user_code"] = parsed["code"]
-    state["qr_path"] = (
-        f"auth/qr.svg?login={state.get('login_id') or ''}" if state.get("verification_url") else ""
-    )
-    state["pending"] = bool(state["process_running"]) and state.get("status") in SIGN_IN_PENDING
-    # Seconds the shown code still works, counted by the worker so the browser's clock does not matter.
-    deadline = state.pop("code_deadline", None)
-    state["expires_in"] = (
-        max(0, int(deadline - time.monotonic())) if state["pending"] and isinstance(deadline, float) else None
-    )
-    state["codex_login"] = codex_login_status()
-    if state["codex_login"].get("server_check") == "rejected" and not state["process_running"]:
-        state["status"] = "expired"
-        state["message"] = SIGN_IN_EXPIRED_MESSAGE
-    return state
-
-
-# Sign-in states during which the page keeps the code on screen and offers Cancel.
-SIGN_IN_PENDING = {"queued", "starting", "waiting_for_user"}
-
-
-def login_qr_svg(url: str) -> bytes:
-    """Return a QR code of the sign-in URL as SVG bytes with a white background, for the page to show inline."""
-    from qrcode import QRCode
-    from qrcode.image.svg import SvgPathImage
-
-    qr = QRCode(border=2)
-    qr.add_data(url)
-    qr.make(fit=True)
-    image = qr.make_image(image_factory=SvgPathImage)
-    root = image.get_image()
-    namespace = root.tag.removesuffix("svg")
-    root.insert(0, ET.Element(f"{namespace}rect", {"width": "100%", "height": "100%", "fill": "#fff"}))
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
-
-
-def cancel_codex_login() -> dict[str, Any]:
-    """Stop a running sign-in, clear its code and link, and return the sign-in state.
-
-    The sign-in is marked canceled before its process stops. The sign-in thread wakes when the process
-    exits, and it must already see the cancel, or it reports a failure that did not happen.
-    """
-    global auth_process
-    with auth_lock:
-        proc = auth_process if auth_process is not None and auth_process.poll() is None else None
-        auth_process = None
-        auth_state.update(
-            status="canceled", canceled_login_id=auth_state.get("login_id"), completed_at=utc_now(),
-            updated_at=utc_now(), **CLEARED_SIGN_IN_CODE,
-        )
-    if proc is not None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    dismiss_persistent_notification(AUTH_NOTIFY_ID)
-    return auth_status_payload()
-
-
-# The sign-in state fields that hold a code, its link and its lifetime, cleared when a sign-in ends.
-CLEARED_SIGN_IN_CODE = {
-    "verification_url": "", "user_code": "", "qr_url": "", "output": "", "error": "", "expires_at": "",
-    "code_deadline": None,
-}
-
-
-def parse_login_output(text: str) -> dict[str, str]:
-    """Return the first URL, device code and code lifetime in minutes in `codex login` output, each empty when not found."""
-    cleaned = clean_cli_text(text)
-    urls = [url.rstrip(".,;") for url in URL_RE.findall(cleaned)]
-    codes = DEVICE_CODE_RE.findall(cleaned)
-    lifetime = CODE_LIFETIME_RE.search(cleaned)
-    return {
-        "url": urls[0] if urls else "",
-        "code": codes[0] if codes else "",
-        "minutes": lifetime.group(1) if lifetime else "",
-    }
-
-
-def code_expiry_updates(minutes: str) -> dict[str, Any]:
-    """Return the sign-in state fields for a code that works for this many minutes from now; none when unknown.
-
-    The deadline is kept on the monotonic clock, so a change of the system clock cannot stretch or cut it;
-    expires_at is only for people to read.
-    """
-    if not minutes or int(minutes) <= 0:
-        return {}
-    seconds = int(minutes) * 60
-    return {
-        "code_deadline": time.monotonic() + seconds,
-        "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"),
-    }
-
-
-def sign_in_failure_reason(returncode: int) -> str:
-    """Say why a sign-in stopped without signing in: the code expired, or the error line Codex printed."""
-    with auth_lock:
-        deadline = auth_state.get("code_deadline")
-        output = str(auth_state.get("output") or "")
-    if isinstance(deadline, float) and time.monotonic() >= deadline:
-        return "The code expired before the sign-in was approved. Get a new code and enter it within its time."
-    error_lines = [line.strip() for line in clean_cli_text(output).splitlines() if SIGN_IN_ERROR_LINE_RE.search(line)]
-    if error_lines:
-        # The code in a failed sign-in no longer works, but it is still not repeated in a notice.
-        reason = DEVICE_CODE_RE.sub("[code]", error_lines[-1])[:300]
-        return f"Codex stopped the sign-in: {reason}"
-    return f"Codex stopped the sign-in (exit code {returncode}) without saying why. Get a new code to try again."
-
-
-def update_auth_state(**updates: Any) -> None:
-    """Store new values in the sign-in flow's state and note when it was updated."""
-    with auth_lock:
-        auth_state.update(updates)
-        auth_state["updated_at"] = utc_now()
-
-
-def notify_codex_login_ready(login_id: str, url: str, code: str) -> str:
-    """Show a persistent notification with the sign-in link and the code if known; return the QR URL ("").
-
-    The QR code is shown only on the app's own page (auth/qr.svg, behind the Home Assistant sign-in). The
-    notification has no image: an image there would need a file under www/, which Home Assistant serves to
-    anyone who can reach it. The empty return keeps the qr_url field that older integrations read.
-    """
-    code_line = (
-        f"\n\nOpenAI will ask for this code:\n\n**`{code}`**"
-        if code
-        else "\n\nWaiting for Codex CLI to print the one-time code. This notification will update automatically."
-    )
-    message = (
-        "Open the sign-in link to authorize Codex CLI for the Home Assistant worker, or scan the QR code on "
-        "the app's page in Home Assistant. Type the code from this notification into the sign-in page.\n\n"
-        f"[Open sign-in page]({url})"
-        f"{code_line}\n\n"
-        "After you approve it, the worker will detect completion automatically."
-    )
-    title = "Codex CLI sign-in code" if code else "Codex CLI sign-in"
-    create_persistent_notification(title, message, AUTH_NOTIFY_ID)
-    return ""
-
-
-def auth_reader_thread(handle, login_id: str | None = None) -> None:
-    """Follow `codex login` output: log it, update the sign-in state, and notify the user when the link or code appears.
-
-    With a login_id, the reader stops once another sign-in has replaced that one, so the output of a
-    canceled sign-in never lands in the state of the next.
-    """
-    buffer = ""
-    notified = False
-    notified_code = ""
-    for line in iter(handle.readline, ""):
-        if not line:
-            break
-        if login_id is not None:
-            with auth_lock:
-                if auth_state.get("login_id") != login_id or auth_state.get("canceled_login_id") == login_id:
-                    return
-        cleaned = clean_cli_text(line)
-        buffer += cleaned
-        write_task_log("auth", "codex-login", cleaned)
-        parsed = parse_login_output(buffer)
-        if parsed["url"] and (not notified or (parsed["code"] and not notified_code)):
-            with auth_lock:
-                login_id = str(auth_state.get("login_id") or uuid.uuid4().hex[:8])
-            qr_url = notify_codex_login_ready(login_id, parsed["url"], parsed["code"])
-            update_auth_state(
-                status="waiting_for_user",
-                login_id=login_id,
-                verification_url=parsed["url"],
-                user_code=parsed["code"],
-                qr_url=qr_url,
-                output=redact(buffer)[-4000:],
-                **(code_expiry_updates(parsed["minutes"]) if parsed["code"] else {}),
-            )
-            notified = True
-            notified_code = parsed["code"]
-        else:
-            updates: dict[str, Any] = {"output": redact(buffer)[-4000:]}
-            # The code and link shown for a sign-in stay as first shown until it
-            # ends or is canceled; only a missing one is filled in.
-            with auth_lock:
-                shown_url = str(auth_state.get("verification_url") or "")
-                shown_code = str(auth_state.get("user_code") or "")
-            if parsed["url"] and not shown_url:
-                updates["verification_url"] = parsed["url"]
-            if parsed["code"] and not shown_code:
-                updates["user_code"] = parsed["code"]
-                updates.update(code_expiry_updates(parsed["minutes"]))
-            update_auth_state(**updates)
-
-
-def run_codex_device_login(login_id: str) -> None:
-    """Run `codex login --device-auth` until it exits, then record and announce whether the sign-in worked.
-
-    A sign-in that was canceled or replaced before this runs starts no process.
-    """
-    global auth_process
-    codex = CODEX_BINARY
-    proc = None
-    # The lock is held from the look at the cancel mark until the process is stored. A Cancel in that time
-    # waits, then finds the process and stops it.
-    with auth_lock:
-        if auth_state.get("login_id") != login_id or auth_state.get("canceled_login_id") == login_id:
-            return
-        update_auth_state(status="starting", started_at=utc_now(), **CLEARED_SIGN_IN_CODE)
-        try:
-            proc = auth_process = subprocess.Popen(
-                [codex, "login", "--device-auth"],
-                cwd=codex_workdir(),
-                env=codex_env(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
-        except Exception as exc:
-            start_error = str(exc)
-            update_auth_state(status="failed", error=start_error, completed_at=utc_now())
-    if proc is None:
-        notify("Codex sign-in failed", start_error)
-        return
-
-    assert proc.stdout is not None
-    reader = threading.Thread(target=auth_reader_thread, args=(proc.stdout, login_id), daemon=True)
-    reader.start()
-    returncode = proc.wait()
-    reader.join(timeout=5)
-    signed_in = returncode == 0 and codex_login_status().get("status_ok")
-    # Decide and record the outcome under one lock, so a Cancel or a new sign-in cannot slip in between.
-    with auth_lock:
-        # "Get a new code" cancels this sign-in and starts the next at once; that one's process and
-        # state are left alone.
-        if auth_process is proc:
-            auth_process = None
-        if auth_state.get("login_id") != login_id:
-            return
-        if auth_state.get("canceled_login_id") == login_id:
-            # The user pressed Cancel or signed out; that is not a failure to report. A line the reader wrote just
-            # before the cancel may have put the code back, so it is cleared again.
-            if auth_state.get("status") in SIGN_IN_PENDING:
-                auth_state.update(status="canceled", updated_at=utc_now(), **CLEARED_SIGN_IN_CODE)
-            return
-        if signed_in:
-            auth_state.update(status="completed", completed_at=utc_now(), updated_at=utc_now(), returncode=returncode)
-        else:
-            reason = sign_in_failure_reason(returncode)
-            auth_state.update(
-                status="failed", completed_at=utc_now(), updated_at=utc_now(), returncode=returncode, error=reason,
-            )
-
-    if signed_in:
-        dismiss_persistent_notification(AUTH_NOTIFY_ID)
-        forget_default_model()
-        notify("Codex sign-in complete", "Codex CLI is now authenticated for the Home Assistant worker.")
-        refresh_usage_status_async(force=True)
-    else:
-        notify("Codex sign-in failed", reason)
-
-
-def start_codex_login_flow(force: bool = False) -> dict[str, Any]:
-    """Start the device-code sign-in in a background thread and return the sign-in state.
-
-    Nothing is started when Codex is already logged in, unless forced, or when
-    a sign-in is already running.
-    """
-    global auth_process
-    current = codex_login_status()
-    if current.get("status_ok") and not force:
-        update_auth_state(status="already_logged_in")
-        return auth_status_payload()
-    with auth_lock:
-        if auth_process is not None and auth_process.poll() is None:
-            return auth_status_payload()
-        login_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
-        auth_state.update(
-            {
-                "status": "queued",
-                "login_id": login_id,
-                "updated_at": utc_now(),
-                "verification_url": "",
-                "user_code": "",
-                "qr_url": "",
-                "output": "",
-                "error": "",
-                "expires_at": "",
-                "code_deadline": None,
-            }
-        )
-    thread = threading.Thread(target=run_codex_device_login, args=(login_id,), daemon=True)
-    thread.start()
-    return auth_status_payload()
-
-
-def logout_codex() -> dict[str, Any]:
-    """Stop any running sign-in and the Remote Control host, run `codex logout`, and return the outcome.
-
-    Refused while a task is active. The owner's choice for Remote Control stays.
-    """
-    global auth_process
-    if active_task_id():
-        return {"ok": False, "error": "cannot log out while a Codex task is running", "status": auth_status_payload()}
-    stop_remote_control_for_sign_out()
-    proc_to_stop: subprocess.Popen[str] | None = None
-    with auth_lock:
-        # Marked before its process stops, as in cancel_codex_login, so its thread reports no failure.
-        auth_state["canceled_login_id"] = auth_state.get("login_id")
-        if auth_process is not None and auth_process.poll() is None:
-            proc_to_stop = auth_process
-            auth_process = None
-    if proc_to_stop is not None:
-        proc_to_stop.terminate()
-        try:
-            proc_to_stop.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc_to_stop.kill()
-    codex = CODEX_BINARY
-    try:
-        proc = subprocess.run(
-            [codex, "logout"],
-            cwd=codex_workdir(),
-            env=codex_env(),
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-    except Exception as exc:
-        update_auth_state(status="logout_failed", error=str(exc), completed_at=utc_now())
-        return {"ok": False, "error": str(exc), "status": auth_status_payload()}
-    message = redact((proc.stdout or proc.stderr or "").strip())
-    login = codex_login_status()
-    if proc.returncode == 0 or not login.get("status_ok"):
-        dismiss_persistent_notification(AUTH_NOTIFY_ID)
-        update_auth_state(
-            status="logged_out",
-            completed_at=utc_now(),
-            returncode=proc.returncode,
-            message=message,
-            verification_url="",
-            user_code="",
-            qr_url="",
-            output="",
-            error="",
-        )
-        forget_default_model()
-        notify("Codex signed out", "Codex CLI credentials were removed from the Home Assistant worker.")
-        refresh_usage_status_async(force=True)
-        return {"ok": True, "message": message, "status": auth_status_payload()}
-    update_auth_state(status="logout_failed", completed_at=utc_now(), returncode=proc.returncode, error=message)
-    return {"ok": False, "error": message or f"codex logout exited with code {proc.returncode}", "status": auth_status_payload()}
-
-
-def auto_start_login_if_needed() -> None:
-    """At start, refresh the usage status when signed in; otherwise point to Sign in without starting a sign-in.
-
-    A one-time code works for a few minutes and only while the sign-in that printed it runs, so a code made
-    at start was often stale before anyone opened the app. The owner starts a sign-in with Sign in when ready.
-    """
-    try:
-        AUTO_SIGN_IN_MARK.unlink(missing_ok=True)
-    except OSError as exc:
-        # The old mark no longer changes anything; a file that cannot be removed only stays.
-        print(f"Could not remove the old automatic sign-in mark: {exc}", flush=True)
-    status = codex_login_status()
-    if status.get("status_ok"):
-        update_auth_state(status="authenticated", message=status.get("message", ""))
-        refresh_usage_status_async(force=False)
-        return
-    print("Codex is not authenticated; waiting for Sign in.", flush=True)
-    create_persistent_notification(
-        "Codex CLI is not signed in",
-        "Codex is not signed in. Open the Codex app and choose **Sign in** when you are ready. "
-        "The app then shows a one-time code and how long it works.",
-        AUTH_NOTIFY_ID,
-    )
+# The rest of the moved functions of the sign-in flow, as names of this module, each passing those names above.
+auth_status_payload = lambda: worker_signin.auth_status_payload(signin_worker)  # noqa: E731
+cancel_codex_login = lambda: worker_signin.cancel_codex_login(signin_worker)  # noqa: E731
+parse_login_output = lambda text: worker_signin.parse_login_output(signin_worker, text)  # noqa: E731
+sign_in_failure_reason = lambda returncode: worker_signin.sign_in_failure_reason(signin_worker, returncode)  # noqa: E731
+update_auth_state = lambda **updates: worker_signin.update_auth_state(signin_worker, **updates)  # noqa: E731
+notify_codex_login_ready = lambda login_id, url, code: \
+    worker_signin.notify_codex_login_ready(signin_worker, login_id, url, code)  # noqa: E731
+auth_reader_thread = lambda handle, login_id=None: \
+    worker_signin.auth_reader_thread(signin_worker, handle, login_id)  # noqa: E731
+run_codex_device_login = lambda login_id: worker_signin.run_codex_device_login(signin_worker, login_id)  # noqa: E731
+start_codex_login_flow = lambda force=False: worker_signin.start_codex_login_flow(signin_worker, force)  # noqa: E731
+logout_codex = lambda: worker_signin.logout_codex(signin_worker)  # noqa: E731
+auto_start_login_if_needed = lambda: worker_signin.auto_start_login_if_needed(signin_worker)  # noqa: E731
 
 
 def codex_env() -> dict[str, str]:
