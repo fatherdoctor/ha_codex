@@ -40,8 +40,7 @@ TURN_STATUS = {"completed": DONE, "interrupted": STOPPED, "failed": FAILED}
 PROMPT_FIELDS = ("prompt", "message", "input", "text")
 LABEL_LIMIT = 200  # A label is one line of the prompt, and never longer than this.
 SHORT_ID = 8  # The child id alone, when the spawn carried no prompt to take a line from.
-PENDING_SPAWNS_LIMIT = 20  # Early nested spawn items kept per sender.
-PENDING_THREADS_LIMIT = 256  # Distinct unowned threads buffered at once; the oldest goes first past this.
+PENDING_THREADS_LIMIT = 256  # Unregistered children buffered per connection; the oldest goes first past this.
 TURNS_KEPT = 256  # Parent turn associations without rows; the oldest goes first past this.
 
 
@@ -92,6 +91,8 @@ class HelperTracker:
         self.turn_of: dict[tuple[str, str], str] = {}  # (chat id, app-server turn id) -> worker turn id.
         self.rows: list[HelperRow] = []
         self.pending: dict[Any, dict[str, list[dict[str, Any]]]] = {}
+        self.pending_spawns: dict[Any, dict[tuple[str, str], dict[str, Any]]] = {}
+        self._pending_seq = 0
         self.run_revision = 0
         self.revisions: dict[str, int] = {}
 
@@ -181,10 +182,14 @@ class HelperTracker:
             if self._same_connection(self.thread_conn.get(thread_id), connection):
                 self._child_turn(notes, thread_id, method, turn_id, status, at=at)
             return
-        chat_id = self._parent_of(thread_id) or self._external_owner(thread_id, owner_of)
-        if chat_id:
+        parent_chat = self._parent_of(thread_id)
+        external_chat = "" if parent_chat else self._external_owner(thread_id, owner_of)
+        if parent_chat or external_chat:
+            chat_id = parent_chat or external_chat
+            is_parent = bool(parent_chat) or self.parents.get(chat_id) in (None, "", thread_id)
             # The chat's own thread: this app-server turn belongs to the message that is running now.
-            if method == "turn/started" and turn_id and self._same_connection(self.parent_conn.get(chat_id), connection):
+            if (is_parent and method == "turn/started" and turn_id
+                    and self._same_connection(self.parent_conn.get(chat_id), connection)):
                 self.parent_turn(chat_id, turn_id)
             return
         if turn_id:
@@ -220,51 +225,62 @@ class HelperTracker:
         thread_id = _thread_of(params)
         if not isinstance(thread_id, str) or not thread_id:
             return
-        if not spawned_threads(method, item, (thread_id,)):
+        children = spawned_threads(method, item, (thread_id,))
+        if not children:
             return
         sender = thread_id
+        parent_turn = str(params.get("turnId") or "")
+        labelled = [(child, self._label(item, child)) for child in children]
         chat_id = self._owner(sender, owner_of)
         if chat_id == "":
-            # The spawn names a thread this tracker does not own yet: keep it, with the turn and arrival time it
-            # carried, until that thread is reserved, so a nested spawn stays under the message that started it.
-            self._keep(sender, {"method": method, "item": item, "turn_id": "", "status": "",
-                                "parent_turn": str(params.get("turnId") or ""), "connection": connection, "at": at})
+            # The spawn names a thread this tracker does not own yet: keep each receiver's redacted label, turn and
+            # arrival time until the sender is reserved, so a nested spawn stays under the message that started it.
+            for child, label in labelled:
+                self._keep_spawn(sender, child, label, parent_turn, connection, at=at)
             return
         expected_conn = self.thread_conn.get(sender) if sender in self.threads else self.parent_conn.get(chat_id)
         if not self._same_connection(expected_conn, connection):
             return
-        self._reserve(notes, chat_id, sender, method, item, str(params.get("turnId") or ""),
-                      connection=connection, at=at, owner_of=owner_of)
+        self._reserve(notes, chat_id, sender, labelled, parent_turn, connection=connection, at=at, owner_of=owner_of)
 
-    def _reserve(self, notes: HelperNotes, chat_id: str, sender: str, method: str, item: dict[str, Any],
+    def _reserve(self, notes: HelperNotes, chat_id: str, sender: str, children: list[tuple[str, str]],
                  parent_turn: str, *, connection: Any = None, at: float,
                  owner_of: Callable[[str], str] | None = None) -> None:
-        """Reserve each id the item names for its first valid owner, make its row, then replay what came early."""
-        reserved: list[str] = []
-        for child in spawned_threads(method, item, (sender,)):
-            if child in reserved or self._owner(child, owner_of):
+        """Reserve each id the spawn names for its first valid owner, make its row, then replay what came early."""
+        reserved: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for child, label in children:
+            if child in seen or self._owner(child, owner_of):
                 continue  # Already owned as a parent thread or an already-reserved helper of any chat.
-            reserved.append(child)
+            seen.add(child)
+            reserved.append((child, label))
             self.threads[child] = chat_id
             if connection is not None:
                 self.thread_conn[child] = connection
             notes.registered.append((chat_id, child))
-        self._rows_for(chat_id, sender, reserved, item, parent_turn, connection=connection, at=at)
-        for child in reserved:
+        self._rows_for(chat_id, sender, reserved, parent_turn, connection=connection, at=at)
+        for child, _label in reserved:
             self._replay(notes, child, connection=connection, owner_of=owner_of)
 
     def _replay(self, notes: HelperNotes, thread_id: str, *, connection: Any = None,
                 owner_of: Callable[[str], str] | None = None) -> None:
         """Replay the notices that arrived before this thread was reserved, in arrival order, for this connection."""
         to_replay = []
-        connections = tuple(self.pending) if connection is None else (connection,)
+        connections = (tuple(dict.fromkeys((*self.pending, *self.pending_spawns)))
+                       if connection is None else (connection,))
         for source in connections:
             kept = self.pending.get(source)
             if kept is not None:
                 to_replay.extend(kept.pop(thread_id, ()))
                 if not kept:
                     del self.pending[source]
-        to_replay.sort(key=lambda entry: entry["at"])
+            spawns = self.pending_spawns.get(source)
+            if spawns is not None:
+                for key in [key for key in spawns if key[0] == thread_id]:
+                    to_replay.append(spawns.pop(key))
+                if not spawns:
+                    del self.pending_spawns[source]
+        to_replay.sort(key=lambda entry: (entry.get("seq", 0), entry["at"]))
         is_helper = thread_id in self.threads
         parent_chat = "" if is_helper else self._parent_of(thread_id)
         for entry in to_replay:
@@ -280,21 +296,30 @@ class HelperTracker:
             elif kind == "thread/closed":
                 if is_helper:
                     self._closed(notes, thread_id, entry_conn, at=at, owner_of=owner_of)
-            else:
+            elif kind == "spawn":
                 # A kept spawn carries the thread and turn it was issued under, so the row it makes keeps that message.
-                self._item(notes, kind, {"threadId": thread_id, "item": entry["item"],
-                                         "turnId": entry.get("parent_turn", "")},
-                           entry_conn, at=at, owner_of=owner_of)
+                chat_id = self._owner(thread_id, owner_of)
+                if chat_id:
+                    expected_conn = (self.thread_conn.get(thread_id) if thread_id in self.threads
+                                     else self.parent_conn.get(chat_id))
+                    if self._same_connection(expected_conn, entry_conn):
+                        self._reserve(notes, chat_id, thread_id, [(entry["child"], entry["label"])],
+                                      str(entry.get("parent_turn") or ""), connection=entry_conn, at=at,
+                                      owner_of=owner_of)
 
     def _keep(self, thread_id: str, entry: dict[str, Any]) -> None:
-        """Keep the latest unregistered run and any early nested spawn items in arrival order."""
+        """Keep the latest unregistered run for one child: a new start replaces prior notices, then at most one
+        completion and one close stay in arrival order; oldest unregistered child goes first past the limit."""
         pending = self.pending.setdefault(entry["connection"], {})
         if thread_id not in pending and len(pending) >= PENDING_THREADS_LIMIT:
             del pending[next(iter(pending))]
         kept = pending.setdefault(thread_id, [])
         method = entry["method"]
         if method == "turn/started":
-            kept[:] = [notice for notice in kept if "item" in notice]
+            if any(notice["method"] in ("turn/started", "turn/completed") and notice["turn_id"] == entry["turn_id"]
+                   for notice in kept):
+                return
+            kept.clear()
         elif method == "turn/completed":
             if any(notice["method"] == method or
                    (notice["method"] == "turn/started" and notice["turn_id"] != entry["turn_id"])
@@ -303,25 +328,38 @@ class HelperTracker:
         elif method == "thread/closed":
             if any(notice["method"] == method for notice in kept):
                 return
-        elif sum("item" in notice for notice in kept) >= PENDING_SPAWNS_LIMIT:
-            return
+        self._pending_seq += 1
+        entry["seq"] = self._pending_seq
         kept.append(entry)
 
-    def _rows_for(self, chat_id: str, sender: str, reserved: list[str], item: dict[str, Any],
+    def _keep_spawn(self, sender: str, child: str, label: str, parent_turn: str, connection: Any, *,
+                    at: float) -> None:
+        """Keep the first early nested spawn of one unregistered child per sender, bounded per connection."""
+        spawns = self.pending_spawns.setdefault(connection, {})
+        key = (sender, child)
+        if key in spawns:
+            return
+        if len(spawns) >= PENDING_THREADS_LIMIT:
+            del spawns[next(iter(spawns))]
+        self._pending_seq += 1
+        spawns[key] = {"method": "spawn", "child": child, "label": label, "parent_turn": parent_turn,
+                       "connection": connection, "at": at, "seq": self._pending_seq}
+
+    def _rows_for(self, chat_id: str, sender: str, reserved: list[tuple[str, str]],
                   parent_turn: str, *, connection: Any = None, at: float) -> None:
         """Make the row of each helper this spawn named, under the message that started it."""
-        for child in reserved:
+        for child, label in reserved:
             origin = self.origin_for_row(chat_id, parent_turn, sender=sender)
             existing = self._row(chat_id, child)
             if existing is not None and existing.turn_id == origin:
-                existing.label, existing.turn = self._label(item, child), ""
+                existing.label, existing.turn = label, ""
                 existing.started, existing.ended, existing.status = at, None, RUNNING
                 existing.parent_turn, existing.connection = parent_turn, connection
                 existing.seen_turns.clear()
                 existing.revision = self._next_run_revision()
                 self._touch(chat_id)
                 continue
-            self.rows.append(HelperRow(chat_id=chat_id, child_id=child, label=self._label(item, child),
+            self.rows.append(HelperRow(chat_id=chat_id, child_id=child, label=label,
                                        turn_id=origin, parent_turn=parent_turn, started=at, connection=connection,
                                        revision=self._next_run_revision()))
             self._touch(chat_id)
@@ -438,11 +476,20 @@ class HelperTracker:
                     kept.pop(thread_id, None)
                 if not kept:
                     del self.pending[source]
+        spawn_conns = tuple(self.pending_spawns) if connection is None else (connection,)
+        for source in spawn_conns:
+            spawns = self.pending_spawns.get(source)
+            if spawns is not None:
+                for key in [key for key in spawns if key[0] in thread_ids or key[1] in thread_ids]:
+                    del spawns[key]
+                if not spawns:
+                    del self.pending_spawns[source]
 
     def discard_pending(self, connection: Any) -> None:
         """Discard unmatched notices buffered from a connection that ended."""
         with self.lock:
             self.pending.pop(connection, None)
+            self.pending_spawns.pop(connection, None)
 
     # What the API sends ----------------------------------------------------------------------------------
 
@@ -515,6 +562,7 @@ class HelperTracker:
             dropped = self._drop_threads(chat_id, connection)
             if chat_id is None and connection is None:
                 self.pending.clear()
+                self.pending_spawns.clear()
                 self.open.clear()
                 self.parents.clear()
                 self.parent_conn.clear()
@@ -537,6 +585,7 @@ class HelperTracker:
                         self.open.pop(chat, None)
             if connection is not None:
                 self.pending.pop(connection, None)
+                self.pending_spawns.pop(connection, None)
 
     def clear(self, chat_id: str) -> None:
         """Drop the rows and revision of a chat that is deleted; nothing of it is shown any more."""

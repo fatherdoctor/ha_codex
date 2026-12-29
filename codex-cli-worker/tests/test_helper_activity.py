@@ -145,6 +145,27 @@ def register_again(feed: Feed) -> None:
     assert feed.children("worker-turn-3")[0]["revision"] > max(before, settled)
 
 
+def many_early_nested_spawns(feed: Feed) -> None:
+    for index in range(25):
+        feed.send(spawn("child-1", "gc-0", prompt="First grandchild" if index == 0 else "Later copy"))
+    for index in range(1, 25):
+        feed.send(spawn("child-1", f"gc-{index}"))
+    feed.send(turn_started("gc-24", "gt-24"))
+    feed.clock.move(2)
+    feed.send(turn_completed("gc-24", "gt-24"))
+    feed.send(turn_started("child-1", "ct-1"))
+    feed.send(spawn(PARENT, "child-1"))
+    children = feed.children()
+    assert children[1]["label"] == "First grandchild"
+    assert children[-1]["elapsed_ms"] == 2000
+
+
+def bounded_early_nested_spawns(feed: Feed) -> None:
+    for index in range(260):
+        feed.send(spawn("child-1", f"gc-{index}"))
+    feed.send(spawn(PARENT, "child-1"))
+
+
 LIFECYCLE = (
     case("a spawn makes a running row, and its turn cannot be addressed until the worker can",
          (spawn(PARENT, "child-1"),), (("child-1", RUNNING, False),)),
@@ -216,6 +237,16 @@ LIFECYCLE = (
     case("registering the same child after teardown issues a fresh run revision",
          (spawn(PARENT, "child-1"), turn_started("child-1", "first-run")),
          (("child-1", ENDED, False), ("child-1", RUNNING, True)), register_again),
+    case("a duplicate early start of a completed child turn does not reopen it",
+         (turn_started("child-1", "child-turn"), turn_completed("child-1", "child-turn"),
+          turn_started("child-1", "child-turn"), spawn(PARENT, "child-1")),
+         (("child-1", DONE, False),)),
+    case("many early nested spawns and duplicates replay in arrival order under the chat",
+         (), (("child-1", RUNNING, True), *((f"gc-{index}", RUNNING, False) for index in range(24)),
+              ("gc-24", DONE, False)), many_early_nested_spawns),
+    case("early nested spawns past the per-connection limit keep the newest children",
+         (), (("child-1", RUNNING, False), *((f"gc-{index}", RUNNING, False) for index in range(4, 260))),
+         bounded_early_nested_spawns),
 )
 
 
@@ -310,8 +341,9 @@ class RowTests(unittest.TestCase):
     def test_the_end_of_a_connection_clears_handles_and_discards_unmatched_notices(self) -> None:
         """Connection teardown settles live rows, drops unmatched data for that connection, and spares other ones."""
         self.feed.send(spawn(PARENT, "child-1"), turn_started("child-1", "child-turn"),
-                       turn_started("orphan-a", "orphan-turn"), connection="conn-a")
-        self.feed.send(spawn(STRANGER, "child-b"), turn_started("orphan-b", "orphan-turn-b"), connection="conn-b")
+                       turn_started("orphan-a", "orphan-turn"), spawn("orphan-a", "orphan-gc-a"), connection="conn-a")
+        self.feed.send(spawn(STRANGER, "child-b"), turn_started("orphan-b", "orphan-turn-b"),
+                       spawn("orphan-b", "orphan-gc-b"), connection="conn-b")
         self.feed.tracker.teardown(CHAT, connection="conn-a")
         self.assertFalse(self.feed.tracker.live(CHAT))
         self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
@@ -320,6 +352,11 @@ class RowTests(unittest.TestCase):
         self.assertEqual(self.feed.rows(OTHER), (("child-b", RUNNING, False),))
         self.assertEqual(self.feed.send(turn_started("child-1", "child-turn-2"), connection="conn-a"), [])
         self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False),))
+        self.feed.send(spawn(PARENT, "orphan-a"), connection="conn-a")
+        self.assertEqual(self.feed.rows(CHAT), (("child-1", ENDED, False), ("orphan-a", RUNNING, False)))
+        self.feed.send(spawn(STRANGER, "orphan-b"), connection="conn-b")
+        self.assertEqual(self.feed.rows(OTHER),
+                         (("child-b", RUNNING, False), ("orphan-b", RUNNING, True), ("orphan-gc-b", RUNNING, False)))
 
     def test_one_notice_reports_what_the_host_puts_in_its_own_records(self) -> None:
         """The tracker writes nothing of the host or of a session: it reports what a spawn reserved and which turns
