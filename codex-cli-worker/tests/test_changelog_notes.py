@@ -24,7 +24,7 @@ JOINED = (
     NEW_ENTRY
     + "\n- **Nine has `a.b` in a wrapped sentence.**\n"
     + "\n- **One hundred and one: caf\u00e9.**\n"
-    + OLD_ENTRY
+    + f"\n{notes.EARLIER_LINE}\n"
 )
 
 
@@ -71,15 +71,34 @@ class ChangelogNotesTests(unittest.TestCase):
     def test_a_sentence_that_begins_a_longer_item_is_still_written(self) -> None:
         self.write("9.md", "**Present.** Another text.\n")
         self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
-        self.assertEqual(self.changelog.read_bytes().decode(), NEW_ENTRY + "\n- **Present.**\n" + OLD_ENTRY)
+        self.assertEqual(self.changelog.read_bytes().decode(),
+                         NEW_ENTRY + f"\n- **Present.**\n\n{notes.EARLIER_LINE}\n")
+
+    def test_the_next_version_replaces_the_old_one(self) -> None:
+        link = f"\n{notes.EARLIER_LINE}\n"
+        for what, old in (
+            ("the version before", "\n## 0.5.1 - 2026-01-02\n\n- Older.\n" + link),
+            ("its betas", "\n## 0.6.0-beta.2\n\n- Beta two.\n\n## 0.6.0-beta.1\n\n- Beta one.\n" + link),
+            ("nothing, the file is right already", link),
+        ):
+            for note in (None, NOTE_101):
+                with self.subTest(what, note=note):
+                    self.changelog.write_bytes((NEW_ENTRY + old).encode())
+                    if note:
+                        self.write("101.md", note)
+                    self.assertEqual(self.run_script("join", "0.6.0")[0], 0)
+                    added = "\n- **One hundred and one: caf\u00e9.**\n" if note else ""
+                    self.assertEqual(self.changelog.read_bytes().decode(), NEW_ENTRY + added + link)
 
     def test_join_that_changes_nothing(self) -> None:
+        newer_above = ("# Changelog\n\n## 0.7.0\n\n- Newer.\n" + NEW_ENTRY.removeprefix("# Changelog\n")).encode()
         cases = (
             # what, version, notes present, one bad note, changelog, exit code
             ("no such version", "0.7.0", True, False, None, 1),
             ("a released version", "0.5.1", True, False, None, 1),
             ("one bad note", "0.6.0", True, True, None, 1),
-            ("no notes", "0.6.0", False, False, None, 0),
+            ("no notes", "0.6.0", False, False, JOINED.encode(), 0),
+            ("another entry stands above", "0.6.0", True, False, newer_above, 1),
             ("a changelog that is not UTF-8", "0.6.0", True, False, b"\xff", 2),
         )
         for what, version, present, bad, changelog, expected in cases:
@@ -162,6 +181,15 @@ class ChangelogNotesTests(unittest.TestCase):
         for args in ((), ("join",), ("other",)):
             with self.subTest(args):
                 self.assertEqual(self.run_script(*args)[0], 2)
+
+
+class RepositoryChangelogTests(unittest.TestCase):
+    def test_the_changelog_is_one_short_version_and_the_link(self) -> None:
+        """Home Assistant shows this file whole in its update window."""
+        lines = (ROOT / notes.CHANGELOG).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sum(line.startswith("## ") for line in lines), 1, "only the version that is being released")
+        self.assertLessEqual(len(lines), 60)
+        self.assertEqual(lines[-1], notes.EARLIER_LINE)
 
 
 if __name__ == "__main__":

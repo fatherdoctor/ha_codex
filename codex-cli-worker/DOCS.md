@@ -283,10 +283,15 @@ You can ask Codex to help with either job in a chat on this page.
 1. Codex looks up the devices by their names in your Home Assistant and asks if a name is ambiguous.
 2. It writes the automation into `automations.yaml`. In Ask for approval and Approve for me it keeps a copy of the
    file first, and the write needs no card. In Read only a card asks before the write.
-3. It runs `ha core check` and reloads the automation. In Ask for approval a card shows before each of those steps.
+3. It checks the automation alone, reloads only that one and reads the change back to be sure it arrived; those
+   steps run as one command, so one card covers them. A delete needs no check, and Codex also removes the
+   unavailable entry that Home Assistant keeps of a deleted one. In Ask for approval a card shows before the
+   command runs. When the change did not arrive, Codex reads the log, puts the earlier copy of the file
+   back, reloads and says so.
 
-Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. To undo a
-change, ask in the chat that made it: Codex puts the earlier copy of the file back, then checks and reloads.
+Codex can also change an existing automation in its YAML file, and checks and reloads it the same way. A change to
+any other configuration file or a new `!include` still runs `ha core check` first. To undo a change, ask in the chat that made it:
+Codex puts the earlier copy of the file back, then reloads and reads it back.
 
 **A new device.** Ask Codex for help with the device, or attach a photo of its label.
 
@@ -352,6 +357,14 @@ Assistant administrator turns it on. Sign in to ChatGPT here first.
 - **What the chat page shows:** a chat that you start in the ChatGPT app is not in this page's chat list. If you continue
   one of this page's chats in the ChatGPT app, the messages from there do not show here. Codex asks for permission in the
   ChatGPT app, not with a card on this page.
+- **When Remote Control has a chat:** while the ChatGPT app works in a chat of this page, a message you send here cannot
+  load that chat's thread, and the page says **Remote Control has this chat.** beside one button, **Take back**, and the
+  price: Remote Control is cut off until the host is back. Only a Home Assistant administrator on the page can press it.
+  The button stops the host, keeps your saved choice, sends your kept message and, after the answer, starts the host
+  again. This also works when you close the page. The log of the remote connection says how long the cut lasted.
+  If the page says that Codex did not stop in time, Remote Control may still be working in the chat: the
+  message is kept, and the host starts again.
+  A message from Remote Control uses the access that this chat had last.
 - **Turn it off:** choose **Turn off** in the same window or under **ChatGPT app pairing**. The ChatGPT app then cannot
   reach this Home Assistant until you turn Remote Control on again. If the page says that it could not be stopped, turn
   it on and off again, or restart the app.

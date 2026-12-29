@@ -262,15 +262,19 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_remote_control_releases_threads(self):
         cases = (
-            ("off", False, False, False),
-            ("on", True, False, False),
-            ("unload refused", True, True, False),
-            ("turned on with two loaded chats", False, False, True),
+            ("off", "0.6.0-beta.1", False, False, False, False),
+            ("Gate, full version", "0.6.0", True, False, False, False),
+            ("Gate, beta version", "0.6.0-beta.1", True, True, False, False),
+            ("unload refused", "0.6.0-beta.1", True, True, True, False),
+            ("turned on with two loaded chats", "0.6.0-beta.1", False, False, False, True),
         )
-        for label, enabled, refuse_unload, turn_on in cases:
-            with self.subTest(label=label), patch.dict(server.tasks, clear=True), patch.object(
-                server.remote_control_supervisor, "enabled", return_value=enabled
-            ) as remote_enabled:
+        for label, version, saved, enabled, refuse_unload, turn_on in cases:
+            remote = server.make_remote_host()
+            remote.state_path = self.root / "remote_control.json"
+            remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
+            with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
+                    patch.dict(os.environ, {"ADDON_VERSION": version}), \
+                    patch.object(server, "remote_control_supervisor", remote):
                 self.host.close()
                 self.host = server.make_live_codex(**LIMITS)
                 server.live_codex = self.host
@@ -288,7 +292,7 @@ class LiveExchangeTests(unittest.TestCase):
                             self.host.chat("working").turn_running = True
 
                         def start():
-                            remote_enabled.return_value = True
+                            remote.state_path.write_text(json.dumps({"enabled": True}), encoding="utf-8")
                             return {"state": "starting"}
 
                         with patch.object(server.remote_control_supervisor, "start", side_effect=start), patch.object(

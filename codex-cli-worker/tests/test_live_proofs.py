@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import importlib
 import json
 import os
 import queue
@@ -899,19 +900,17 @@ class AddedTextIntoARunningTurn(unittest.TestCase):
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
-    """Run the proofs of test_live_proofs_more.py too when unittest loads this file and not that one.
+    """Run test_live_proofs_more.py and test_live_two_clients.py too when unittest loads this file and not those.
 
     The Verification checks container job names this file only, and `discover -p test_live_proofs.py` finds this
-    file only. Discovery with a pattern that also fits the other file finds it itself, so nothing is added then.
-    pytest does not call this. So no test runs twice. Name this file alone with unittest, never both files: the
-    proofs of the other one would run twice.
+    file only. Discovery with a pattern that also fits another file finds it itself, so that one is not added then.
+    pytest does not call this. So no test runs twice. Name this file alone with unittest, never with the others:
+    their proofs would run twice.
     """
-    if pattern is not None and fnmatch.fnmatch("test_live_proofs_more.py", pattern):
-        return tests
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import test_live_proofs_more
-
-    tests.addTests(loader.loadTestsFromModule(test_live_proofs_more))
+    for name in ("test_live_proofs_more", "test_live_two_clients"):
+        if pattern is None or not fnmatch.fnmatch(f"{name}.py", pattern):
+            tests.addTests(loader.loadTestsFromModule(importlib.import_module(name)))
     return tests
 
 
