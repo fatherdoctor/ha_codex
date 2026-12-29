@@ -254,7 +254,7 @@ In `workspace-write` and `read-only`, the worker uses Codex's live `on-request` 
 
 - **Allow once** approves only the pending request and never changes the sandbox or creates permanent rules.
 - **Allow for this chat** (shown for commands, file changes, `github_push`, and `github_write`) sends Codex's `acceptForSession` decision, stored in memory while the thread stays loaded. The exact same command in the same folder with the same sandbox settings, edits to the same files, or an approved network host then runs without asking again, even if you switch modes (such as to **Read only**). Other commands or files still ask.
-- Session approval ends when the thread unloads (paused after 3 live chats, or when the live Codex process or app restarts) or when resuming later. When a message runs in its own one-off process (`warm_start` off or live process unavailable), the button reads **Allow for this message** and ends with that message. Other tool requests don't offer session approval because `acceptForSession` would allow future calls with arguments the card couldn't show. (Codex's protocol lists `acceptForSession` only for network requests, yet honors it for exact commands; `test_live_proofs.py` proof P11 verifies the pinned Codex keeps honoring it.)
+- Session approval ends when the thread unloads (paused after 3 live chats, or when the live Codex process or app restarts) or when resuming later. When a message runs in its own one-off process (`warm_start` off or live process unavailable), the button reads **Allow for this message** and ends with that message. To end the approval yourself, pause the chat or start a new one. Other tool requests don't offer session approval because `acceptForSession` would allow future calls with arguments the card couldn't show. (Codex's protocol lists `acceptForSession` only for network requests, yet honors it for exact commands; `test_live_proofs.py` proof P11 verifies the pinned Codex keeps honoring it.)
 - An approved command runs outside the sandbox with the app's file and network access, which is broader than networking alone. An approved file change applies the shown diff. Review paths outside `/homeassistant` carefully since config backups and checks don't cover them, and note that `read-only` disables per-file backup instructions.
 
 **Deny, Cancel, expiration, and timeouts:**
@@ -365,7 +365,7 @@ OpenAI's Remote Control (`codex remote-control`) lets the ChatGPT app on a phone
 **Managed policy and approvals.** Commands from the ChatGPT app don't go through this page's Allow and Deny buttons. They're governed by Codex's approval card on your phone (review what will change, where, and its effect; an allowed command runs outside the sandbox), the thread's sandbox mode, and two read-only files:
 
 - `/etc/codex/requirements.toml` restricts threads to the four permission modes (`read-only` and `workspace-write` sandboxes, `on-request` approvals, `user` or `auto_review` reviewer, and `allow_managed_hooks_only = true` with no managed hooks so planted hooks in `/homeassistant` or Codex's home never run). While **Full access** is on, the app rewrites this file to add `danger-full-access` and `never`. Codex may silently fall back to `read-only` if a client asks for a disallowed setting; no warning on this page doesn't prove higher permissions were granted.
-- `/etc/codex/managed_config.toml` excludes `HA_*_CAPABILITY` from command environments regardless of thread settings. The app ships no command-prefix rules of its own, and it doesn't read or block owner `allow` rules in Codex `.rules` files.
+- `/etc/codex/managed_config.toml` excludes `HA_*_CAPABILITY` from command environments regardless of thread settings. The app ships no command-prefix rules of its own, and it doesn't read or block owner `allow` rules in Codex `.rules` files. A valid `allow` rule there can let a matching command run outside the sandbox without asking you.
 
 Remote Control is experimental upstream. If it breaks, the chat page still works.
 
@@ -475,6 +475,7 @@ In Read only turns (Read only chat mode, or Ask for approval / Approve for me wh
 - **Push guard:** Every `github_push` and every `pr_open`, `pr_comment`, `issue_open`, and `issue_comment` (title and body) runs through the push guard first and is refused if it finds a secret or forbidden path.
 - **No force/delete/tags:** `github_push` never force-pushes, deletes branches, or pushes tags.
 - **Workflow files:** GitHub refuses pushes touching `.github/workflows/*` with Contents-only access; edit workflow files on GitHub or from another machine.
+- **Names:** The push guard doesn't look for people's names, so check your files for those yourself.
 - **Allow marks:** Pushes that add `guard: allow <reason>` are refused so a task can't bypass the push guard; add those marks yourself outside the app if needed.
 
 ### Monitoring
@@ -584,11 +585,11 @@ Advanced SSH & Web Terminal 24.2.0 was tested with a restricted key for both `ro
 
 In `workspace-write` and `read-only`, network access stays blocked until you approve a specific command with **Allow once**. Run each remote step as its own short-lived command (the config above disables connection sharing and forwarding so later commands can't reuse an earlier session). Review the full command before allowing it, including preview and audit commands. **Deny** leaves the remote command unexecuted. See [Permission requests](#permission-requests).
 
-This setup doesn't enforce per-operation server policies or atomic preview transactions; your remote scripts must make sure an execution step matches what you reviewed.
+This setup doesn't enforce per-operation server policies or atomic preview transactions; your remote scripts must make sure an execution step matches what you reviewed. A separate unrestricted SSH login or administrator API token keeps its own broader access.
 
 ### Storage, backups, and removal
 
-`/data/.ssh` persists across restarts and updates, and Codex tasks can read it. Never print private keys or paste them into chat, prompts, logs, or `/homeassistant`. The app excludes `/data/.ssh` (along with `/data/github`) from Home Assistant app backups. After restoring a backup, recreate your SSH connections and revoke the old public keys on remote servers.
+`/data/.ssh` persists across restarts and updates, and Codex tasks can read it. Never print private keys or paste them into chat, prompts, logs, or `/homeassistant`. The app excludes `/data/.ssh` (along with `/data/github`) from Home Assistant app backups. After restoring a backup, recreate your SSH connections and revoke the old public keys on remote servers. Leaving these folders out of backups doesn't remove credentials that were already copied elsewhere or that are in older backups.
 
 To remove a connection, revoke its public key on the remote server, then delete its `Host` entry, key files, and unused `known_hosts` line through chat. This only uses an SSH client; no SSH server or inbound port is opened.
 
