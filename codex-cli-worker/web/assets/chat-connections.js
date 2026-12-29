@@ -570,15 +570,13 @@ poll("remote", loadRemoteControl, (rc) => (!rc || !$("settings").open ? null : r
   { whileHidden: true, onError: settingsError });
 /** Whether the last stop failed: the owner's choice is off, but the host may still run. */
 function remoteStopFailed(rc) {
-  return Boolean(rc.available && !rc.enabled && rc.state === "error");
+  return Boolean(!rc.enabled && rc.state === "error");
 }
 /** Draw one remote-control state; the buttons follow what can be done now. */
 function renderRemoteControl(rc) {
-  state.remoteAvailable = Boolean(rc.available);
   const name = rc.machine_name || rc.configured_name;
   let status = rc.message || rc.state || "Unknown";
-  if (!rc.available) status = rc.blocked_reason;
-  else if (!rc.enabled && !remoteStopFailed(rc)) status = `Off. When on, this Home Assistant shows in the ChatGPT app as “${rc.configured_name}”.`;
+  if (!rc.enabled && !remoteStopFailed(rc)) status = `Off. When on, this Home Assistant shows in the ChatGPT app as “${rc.configured_name}”.`;
   $("remote-control-status").textContent = status;
   $("remote-read-tools").textContent = rc.read_tools || "";
   showTextOrHide("remote-control-name-warning", rc.name_warning);
@@ -598,10 +596,10 @@ function renderRemoteControl(rc) {
   renderAppPairing(rc, status);
   renderRemoteControlName(rc);
   $("remote-control-start").hidden = rc.enabled;
-  $("remote-control-start").disabled = !rc.available;
   $("remote-control-stop").hidden = !rc.enabled && !remoteStopFailed(rc);
   $("remote-control-pair").hidden = !rc.enabled;
-  $("remote-control-note").hidden = !rc.available;
+  // The markup hides the note; it belongs to the section, and the sandbox risk is worth the room.
+  $("remote-control-note").hidden = false;
   $("remote-control-log").textContent = (rc.log || []).join("\n");
   $("remote-control-log-box").hidden = !(rc.log || []).length;
   document.dispatchEvent(new CustomEvent("remote-view", {detail: rc}));
@@ -680,9 +678,9 @@ function renderAppPairing(rc, status) {
   const ready = rc.enabled && ["ready", "pairing"].includes(rc.state);
   const stopFailed = remoteStopFailed(rc);
   const failed = stopFailed ||
-    (rc.enabled && rc.available && !ready && !["starting", "reconnecting"].includes(rc.state));
+    (rc.enabled && !ready && !["starting", "reconnecting"].includes(rc.state));
   // Neither ready nor failed is "starting" or "reconnecting", which the page shows as it is.
-  const word = !rc.available ? "unavailable" : stopFailed ? "not stopped" : !rc.enabled ? "off" : ready ? "on"
+  const word = stopFailed ? "not stopped" : !rc.enabled ? "off" : ready ? "on"
     : failed ? "connection error" : rc.state;
   $("app-pairing-status").textContent = status;
   $("app-pairing-new").hidden = !ready;

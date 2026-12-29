@@ -1,0 +1,7 @@
+{
+  "version": "0.7.0-beta.7",
+  "commit": "658421ed45f89891e255e1dd1a691411638f66ad",
+  "kind": "canary",
+  "result": "pass",
+  "checks": {"ci": "pass"}
+}
