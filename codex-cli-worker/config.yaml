@@ -1,6 +1,6 @@
 name: Codex for Home Assistant
 description: Run Codex CLI tasks against the Home Assistant config folder.
-version: "0.7.0-beta.3"
+version: "0.7.0-beta.6"
 slug: codex_cli_worker
 url: https://github.com/fatherdoctor/ha_codex
 image: ghcr.io/fatherdoctor/codex-cli-worker
@@ -30,10 +30,10 @@ homeassistant_api: true
 hassio_api: true
 hassio_role: manager
 backup_exclude:
-  - "*/ha-docs*"
-  - "*/ha-data*"
-  - "*/.ssh"
-  - "*/github"
+  - "data/*/ha-docs*"
+  - "data/*/ha-data*"
+  - "data/*/.ssh"
+  - "data/*/github"
   - "*/github.sock"
   - "*/chat_uploads"
   - "*/generated_images"

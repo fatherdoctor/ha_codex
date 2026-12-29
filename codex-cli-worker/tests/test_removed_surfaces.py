@@ -245,9 +245,8 @@ class HouseRulesTests(unittest.TestCase):
         docs = (WORKER.parent / "docs" / "app-reference.md").read_text()
         paragraph = next(line for line in docs.splitlines() if line.startswith("**Protected policy.**"))
         self.assertIn(paragraph + "\n\n**Who can answer.**", docs)
-        changelog = (WORKER / "CHANGELOG.md").read_text()
-        entry = next(line for line in changelog.splitlines() if line.startswith("- **No bundled house rules"))
-        self.assertIn(entry + "\n\n- **HAOS AppArmor", changelog)
+        # The changelog holds the newest version only, so the rule is for whatever stands there.
+        self.assertNotIn("\n\n\n", (WORKER / "CHANGELOG.md").read_text())
 
 
 if __name__ == "__main__":

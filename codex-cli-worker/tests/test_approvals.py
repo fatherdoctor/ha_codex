@@ -129,11 +129,16 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual([item["status"] for item in self.records], ["allowed", "denied"])
 
     def test_home_assistant_cli_cards_describe_plain_commands(self):
+        # The last row is one joined command of the built-in text: one card, shown in full, for check, reload and read-back.
         cases = (
             ("ha apps restart example_app", ("restart", "example_app"), "unavailable"),
             ("ha core check", ("check", "configuration"), "without applying"),
             ("ha core restart", ("restart", "home assistant"), "unavailable"),
             ("ha core restart && ha apps stop example_app", (), "network"),
+            ("""ha-ws '{"type":"validate_config","triggers":[],"conditions":[],"actions":[]}' | jq -e '.result, (.result | all(.valid))' """
+             """&& curl -s -X POST http://supervisor/core/api/services/automation/reload -d '{"id":"porch"}' """
+             """&& ha-ws '{"type":"automation/config","entity_id":"automation.porch"}'""",
+             ("outside the sandbox",), "network"),
         )
         for index, (command, action, effect) in enumerate(cases):
             with self.subTest(command=command):

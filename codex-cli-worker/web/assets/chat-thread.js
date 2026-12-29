@@ -118,15 +118,6 @@ function renderConfigCheck(check) {
   if (check.warnings) node.append(textNode("pre", `Warnings: ${check.warnings}`, "check-detail"));
   return node;
 }
-/** "12s", "1m 05s", or "1h 02m": how long the running exchange has taken so far. */
-function elapsedLabel(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = String(total % 60);
-  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
-  return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
-}
 /** Show the running time next to the waiting line and the step list heading. */
 function tickElapsed() {
   const activity = state.activity;
@@ -136,13 +127,6 @@ function tickElapsed() {
   for (const node of document.querySelectorAll(".elapsed")) {
     if (node.textContent !== label && (textHold.over || !textSelected(node))) node.textContent = label;
   }
-}
-/** Format the exchange's duration, or return "" when its start or end was not saved. */
-function workedLabel(turn) {
-  const started = Date.parse(turn?.started_at || "");
-  const completed = Date.parse(turn?.completed_at || "");
-  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
-  return `Worked for ${elapsedLabel(completed - started)}`;
 }
 // Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
 const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
@@ -224,6 +208,50 @@ function showRetentionWarning(warning) {
   line.hidden = !when;
   line.textContent = when ? `This chat will be deleted on ${when} unless you send a message. Pin it to keep it.` : "";
 }
+// The phone holds the chat: the ChatGPT app works in this chat's thread, so the worker records this sentence in
+// place of the raw "active writer" error, and the note below offers one button that takes the chat back.
+const PHONE_HAS_CHAT = "Remote Control has this chat.";
+const PHONE_TAKE_BACK_PRICE = "Remote Control is cut off until the host is back, after the answer here.";
+/** Whether the worker says the phone holds this chat's thread; the note with the button takes its place. */
+function phoneHolds(task) {
+  return Boolean(task?.phone_holds_chat) && task.status === "failed";
+}
+/** Build the note that stands in place of the raw active-writer error: the sentence, the button and the price. */
+function renderPhoneHolds(task) {
+  const card = textNode("div", "", "phone-holds");
+  card.setAttribute("role", "status");
+  card.append(textNode("p", task.summary || PHONE_HAS_CHAT, "phone-holds-sentence"));
+  const row = textNode("div", "", "phone-holds-actions");
+  row.append(pushButton("Take back", "choice", () => takeBackChat(task.task_id)),
+    textNode("span", PHONE_TAKE_BACK_PRICE, "phone-holds-price"));
+  card.append(row);
+  return card;
+}
+/**
+ * Take this chat back from the phone. The worker stops the host, sends the kept message and starts the host again
+ * after the answer (take_back_chat in server.py), so closing the page does not leave the phone cut off. When the
+ * host does not stop in time, the worker's sentence shows and the message stays. The worker refuses anyone but an
+ * administrator on the page, as it does for Turn off.
+ */
+async function takeBackChat(id) {
+  if (state.busy) return;
+  let failure = null;
+  state.busy = true; // Keeps the button and the message box locked, and this chat open.
+  controls();
+  showError(null);
+  try {
+    // The worker waits for the host's stop longer than the default request limit.
+    await api(`tasks/${encodeURIComponent(id)}/take-back`, {}, "POST", { limitMs: REMOTE_STOP_TIMEOUT_MS });
+    noteStarted(id);
+  } catch (error) {
+    failure = error;
+  } finally {
+    state.busy = false;
+  }
+  await selectChat(id);
+  await Promise.allSettled([loadList()]);
+  if (failure && state.id === id) showError(failure);
+}
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
@@ -236,7 +264,7 @@ function renderTask(force = false) {
     ? "In queue · not sent yet"
     : `${task.permission_required ? "Permission needed" : labels[task.status] || task.status} · ${dateLabel(task.updated_at, true)}${queued ? " · next message in queue" : ""}`;
   const signature = JSON.stringify([
-    task.turns, task.task_source, task.history_incomplete, task.status,
+    task.turns, task.task_source, task.history_incomplete, task.status, task.phone_holds_chat,
     queued && [queued.queue_id, queued.message, queued.prompt_attachments],
     state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
@@ -279,7 +307,10 @@ function renderTask(force = false) {
     const attachments = imageAttachments(turn.attachments);
     // A configuration check is an answer of its own, so an exchange that holds one is never drawn empty.
     const configCheck = renderConfigCheck(turn.config_check);
-    const hasAnswer = turn.summary || turn.details || turn.question || attachments.length || Boolean(configCheck);
+        // The phone holds the chat: for the failed turn the note below stands in place of its answer.
+    const heldTurn = phoneHolds(task) && latest;
+    const hasAnswer = !heldTurn
+      && (turn.summary || turn.details || turn.question || attachments.length || Boolean(configCheck));
     // Waiting or answered, the permission cards stand in one place: below the working lines and above the answer.
     const cards = (turn.approvals || []).map(approval => {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
@@ -343,6 +374,8 @@ function renderTask(force = false) {
     if (stopped) exchange.append(stopped);
     area.append(exchange);
   }
+  // The phone holds the chat: the note with the button stands in place of the raw active-writer error.
+  if (phoneHolds(task)) area.append(renderPhoneHolds(task));
   if (queued) renderQueued(area, task.task_id, queued);
   // The note above the message box takes its turn: it shows once nothing in this chat waits for an answer.
   setAgentsHintWaiting(hintWaits);

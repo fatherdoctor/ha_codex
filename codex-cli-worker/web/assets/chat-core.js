@@ -1,6 +1,7 @@
 "use strict";
 // The page's shared base, loaded first: the element helper, labels, state, the session and fetch helpers,
-// poll() and busyAction(), text and date helpers, the icons and the theme. It uses no name of the later files.
+// poll() and busyAction(), text and date helpers, the duration and checks helpers, the icons and the theme.
+// It uses no name of the later files.
 /** Return the page element with the given id. */
 const $ = (id) => document.getElementById(id);
 // Remote Control is paused in this version: the worker marks the page root (server.mark_remote_paused), the page
@@ -228,17 +229,19 @@ let sessionGeneration = 0;
 // passes the page is free again, the typed text stays, and a plain line says nobody knows whether the
 // request arrived. The page never sends the request again by itself.
 const REQUEST_TIMEOUT_MS = 15000;
-// Six requests are known to take longer, each named here. Two get this limit: the download of a file for
+// Seven requests are known to take longer, each named here. Two get this limit: the download of a file for
 // the share sheet (fileForShare), and the message send that carries attached files (chat-compose.js).
 const LONG_REQUEST_TIMEOUT_MS = 60000;
 // The third is the clone of a repository: the worker answers when git ends, and stops git after 300 seconds.
 const CLONE_PATH = "github/repos/clone";
 const CLONE_TIMEOUT_MS = 310000;
-// The other three wait for a Codex command of Remote Control (remote_host.py). The worker gives a new pairing
-// code 90 seconds and a stop 30 seconds. Ending a command that passed its limit takes up to 6 seconds more.
+// The other four are Remote Control requests (remote_host.py): a new pairing code, a stop, Full access, and
+// Take back. The worker gives a new pairing code 90 seconds and a stop 30 seconds;
+// ending a command that passed its limit takes up to 6 seconds more.
 const REMOTE_PAIR_TIMEOUT_MS = 110000;
-// Two stops can run back to back, each taking up to 30 seconds plus cleanup. Full access also uses
-// this limit because changing it restarts Remote Control when it is on.
+// A stop takes up to 30 seconds plus cleanup, and two can run back to back. Full access uses this limit
+// because changing it restarts Remote Control when it is on; Take back uses it for the stop its route runs
+// (chat-thread.js).
 const REMOTE_STOP_TIMEOUT_MS = 90000;
 /** The plain error of a request that reached its limit: nobody knows whether it arrived. */
 function timeoutError(limitMs) {
@@ -418,6 +421,22 @@ function dateLabel(value, full = false) {
   return full
     ? date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+/** "12s", "1m 05s", or "1h 02m": how long the running exchange has taken so far. */
+function elapsedLabel(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60);
+  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return minutes ? `${minutes}m ${seconds.padStart(2, "0")}s` : `${seconds}s`;
+}
+/** Format the exchange's duration, or return "" when its start or end was not saved. */
+function workedLabel(turn) {
+  const started = Date.parse(turn?.started_at || "");
+  const completed = Date.parse(turn?.completed_at || "");
+  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "";
+  return `Worked for ${elapsedLabel(completed - started)}`;
 }
 /** Build the small pin icon shown beside pinned chat titles. */
 /** One 24 px Material Design icon, the set Home Assistant uses, filled with the text color. */

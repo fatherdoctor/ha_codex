@@ -7,14 +7,11 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
@@ -348,24 +345,28 @@ class GuardRowsTests(unittest.TestCase):
 
 
     def test_the_backup_leaves_the_github_folder_out(self):
+        """The sign-in folder below the data folder is not in the backup; the app's own folder and its skills are."""
         lines = (WORKER / "config.yaml").read_text().split("backup_exclude:\n", 1)[1].splitlines()
         exclusions = [line.split("- ", 1)[1].strip('"') for line in lines[:lines.index(next(
             line for line in lines if not line.startswith("  - ")))]]
-        self.assertIn("*/github", exclusions)
-        with tempfile.TemporaryDirectory() as temporary:
-            data = Path(temporary) / "data"
-            for relative in ("github/credential.json", "github/state.json", "github/credential.json.tmp",
-                             "github-notes", "tasks/kept.txt"):
-                (data / relative).parent.mkdir(parents=True, exist_ok=True)
-                (data / relative).write_text("fixture")
-            buffer = io.BytesIO()
-            with tarfile.open(fileobj=buffer, mode="w") as archive:
-                archive.add(data, arcname="data", filter=lambda info: None if any(
-                    PurePosixPath(info.name).match(pattern) for pattern in exclusions) else info)
-            buffer.seek(0)
-            names = tarfile.open(fileobj=buffer).getnames()
-        self.assertIn("data/github-notes", names)
-        self.assertFalse(any(name == "data/github" or name.startswith("data/github/") for name in names), names)
+        self.assertIn("data/*/github", exclusions)
+        # The Supervisor matches the whole path on the host from the right, and does not enter a folder it leaves
+        # out. The host part in front is made up; only the part from the app's folders on is the app's.
+        data = PurePosixPath("/mnt/data/supervisor/apps/data/local_codex_cli")
+        own = PurePosixPath("/mnt/data/supervisor/apps/config/local_codex_cli")
+
+        def left_out(path):
+            """True when the Supervisor leaves this path out of the app backup."""
+            folders = [folder for folder in (path, *path.parents)
+                       if folder.is_relative_to(data) or folder.is_relative_to(own)]
+            return any(folder.match(pattern) for folder in folders for pattern in exclusions)
+
+        sign_in = data / "github"
+        self.assertTrue(left_out(sign_in), sign_in)
+        self.assertTrue(left_out(sign_in / "credential.json"), sign_in)
+        self.assertFalse(left_out(data / "github-notes"), data / "github-notes")
+        self.assertFalse(left_out(own / "github"), own / "github")
+        self.assertFalse(left_out(own / "skills" / "github"), own / "skills" / "github")
 
     def test_the_bundled_guard_is_the_kit_guard_unchanged(self):
         self.assertEqual(hashlib.sha256((WORKER / "push_guard.py").read_bytes()).hexdigest(), KIT_GUARD_SHA256)
