@@ -62,11 +62,12 @@ import name_match
 import tool_threads
 import ha_setup
 from ha_call_parts import (
-    DOMAIN_STATES, MAX_CHANGED_REPORTED, MAX_RESPONSE_BYTES, MOVING_STATES, NEGATED_GAP, NEGATION, OFF_DOMAINS,
-    ON_OFF_DOMAINS, RESPONSE_DOMAINS, RESPONSE_REQUIRED, RESPONSE_UNSUPPORTED, SERVICE_OUTCOMES,
-    answer_with_readback, changed_entities, chosen_option, contradicts_readback, dims_to_zero, expected_state,
-    needs_response, note_entry, readback_line, readback_outcome, refuses_response, response_data, state_words,
-    supervisor_data, app_fields, log_tail, readback_warning,
+    AppAnswered, DOMAIN_STATES, MAX_APP_ANSWER_BYTES, MAX_APP_FIELD_CHARS, MAX_CHANGED_REPORTED, MAX_LOG_BYTES,
+    MAX_RESPONSE_BYTES, MOVING_STATES, NEGATED_GAP, NEGATION, OFF_DOMAINS, ON_OFF_DOMAINS, READBACK_TIMEOUT_SECONDS,
+    RESPONSE_DOMAINS, RESPONSE_REQUIRED, RESPONSE_UNSUPPORTED, SERVICE_OUTCOMES, answer_with_readback,
+    changed_entities, chosen_option, contradicts_readback, dims_to_zero, expected_state, needs_response, note_entry,
+    readback_line, readback_outcome, refuses_response, response_data, state_words, supervisor_data, app_fields,
+    log_tail, readback_warning,
 )
 from ha_setup_mcp import PROMPT_TOOLS, READ_TOOLS
 from relay_reads import ATTRIBUTES, PRIVATE, fetch_states, password_state
@@ -87,8 +88,7 @@ MAX_REQUEST_BYTES = 65536
 MAX_TARGET_IDS = 50
 MAX_READBACK = 5
 CALL_TIMEOUT_SECONDS = 60
-# How long the readback waits for a service's known outcome, and how often it reads in that time.
-READBACK_TIMEOUT_SECONDS = 3.0
+# How often the readback reads while waiting up to READBACK_TIMEOUT_SECONDS.
 READBACK_POLL_INTERVAL_SECONDS = 0.2
 # The longest wait to connect for one readback; the whole read is also cut to the time left in the wait.
 READBACK_CONNECT_SECONDS = 1.0
@@ -130,12 +130,6 @@ APP_READBACK_FIELDS = ("name", "slug", "version", "version_latest", "state")
 APP_INFO_FIELDS = ("name", "slug", "description", "repository", "version", "version_latest", "update_available",
                    "state", "boot", "auto_update")
 APP_LIST_FIELDS = ("slug", "name", "repository", "version", "version_latest")
-# The longest text of one field of an app in an answer.
-MAX_APP_FIELD_CHARS = 500
-# The logs give their last bytes, up to this many.
-MAX_LOG_BYTES = 20000
-# The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
-MAX_APP_ANSWER_BYTES = 48000
 
 class CallRefused(ValueError):
     """A request the worker will not send to Home Assistant; the message says why, for Codex."""
@@ -193,15 +187,6 @@ def parse_request(arguments):
     if overlap:
         raise CallRefused("put " + ", ".join(sorted(overlap)) + " in target, not in data")
     return service, {**data, **target}
-
-
-class AppAnswered(Exception):
-    """A request to the Supervisor that gave no usable answer; it holds the answer for Codex."""
-
-    def __init__(self, answer):
-        """Keep the answer for Codex; its message is the exception's text."""
-        super().__init__(answer["message"])
-        self.answer = answer
 
 
 def this_app(slug):

@@ -15,6 +15,14 @@ RESPONSE_DOMAINS = frozenset({"script", "shell_command", "python_script"})
 RESPONSE_UNSUPPORTED = "Service does not support responses. Remove return_response from request."
 
 MAX_CHANGED_REPORTED = 50
+# How long the readback waits for a service's known outcome.
+READBACK_TIMEOUT_SECONDS = 3.0
+# The longest text of one field of an app in an answer.
+MAX_APP_FIELD_CHARS = 500
+# The logs give their last bytes, up to this many.
+MAX_LOG_BYTES = 20000
+# The list and the logs, as serialized JSON, stay below this, so the whole answer fits the bridge's 64 KiB line.
+MAX_APP_ANSWER_BYTES = 48000
 
 # Domains whose turn_on and turn_off end in "on" and "off". A scene, script or climate turn_on, and a media
 # player's turn_off (it may settle in "standby" or "idle"), have no one outcome, so their readback is read once.
@@ -195,6 +203,15 @@ def changed_entities(answer):
     return [entity for entity in ids if isinstance(entity, str)][:MAX_CHANGED_REPORTED]
 
 
+class AppAnswered(Exception):
+    """A request to the Supervisor that gave no usable answer; it holds the answer for Codex."""
+
+    def __init__(self, answer):
+        """Keep the answer for Codex; its message is the exception's text."""
+        super().__init__(answer["message"])
+        self.answer = answer
+
+
 def supervisor_data(response):
     """Return the data object of a Supervisor answer, or raise AppAnswered when it has none."""
     try:
@@ -221,7 +238,6 @@ def log_tail(raw):
     while len(json.dumps(text)) > MAX_APP_ANSWER_BYTES:
         text, cut = text[len(text) // 8 + 1:], True
     return text, cut
-
 
 
 def readback_warning(rows, expected):
