@@ -794,6 +794,7 @@ class LiveExchangeTests(unittest.TestCase):
         for helpers in (self.get("/tasks/task")["task"]["helpers"], self.get("/tasks/task/activity")["helpers"]):
             self.assertEqual(sorted(helpers["turns"]), ["worker-turn-1", "worker-turn-2"])
             self.assertEqual([entry["child_id"] for entry in helpers["turns"]["worker-turn-1"]], [child])
+        self.assertEqual(self.helper_rows("other"), {"revision": 0, "turns": {}})
 
     def start_one_helper(self, task_id: str, *, fresh: bool = True, refuse_interrupt: bool = False) -> LiveCodex:
         """Run one message of `task_id` on a process that holds its turn open and spawns one helper, and return it."""
@@ -811,25 +812,21 @@ class LiveExchangeTests(unittest.TestCase):
         runner.start()
         self.wait_for(lambda: any(c["addressable"] for rows in self.helper_rows(task_id)["turns"].values() for c in rows))
         return self.spawned[-1]
-
     def helper_row(self, task_id: str) -> dict:
         """The one row of the one helper of one chat, as the API sends it."""
         (row,) = [child for rows in self.helper_rows(task_id)["turns"].values() for child in rows]
         return row
-
     def press(self, task_id: str, child_id: str, revision: object = 0, *, credentials: bool = True) -> tuple[int, dict]:
         """One press of the page on one helper, as (status, body). With no credentials the route refuses it."""
         headers = {"Authorization": f"Bearer {server.api_token()}"} if credentials else {}
         response = server.app.test_client().post(f"/tasks/{task_id}/helpers/{child_id}/stop",
                                                 json={"revision": revision}, headers=headers)
         return response.status_code, json.loads(response.get_data())
-
     def stop_with_no_credentials(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("unauthorized")
         status, _body = self.press("unauthorized", live.children[0][0], self.helper_row("unauthorized")["revision"],
                                    credentials=False)
         return (status,), live.interrupts()
-
     def stop_a_helper_of_another_chat(self) -> tuple[tuple, tuple]:
         """A helper of one chat named on another: this chat started no such helper, so nothing of either stops."""
         live = self.start_one_helper("chat-a")
@@ -838,13 +835,11 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertFalse(body["ok"], "the press named a helper of another chat")
         self.assertEqual([self.helper_row(chat)["status"] for chat in ("chat-a", "chat-b")], [RUNNING, RUNNING])
         return (status,), live.interrupts()
-
     def stop_the_same_run_twice(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("twice")
         child, revision = live.children[0][0], self.helper_row("twice")["revision"]
         # The row before the helper's turn started, then the run itself, then that run again while the stop waits.
         return tuple(self.press("twice", child, at)[0] for at in (revision - 1, revision, revision)), live.interrupts()
-
     def stop_a_helper_whose_run_ended(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("ended")
         child, turn = live.children[0]
@@ -853,7 +848,6 @@ class LiveExchangeTests(unittest.TestCase):
         status, body = self.press("ended", child, self.helper_row("ended")["revision"])
         self.assertFalse(body["ok"], "the press named a run that had ended")
         return (status,), live.interrupts()
-
     def stop_one_helper_while_its_chat_runs(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("running")
         self.start_one_helper("beside", fresh=False)  # Another chat on the same process, with a helper of its own.
@@ -872,14 +866,12 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(server.tasks["running"]["status"], "running")
         self.assertEqual((server.tasks["beside"]["status"], self.helper_row("beside")["status"]), ("running", RUNNING))
         return (status,), live.interrupts()
-
     def start_detached_helper(self, task_id: str) -> LiveCodex:
         """As start_one_helper, and then the message ends: its helper still runs, with no session on the chat."""
         live = self.start_one_helper(task_id)
         live.answer(*next((th, t) for t, th in live.open_turns.items() if not th.startswith("live-child-")))
         self.wait_for(lambda: self.host.chat(task_id).session is None)
         return live
-
     def stop_one_helper_after_the_message_detached(self) -> tuple[tuple, tuple]:
         live = self.start_detached_helper("detached")
         child, revision = live.children[0][0], self.helper_row("detached")["revision"]
@@ -889,7 +881,6 @@ class LiveExchangeTests(unittest.TestCase):
                           self.helper_row("detached")["status"]),
                          (200, STOPPING, child, live.methods("turn/interrupt")[0]["id"], STOPPING))
         return (status,), live.interrupts()
-
     def stop_one_helper_when_codex_rejects_it(self) -> tuple[tuple, tuple]:
         """Codex answers the interrupt with an error after the message detached: the page may press again."""
         live = self.start_detached_helper("rejected")
@@ -921,6 +912,14 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual((status, body["error"]), (409, server.HELPER_STOP_GONE))
         return (status,), live.interrupts()
 
+    def stop_a_helper_absent_from_the_current_map(self) -> tuple[tuple, tuple]:
+        live = self.start_one_helper("unmapped")
+        child = live.children[0][0]
+        with server.lock:
+            self.host.chat("unmapped").child_turns.pop(child)
+        status, _ = self.press("unmapped", child, self.helper_row("unmapped")["revision"])
+        return (status,), live.interrupts()
+
     def test_the_stop_of_one_helper(self):
         """One table over the real route and the writes the process got: every press one makes on one helper."""
         self.addCleanup(lambda: [runner.join(10) for runner in self.runners])  # None outlives the patches of it.
@@ -935,6 +934,7 @@ class LiveExchangeTests(unittest.TestCase):
             ("a stale press, then two of the same run", self.stop_the_same_run_twice, (409, 200, 409), one),
             ("a helper whose run ended", self.stop_a_helper_whose_run_ended, (409,), ()),
             ("a helper whose connection is gone", self.stop_a_helper_whose_connection_is_gone, (409,), ()),
+            ("a helper absent from the current map", self.stop_a_helper_absent_from_the_current_map, (409,), ()),
             ("one helper while the chat runs", self.stop_one_helper_while_its_chat_runs, (200,), one),
             ("one helper after the message detached", self.stop_one_helper_after_the_message_detached, (200,), one),
             ("not sent, then a retry", self.stop_one_helper_when_the_interrupt_did_not_go_out, (502, 200), one),

@@ -9073,9 +9073,11 @@ def stop_one_helper(task_id: str, child_id: str, revision: int) -> tuple[int, di
     if connection is None or getattr(connection, "generation", -1) < 0:
         # The connection writes to no process, so an interrupt could not go out and a retry could never work.
         return 409, {"ok": False, "error": HELPER_STOP_GONE}
-    # The map is the source of the turn. The row's own notice is the fallback for when the map holds no entry for it:
-    # a session on a process of its own holds none, and pause clears the host's.
-    turn_id = child_turn_now(connection, task_id, child_id) or row.turn
+    # The shared map is authoritative; a session on its own has no map and uses the row's notice.
+    turn_id = child_turn_now(connection, task_id, child_id)
+    if isinstance(connection, codex_host.CodexHost) and not turn_id:
+        return 409, {"ok": False, "error": HELPER_STOP_IDLE}
+    turn_id = turn_id or row.turn
     # The id of this one interrupt on the wire. The tracker holds it with the mark, so the reply still resolves after
     # the message that started the helper detached, and a late reply to an earlier press does not touch this one.
     request_id = f"{helper_activity.STOP_REQUEST}{uuid.uuid4().hex}"
