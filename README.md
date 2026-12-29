@@ -35,8 +35,8 @@ on a test Home Assistant first.
 - Codex is told to save the earlier copy of a file before it changes it, and the chat lists the copies it saved. A
   copy can be missing, and `secrets.yaml` and the files under `.storage` (dashboards kept there too) are never
   copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
-- After a change to YAML, the app asks Home Assistant to check the configuration, unless you turned that option off
-  or Home Assistant cannot run the check. The chat says which ([Validation](docs/app-reference.md#validation)).
+- After a change to YAML, Codex runs Home Assistant's configuration check itself. The app runs no check of its own
+  when a turn ends ([Validation](docs/app-reference.md#validation)).
 - The Codex program is pinned and never updates itself.
 
 ## Quick start
