@@ -19,6 +19,23 @@ ANSWER_MAX_LENGTH = 20000
 # One Markdown code fence around the whole answer, with an optional language name such as json.
 OLD_ANSWER_FENCE = re.compile(r"```[A-Za-z]*\n(.*)\n```", re.DOTALL)
 
+# What the page reads when Codex stopped before it wrote the answer: one plain sentence, and nothing technical.
+STOPPED_BEFORE_ANSWER = "Codex stopped before it wrote an answer."
+
+
+def run_log_tail(final_file: Path) -> str:
+    """Return the last 2000 characters of the run's codex.log beside the answer file, or "" without one.
+
+    A log that cannot be read, such as a folder of that name, leaves the details empty as an absent one does.
+    """
+    log_file = final_file.parent / "codex.log"
+    try:
+        if log_file.exists():
+            return log_file.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
+    except OSError:
+        pass
+    return ""
+
 
 def old_style_answer(text: str) -> dict[str, Any] | None:
     """Return a JSON answer in the form of FINAL_RESPONSE_SCHEMA, or None for any other text.
@@ -42,17 +59,16 @@ def old_style_answer(text: str) -> dict[str, Any] | None:
 def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
     """Return Codex's final answer from its output file, or a stand-in when the file is missing.
 
-    The answer is plain text, or for an older thread a JSON object (old_style_answer).
+    The answer is plain text, or for an older thread a JSON object (old_style_answer). Without an answer
+    file the summary is one plain sentence (STOPPED_BEFORE_ANSWER) and the details keep the log tail,
+    whatever the exit code. A written answer keeps its own text as the summary, and its details keep the
+    log tail only when the exit code is not zero.
     """
     if not final_file.exists():
-        log_tail = ""
-        log_file = final_file.parent / "codex.log"
-        if log_file.exists():
-            log_tail = log_file.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
         return {
             "status": "failed" if returncode else "completed",
-            "summary": f"Codex exited before writing the final response file (returncode={returncode}).",
-            "details": log_tail or f"returncode={returncode}",
+            "summary": STOPPED_BEFORE_ANSWER,
+            "details": run_log_tail(final_file),
         }
     raw = final_file.read_text(encoding="utf-8", errors="replace").strip()
     old_style = old_style_answer(raw)
@@ -61,7 +77,7 @@ def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
     return {
         "status": "failed" if returncode else "completed",
         "summary": raw[:ANSWER_MAX_LENGTH] or "Codex finished without an answer.",
-        "details": f"returncode={returncode}" if returncode else "",
+        "details": run_log_tail(final_file) if returncode else "",
     }
 
 

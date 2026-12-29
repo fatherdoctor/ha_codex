@@ -494,8 +494,8 @@ class StatusCallTests(unittest.TestCase):
         ask = server.status_call(ASK)
         other_ask = {**ask, "question": "Which one?", "choices": []}
         failure = server.status_call(FAIL)
-        worker_failure = {"status": "failed", "summary": "Codex exited before writing the final response file.",
-                          "details": "returncode=1"}
+        worker_failure = {"status": "failed", "summary": "Codex stopped before it wrote an answer.",
+                          "details": ""}
 
         self.assertEqual(server.apply_status_calls(worker_failure, [failure, ask]), (worker_failure, ""))
         final, reason = server.apply_status_calls(answer, [ask, failure, other_ask])
@@ -525,15 +525,68 @@ class StatusCallTests(unittest.TestCase):
             self.assertEqual(server.parse_final(final_file, 0), old)
 
     def test_a_non_zero_exit_code_fails_the_answer_and_names_the_code(self):
-        """A timeout or a broken exchange passes a non-zero code; the answer is then failed, also without a file."""
+        """A timeout or a broken exchange passes a non-zero code; the answer is then failed, also without a file.
+
+        The stand-in no longer names the code (0.8): it says in plain words that Codex stopped before it
+        answered, and without a log its details stay empty.
+        """
         with tempfile.TemporaryDirectory() as folder:
             final_file = Path(folder) / "final.json"
             missing = server.parse_final(final_file, -1)
-            self.assertEqual(missing["status"], "failed")
-            self.assertIn("returncode=-1", missing["summary"])
+            self.assertEqual(missing, {"status": "failed",
+                                       "summary": "Codex stopped before it wrote an answer.", "details": ""})
             final_file.write_text("Partly done.")
+            failed = server.parse_final(final_file, 1)
+            self.assertEqual(failed, {"status": "failed", "summary": "Partly done.", "details": ""})
+            self.assertNotIn("returncode", failed["details"])
+
+    def test_a_written_answer_keeps_the_log_tail_only_when_the_exit_code_is_not_zero(self):
+        """A written answer that failed keeps the run's log tail in its details; a clean answer keeps none."""
+        with tempfile.TemporaryDirectory() as folder:
+            final_file = Path(folder) / "final.json"
+            final_file.write_text("Partly done.", encoding="utf-8")
+            (Path(folder) / "codex.log").write_text("the run stopped\n", encoding="utf-8")
+            self.assertEqual(server.parse_final(final_file, 1)["details"], "the run stopped")
+            self.assertEqual(server.parse_final(final_file, 0)["details"], "")
+
+    def test_a_log_that_cannot_be_read_leaves_the_details_empty(self):
+        """A folder named codex.log cannot be read; the answer, failed or missing, keeps its plain words."""
+        with tempfile.TemporaryDirectory() as folder:
+            final_file = Path(folder) / "final.json"
+            final_file.write_text("Partly done.", encoding="utf-8")
+            (Path(folder) / "codex.log").mkdir()
             self.assertEqual(server.parse_final(final_file, 1),
-                             {"status": "failed", "summary": "Partly done.", "details": "returncode=1"})
+                             {"status": "failed", "summary": "Partly done.", "details": ""})
+            self.assertEqual(server.parse_final(Path(folder) / "gone.json", 1),
+                             {"status": "failed", "summary": "Codex stopped before it wrote an answer.",
+                              "details": ""})
+
+    def test_a_missing_answer_file_says_it_plainly_with_and_without_a_log(self):
+        """Codex stopped before it answered: one plain sentence of at most 12 words and no "returncode" or
+        "response file"; the log tail stays in the details for the person who wants it, and nothing technical
+        goes there without one.
+        """
+        plain = "Codex stopped before it wrote an answer."
+        cases = [
+            ("without a log", 1, None, {"status": "failed", "summary": plain, "details": ""}),
+            ("with a log", 1, "the run stopped after the second command\n",
+             {"status": "failed", "summary": plain, "details": "the run stopped after the second command"}),
+            ("without a log, a clean exit", 0, None, {"status": "completed", "summary": plain, "details": ""}),
+            ("with a log, a clean exit", 0, "the run stopped\n",
+             {"status": "completed", "summary": plain, "details": "the run stopped"}),
+        ]
+        for name, returncode, log, expected in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                final_file = Path(folder) / "final.json"
+                if log is not None:
+                    (Path(folder) / "codex.log").write_text(log, encoding="utf-8")
+                answer = server.parse_final(final_file, returncode)
+                self.assertEqual(answer, expected)
+                self.assertLessEqual(len(plain.split()), 12)
+                self.assertNotIn("returncode", answer["summary"])
+                self.assertNotIn("response file", answer["summary"].lower())
+                if log is None:  # without a log the details say nothing technical
+                    self.assertNotIn("returncode", answer["details"])
 
     def test_an_example_of_the_old_answer_inside_a_plain_answer_stays_plain(self):
         """Only a whole answer is read as an old JSON answer, so an example of one does not set the status."""
