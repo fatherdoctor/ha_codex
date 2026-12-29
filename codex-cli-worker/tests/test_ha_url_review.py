@@ -57,7 +57,7 @@ class ReviewTests(unittest.TestCase):
         with patch.dict(os.environ,{'SUPERVISOR_TOKEN':'x'*40}):env=server.codex_env()
         self.assertEqual(env['HA_TOKEN'],env['SUPERVISOR_TOKEN'])
         paragraph=next(x for x in docs.split('\n\n') if x.startswith('Codex uses the Home Assistant MCP server first.'))
-        for fact in (f"`HA_URL` to `{env['HA_URL']}`",'`SUPERVISOR_TOKEN`','`HA_TOKEN` and `ha_url` options have\nno effect'):
+        for fact in (f"`HA_URL` to `{env['HA_URL']}`",'`SUPERVISOR_TOKEN`','`HA_TOKEN` and `ha_url` options have no effect'):
             with self.subTest(fact=fact):self.assertIn(fact,paragraph)
         # The long option description moved to DOCS.md above; the label stays as upstream had it.
         self.assertEqual(yaml.safe_load((ROOT/'translations/en.yaml').read_text())['configuration']['ha_url']['name'],'Home Assistant API URL')

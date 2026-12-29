@@ -1,5 +1,5 @@
 name: Codex for Home Assistant
-description: Run Codex CLI tasks against the Home Assistant config folder.
+description: Chat with Codex in Home Assistant to explain your setup or update your configuration.
 version: "0.7.0"
 slug: codex_cli_worker
 url: https://github.com/fatherdoctor/ha_codex
