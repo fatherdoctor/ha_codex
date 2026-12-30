@@ -21,6 +21,14 @@ from worker_constants import (
 from worker_state import WorkerState
 
 
+def exchange_failure_summary(error: Exception) -> str:
+    """Show the retry warning without publishing arbitrary transport errors."""
+    warning = "the message may have run, so check the chat's history before sending it again."
+    if warning in str(error):
+        return "The Codex exchange could not finish; " + warning
+    return "The Codex exchange could not finish."
+
+
 class Cancelled(Exception):
     """The owner stopped the exchange. run_task ends at once and publishes nothing: the cancel route has done that."""
 
@@ -582,7 +590,7 @@ class MessageRun:
                 task_id,
                 lifecycle_error,
                 session_id=session_holder.get("session_id") or session_id,
-                summary="The Codex exchange could not finish.",
+                summary=exchange_failure_summary(lifecycle_error),
                 detail_prefix="Codex permission connection failed",
             )
             return
@@ -633,7 +641,7 @@ class MessageRun:
         elif lifecycle_error is not None:
             reason = self._redact(str(lifecycle_error))
             final["status"] = "failed"
-            final["summary"] = "The Codex exchange could not finish."
+            final["summary"] = exchange_failure_summary(lifecycle_error)
             final["question"] = ""
             final["details"] = "\n\n".join(part for part in (str(final.get("details") or "").strip(), reason) if part)
         elif returncode != 0 and final.get("status") in {"completed", "needs_input"}:

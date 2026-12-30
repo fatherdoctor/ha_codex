@@ -684,6 +684,8 @@ class MessageSession:
                 # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
                 # sentence for the page; the raw error goes to the task log only.
                 raise self._phone_holds_exc()(exc) from exc
+            if isinstance(exc, codex_host.ThreadLoadTimeout) and not shared:
+                raise self._launch_refused_exc()(exc, "The Codex exchange could not finish.") from exc
             if shared:
                 raise self._launch_refused_exc()(exc, SHARED_NOT_READY) from exc
             self._write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "

@@ -27,7 +27,7 @@ LIVE_CHATS_MAX = 3
 # Added to the process arguments: a thread unloads as soon as the host unsubscribes from it.
 UNLOAD_ARGS = ["--config", "thread_unload_delay_secs=0"]
 
-REPLY_TIMEOUT = 30.0  # No reply to a host request in this time counts as a crash.
+REPLY_TIMEOUT = 30.0  # Time to wait for a host request before handling a timeout.
 READY_TIMEOUT = 60.0  # A woken chat's tool programs must be ready in this time, or the wake fails.
 INTERRUPT_TIMEOUT = 10.0  # A canceled turn must complete in this time, or a restart is due.
 ENDED_POLL = 1.0  # How often wait_ended looks again at a turn that nothing has reported as ended.
@@ -189,7 +189,7 @@ class HostChats:
 
         thread_params are those of thread/start, or of thread/resume when the chat has a thread. tool_names are the
         tool programs that must be ready before the chat is live. A wake holds the wake lock for up to
-        reply_timeout (the thread request) plus ready_timeout (the tool programs), and longer when it first pauses
+        reply_timeout (plus a short probe on timeout) plus ready_timeout (the tool programs), and longer when it first pauses
         another chat, so a page request that calls it (select) can wait that long.
 
         When the thread loaded but its tool programs failed or were not ready in time, the thread is paused again
@@ -208,6 +208,7 @@ class HostChats:
             if victim:
                 self._pause_locked_out(victim, idle_only=True)
             with self.lock:
+                self._chat_activity += 1
                 self._tool_status = {}
                 params = dict(thread_params)
                 if chat.thread_id:

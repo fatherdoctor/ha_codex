@@ -385,10 +385,10 @@ class ProcessTests(HostTest):
             self.clock.now += codex_host.CRASH_WINDOW
         self.assertTrue(self.host.ready_for_message())
 
-    def test_no_reply_to_a_host_request_is_a_crash(self) -> None:
+    def test_a_process_that_answers_nothing_is_a_crash(self) -> None:
         self.start()
         session = self.begin("chat-a")
-        self.codex.silent.add("thread/start")
+        self.codex.handle = lambda message: None
         with self.assertRaises(HostError):
             self.wake("chat-b")
         self.assertTrue(session.failed)
