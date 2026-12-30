@@ -281,16 +281,18 @@
     list.value = selected;
     showTargetNote();
   }
+  /** Where a run of a schedule with a chat goes, as the worker decides it; the summary and More options both say it. */
+  const CHAT_RULE = "Each run uses the chat while it can continue. If the chat is deleted or archived, or cannot continue, the run opens a new chat.";
   function showTargetNote() {
     const target = el("schedule-chat").selectedOptions[0];
     const [answers, note] = !target.value ? ["Each run opens a new chat", "The chat has the name of the schedule."]
       : target.dataset.gone ? ["The next run opens a new chat", "This chat was not found."]
-        : elsewhere(target.value) ? ["Answers come to another chat", "Runs in, under More options, names that chat."]
-          : ["Answers come to this chat", "It never opens a new one."];
+        : elsewhere(target.value) ? ["Answers come to another chat", `${CHAT_RULE} Runs in, under More options, names the chat.`]
+          : ["Answers come to this chat", CHAT_RULE];
     el("schedule-answers").textContent = answers;
     el("schedule-answers-note").textContent = note;
     el("schedule-chat-note").textContent = target.value
-      ? "Each run is the next message in this chat. If the chat is deleted or archived, or cannot continue, the run starts a new chat, and later runs continue there. While this chat is working, the run waits."
+      ? `${CHAT_RULE} Later runs then continue in the new chat. While the chat is working, the run waits.`
       : "Each run starts a new chat named for the schedule.";
   }
   /** False for a proposal with a masked prompt: the worker refuses its approval. True for every other schedule. */
