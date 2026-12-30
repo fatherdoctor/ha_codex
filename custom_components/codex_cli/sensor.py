@@ -183,9 +183,15 @@ class CodexAuthSensor(_CodexSensor):
         super().__init__(coordinator, entry, "auth_status")
 
     @property
-    def native_value(self) -> str:
-        """Return "logged_in", "auth_file_present" (saved credentials that fail the login check) or "not_logged_in"."""
+    def native_value(self) -> str | None:
+        """Return "logged_in", "auth_file_present" (saved credentials that fail the login check) or "not_logged_in".
+
+        None (unknown) when the worker's check did not finish. An older worker sends no status_known; its answer
+        is then read from the other fields alone.
+        """
         login = (self.coordinator.data or {}).get("codex_login") or {}
+        if login.get("status_known") is False:
+            return None
         if login.get("status_ok"):
             return "logged_in"
         if login.get("has_auth_file"):

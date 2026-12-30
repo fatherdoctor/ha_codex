@@ -143,21 +143,32 @@ def codex_login_status(worker: WorkerNames) -> dict[str, Any]:
 
     `server_check` says what OpenAI last answered for the current auth.json: "ok", "rejected" or
     "unchecked". The answer comes from the usage read and from task errors, so this never calls out.
+    A refusal by OpenAI is an answer too, so it stands also when the local check did not finish.
     """
     result = worker.codex_local_login_status()
     server = sign_in_server_state(worker)
     result["server_check"] = server["result"]
     result["server_checked_at"] = server["checked_at"]
-    if result["status_ok"] and server["result"] == "rejected":
+    if server["result"] == "rejected" and (result["status_ok"] or sign_in_unknown(result)):
         result["status_ok"] = False
+        result["status_known"] = True
         result["message"] = SIGN_IN_EXPIRED_MESSAGE
     return result
 
 
+def sign_in_unknown(login: dict[str, Any]) -> bool:
+    """Return True when the sign-in check did not finish, so its `status_ok` of false does not mean signed out."""
+    return login.get("status_known") is False
+
+
 def codex_local_login_status(worker: WorkerNames) -> dict[str, Any]:
-    """Ask the Codex CLI whether it is logged in; return that, whether auth.json exists, and the CLI's message."""
+    """Ask the Codex CLI whether it is logged in; return that, whether auth.json exists, and the CLI's message.
+
+    `status_known` says whether the check finished. It is false after a timeout, an error or a check that a
+    signal stopped; `status_ok` is false then too, but it says nothing about the sign-in.
+    """
     auth_file = worker.paths.codex_home / "auth.json"
-    result = {"has_auth_file": auth_file.exists(), "status_ok": False, "message": ""}
+    result = {"has_auth_file": auth_file.exists(), "status_ok": False, "status_known": False, "message": ""}
     codex = worker.codex_binary_path()
     if not codex:
         result["message"] = "codex binary not found"
@@ -172,6 +183,7 @@ def codex_local_login_status(worker: WorkerNames) -> dict[str, Any]:
             timeout=20,
         )
         result["status_ok"] = proc.returncode == 0
+        result["status_known"] = proc.returncode >= 0
         result["message"] = worker.redact((proc.stdout or proc.stderr or "").strip())
     except Exception as exc:
         result["message"] = str(exc)
@@ -441,7 +453,11 @@ def run_codex_device_login(worker: WorkerNames, login_id: str) -> None:
     reader.start()
     returncode = proc.wait()
     reader.join(timeout=5)
-    signed_in = returncode == 0 and worker.codex_login_status().get("status_ok")
+    signed_in = False
+    if returncode == 0:
+        # Codex reported success. Only a check that finished can say otherwise.
+        login = worker.codex_login_status()
+        signed_in = bool(login.get("status_ok")) or sign_in_unknown(login)
     # Decide and record the outcome under one lock, so a Cancel or a new sign-in cannot slip in between.
     with worker.state.auth_lock:
         # "Get a new code" cancels this sign-in and starts the next at once; that one's process and
@@ -574,7 +590,8 @@ def auto_start_login_if_needed(worker: WorkerNames) -> None:
     """At start, refresh the usage status when signed in; otherwise point to the sign-in steps without starting one.
 
     A one-time code works for a few minutes and only while the sign-in that printed it runs, so a code made
-    at start was often stale before anyone opened the app. The owner starts a sign-in when ready.
+    at start was often stale before anyone opened the app. The owner starts a sign-in when ready. A check that
+    did not finish posts no notice, because the owner may well be signed in.
     """
     try:
         worker.paths.auto_sign_in_mark.unlink(missing_ok=True)
@@ -585,6 +602,9 @@ def auto_start_login_if_needed(worker: WorkerNames) -> None:
     if status.get("status_ok"):
         worker.update_auth_state(status="authenticated", message=status.get("message", ""))
         worker.refresh_usage_status_async(force=False)
+        return
+    if sign_in_unknown(status):
+        print("The Codex sign-in check did not finish; whether Codex is signed in is not known yet.", flush=True)
         return
     print("Codex is not authenticated; waiting for the owner to start a sign-in.", flush=True)
     # The sign-in page starts with the ChatGPT setting, not a code, so the notice points to the page and
