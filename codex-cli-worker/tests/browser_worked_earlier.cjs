@@ -15,15 +15,43 @@ const WORKED = /^Worked for (?:(\d+)m )?(\d+)s$/;
 // The fixture answers a message that starts with "Ask me" with a question and two choices.
 const ASKED = 'Ask me before you remove the duplicate automation.';
 
+/**
+ * Write a message and press Send message. Right after an exchange the button reads "Add message to queue" until the
+ * page has read the list again, so wait for its own name first. If that never comes, the error says what the page holds.
+ */
+async function send(page, text) {
+  await page.locator('#message').fill(text);
+  try {
+    await page.waitForFunction(() => {
+      const button = document.getElementById('send');
+      return !button.disabled && button.getAttribute('aria-label') === 'Send message';
+    });
+  } catch (error) {
+    const seen = await page.evaluate(() => ({
+      label: document.getElementById('send').getAttribute('aria-label'),
+      disabled: document.getElementById('send').disabled,
+      text: document.getElementById('message').value,
+      notice: document.getElementById('notice').textContent,
+      error: document.getElementById('error').textContent,
+      chat: state.id, status: state.task?.status, canContinue: state.task?.can_continue,
+      working: [...state.activeIds], full: state.full, waiting: state.queue.length,
+      busy: state.busy, loading: state.loading, settingsBusy: state.settingsBusy, options: Boolean(state.catalog),
+    }));
+    throw new Error(`Send message did not come back for "${text}": ${JSON.stringify(seen)}`, {cause: error});
+  }
+  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+}
+
 /** Send a message in the open chat and wait until its exchange ends with a closed "Worked for" line. */
 async function sendAndFinish(page, text) {
-  await page.locator('#message').fill(text);
-  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+  // Counted before the press: the new exchange can be drawn before a count that comes after it.
+  const before = await page.locator('.exchange').count();
+  await send(page, text);
   await page.waitForFunction(count => {
     const last = document.querySelectorAll('.exchange')[count - 1];
     const toggle = document.querySelector('#activity .activity-toggle');
     return last && last.querySelector('.answer') && /^Worked for \d+s$/.test(toggle?.textContent || '');
-  }, await page.locator('.exchange').count() + 1);
+  }, before + 1);
 }
 
 async function checkWidth(browser, width, height) {
@@ -135,8 +163,7 @@ async function checkQuestion(browser, width, height) {
   await page.goto(base);
   await page.locator('.chat-row').first().waitFor();
   await page.locator('#new-chat').evaluate(el => el.click());
-  await page.locator('#message').fill(ASKED);
-  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+  await send(page, ASKED);
   const choices = page.locator('#messages .choices .choice');
   await choices.first().waitFor();
   const latest = page.locator('#activity .activity-toggle').filter({hasText: WORKED});
