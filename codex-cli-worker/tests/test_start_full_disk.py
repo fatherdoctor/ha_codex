@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,6 +13,9 @@ import pytest
 
 from app_folders import isolated_app_folders
 from test_server import server
+
+import retention
+from worker_constants import RETENTION_TIMES_NAME
 
 
 @pytest.mark.parametrize(
@@ -60,6 +64,16 @@ def run_start(monkeypatch, capsys, failure, available, error):
     }), encoding="utf-8")
     backup = folder / server.SNAPSHOT_FILE
     backup.touch()
+    # A chat past its age whose warning is over, and a recent pass, so this start's pass may delete it.
+    expired = server.get_task_dir("expired-chat")
+    expired.mkdir(parents=True)
+    (expired / "task.json").write_text(json.dumps({
+        "task_id": expired.name, "status": "completed", "created_at": "2000-01-01T00:00:00+00:00",
+        retention.WARNED_SINCE: "2000-01-02T00:00:00+00:00",
+    }), encoding="utf-8")
+    server.paths.data_root.mkdir(parents=True, exist_ok=True)
+    (server.paths.data_root / RETENTION_TIMES_NAME).write_text(
+        json.dumps({"last_pass": time.time()}), encoding="utf-8")
     page_server = Mock()
     monkeypatch.setattr(server.app, "run", page_server)
     statvfs = os.statvfs
@@ -109,6 +123,8 @@ def run_start(monkeypatch, capsys, failure, available, error):
     assert notice in page.get_data(as_text=True)
     assert capsys.readouterr().out.splitlines().count(notice) == 1
     assert not backup.exists()
+    # With unreadable schedules the pass deletes no chat: one of them may still be in use.
+    assert expired.exists() == (failure == "database")
     for serve in sockets:
         serve.assert_not_called()
     chat = client.get("/tasks/saved-chat", **ingress)
