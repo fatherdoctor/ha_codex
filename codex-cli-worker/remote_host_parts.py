@@ -336,7 +336,11 @@ class SharedHost(codex_host.CodexHost):
                     self._note(method, params)
                 session = self._session_for(params)
                 if session is None:
-                    if method in ("item/started", "item/completed") and not self.chat_for_thread(remote_host.codex_host._thread_of(params)):
+                    # _deliver does not see this item, so note it here: a helper can start a helper after the chat was
+                    # left. An item on the chat's own thread can be of another client's turn, so it is not noted.
+                    thread_id = remote_host.codex_host._thread_of(params)
+                    chat = self.chats.get(self.chat_for_thread(thread_id))
+                    if method in ("item/started", "item/completed") and (chat is None or chat.thread_id != thread_id):
                         self._note(method, params)
                     return
                 if self._early_needed(session, params):

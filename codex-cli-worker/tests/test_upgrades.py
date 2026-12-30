@@ -1,4 +1,8 @@
-"""An update from 0.6.0 keeps the chats, the schedules, the options, the sign-in and the waiting messages.
+"""An update from 0.6.0 or 0.7.1 keeps the chats, the schedules, the options, the sign-in and the waiting messages.
+
+fixtures/upgrade-071.json holds what a busy 0.7.1 install has saved before the first start of this version: two open
+questions with a follow-up behind each, the last model and mode, and an Approve for me schedule with its runs. Its
+@<n>m@ becomes the time n minutes before the test. UpdateFrom071 starts twice on it. The rest is about 0.6.0:
 
 fixtures/data_0_6_0.json holds the files that 0.6.0 leaves in /data, one key for each file, with invented content.
 Its @CREATED@ and @COMPLETED@ become times just before the test runs, and the schedules database is made here with
@@ -11,12 +15,13 @@ What 0.7 stores and 0.6.0 did not has its own cases: new options, new chat and q
 mode, the deletion note, the wider schedule modes, the skills folder and the chosen working folder. The last case goes
 back by restoring the backup from before the update, and then updates again.
 
-Not covered: the Supervisor's own check of the option values, a real 0.6.0 image replaced by a newer one, and the code
-of 0.6.0 itself on the restored data.
+Not covered: the Supervisor's own check of the option values, a real older image replaced by a newer one, a real sign-in,
+and the code of 0.6.0 itself on the restored data.
 """
 import contextlib
 import io
 import json
+import re
 import secrets
 import shutil
 import sqlite3
@@ -25,7 +30,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from app_folders import isolated_app_folders
@@ -59,6 +64,8 @@ CREATE TABLE runs (id TEXT PRIMARY KEY, schedule_id TEXT, task_id TEXT NOT NULL,
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version=4;
 """
+FIXTURE_071 = FIXTURE.with_name("upgrade-071.json")
+SCHEDULES_0_7_1 = SCHEDULES_0_6_0  # The tables are still version 4.
 
 
 def next_seven_o_clock() -> float:
@@ -68,8 +75,8 @@ def next_seven_o_clock() -> float:
     return (due if due > now else due + timedelta(days=1)).timestamp()
 
 
-class UpdateFrom060(unittest.TestCase):
-    """The start steps and the API of this version, on the data folder of a 0.6.0 install."""
+class UpdateCase(unittest.TestCase):
+    """The start steps and the API of this version, on the data folder that a subclass writes in write_data()."""
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -95,29 +102,21 @@ class UpdateFrom060(unittest.TestCase):
         self.data = server.paths.data_root
         self.write_data()
 
-    def write_data(self):
-        """Write the data folder as 0.6.0 left it."""
-        now = datetime.now(timezone.utc).replace(microsecond=0)
-        text = FIXTURE.read_text(encoding="utf-8")
-        text = text.replace("@CREATED@", (now - timedelta(hours=2)).isoformat())
-        text = text.replace("@COMPLETED@", (now - timedelta(hours=1)).isoformat())
-        for name, content in json.loads(text).items():
+    def write_files(self, files):
+        """Write the files of a fixture into the data folder: a text as it is, anything else as JSON."""
+        for name, content in files.items():
             path = self.data / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content if isinstance(content, str) else json.dumps(content, indent=2), encoding="utf-8")
-        self.next_due = next_seven_o_clock()
+
+    def write_schedules(self, tables, schedule, runs):
+        """Make the schedules database with the released SQL, one schedule row and its runs."""
         self.cleanup_from = time.time() - 86400
-        self.run_row = {"id": "b" * 32, "schedule_id": SCHEDULE, "task_id": RUN_CHAT, "due": time.time() - 7200,
-                        "created": time.time() - 7200, "status": "stopped_early", "error": "", "turn_id": "a" * 32}
         with contextlib.closing(sqlite3.connect(self.data / "schedules.sqlite3")) as db:
-            db.executescript(SCHEDULES_0_6_0)
-            db.execute(
-                "INSERT INTO schedules VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (SCHEDULE, "Morning check", "Check the lights in /config/lights.yaml.", "read-only",
-                 json.dumps({"kind": "cron", "expression": "0 7 * * *"}), 1, 1, self.next_due, time.time() - 3600,
-                 "d" * 32, "owner", CHAT, "gpt-6.2-astra"))
-            db.execute("INSERT INTO runs VALUES(:id,:schedule_id,:task_id,:due,:created,:status,:error,:turn_id)",
-                       self.run_row)
+            db.executescript(tables)
+            db.execute("INSERT INTO schedules VALUES(:id,:name,:prompt,:mode,:spec,:approved,:enabled,:next_due,:updated,"
+                       ":revision,:author,:chat_id,:model)", {**schedule, "spec": json.dumps(schedule["spec"])})
+            db.executemany("INSERT INTO runs VALUES(:id,:schedule_id,:task_id,:due,:created,:status,:error,:turn_id)", runs)
             db.execute("INSERT INTO settings VALUES('chat_cleanup_from',?)", (str(self.cleanup_from),))
             db.execute("INSERT INTO settings VALUES('ha_timezone',?)", (ZONE,))
             db.commit()
@@ -175,6 +174,136 @@ class UpdateFrom060(unittest.TestCase):
                  if path.is_file() and not path.name.startswith("schedules.sqlite3")}
         with contextlib.closing(sqlite3.connect(self.data / "schedules.sqlite3")) as db:
             return files, list(db.iterdump()), db.execute("PRAGMA user_version").fetchone()[0]
+
+
+class UpdateFrom071(UpdateCase):
+    """Two starts on the data of a 0.7.1 install that had every choice saved, open questions and waiting follow-ups."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(server.state.auth_state))
+        self.enterContext(patch.dict(server.state.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
+        self.enterContext(patch.object(server.state, "auth_process", None))
+        self.enterContext(patch.object(server, "refresh_usage_status_async"))
+        # The stand-in for `codex login status`, which reads only the saved file.
+        self.enterContext(patch.object(server, "codex_local_login_status", side_effect=self.local_sign_in))
+        self.new_login = self.enterContext(patch.object(server, "start_codex_login_flow"))
+        self.notice = self.enterContext(patch.object(server, "create_persistent_notification"))
+
+    def write_data(self):
+        """Write the data folder as 0.7.1 left it; the sign-in is made here, so no fixture holds one."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        text = re.sub(r"@(\d+)m@", lambda match: (now - timedelta(minutes=int(match[1]))).isoformat(),
+                      FIXTURE_071.read_text(encoding="utf-8"))
+        saved = json.loads(text)
+        self.files = saved["files"]
+        self.write_files(self.files)
+        self.auth_file = self.data / "codex-home" / "auth.json"
+        self.auth_file.write_text(json.dumps({"auth_mode": "invented", f"{CREDENTIAL_FIELD}s": {
+            f"access_{CREDENTIAL_FIELD}": secrets.token_hex(16)}}), encoding="utf-8")
+        self.sign_in = self.auth_file.read_bytes()
+        self.schedule = {**saved["schedule"], "next_due": next_seven_o_clock(), "updated": now.timestamp() - 14400}
+        self.runs = []
+        for row in saved["runs"]:
+            started = now.timestamp() - 60 * row.pop("minutes_ago")
+            self.runs.append({**row, "due": started, "created": started})
+        self.write_schedules(SCHEDULES_0_7_1, self.schedule, self.runs)
+        self.chats = {content["task_id"]: content for name, content in self.files.items() if name.endswith("/task.json")}
+        self.waiting = self.files["message_queue.json"]
+
+    def local_sign_in(self):
+        """Answer as Codex's local check does: signed in while the saved sign-in is there and unchanged."""
+        there = self.auth_file.is_file()
+        return {"has_auth_file": there, "status_ok": there and self.auth_file.read_bytes() == self.sign_in,
+                "status_known": True, "message": ""}
+
+    def start(self):
+        """Start as main() does, with the sign-in check and the waiting messages after the data is loaded."""
+        super().start()
+        server.state.auth_state["status"] = "idle"
+        server.auto_start_login_if_needed()
+        server.start_next_queued()
+
+    def test_two_starts_keep_all_that_was_saved(self):
+        last_choice = dict(self.files["last_chat_settings.json"])
+        last_mode = last_choice.pop("permission_mode")
+        for number in (1, 2):
+            with self.subTest(start=number):
+                self.start()
+                listed = self.listed_chats()
+                self.assertEqual(set(listed), set(self.chats))
+                for task_id, chat in self.chats.items():
+                    # The whole record: the question with its choices, the session, the mode and the earlier turns.
+                    self.assertEqual(server.state.tasks[task_id], chat)
+                    self.assertEqual(self.saved_chat(task_id), chat)
+                    for field in ("status", "question", "choices", "can_continue"):
+                        self.assertEqual(listed[task_id][field], chat.get(field, True), field)
+                # Each follow-up waits for the answer to its chat's question.
+                self.assertEqual(server.state.message_queue, self.waiting)
+                self.assertEqual(json.loads((self.data / "message_queue.json").read_text(encoding="utf-8")), self.waiting)
+                self.runner.assert_not_called()
+
+                options = self.request("GET", "/chat-options").json
+                self.assertEqual((options["new_chat_settings"], options["new_chat_permission_mode"]), (last_choice, last_mode))
+
+                # The mode, the chat it continues and the next run are in the row.
+                self.assertEqual(self.schedules.schedules(), [self.schedule])
+                self.assertEqual(self.schedules.runs(), self.runs)
+                self.assertEqual(self.schedules.chat_cleanup_from, self.cleanup_from)
+
+                sign_in = server.auth_status_payload()
+                self.assertEqual((sign_in["status"], sign_in["codex_login"]["status_ok"]), ("authenticated", True))
+                self.new_login.assert_not_called()
+                self.notice.assert_not_called()
+                self.assertEqual(self.auth_file.read_bytes(), self.sign_in)
+
+    def test_the_answers_and_then_the_follow_ups_go_on_in_the_saved_sessions(self):
+        self.start()
+        self.start()
+        first, second = (self.chats[entry["task_id"]] for entry in self.waiting)
+        answers = (first["choices"][1], "The kitchen")
+        for chat, body in ((first, {"choice": 1}), (second, {"reply": answers[1]})):
+            response = self.request("POST", f"/tasks/{chat['task_id']}/reply",
+                                    json={**body, "turn_id": chat["current_turn_id"]})
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(server.state.message_queue, self.waiting)
+
+        # Both answers end before a place is free, so only the queue decides which follow-up starts first.
+        for chat in (first, second):
+            server.update_task(chat["task_id"], status="completed", completed_at=server.utc_now())
+        server.state.active_task_runners.clear()
+        server.start_next_queued()
+        follow_ups = [entry["message"] for entry in self.waiting]
+        self.assertEqual(self.runner.call_args_list, [
+            call(chat["task_id"], chat["prompt"], session_id=chat["session_id"], reply=text)
+            for texts in (answers, follow_ups) for chat, text in zip((first, second), texts)])
+        self.assertEqual(json.loads((self.data / "message_queue.json").read_text(encoding="utf-8")), [])
+        for chat, answer, entry in zip((first, second), answers, self.waiting):
+            saved = self.saved_chat(chat["task_id"])
+            self.assertEqual(saved["session_id"], chat["session_id"])
+            self.assertEqual(saved["turns"][:len(chat["turns"])], chat["turns"])
+            self.assertEqual([(turn["message"], turn["permission_mode"]) for turn in saved["turns"][len(chat["turns"]):]],
+                             [(answer, chat["permission_mode"]), (entry["message"], entry["permission_mode"])])
+
+
+class UpdateFrom060(UpdateCase):
+    """The update from 0.6.0, and what 0.7 stores beside its data."""
+
+    def write_data(self):
+        """Write the data folder as 0.6.0 left it."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        text = FIXTURE.read_text(encoding="utf-8")
+        text = text.replace("@CREATED@", (now - timedelta(hours=2)).isoformat())
+        text = text.replace("@COMPLETED@", (now - timedelta(hours=1)).isoformat())
+        self.write_files(json.loads(text))
+        self.next_due = next_seven_o_clock()
+        self.run_row = {"id": "b" * 32, "schedule_id": SCHEDULE, "task_id": RUN_CHAT, "due": time.time() - 7200,
+                        "created": time.time() - 7200, "status": "stopped_early", "error": "", "turn_id": "a" * 32}
+        self.write_schedules(SCHEDULES_0_6_0, {
+            "id": SCHEDULE, "name": "Morning check", "prompt": "Check the lights in /config/lights.yaml.",
+            "mode": "read-only", "spec": {"kind": "cron", "expression": "0 7 * * *"}, "approved": 1, "enabled": 1,
+            "next_due": self.next_due, "updated": time.time() - 3600, "revision": "d" * 32, "author": "owner",
+            "chat_id": CHAT, "model": "gpt-6.2-astra"}, [self.run_row])
 
     # Chats
 
