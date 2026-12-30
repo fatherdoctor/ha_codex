@@ -496,6 +496,40 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                     self.assertEqual((turn["message"], stored.read_bytes() == photo), ("", True))
                     self.run_codex(task_id)  # Ends the exchange, so the next route finds a free place.
 
+    def test_a_waiting_message_with_only_a_file_survives_a_restart(self):
+        """A new and a saved chat keep a waiting message without text and its file; malformed entries are left out."""
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        saved_chat = self.create()
+        self.run_codex(saved_chat)
+        self.create("Busy chat")
+        sent = {}
+        for shade, (path, field) in enumerate((("/tasks", "prompt"), (f"/tasks/{saved_chat}/continue", "message"))):
+            data = png_bytes(shade=shade)
+            attachments = [{"name": "photo.png", "data": base64.b64encode(data).decode()}]
+            response = self.client.post(path, json={field: "", "queue": True, "attachments": attachments}, headers=self.headers)
+            self.assertEqual(response.status_code, 202, response.json)
+            sent[response.json["task_id"]] = data
+        self.assertEqual(len(sent), 2)
+        stored = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
+        malformed = [{**entry, **change} for entry in stored for change in (
+            {"prompt_attachments": []}, {"prompt_attachments": None}, {"message": None},
+            {"queue_id": ""}, {"task_id": ""}, {"turn_id": ""},
+        )]
+        server.paths.message_queue_file.write_text(json.dumps(malformed + stored), encoding="utf-8")
+
+        server.state.tasks.clear()
+        server.state.active_task_runners.clear()
+        server.state.message_queue.clear()
+        server.load_task_index()
+        server.load_message_queue()
+        self.assertEqual(server.state.message_queue, stored)
+        for entry in server.state.message_queue:
+            with self.subTest(new_chat=entry["new_chat"]):
+                attachment, = entry["prompt_attachments"]
+                served = self.client.get(attachment["url"], headers=self.headers)
+                self.assertEqual((served.status_code, served.data), (200, sent[entry["task_id"]]))
+
     def test_cancellation_and_launch_failure_clear_attachments(self):
         """Cancelling a continued exchange clears only that exchange's attachments."""
         task_id = self.create()

@@ -190,7 +190,13 @@ class MessageQueue:
             for entry in loaded if isinstance(loaded, list) else []:
                 if not isinstance(entry, dict) or not all(
                     isinstance(entry.get(key), str) and entry[key]
-                    for key in ("queue_id", "task_id", "turn_id", "message")
+                    for key in ("queue_id", "task_id", "turn_id")
+                ):
+                    continue
+                # A message may have no text when at least one file goes with it.
+                files = entry.get("prompt_attachments")
+                if not isinstance(entry.get("message"), str) or not (
+                    entry["message"] or (isinstance(files, list) and files)
                 ):
                     continue
                 # The ids name directories, so accept only the shapes the worker generates.
