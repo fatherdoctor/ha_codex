@@ -22,7 +22,7 @@ function uploadId() {
 // The document kinds the worker takes (DOCUMENT_SUFFIXES in uploads.py).
 const DOCUMENT_NAME = /\.(txt|md|ya?ml|json|csv|log|py|js|html|css|xml|pdf)$/i;
 // A still picture above either limit goes in as a smaller JPEG.
-const PHOTO_MAX_EDGE = 2000;
+const PHOTO_MAX_EDGE = 1999;
 const PHOTO_MAX_BYTES = 1024 * 1024;
 /** Whether a dropped file is a picture: by its type, or by its first bytes when the browser gives no type. */
 async function isPicture(file) {
@@ -47,7 +47,7 @@ async function isAnimated(file) {
   }
   return false;
 }
-/** Draw a picture on white as a JPEG within both photo limits; null when the browser cannot write one. */
+/** JPEG step-down adapted from Parlor release/v0.5, parlor_room/web/lib/pictures.js (MIT). */
 async function smallerPhoto(bitmap) {
   const longest = Math.max(bitmap.width, bitmap.height);
   for (let edge = Math.min(PHOTO_MAX_EDGE, longest); edge >= 1; edge *= 0.75) {
@@ -64,7 +64,7 @@ async function smallerPhoto(bitmap) {
     for (const quality of [0.85, 0.7]) {
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
       if (!blob) return null;
-      if (blob.size <= PHOTO_MAX_BYTES) return blob;
+      if (blob.size < PHOTO_MAX_BYTES) return blob;
     }
   }
   return null;
@@ -120,14 +120,16 @@ async function prepareUpload(file) {
     try {
       const large =
         Math.max(bitmap.width, bitmap.height) > PHOTO_MAX_EDGE || file.size > PHOTO_MAX_BYTES;
-      // A moving picture stays as it is while the worker takes its size; above that its first picture goes in.
-      if (large && (file.size > UPLOAD_MAX_BYTES || !(await isAnimated(file)))) {
+      // Moving pictures keep all their frames and remain subject to the worker's size limit.
+      if (large && !(await isAnimated(file))) {
         const smaller = await smallerPhoto(bitmap);
         if (smaller) {
           blob = smaller;
           name = `${name.replace(/\.[^.]+$/, "")}.jpg`;
         }
       }
+    } catch {
+      // If conversion is unavailable, let the worker validate the original.
     } finally {
       bitmap.close();
     }

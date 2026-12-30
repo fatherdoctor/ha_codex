@@ -98,6 +98,7 @@ const ROWS = [
     said: [/backup\.zip/, /\btext/i, /\bsource/i, /\bconfig/i, /\bpdf/i, /\bpng/i, /\bjpe?g/i, /\bgif/i, /\bwebp/i],
   },
   { name: "a photo of 4000 pixels", drop: ["large.jpg"], goesIn: [["large.jpg", "image"]], picture: "photo" },
+  { name: "a photo when conversion fails", drop: ["large.jpg"], goesIn: [["large.jpg", "image"]], same: true, failConversion: true },
   { name: "a small photo", drop: ["small.jpg"], goesIn: [["small.jpg", "image"]], same: true },
   { name: "a small photo with no type", drop: ["small.jpg"], type: "", goesIn: [["small.jpg", "image"]], same: true },
   { name: "a wide moving picture", drop: ["moving.png"], goesIn: [["moving.png", "image"]], same: true },
@@ -194,8 +195,8 @@ function checkSent(sent, row, files, text, turns) {
   for (const { name, size, edge, hash } of sent.arrived) {
     if (row.same) assert.equal(hash, sha256(files[name]), `${row.name}: ${name} changed on its way`);
     else {
-      assert.ok(edge <= PHOTO_EDGE, `${row.name}: ${edge} pixels`);
-      assert.ok(size <= PHOTO_BYTES, `${row.name}: ${size} bytes`);
+      assert.ok(edge < PHOTO_EDGE, `${row.name}: ${edge} pixels`);
+      assert.ok(size < PHOTO_BYTES, `${row.name}: ${size} bytes`);
     }
   }
 }
@@ -224,7 +225,12 @@ async function testDroppedFile(browser, output, errors) {
         await page.evaluate(() => selectChat(null));
         assert.equal(await page.locator("#send").isDisabled(), true, `${row.name}: nothing to send yet`);
         posted.length = 0;
+        if (row.failConversion) await page.evaluate(() => {
+          window.savedToBlob = HTMLCanvasElement.prototype.toBlob;
+          HTMLCanvasElement.prototype.toBlob = () => { throw new Error("Conversion unavailable"); };
+        });
         assert.equal(await drop(page, folder, row), !row.on, `${row.name}: the page takes the drop`);
+        if (row.failConversion) await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = window.savedToBlob; });
         await checkShown(page, row, files);
         if (row.picture)
           await page.screenshot({ path: path.join(output, `dropped-${row.picture}-${size}.png`), animations: "disabled" });
