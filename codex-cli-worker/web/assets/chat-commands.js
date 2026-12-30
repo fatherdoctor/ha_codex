@@ -19,19 +19,77 @@ function uploadId() {
     ? globalThis.crypto.randomUUID()
     : `${Date.now()}-${Math.random()}`;
 }
-/** Shrink an image whose longest edge exceeds the limit; other images pass through. */
+// The document kinds the worker takes (DOCUMENT_SUFFIXES in uploads.py).
+const DOCUMENT_NAME = /\.(txt|md|ya?ml|json|csv|log|py|js|html|css|xml|pdf)$/i;
+// A still picture above either limit goes in as a smaller JPEG.
+const PHOTO_MAX_EDGE = 2000;
+const PHOTO_MAX_BYTES = 1024 * 1024;
+/** Whether a dropped file is a picture: by its type, or by its first bytes when the browser gives no type. */
+async function isPicture(file) {
+  if (file.type) return file.type === "image/jpg" || UPLOAD_TYPES.includes(file.type);
+  const head = await file.slice(0, 12).arrayBuffer().catch(() => new ArrayBuffer(0));
+  return /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF[^]{4}WEBP)/.test(
+    String.fromCharCode(...new Uint8Array(head)),
+  );
+}
+/** Whether a picture can move, which a JPEG would lose. Every GIF counts as one that can. */
+async function isAnimated(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const tag = (at) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (tag(0) === "GIF8") return true;
+  if (tag(8) === "WEBP") return tag(12) === "VP8X" && Boolean(bytes[20] & 2);
+  if (tag(0) !== "\x89PNG") return false;
+  // The chunk that announces an animated PNG stands before the pixels.
+  const view = new DataView(bytes.buffer);
+  for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
+    if (tag(at + 4) === "acTL") return true;
+    if (tag(at + 4) === "IDAT") return false;
+  }
+  return false;
+}
+/** Draw a picture on white as a JPEG within both photo limits; null when the browser cannot write one. */
+async function smallerPhoto(bitmap) {
+  const longest = Math.max(bitmap.width, bitmap.height);
+  for (let edge = Math.min(PHOTO_MAX_EDGE, longest); edge >= 1; edge *= 0.75) {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((bitmap.width * edge) / longest));
+    canvas.height = Math.max(1, Math.round((bitmap.height * edge) / longest));
+    const pen = canvas.getContext("2d");
+    if (!pen) return null;
+    pen.imageSmoothingQuality = "high";
+    // A JPEG has no clear parts: without a ground they would turn black.
+    pen.fillStyle = "white";
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.85, 0.7]) {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!blob) return null;
+      if (blob.size <= PHOTO_MAX_BYTES) return blob;
+    }
+  }
+  return null;
+}
+/**
+ * Check one file and return its pending entry. A picked document (documentUpload) and a dropped file with the name
+ * of one go in as a file. A large still picture goes in as a smaller copy; every other picture passes through.
+ */
 async function prepareUpload(file) {
-  if (file.documentUpload) {
+  if (file.documentUpload || (file.droppedUpload && DOCUMENT_NAME.test(file.name))) {
+    const label = file.name || "The selected file";
     if (!file.size) {
       const bytes = await file.arrayBuffer().catch(() => null);
-      if (!bytes?.byteLength) throw new Error('The file is empty or could not be read from the picker.');
+      if (!bytes?.byteLength) throw new Error(`${label} is empty or could not be read.`);
       file = new File([bytes], file.name || 'document.txt', {type:file.type});
     }
-    if (file.size > UPLOAD_MAX_BYTES) throw new Error('Files must contain 1 byte to 10 MB.');
-    if (!/\.(txt|md|ya?ml|json|csv|log|py|js|html|css|xml|pdf)$/i.test(file.name))
-      throw new Error('Choose a text, source, configuration or PDF file.');
+    if (file.size > UPLOAD_MAX_BYTES) throw new Error(`${label} is larger than ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB.`);
+    if (!DOCUMENT_NAME.test(file.name))
+      throw new Error(`${label} was left out: choose a text, source, configuration or PDF file.`);
     return {id: uploadId(), name:file.name, size:file.size, blob:file, kind:'file', url:''};
   }
+  if (file.droppedUpload && !(await isPicture(file)))
+    throw new Error(
+      `${file.name || "This file"} was left out: only text, source, configuration and PDF files and PNG, JPEG, GIF and WebP images can go in.`,
+    );
   const type = file.type === "image/jpg" ? "image/jpeg" : file.type;
   // Drag-and-drop and clipboard sources can omit the type; the worker sniffs the bytes.
   if (type && !UPLOAD_TYPES.includes(type))
@@ -51,34 +109,28 @@ async function prepareUpload(file) {
   let name = file.name || "image";
   let bitmap = null;
   try {
-    bitmap = await createImageBitmap(file);
+    // Turned as the photo says. An older browser does not know the option.
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() =>
+      createImageBitmap(file),
+    );
   } catch {
     bitmap = null; // Undecodable here; the worker still verifies the bytes.
   }
   if (bitmap) {
-    const scale = Math.min(
-      1,
-      UPLOAD_MAX_EDGE / Math.max(bitmap.width, bitmap.height),
-    );
-    if (scale < 1 || file.size > UPLOAD_MAX_BYTES) {
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      canvas
-        .getContext("2d")
-        .drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const output = type === "image/jpeg" ? "image/jpeg" : "image/png";
-      const resized = await new Promise((resolve) =>
-        canvas.toBlob(resolve, output, 0.9),
-      );
-      if (resized) {
-        blob = resized;
-        name =
-          name.replace(/\.[^.]+$/, "") +
-          (output === "image/jpeg" ? ".jpg" : ".png");
+    try {
+      const large =
+        Math.max(bitmap.width, bitmap.height) > PHOTO_MAX_EDGE || file.size > PHOTO_MAX_BYTES;
+      // A moving picture stays as it is while the worker takes its size; above that its first picture goes in.
+      if (large && (file.size > UPLOAD_MAX_BYTES || !(await isAnimated(file)))) {
+        const smaller = await smallerPhoto(bitmap);
+        if (smaller) {
+          blob = smaller;
+          name = `${name.replace(/\.[^.]+$/, "")}.jpg`;
+        }
       }
+    } finally {
+      bitmap.close();
     }
-    bitmap.close();
   }
   if (blob.size > UPLOAD_MAX_BYTES)
     throw new Error(
@@ -92,9 +144,9 @@ async function prepareUpload(file) {
     url: URL.createObjectURL(blob),
   };
 }
-// Images still decoding or resizing, keyed by the pending list they belong to.
+// Files still being read, decoded or resized, keyed by the pending list they belong to.
 const preparing = new Map();
-/** Count the images still being prepared for a pending list. */
+/** Count the files still being prepared for a pending list. */
 function preparingCount(list) {
   return preparing.get(list) || 0;
 }
@@ -103,7 +155,7 @@ async function addUploads(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
   if (state.busy) {
-    showError(new Error("Wait for the current message to finish sending, then attach the image."));
+    showError(new Error("Wait for the current message to finish sending, then attach the file."));
     return;
   }
   // The batch belongs to the draft it was picked in. Switching chats swaps
@@ -116,19 +168,31 @@ async function addUploads(fileList) {
     controls();
   };
   showError(null);
+  // Every file of the batch that stays out is named, so a later reason does not replace an earlier one.
+  const reasons = [];
+  const left = [];
+  const sayLeft = () =>
+    showError(
+      [
+        ...reasons,
+        ...(left.length
+          ? [`A message takes at most ${UPLOADS_PER_MESSAGE} files and images. Left out: ${left.join(", ")}.`]
+          : []),
+      ].join(" "),
+    );
   for (const file of files) {
     if (target.length + preparingCount(target) >= UPLOADS_PER_MESSAGE) {
-      showError(
-        new Error(`Attach at most ${UPLOADS_PER_MESSAGE} images per message.`),
-      );
-      break;
+      left.push(file.name || "a file without a name");
+      sayLeft();
+      continue;
     }
     preparing.set(target, preparingCount(target) + 1);
     sync();
     try {
       target.push(await prepareUpload(file));
     } catch (error) {
-      showError(error);
+      reasons.push(String(error?.message || error));
+      sayLeft();
     } finally {
       if (preparingCount(target) > 1)
         preparing.set(target, preparingCount(target) - 1);
@@ -169,11 +233,13 @@ function renderPending() {
     remove.type = "button";
     remove.setAttribute("aria-label", `Remove ${upload.name}`);
     remove.onclick = () => removeUpload(upload.id);
-    item.append(img, name, remove);
+    const size = textNode("span", sizeLabel(upload.size), "pending-size");
+    size.style.flexShrink = "0"; // A long name is cut; the size stays whole.
+    item.append(img, name, size, remove);
     strip.append(item);
   }
   for (let count = preparingCount(state.files); count > 0; count--)
-    strip.append(textNode("div", "Preparing image…", "pending-file preparing"));
+    strip.append(textNode("div", "Preparing file…", "pending-file preparing"));
   strip.hidden = !state.files.length && !preparingCount(state.files);
 }
 /**

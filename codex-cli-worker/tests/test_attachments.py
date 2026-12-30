@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import struct
 import tempfile
 import unittest
@@ -27,13 +28,15 @@ UPLOAD_FOLDER_NAME = server.paths.attachments_root.name
 CODEX_HOME_NAME = server.paths.codex_home.name
 
 
-def png_bytes(width=4, height=3, shade=200):
-    """Build a tiny valid PNG so tests never depend on binary fixtures."""
+def png_bytes(width=4, height=3, shade=200, noise=False):
+    """Build a tiny valid PNG so tests never depend on binary fixtures; with noise it takes 3 bytes for each pixel."""
     def chunk(tag, data):
         """Frame one PNG chunk with its length and CRC."""
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-    raw = b"".join(b"\x00" + bytes([shade, 80, 40]) * width for _ in range(height))
+    pixels = random.Random(shade)
+    raw = b"".join(b"\x00" + (pixels.randbytes(3 * width) if noise else bytes([shade, 80, 40]) * width)
+                   for _ in range(height))
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
@@ -449,6 +452,49 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         prompt = server.PAGE_INSTRUCTIONS
         self.assertIn("image generation tool", prompt)
         self.assertIn("attached to this conversation", prompt)
+
+    def test_a_message_without_text_needs_a_valid_file(self):
+        """Both routes take an empty text only with valid files, and a refusal starts nothing."""
+        def item(name, data, **extra):
+            """Build one attachment entry for a message request."""
+            return {"name": name, "data": base64.b64encode(data).decode(), **extra}
+
+        photo = png_bytes(1000, 1000, noise=True)
+        too_large = png_bytes(1900, 1900, noise=True)
+        self.assertGreater(len(photo), 2_900_000)
+        self.assertGreater(len(too_large), worker_constants.UPLOAD_MAX_BYTES)
+        cases = (
+            ("no attachments", {}, 400),
+            ("an empty list", {"attachments": []}, 400),
+            ("not a list", {"attachments": "photo.png"}, 400),
+            ("not base64", {"attachments": [{"name": "photo.png", "data": "not base64!"}]}, 400),
+            ("an empty file", {"attachments": [item("photo.png", b"")]}, 400),
+            ("a text as a picture", {"attachments": [item("notes.txt", b"plain")]}, 400),
+            ("an unknown kind of file", {"attachments": [item("backup.zip", b"PK", kind="file")]}, 400),
+            ("a valid and an invalid file", {"attachments": [item("a.png", png_bytes()), item("b.png", b"plain")]}, 400),
+            ("a command", {"command": "compact", "attachments": [item("a.png", png_bytes())]}, 400),
+            ("a photo above 10 MB", {"attachments": [item("photo.png", too_large)]}, 400),
+            ("a photo of 3 MB", {"attachments": [item("photo.png", photo)]}, 200),
+        )
+        saved_chat = self.create()
+        self.run_codex(saved_chat)
+        for path, field, turns in (("/tasks", "prompt", 1), (f"/tasks/{saved_chat}/continue", "message", 2)):
+            for name, extra, status in cases:
+                with self.subTest(path=path, case=name):
+                    before = {task_id: len(task["turns"]) for task_id, task in server.state.tasks.items()}
+                    response = self.client.post(path, json={field: "", **extra}, headers=self.headers)
+                    self.assertEqual(response.status_code, status, response.json)
+                    if status != 200:
+                        self.assertEqual({task_id: len(task["turns"]) for task_id, task in server.state.tasks.items()}, before)
+                        continue
+                    task_id = response.json["task_id"]
+                    task = server.state.tasks[task_id]
+                    self.assertEqual(len(task["turns"]), turns)
+                    self.assertTrue(task["title"])
+                    turn = task["turns"][-1]
+                    stored, = server.prompt_attachment_paths(task_id, turn)
+                    self.assertEqual((turn["message"], stored.read_bytes() == photo), ("", True))
+                    self.run_codex(task_id)  # Ends the exchange, so the next route finds a free place.
 
     def test_cancellation_and_launch_failure_clear_attachments(self):
         """Cancelling a continued exchange clears only that exchange's attachments."""

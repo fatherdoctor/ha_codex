@@ -294,13 +294,16 @@ class ChatRoutesParts:
         A position means nothing without its question, so `choice` needs `turn_id`;
         typed text may come without it, as before. `command` ("compact" or "review")
         runs Codex's own command as the exchange; the text is what the person typed.
+        The text may be empty when at least one valid file comes with it.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"ok": False, "error": f"{field} must be non-empty text"}), 400
         choice = payload.get("choice")
         turn_id = payload.get("turn_id")
-        if choice is None and (not isinstance(payload.get(field), str) or not payload[field].strip()):
+        # _parse_uploads below refuses attachments that are not valid files.
+        if choice is None and (not isinstance(payload.get(field), str)
+                               or not (payload[field].strip() or payload.get("attachments"))):
             return jsonify({"ok": False, "error": f"{field} must be non-empty text"}), 400
         if choice is not None and (isinstance(choice, bool) or not isinstance(choice, int)):
             return jsonify({"ok": False, "error": "choice must be the position of an offered choice, counted from 0"}), 400
