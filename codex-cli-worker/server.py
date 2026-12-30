@@ -53,6 +53,7 @@ import tool_threads
 import update_status
 import retention
 import schedule_api
+import start_files
 import scheduling
 import github_access
 import github_mcp
@@ -331,7 +332,7 @@ read_codex_rate_limits = lambda codex: model_usage.read_codex_rate_limits(model_
 parse_fast_tier = lambda entry: model_usage.parse_fast_tier(model_usage_worker, entry)  # noqa: E731
 parse_codex_models = lambda entries: model_usage.parse_codex_models(model_usage_worker, entries)  # noqa: E731
 refresh_models = lambda: model_usage.refresh_models(model_usage_worker)  # noqa: E731
-live_models = lambda wait=False: model_usage.live_models(model_usage_worker, wait)  # noqa: E731
+live_models = lambda wait=False: None if startup_notice else model_usage.live_models(model_usage_worker, wait)  # noqa: E731
 live_default = lambda: model_usage.live_default(model_usage_worker)  # noqa: E731
 chat_models = lambda: model_usage.chat_models(model_usage_worker)  # noqa: E731
 model_efforts = lambda model, wait=False: model_usage.model_efforts(model_usage_worker, model, wait)  # noqa: E731
@@ -340,7 +341,10 @@ known_efforts = lambda: model_usage.known_efforts(model_usage_worker)  # noqa: E
 fetch_codex_usage = lambda: model_usage.fetch_codex_usage(model_usage_worker)  # noqa: E731
 _refresh_usage_worker = lambda force=False: model_usage._refresh_usage_worker(model_usage_worker, force)  # noqa: E731
 refresh_usage_status_async = lambda force=False: \
-    model_usage.refresh_usage_status_async(model_usage_worker, force)  # noqa: E731
+    None if startup_notice else model_usage.refresh_usage_status_async(model_usage_worker, force)  # noqa: E731
+
+
+startup_notice = ""
 
 
 @app.before_request
@@ -360,6 +364,17 @@ def enforce_ingress_boundary() -> Response | None:
             mimetype="text/plain",
         )
 
+    return None
+
+
+@app.before_request
+def restrict_recovery_requests():
+    """Keep chat deletion available while refusing actions that need a successful startup."""
+    if startup_notice and request.endpoint and (
+        request.blueprint == "terminal" or
+        (request.method not in {"GET", "HEAD", "OPTIONS"} and request.endpoint != "delete_task")
+    ):
+        return require_auth(lambda: (jsonify({"ok": False, "error": startup_notice}), 503))()
     return None
 
 
@@ -1245,7 +1260,7 @@ timestamp_seconds = data_keeping_engine.timestamp_seconds
 ended_before = data_keeping_engine.ended_before
 cleanup_backups = data_keeping_engine.cleanup_backups
 chat_retention_days = data_keeping_engine.chat_retention_days
-scheduled_chat_activity = data_keeping_engine.scheduled_chat_activity
+scheduled_chat_activity = lambda: None if startup_notice else data_keeping_engine.scheduled_chat_activity()  # noqa: E731
 retention_times = data_keeping_engine.retention_times
 attachment_cleanup_loop = data_keeping_engine.attachment_cleanup_loop
 backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
@@ -1362,7 +1377,12 @@ worker_routes_engine = WorkerRoutes(
 version_tuple = worker_routes_engine.version_tuple
 installed_integration_version = worker_routes_engine.installed_integration_version
 integration_status = worker_routes_engine.integration_status
-render_index = worker_routes_engine.render_index
+
+
+def render_index() -> str:
+    return start_files.with_startup_notice(worker_routes_engine.render_index(), startup_notice)
+
+
 index = worker_routes_engine.index
 health = worker_routes_engine.health
 status = worker_routes_engine.status
@@ -1728,31 +1748,26 @@ def write_full_access_requirements_at_start() -> None:
 
 def main() -> None:
     """Prepare the worker's files, start its background threads, and serve the API."""
+    global startup_notice
     options = read_options()
     log_legacy_model_choice(options)
     log_retired_models(options)
     if not make_worker_undumpable():
         print("Could not mark the worker process not dumpable; its environment stays readable to root.", flush=True)
-    ensure_terminal_folder()
-    migrate_agents_file()
-    write_starter_agents_file()  # Before ensure_runtime_files(), whose config file marks every later start.
-    migrate_task_folders()  # Before the folders are made and the saved chats are read.
-    retire_public_sign_in_images()
-    ensure_runtime_files()
-    link_agents_file()  # After ensure_runtime_files(), which removes an old bundled copy of CODEX_HOME/AGENTS.md.
-    write_full_access_requirements_at_start()
-    apply_interaction_limit(read_options())
-    state.interaction_logs.close_abandoned()
-    version = codex_version_status()
-    sandbox = sandbox_readiness()
-    if version["version"]:
-        print(f"Codex runtime version: {version['version']}", flush=True)
-    else:
-        print(f"Codex version probe failed: {version['error']}", flush=True)
-    print(f"Codex sandbox preflight: {sandbox['message']}", flush=True)
-    load_task_index()
-    load_message_queue()
-    schedule_service.engine()  # Materialize the private database/journal before any task or relay starts.
+    startup_notice = start_files.prepare_worker(
+        paths.data_root,
+        files=(ensure_terminal_folder, migrate_agents_file, write_starter_agents_file, migrate_task_folders,
+               retire_public_sign_in_images, ensure_runtime_files, link_agents_file, lambda: write_full_access_requirements_at_start()),
+        interactions=lambda: apply_interaction_limit(read_options()),
+        close_abandoned=lambda: state.interaction_logs.close_abandoned(),
+        version_status=codex_version_status, sandbox_readiness=sandbox_readiness,
+        load_chats=(lambda: load_task_index(), load_message_queue),
+        open_schedules=lambda: schedule_service.engine(),
+        cleanup=(cleanup_backups, delete_expired_chats), redact=redact,
+    )
+    if startup_notice:
+        app.run(host="0.0.0.0", port=9123)
+        return
     schedule_service.log_held_schedules()
     # One time, after the move of the configuration folder in 0.6 (remove after 0.7, see old_path_scan).
     old_path_scan.scan_once(paths.data_root, paths.agents_path, paths.codex_workdir,
@@ -1763,20 +1778,11 @@ def main() -> None:
     migrate_attachments()
     threading.Thread(target=attachment_cleanup_loop, daemon=True).start()
     ha_data.serve(paths.data_root / "ha-data.sock")
-    # Remove socket files left by retired tools and Remote Control.
-    for old in (paths.data_root / "ha-call.sock", paths.data_root / "ha-call-relay.sock",
-                paths.data_root / "relay-read.sock", paths.data_root / "verification.sock"):
-        try:
-            old.unlink(missing_ok=True)
-        except OSError as exc:
-            print(f"Could not remove the old socket {old.name}: {exc}", flush=True)
-    retire_old_control_folder()  # The empty control folder of the old engine goes; a full one or a link stays.
+    start_files.retire_tool_sockets(paths.data_root)
+    retire_old_control_folder()
     schedule_service.serve(paths.data_root / "schedules.sock")
     github_service.serve(paths.data_root / "github.sock")
-    # Nothing else is running yet, so interrupted work from the last run can go.
-    for leftover in ("download", "old"):
-        shutil.rmtree(ha_docs.sibling(leftover), ignore_errors=True)
-    ha_docs.prepare()
+    start_files.prepare_local_docs(ha_docs)
     threading.Thread(target=ha_docs.refresh_loop, daemon=True).start()
     auto_start_login_if_needed()
     threading.Thread(target=account_access_loop, daemon=True).start()

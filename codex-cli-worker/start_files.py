@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import errno
+from html import escape
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
@@ -37,6 +38,92 @@ TASK_MOVE_STAGING_NAME = "codex_tasks.moving"
 # gone with the engine). Nothing uses it since, so the first start of this version removes it. A folder that is
 # not empty, or a link, may hold something of the owner's: it stays, and one line says so.
 OLD_CONTROL_FOLDER_NAME = "remote_control_control"
+
+
+DISK_FULL_NOTICE = "The disk is full. Free space, then restart the app."
+
+
+def data_disk_full(data_root: Path) -> bool:
+    """Check space available to the worker, including when a subprocess cannot report the cause."""
+    try:
+        return os.statvfs(data_root).f_bavail == 0
+    except OSError:
+        return False
+
+
+def with_startup_notice(page: str, notice: str) -> str:
+    """Show the recovery instruction before the chat interface."""
+    if not notice:
+        return page
+    banner = f'<section class="page-banner" role="alert"><p>{escape(notice)}</p></section>'
+    return page.replace("<main>", f"<main>{banner}", 1)
+
+
+def prepare_worker(
+    data_root: Path,
+    *,
+    files: tuple[Callable[[], Any], ...],
+    interactions: Callable[[], None],
+    close_abandoned: Callable[[], None],
+    version_status: Callable[[], dict[str, Any]],
+    sandbox_readiness: Callable[[], dict[str, Any]],
+    load_chats: tuple[Callable[[], None], ...],
+    open_schedules: Callable[[], Any],
+    cleanup: tuple[Callable[[], Any], ...],
+    redact: Callable[[str], str],
+) -> str:
+    """Prepare the worker in order, or load chats and attempt retention once for disk recovery."""
+    chats_loaded = False
+    try:
+        # Write starter instructions before config.toml marks the install, and link them after runtime setup.
+        # Move the task folders before runtime setup creates the destination and before reading saved chats.
+        for step in files:
+            step()
+        interactions()
+        close_abandoned()
+        version = version_status()
+        sandbox = sandbox_readiness()
+        if version["version"]:
+            print(f"Codex runtime version: {version['version']}", flush=True)
+        else:
+            print(f"Codex version probe failed: {version['error']}", flush=True)
+        print(f"Codex sandbox preflight: {sandbox['message']}", flush=True)
+        for load in load_chats:
+            load()
+        chats_loaded = True
+        open_schedules()
+    except Exception:
+        if not data_disk_full(data_root):
+            raise
+    else:
+        return ""
+
+    print(DISK_FULL_NOTICE, flush=True)
+    if not chats_loaded:
+        for load in load_chats:
+            load()
+    for clean in cleanup:
+        try:
+            clean()
+        except Exception as exc:
+            print(f"Startup cleanup failed: {redact(str(exc))}", flush=True)
+    return DISK_FULL_NOTICE
+
+
+def retire_tool_sockets(data_root: Path) -> None:
+    """Remove socket files left by retired tools and Remote Control."""
+    for name in ("ha-call.sock", "ha-call-relay.sock", "relay-read.sock", "verification.sock"):
+        try:
+            (data_root / name).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove the old socket {name}: {exc}", flush=True)
+
+
+def prepare_local_docs(ha_docs: Any) -> None:
+    """Remove interrupted downloads before preparing the local documentation."""
+    for leftover in ("download", "old"):
+        shutil.rmtree(ha_docs.sibling(leftover), ignore_errors=True)
+    ha_docs.prepare()
 
 
 class StartFiles:
