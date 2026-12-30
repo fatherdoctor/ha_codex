@@ -35,6 +35,7 @@ THREAD_JOIN_TIMEOUT = 2.0 # How long a stop waits for the reader threads of the 
 CRASH_LIMIT = 3
 CRASH_WINDOW = 600.0
 CRASH_PAUSE = 3600.0
+START_PAUSE = 30.0  # After a start that failed, the next one waits this long; messages use their own process meanwhile.
 STDERR_LINES = 50
 
 UNSUPPORTED = {"code": -32601, "message": "Unsupported worker request"}

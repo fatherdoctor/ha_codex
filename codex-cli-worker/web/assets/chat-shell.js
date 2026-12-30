@@ -620,7 +620,8 @@ let restore = Promise.resolve();
 /**
  * Read the list and the open chat; the first pass waits for the restored
  * chat. polls.refresh repeats it: every three seconds while any chat works
- * or the connection is lost, else every 12 seconds.
+ * or the connection is lost, else every 12 seconds. A chat that starts here
+ * brings the next pass forward (noteStarted).
  */
 async function refresh() {
   if (state.busy) return;

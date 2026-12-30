@@ -24,6 +24,8 @@ What the host does:
   for the other chats.
 - A crash (the end of the output, or an unresponsive host) fails every running exchange and starts a
   new process. After `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
+- A process that fails before it is ready counts as one crash, and no new one starts by itself: the first message
+  after `START_PAUSE` seconds tries again.
 - Before a turn, the host compares the chat's session file with what it recorded at the end of the last exchange.
   When another process (remote control) wrote to it, the host pauses and wakes the chat, so Codex reads it again.
 
@@ -49,7 +51,7 @@ from auto_review import AUTO_REVIEW_RATIONALE_LIMIT  # noqa: F401  (the tests re
 # before the split, whether its own code uses it or a caller imports it from here.
 from codex_host_parts import (AllChatsBusy, CRASH_LIMIT, CRASH_PAUSE, CRASH_WINDOW, ENDED_POLL, HostChats,  # noqa: F401
                               HostError, HostReader, INTERRUPT_TIMEOUT, LIVE_CHATS_MAX, REPLY_TIMEOUT, READY_TIMEOUT,
-                              STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
+                              START_PAUSE, STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
                               changed_rows, file_signature, fingerprint, spawned_threads)
 from helper_activity import STOP_REQUEST, HelperTracker
 
@@ -123,6 +125,7 @@ class CodexHost(HostChats, HostReader):
         self._chat_activity = 0
         self._next_id = 0
         self._generation = 0  # Counts processes, so a reader of an old process cannot touch a new one.
+        self._ready = False  # The current process has answered initialize; before that, its end is a failed start.
         self._crashes: list[float] = []
         self._paused_until = 0.0
         # The status of each tool program by (thread id or None, name), from the notices since the last wake began.
@@ -175,7 +178,7 @@ class CodexHost(HostChats, HostReader):
                 taken = self._take_process()
         if taken is not None:
             self._finish_stop(taken, "restart")
-        return self._start(new)
+        return self._start(new, count_failure=True)
 
     def _stop_when_idle(self, reason: str) -> bool:
         """Stop the process now when no chat works, else when the last exchange ends (detach). Return False."""
@@ -198,8 +201,12 @@ class CodexHost(HostChats, HostReader):
         """
         return any(chat.working and not chat.overdue for chat in self.chats.values())
 
-    def _start(self, new_fingerprint: dict[str, str]) -> bool:
-        """Start a process and initialize it. On failure, stop that process again and return False."""
+    def _start(self, new_fingerprint: dict[str, str], *, count_failure: bool = False) -> bool:
+        """Start a process and initialize it. On failure, stop that process again and return False.
+
+        With count_failure, a failed initialize counts toward CRASH_LIMIT and is followed by a pause (_crash). The
+        shared line of Remote Control leaves it off: it joins again by its own rules.
+        """
         with self.lock:
             if self._closed:
                 return False
@@ -213,6 +220,7 @@ class CodexHost(HostChats, HostReader):
             self._generation += 1
             generation = self._generation
             self.process = process
+            self._ready = False
             self.writer = process.stdin
             self._fingerprint = new_fingerprint
             self.restart_due = False
@@ -229,9 +237,14 @@ class CodexHost(HostChats, HostReader):
                 "name": "home_assistant_worker", "title": "Home Assistant", "version": "1"}})
             with self.lock:
                 self._write({"method": "initialized"})
+                self._ready = True
         except (HostError, OSError, ValueError) as exc:
-            # Only this start's process: a crash in _call may already have started the next one.
-            self.stop(f"initialize failed: {exc}", generation=generation)
+            # Only this start's process, and only once: the reader may have seen its end first and counted it.
+            reason = self.redact(f"initialize failed: {exc}")
+            if count_failure:
+                self._crash(generation, reason)
+            else:
+                self.stop(reason, generation=generation)
             return False
         self.log("Codex host: the process started.")
         self._wake_selected()
@@ -315,10 +328,14 @@ class CodexHost(HostChats, HostReader):
         return sessions
 
     def _crash(self, generation: int, reason: str) -> None:
-        """Fail each running exchange, reap the process, and start a new one unless crashes repeat."""
+        """Fail each running exchange, reap the process, and start a new one unless crashes repeat.
+
+        A process that was not ready yet is a failed start: it counts once, and the next start waits START_PAUSE.
+        """
         with self.lock:
             if generation != self._generation or self.process is None:
                 return
+            failed_start = not self._ready
             taken = self._take_process()
             now = self.clock()
             self._crashes = [moment for moment in self._crashes if now - moment < CRASH_WINDOW] + [now]
@@ -326,10 +343,18 @@ class CodexHost(HostChats, HostReader):
             if too_many:
                 self._paused_until = now + CRASH_PAUSE
                 self._crashes = []
+            elif failed_start:
+                self._paused_until = now + START_PAUSE
+            if failed_start:
+                self.restart_due = False  # No process is left to restart, so no message waits for that.
         self._finish_stop(taken, None, failure="Codex stopped before the exchange finished.")
         if too_many:
             self.log(f"Codex host: {CRASH_LIMIT} crashes in {int(CRASH_WINDOW // 60)} minutes ({reason}); no live "
                      f"process for {int(CRASH_PAUSE // 60)} minutes. Each message starts its own Codex process.")
+            return
+        if failed_start:
+            self.log(f"Codex host: the process did not get ready ({reason}); the next start waits "
+                     f"{int(START_PAUSE)} seconds. Until then each message starts its own Codex process.")
             return
         self.log(f"Codex host: the process crashed ({reason}); starting a new one.")
         with self.lock:

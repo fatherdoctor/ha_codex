@@ -164,6 +164,48 @@ async function testRealIntervals(page) {
   );
 }
 
+/**
+ * A permission request that comes half a second after Send, on a page that was idle, shows within a few seconds: the
+ * page does not wait for the 12-second read it had planned. The worker's answers are invented here.
+ */
+async function testQuestionAfterSend(browser, errors) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.on("pageerror", (error) => errors.push(error.message));
+  const id = "chat-question";
+  const time = "2026-12-01T12:00:00Z";
+  let sentAt = 0;
+  const task = () => {
+    const asks = Date.now() - sentAt > 500;
+    const turn = { turn_id: "1".repeat(32), message: "Read the invented history.", status: "running", created_at: time,
+      summary: "", approvals: asks ? [{ approval_id: "question-after-send", status: "pending", scope: "sensor.history",
+        can_allow: true, command: "cat /homeassistant/invented.yaml" }] : [] };
+    return { task_id: id, title: "Synthetic chat", status: "running", created_at: time, updated_at: time, summary: "",
+      question: "", pinned: false, archived: false, can_continue: true, permission_required: asks,
+      history_incomplete: false, turns: [turn], current_turn_id: turn.turn_id, queued_message: null };
+  };
+  await page.route(/\/preview\/tasks(\?|\/|$)/, (route) => {
+    const request = route.request();
+    const [, chat, action] = new URL(request.url()).pathname.split("/tasks")[1].split("/");
+    if (!chat && request.method() === "POST") {
+      sentAt = Date.now();
+      return route.fulfill({ json: { ok: true, task_id: id, status: "queued" } });
+    }
+    const active = sentAt ? [id] : [];
+    if (!chat)
+      return route.fulfill({ json: { ok: true, tasks: sentAt ? [task()] : [], total: active.length, next_offset: null,
+        queue: [], active_task_id: active[0] || null, active_task_ids: active, full: false } });
+    if (action === "activity")
+      return route.fulfill({ json: { ok: true, steps: [], seq: 0, turn_id: "1".repeat(32), running: true, elapsed_ms: 1000 } });
+    return route.fulfill({ json: { ok: true, task: task() } });
+  });
+  await page.goto("http://127.0.0.1:9137/preview/");
+  await page.waitForFunction(() => state.catalog && polls.refresh.waiting && !state.activeIds.size);
+  await page.locator("#message").fill("Read the invented history.");
+  await page.locator("#send").click();
+  await page.getByRole("button", { name: "Allow once", exact: true }).waitFor({ timeout: 5000 });
+  await page.close();
+}
+
 /** Open the chat page and run the helper checks; page errors go to the caller's list. */
 async function testPollHelpers(browser, _output, errors) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -175,6 +217,7 @@ async function testPollHelpers(browser, _output, errors) {
   await testPagePolls(page);
   await testRealIntervals(page);
   await page.close();
+  await testQuestionAfterSend(browser, errors);
 }
 
 module.exports = testPollHelpers;
