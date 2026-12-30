@@ -13,9 +13,8 @@ objects the proofs there use, so what is proved here is proved of the pinned pro
 - CloseWaitsForChildren: AppServer.close ends what the app-server started, so the test's folder can go.
 - RemoteControlFolder, RemoteControlFolderSearch and RemoteControlCommands: the empty Codex home of the
   remote-control proofs and the end that runs before its folder goes, the search of that end proved without the
-  pinned Codex, and Codex's own `remote-control` commands in that home without an account. The folder search of the
-  end, the wait of each signal and the stand-in programs of the search proof come from test_live_proofs_more.py,
-  which holds the proofs of the chat threads.
+  pinned Codex, and Codex's own `remote-control` commands in that home without an account. The process search and signal timeout come from
+  test_live_proofs_more.py.
 
 No account and no network. P13 puts a local HTTP server in the model's place and starts no tool program; it skips
 when the pinned CLI is not present, and fails instead when HA_TEST_REQUIRE_CODEX=1 (the Verification checks
@@ -54,25 +53,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from approvals import AppServerSession  # The worker's own sender, proved here on the pinned CLI.
 import test_live_proofs  # Where the patched names below (CODEX, end_processes) are read.
 from test_live_proofs import (
-    CODEX,
-    PINNED_VERSION,
-    THREAD,
-    WAIT,
-    AppServer,
-    ScriptedModel,
-    allow_local_sockets,
-    end_processes,
-    needs_cli,
-    pid_alive,
-    process_table,
-    process_tree,
-    worker_app_server_args,
+    CODEX, PINNED_VERSION, THREAD, WAIT,
+    AppServer, ScriptedModel, allow_local_sockets, end_processes, needs_cli,
+    pid_alive, process_table, process_tree, worker_app_server_args,
 )
-
-# From test_live_proofs_more.py, which holds the proofs of the chat threads: the folder search of the end and the
-# wait each signal gets, which those proofs use as well, and the three stand-in programs the search proof below
-# starts, which no proof of the chat threads uses.
-from test_live_proofs_more import END_WAIT, PARENT_OF_A_CHILD, STUBBORN, WRITER, processes_in
+from test_live_proofs_more import END_WAIT, processes_in
 
 
 STAND_IN = """\
@@ -464,6 +449,35 @@ class RemoteControlFolder(unittest.TestCase):
     def end(self) -> None:
         """End what the search finds, so that nothing is left writing in the folder when it goes."""
         end_processes(self.search(), timeout=END_WAIT)
+
+
+# A stand-in for a helper of the plugin fetch: it stays and now and then writes a file where it is, as the clone
+# does under codex-home/.tmp, and its command line names no folder of the test.
+WRITER = """\
+import itertools, time
+for number in itertools.count():
+    open(f"{number}.work", "w").close()
+    time.sleep(0.05)
+"""
+
+# A helper's child: it works outside the test folder (KEEP_WORKING says where) and stays, so the search of the end
+# has to reach it through its parent.
+PARENT_OF_A_CHILD = """\
+import os, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import time\\nwhile True:\\n    time.sleep(0.05)\\n"],
+                 cwd=os.environ["KEEP_WORKING"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(120)
+"""
+
+# A helper that lets SIGTERM pass, as a busy clone can: the end has to stop it with SIGKILL and not raise on the
+# way, which it does not when each signal gets END_WAIT seconds.
+STUBBORN = """\
+import itertools, signal, time
+signal.signal(signal.SIGTERM, lambda _number, _frame: None)
+for number in itertools.count():
+    open(f"{number}.work", "w").close()
+    time.sleep(0.05)
+"""
 
 
 class RemoteControlFolderSearch(RemoteControlFolder):

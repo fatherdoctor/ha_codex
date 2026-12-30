@@ -2,8 +2,7 @@
 
 test_live_proofs.py says what each proof checks and how to run them; its helpers and stand-ins are used here. The
 remote-control proofs (the folder of the empty Codex home, the search of its end and Codex's own `remote-control`
-commands) stand in test_live_proofs_third.py, which takes the folder search of the end, the wait of each signal and
-the stand-in programs of the search proof from here.
+commands) stand in test_live_proofs_third.py, which imports the process search and signal timeout from here.
 """
 
 from __future__ import annotations
@@ -528,37 +527,6 @@ def processes_in(folder: Path) -> set[tuple[int, str]]:
                 children.add(pid)
                 pending.append(pid)
     return {(pid, table[pid][2]) for pid in found | children}
-
-
-# The three stand-in programs below serve the search of the end proved in test_live_proofs_third.py, which imports
-# them.
-# A stand-in for a helper of the plugin fetch: it stays and now and then writes a file where it is, as the clone
-# does under codex-home/.tmp, and its command line names no folder of the test.
-WRITER = """\
-import itertools, time
-for number in itertools.count():
-    open(f"{number}.work", "w").close()
-    time.sleep(0.05)
-"""
-
-# A helper's child: it works outside the test folder (KEEP_WORKING says where) and stays, so the search of the end
-# has to reach it through its parent.
-PARENT_OF_A_CHILD = """\
-import os, subprocess, sys, time
-subprocess.Popen([sys.executable, "-c", "import time\\nwhile True:\\n    time.sleep(0.05)\\n"],
-                 cwd=os.environ["KEEP_WORKING"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(120)
-"""
-
-# A helper that lets SIGTERM pass, as a busy clone can: the end has to stop it with SIGKILL and not raise on the
-# way, which it does not when each signal gets END_WAIT seconds.
-STUBBORN = """\
-import itertools, signal, time
-signal.signal(signal.SIGTERM, lambda _number, _frame: None)
-for number in itertools.count():
-    open(f"{number}.work", "w").close()
-    time.sleep(0.05)
-"""
 
 
 if __name__ == "__main__":
