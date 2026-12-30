@@ -11,10 +11,12 @@ import os
 import secrets
 import shutil
 import stat
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import errno
+from html import escape
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
@@ -22,6 +24,7 @@ from app_paths import from_old_config_path
 import hass_mcp
 import memory_home
 import policy as protected_policy
+import task_store
 import terminal_door
 from worker_constants import AGENTS_MAX_BYTES, LEGACY_STARTER_MARKER, OLD_AUTH_QR_GLOB
 from worker_state import WorkerPaths, WorkerState
@@ -37,6 +40,139 @@ TASK_MOVE_STAGING_NAME = "codex_tasks.moving"
 # gone with the engine). Nothing uses it since, so the first start of this version removes it. A folder that is
 # not empty, or a link, may hold something of the owner's: it stays, and one line says so.
 OLD_CONTROL_FOLDER_NAME = "remote_control_control"
+
+
+DISK_FULL_NOTICE = "The disk is full. Free space, then restart the app."
+# A failed step gives back its partial files before the check, so a full disk can show a few free blocks again.
+DISK_FULL_BELOW_BYTES = 1024 * 1024
+
+
+def data_disk_full(data_root: Path, error: Exception) -> bool:
+    """Check space available to the worker, including when a subprocess cannot report the cause."""
+    try:
+        disk = os.statvfs(data_root)
+    except OSError:
+        return False
+    if disk.f_bavail == 0:
+        return True
+    # Git can release its temporary directory and one config file before we check.
+    if isinstance(error, subprocess.CalledProcessError):
+        return disk.f_bavail <= 2
+    if isinstance(error, sqlite3.OperationalError):
+        code = getattr(error, "sqlite_errorcode", None)
+        return code == sqlite3.SQLITE_FULL or (code is None and disk.f_bavail * disk.f_frsize < DISK_FULL_BELOW_BYTES)
+    return isinstance(error, OSError) and error.errno == errno.ENOSPC and (
+        disk.f_bavail * disk.f_frsize < DISK_FULL_BELOW_BYTES or disk.f_favail == 0
+    )
+
+
+def compact_index(store: task_store.TaskStore) -> None:
+    """Keep only chats that cannot be restored from their own files. The caller holds the store lock."""
+    fallback = {}
+    for task_id, task in store.tasks.items():
+        try:
+            saved = json.loads((store.task_dir(task_id) / "task.json").read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and (saved.get("task_id") or task_id) == task_id:
+                continue
+        except (OSError, ValueError):
+            pass
+        fallback[task_id] = {k: v for k, v in task.items() if k not in task_store.INDEX_EXCLUDED_FIELDS}
+    if fallback:
+        task_store.atomic_json_write(store.index_file(), fallback)
+    else:
+        store.index_file().unlink(missing_ok=True)
+
+
+def save_index_after_delete(save: Callable[[], None], store: task_store.TaskStore, notice: str) -> None:
+    """Save the task index; in the recovery state a failed write must not stop the rest of a chat's deletion."""
+    try:
+        save()
+    except OSError:
+        if not notice:
+            raise
+        # The partial copy would keep the space that the deleted chat has just freed.
+        partial = store.index_file().with_suffix(".tmp")
+        partial.unlink(missing_ok=True)
+        try:
+            compact_index(store)
+        except OSError as error:
+            partial.unlink(missing_ok=True)
+            print(f"Could not save the task index: {error}", flush=True)
+
+
+def with_startup_notice(page: str, notice: str) -> str:
+    """Show the recovery instruction before the chat interface."""
+    if not notice:
+        return page
+    banner = f'<section class="page-banner" role="alert"><p>{escape(notice)}</p></section>'
+    return page.replace("<main>", f"<main>{banner}", 1)
+
+
+def prepare_worker(
+    data_root: Path,
+    *,
+    files: tuple[Callable[[], Any], ...],
+    interactions: Callable[[], None],
+    close_abandoned: Callable[[], None],
+    version_status: Callable[[], dict[str, Any]],
+    sandbox_readiness: Callable[[], dict[str, Any]],
+    load_chats: tuple[Callable[[], None], ...],
+    open_schedules: Callable[[], Any],
+    cleanup: tuple[Callable[[], Any], ...],
+    redact: Callable[[str], str],
+) -> str:
+    """Prepare the worker in order, or load chats and attempt retention once for disk recovery."""
+    chats_loaded = False
+    try:
+        # Write starter instructions before config.toml marks the install, and link them after runtime setup.
+        # Move the task folders before runtime setup creates the destination and before reading saved chats.
+        for step in files:
+            step()
+        interactions()
+        close_abandoned()
+        version = version_status()
+        sandbox = sandbox_readiness()
+        if version["version"]:
+            print(f"Codex runtime version: {version['version']}", flush=True)
+        else:
+            print(f"Codex version probe failed: {version['error']}", flush=True)
+        print(f"Codex sandbox preflight: {sandbox['message']}", flush=True)
+        for load in load_chats:
+            load()
+        chats_loaded = True
+        open_schedules()
+    except Exception as error:
+        if not data_disk_full(data_root, error):
+            raise
+    else:
+        return ""
+
+    print(DISK_FULL_NOTICE, flush=True)
+    if not chats_loaded:
+        for load in load_chats:
+            load()
+    for clean in cleanup:
+        try:
+            clean()
+        except Exception as exc:
+            print(f"Startup cleanup failed: {redact(str(exc))}", flush=True)
+    return DISK_FULL_NOTICE
+
+
+def retire_tool_sockets(data_root: Path) -> None:
+    """Remove socket files left by retired tools and Remote Control."""
+    for name in ("ha-call.sock", "ha-call-relay.sock", "relay-read.sock", "verification.sock"):
+        try:
+            (data_root / name).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove the old socket {name}: {exc}", flush=True)
+
+
+def prepare_local_docs(ha_docs: Any) -> None:
+    """Remove interrupted downloads before preparing the local documentation."""
+    for leftover in ("download", "old"):
+        shutil.rmtree(ha_docs.sibling(leftover), ignore_errors=True)
+    ha_docs.prepare()
 
 
 class StartFiles:
