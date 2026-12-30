@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, PERCENTAGE
+from homeassistant.const import EntityCategory, PERCENTAGE, UnitOfInformation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -42,6 +42,7 @@ async def async_setup_entry(
             CodexFiveHourResetSensor(coordinator, entry),
             CodexWeeklyLimitSensor(coordinator, entry),
             CodexWeeklyResetSensor(coordinator, entry),
+            CodexDiskSpaceSensor(coordinator, entry),
         ]
     )
 
@@ -257,6 +258,40 @@ class CodexFiveHourLimitSensor(_CodexSensor):
             "source": usage.get("source"),
             "note": usage.get("note"),
         }
+
+
+def _parse_disk_bytes(value: Any) -> int | None:
+    """Return a whole number of bytes, or None when the value is missing, a boolean, or not a number."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class CodexDiskSpaceSensor(_CodexSensor):
+    """Show how much disk space the add-on keeps in its own data folder."""
+
+    _attr_icon = "mdi:harddisk"
+    _attr_translation_key = "disk_space"
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_suggested_display_precision = 2
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: CodexCliCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the sensor with the unique ID key "disk_space"."""
+        super().__init__(coordinator, entry, "disk_space")
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the disk space the worker measured in bytes, or None (unknown) when it has not measured it.
+
+        An older worker sends no disk_used_bytes field, and a field that is no number stays unknown too, never 0.
+        """
+        data = self.coordinator.data or {}
+        return _parse_disk_bytes(data.get("disk_used_bytes"))
 
 
 def _parse_timestamp(value: Any) -> datetime | None:

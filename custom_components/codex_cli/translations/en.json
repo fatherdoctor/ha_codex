@@ -73,6 +73,9 @@
       },
       "weekly_reset": {
         "name": "Weekly reset"
+      },
+      "disk_space": {
+        "name": "Disk space used"
       }
     },
     "binary_sensor": {

@@ -1,8 +1,11 @@
-"""The integration's usage sensors, with and without each limit reported, and its last-task sensor."""
+"""The integration's usage sensors, with and without each limit reported, its last-task sensor,
+and its disk-space sensor."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import json
 import sys
 import types
 import unittest
@@ -39,10 +42,11 @@ def _load_sensor_module() -> types.ModuleType:
         pass
 
     class SensorDeviceClass:
-        """Stand-in with the device classes the reset sensors and the word sensors use."""
+        """Stand-in with the device classes the reset sensors, the word sensors and the disk sensor use."""
 
         TIMESTAMP = "timestamp"
         ENUM = "enum"
+        DATA_SIZE = "data_size"
 
     class SensorStateClass:
         """Stand-in with the state class the limit sensors use."""
@@ -53,6 +57,11 @@ def _load_sensor_module() -> types.ModuleType:
         """Stand-in with the entity category the sensors use."""
 
         DIAGNOSTIC = "diagnostic"
+
+    class UnitOfInformation:
+        """Stand-in with the information units the disk sensor uses."""
+
+        BYTES = "B"
 
     class DeviceEntryType:
         """Stand-in with the device entry type the sensors' device uses."""
@@ -84,6 +93,7 @@ def _load_sensor_module() -> types.ModuleType:
     ha_const = types.ModuleType("homeassistant.const")
     ha_const.EntityCategory = EntityCategory
     ha_const.PERCENTAGE = "%"
+    ha_const.UnitOfInformation = UnitOfInformation
 
     core = types.ModuleType("homeassistant.core")
     core.HomeAssistant = type("HomeAssistant", (), {})
@@ -340,6 +350,62 @@ class SensorZeroAndTypeTests(unittest.TestCase):
         prompts = sensor.CodexPromptCountSensor(coordinator, self._entry())
         self.assertEqual(prompts.native_value, 0)
         self.assertIs(type(prompts.native_value), int)
+
+
+class DiskSpaceSensorTests(unittest.TestCase):
+    """The disk-space sensor reads the worker's disk_used_bytes field; anything else stays unknown, never 0."""
+
+    def test_disk_space_value_in_one_table(self) -> None:
+        """A measured number shows; no field, a non-number field, a boolean, and no data stay unknown."""
+        entry = SimpleNamespace(entry_id="test-entry", data={"base_url": "http://codex-worker.test"})
+        cases = (
+            ("a measured number", {"disk_used_bytes": 12288}, 12288),
+            ("an empty folder", {"disk_used_bytes": 0}, 0),
+            ("an older worker sends no such field", {"codex_usage": {}}, None),
+            ("a field that is no number", {"disk_used_bytes": "not a size"}, None),
+            ("a boolean field", {"disk_used_bytes": True}, None),
+            ("no data at all", None, None),
+        )
+        for name, data, expected in cases:
+            with self.subTest(name):
+                disk_sensor = sensor.CodexDiskSpaceSensor(SimpleNamespace(data=data), entry)
+                self.assertEqual(disk_sensor.native_value, expected)
+                if expected is None:
+                    self.assertNotEqual(disk_sensor.native_value, 0)
+
+    def test_the_disk_sensor_is_built_like_its_neighbors(self) -> None:
+        """Device class data size, unit bytes, two decimals shown in gigabytes, measurement, diagnostic, hard-disk icon."""
+        entry = SimpleNamespace(entry_id="test-entry", data={"base_url": "http://codex-worker.test"})
+        disk_sensor = sensor.CodexDiskSpaceSensor(SimpleNamespace(data={}), entry)
+
+        self.assertEqual(disk_sensor._key, "disk_space")
+        self.assertEqual(disk_sensor._attr_unique_id, "test-entry_disk_space")
+        self.assertEqual(disk_sensor._attr_device_class, "data_size")
+        self.assertEqual(disk_sensor._attr_native_unit_of_measurement, "B")
+        self.assertEqual(disk_sensor._attr_suggested_display_precision, 2)
+        self.assertEqual(disk_sensor._attr_state_class, "measurement")
+        self.assertEqual(disk_sensor._attr_entity_category, "diagnostic")
+        self.assertEqual(disk_sensor._attr_icon, "mdi:harddisk")
+        self.assertEqual(disk_sensor._attr_translation_key, "disk_space")
+        english = json.loads((SENSOR_PATH.parent / "translations" / "en.json").read_text(encoding="utf-8"))
+        self.assertEqual(english["entity"]["sensor"]["disk_space"]["name"], "Disk space used")
+
+    def test_the_setup_adds_the_disk_sensor_among_the_device_sensors(self) -> None:
+        """The integration sets the disk sensor up with its neighbours, on the Codex device."""
+        entry = SimpleNamespace(
+            entry_id="test-entry",
+            data={"base_url": "http://codex-worker.test"},
+            runtime_data=SimpleNamespace(coordinator=SimpleNamespace(data={})),
+        )
+        added = []
+
+        asyncio.run(sensor.async_setup_entry(None, entry, added.extend))
+
+        self.assertEqual(
+            [entity._key for entity in added],
+            ["last_task", "task_count", "permission_prompts", "auth_status", "five_hour_limit",
+             "five_hour_reset", "weekly_limit", "weekly_reset", "disk_space"],
+        )
 
 
 if __name__ == "__main__":

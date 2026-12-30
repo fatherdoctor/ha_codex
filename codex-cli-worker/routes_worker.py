@@ -15,6 +15,7 @@ from typing import Any, Callable
 import requests
 from flask import Response, jsonify, request
 
+import disk_use
 import scheduling
 import update_status
 import worker_constants
@@ -75,6 +76,7 @@ class WorkerRoutes:
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
+        self._disk_use = disk_use.DiskUse(self._paths.data_root)
         self._state = state
         self._require_auth = require_auth
         self._mailbox_gone = mailbox_gone
@@ -218,11 +220,14 @@ class WorkerRoutes:
         )
 
     def status(self) -> Response:
-        """Return the active and latest task, the login state, the Codex usage, and the state of the Codex integration.
+        """Return the active and latest task, the login state, the Codex usage, the state of the Codex integration,
+        and the disk space the data folder uses.
 
-        Also starts a usage refresh if one is due.
+        Also starts a usage refresh and a disk measurement if one is due; the disk number is the last measured one,
+        so the answer never waits for a walk.
         """
         self._refresh_usage_status_async(force=False)
+        self._disk_use.maybe_measure()
         login = self._codex_login_status()
         with self._state.lock:
             task_values = sorted(self._state.tasks.values(), key=lambda task: task.get("updated_at") or task.get("created_at", ""))
@@ -252,6 +257,7 @@ class WorkerRoutes:
                 "remote_control": self._remote_control_summary(),
                 "github": self._github_service().status(),
                 "full_access": self._full_access_payload(),
+                "disk_used_bytes": self._disk_use.bytes_now(),
             }
         )
 
