@@ -261,7 +261,8 @@ function controls() {
     waiting ||
     // A running task can take a message before its session is saved.
     (state.id !== null && !taskActive() && !task?.can_continue);
-  // A prepared file goes out without a text too.
+  // A prepared file goes out without a text too. The browser itself refuses an empty box that is required.
+  $("message").required = !state.files.length;
   $("send").disabled =
     blocked || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
   for (const button of document.querySelectorAll("#messages .choice"))
