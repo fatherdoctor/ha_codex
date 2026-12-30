@@ -18,9 +18,11 @@ from unittest.mock import Mock, patch
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
+import approvals
 import codex_host
 import hass_mcp
 import remote_host
+import websocket
 import worker_constants
 
 SOCKET = Path("/kept/app-server-control/app-server-control.sock")
