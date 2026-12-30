@@ -196,10 +196,12 @@ if GitHub was unreachable). Only choose **Accept this access** if you meant to c
 
 The **GitHub connected** binary sensor shows:
 
-- `on` while GitHub works, also in the last 7 days before the sign-in expires.
-- `off` when GitHub is disconnected, the sign-in is expired or revoked, or there is no repository to write to.
-- `unknown` while the app cannot check GitHub, for example after three failed tries in a row to reach it. Fetch, pull,
-  and push are blocked until a check works again. An older app that does not report GitHub also gives `unknown`.
+- `on` when GitHub access is OK, also in the last 7 days before the sign-in expires.
+- `off` when GitHub is disconnected or connecting, the sign-in is expired or revoked, or repository access has changed.
+  Access can change when there is no repository to write to, or while a previously selected repository remains usable.
+- `unknown` while the app cannot check GitHub, for example after three failed tries in a row to reach it. After a failed
+  check, fetch, pull, and push are blocked until a check works again. An older app that does not report GitHub also gives
+  `unknown`.
 - `unavailable` when the app does not answer.
 
 The `state`, `account`, and `repository_count` attributes show details.
@@ -233,7 +235,7 @@ actions:
         {{ "GitHub cannot be checked" if trigger.id == "not_checked"
            else "GitHub connection needs attention" }}
       message: >-
-        {{ "Codex could not check GitHub for an hour, so fetch, pull, and push are blocked. Check your network."
+        {{ "GitHub status has been unknown for an hour. Open the GitHub card in Codex settings to check the connection."
            if trigger.id == "not_checked"
            else "Open the GitHub card in Codex settings to check the sign-in." }}
 mode: single
