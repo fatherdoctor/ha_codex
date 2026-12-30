@@ -256,6 +256,31 @@ class RemoteTurnTests(unittest.TestCase):
         self.assertEqual(rows[0].get("shared_inputs", []), [])
         self.host.detach(CHAT)
 
+    def test_remote_steps_hide_the_value_after_a_password_label(self):
+        label = "pass" + "word"
+        self.until(lambda: self.get().get("shared_live"))
+        self.notices("remote", "item/completed", item={
+            **command("step"), "command": f"tool --{label} value", "aggregatedOutput": f"{label}: value"})
+        record = self.until(lambda: self.find_shared(status="running"))
+        response = self.client.get(f"/tasks/{CHAT}/activity?turn={record['turn_id']}", **self.ingress)
+        self.assertEqual([(step["text"], step["output"]) for step in response.get_json()["steps"]],
+                         [(f"tool --{label} [redacted]", f"{label}: [redacted]")])
+
+    def test_running_compact_of_the_page_is_not_shown_as_a_remote_turn(self):
+        self.until(lambda: self.get().get("shared_live"))
+        session = AppServerSession(
+            self.host.process.stdin, lock=server.state.lock, thread_params={"threadId": THREAD}, turn_params={},
+            command="compact", on_event=lambda event: None, on_approvals=lambda approvals: None,
+            on_final=lambda text: None, is_active=lambda: True, redact=lambda text: text, owns_connection=False,
+            helper_chat=CHAT,
+        )
+        self.host.attach(CHAT, session)
+        self.host.start_page_exchange(session)
+        self.notices("short", "turn/started", turn=turn("short", status="inProgress"))
+        self.until(lambda: "short" in (server.state.tasks[CHAT].get("shared_turns") or {}))
+        self.assertEqual([row["turn_id"] for row in self.get()["turns"]], [PAGE_ID])
+        self.host.detach(CHAT)
+
     def test_late_send_joins_the_existing_turn_without_a_second_exchange(self):
         self.until(lambda: self.get().get("shared_live"))
         phone = user_item("phone", "Phone starts first")

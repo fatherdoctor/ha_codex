@@ -20,12 +20,13 @@ import helper_activity
 import policy as protected_policy
 import remote_host
 import task_store
+from approvals import COMPACT_REQUEST
 from message_session import input_signature
 from worker_constants import (
-    CHAT_MODELS, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
+    CHAT_MODELS, COMMAND_PASSWORD_RE, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
     HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN,
     PERMISSION_NAMES, QUESTION_NOT_WAITING, RETIRED_CHAT_MODELS, REVIEW_READ_ONLY,
-    SESSION_UNAVAILABLE, USAGE_WINDOW_NAMES,
+    SESSION_UNAVAILABLE, TEXT_PASSWORD_RE, USAGE_WINDOW_NAMES,
 )
 from worker_state import WorkerPaths, WorkerState
 
@@ -700,8 +701,17 @@ class SharedChatTurns:
             mapped["changes"] = [{**change, "kind": (change["kind"] or {}).get("type", "update")
                                   if isinstance(change.get("kind"), dict) else change.get("kind", "update")}
                                  for change in item.get("changes") or [] if isinstance(change, dict)]
-        step = self.step_from_item(mapped)
+        step = self.step_from_item(self._mask(mapped))
         return {"step": step} if step else None
+
+    def _mask(self, value, passwords=TEXT_PASSWORD_RE):
+        """Mask a step's texts as the page's own events are masked, the value after a password label included."""
+        if isinstance(value, str):
+            return passwords.sub(r"\1[redacted]", self.redact(value))
+        if isinstance(value, dict):
+            return {key: self._mask(part, COMMAND_PASSWORD_RE if key == "command" else passwords)
+                    for key, part in value.items()}
+        return [self._mask(part, passwords) for part in value] if isinstance(value, list) else value
 
     def notice(self, host, task_id, method, params, session=None):
         turn = params.get("turn") or {}
@@ -711,6 +721,9 @@ class SharedChatTurns:
         task = self.state.tasks.get(task_id)
         if not task or task.get("session_id") != params.get("threadId"):
             return
+        if (method == "turn/started" and getattr(session, "_turn_method", None) == COMPACT_REQUEST
+                and session.turn_id in ("", turn_id)):
+            self.identify(task_id, {"id": turn_id}, None)  # The reply to a compact names no turn; this notice does.
         rows = copy.deepcopy(task.get("shared_turns") or {})
         was_active = self.observed.get(task_id)
         was_ended = (rows.get(turn_id) or {}).get("status") in SHARED_END_STATES.values()
