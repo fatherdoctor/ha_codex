@@ -538,6 +538,25 @@ $("message-size").onclick = () =>
 $("message-size").addEventListener("mousedown", (event) =>
   event.preventDefault(),
 );
+/**
+ * Read the chat at the worker right before a send, and tell whether it changed since its draft was started: the page
+ * itself reads the chat only every few seconds. When it changed, the page shows the chat as it is now. A 404 reaches
+ * the caller, because the chat is gone. Any other failed or late read holds nothing back: the send that follows says
+ * what is wrong.
+ */
+async function changedElsewhere(id) {
+  if (!id) return false;
+  let task;
+  try {
+    ({ task } = await api(`tasks/${encodeURIComponent(id)}`, undefined, "GET", { limitMs: LATE_READ_MS }));
+  } catch (error) {
+    if (error.status === 404) throw error;
+    return state.drafts.isStale(id);
+  }
+  if (!state.drafts.isStale(id, task)) return false;
+  await fetchSelected().catch(() => {}); // The next refresh reports worker problems.
+  return true;
+}
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
@@ -547,16 +566,30 @@ $("composer").addEventListener("submit", async (event) => {
     return runSlash(typed.command);
   }
   if ($("send").disabled) return;
+  const id = state.id;
+  // The chat changed while this text waited in the box: the first press keeps the text and warns, and the next
+  // explicit press sends it once.
+  const confirmed = state.drafts.warned.has(id);
+  if (confirmed) state.drafts.confirm(id);
+  else if (id === null && state.drafts.isStale(id)) {
+    state.drafts.warn(id);
+    controls();
+    return;
+  }
   closeStatus();
   const message = typed ? typed.message : $("message").value.trim();
-  const id = state.id;
   state.busy = true;
   controls();
   showError(null);
   // A failed send frees the page before its refresh: a refresh that gets no answer must not hold the
   // message box read-only after the plain line shows.
   let freed = false;
+  let accepted = false;
   try {
+    if (!confirmed && (await changedElsewhere(id))) {
+      state.drafts.warn(id);
+      return;
+    }
     const attachments = await Promise.all(
       state.files.map(async (upload) => ({
         name: upload.name,
@@ -580,13 +613,14 @@ $("composer").addEventListener("submit", async (event) => {
       undefined,
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
-    state.drafts.delete(id);
+    accepted = true;
+    state.drafts.discardDraft(id);
+    $("message").value = ""; // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
     // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
     if (!id) state.permissionModes.delete(id);
     clearUploads();
-    $("message").value = "";
     setTallBox(false);
     renderSlash();
     if (result.status !== "in_queue") noteStarted(result.task_id);
@@ -600,14 +634,23 @@ $("composer").addEventListener("submit", async (event) => {
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    showError(error);
-    // Free the page at once, before the refresh below.
-    state.busy = false;
-    controls();
-    resizeInput();
-    freed = true;
-    // A failed request may have saved a terminal task; refresh status without retrying the message.
-    await Promise.allSettled([loadList(), fetchSelected()]);
+    if (!accepted && id && error.status === 404 && state.id === id) {
+      // The chat was deleted from another device while the text waited: carry it into the new-chat box. This first
+      // press is the warning; the next explicit Send starts a new chat.
+      state.busy = false;
+      freed = true;
+      leaveGoneChat(id, { pressedSend: true });
+      await loadList().catch(() => {}); // Takes the chat out of the list; the next refresh reports worker problems.
+    } else {
+      showError(error);
+      // Free the page at once, before the refresh below.
+      state.busy = false;
+      controls();
+      resizeInput();
+      freed = true;
+      // A failed request may have saved a terminal task; refresh status without retrying the message.
+      await Promise.allSettled([loadList(), fetchSelected()]);
+    }
   } finally {
     if (!freed) {
       state.busy = false;
@@ -697,7 +740,8 @@ $("message").addEventListener("keydown", (event) => {
   if (!sendKey && slashKeydown(event)) return;
   if (enterSends(event)) {
     event.preventDefault();
-    $("composer").requestSubmit();
+    // A key held down is one press: its repeats must not confirm the warning that the press brought.
+    if (!event.repeat) $("composer").requestSubmit();
   }
 });
 $("messages").addEventListener("click", (event) => {

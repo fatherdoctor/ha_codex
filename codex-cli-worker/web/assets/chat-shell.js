@@ -34,8 +34,9 @@ function reopenLastChat() {
 }
 /**
  * Open a chat, or the welcome screen for null, keeping the draft of the one
- * left. When restoring a remembered chat, a 404 means it was deleted from
- * another tab or device: forget it and start fresh without an error.
+ * left. A 404 means the chat was deleted from another tab or device: a
+ * remembered chat is forgotten without an error, and an unsent text of the
+ * chat moves to the new chat.
  */
 async function selectChat(id, restoring = false, keepSidebar = false) {
   if (state.busy || state.settingsBusy) return;
@@ -76,9 +77,10 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
     await fetchSelected(true);
   } catch (error) {
     if (state.id !== id) return;
-    if (restoring && error.status === 404) {
-      rememberChat(null);
-      await selectChat(null);
+    const text = $("message").value;
+    if (error.status === 404 && (restoring || text.trim())) {
+      // The chat was deleted from another tab or device: carry its draft into the new-chat box.
+      leaveGoneChat(id, { keepSidebar });
     } else showError(error);
   }
 }
@@ -451,11 +453,22 @@ for (const name of ["rename", "share", "delete"])
   });
 $("delete-confirm").onclick = () => {
   if (chatBatch.plan) return deletePicked();
+  if (state.busy || state.settingsBusy) {
+    dialogError("delete", "The page is still sending or saving. Try again in a moment.");
+    return;
+  }
   const id = $("delete-dialog").dataset.chatId;
   return busyAction($("delete-confirm"), async () => {
-    await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
-    $("delete-dialog").close();
-    await forgetChat(id);
+    deletingHere.add(id);
+    controls();
+    try {
+      await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
+      $("delete-dialog").close();
+      await forgetChat(id);
+    } finally {
+      deletingHere.delete(id);
+      controls();
+    }
     await loadList();
   }, (error) => dialogError("delete", error));
 };
@@ -476,7 +489,7 @@ $("refresh").onclick = async () => {
   polls.usage.run();
   try {
     await loadList();
-    await fetchSelected();
+    await refreshSelected();
     showError(null);
   } catch (error) {
     showError(error);
@@ -619,18 +632,19 @@ async function refresh() {
     }
     await loadList();
     await restore;
-    await fetchSelected();
+    await refreshSelected();
   } catch (error) {
     showError(error);
   }
 }
 poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
+window.addEventListener("storage", (event) => state.drafts.keepOwn(event));
 // The new chat's draft from before a reload; selectChat() puts in that of a remembered chat.
 $("message").value = state.drafts.get(null);
 resizeInput();
 controls();
-restore =reopenLastChat();
+restore = reopenLastChat();
 polls.refresh.run();
 polls.usage.run();
 polls.login.run().catch(() => {});
