@@ -21,7 +21,7 @@ If you don't see it discovered, check that the app option **Install the integrat
 If you'd rather install the integration through the Marketplace, HACS, or by hand:
 
 1. Turn off the app option **Install the integration** first so the app won't manage the folder.
-2. Add `https://github.com/fatherdoctor/ha_codex` as a custom repository (category **Integration**) in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases. Search won't find **Codex for Home Assistant** until you add that repository. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`.
+2. Add `https://github.com/fatherdoctor/ha_codex` as a custom repository (category **Integration**) in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases. Search won't find **Codex for Home Assistant** until you add that repository. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli` (`/config` is the folder the app calls `/homeassistant`).
 3. Restart Home Assistant, then add **Codex for Home Assistant** under **Settings** > **Devices & services**.
 
 Marketplace and HACS downloads need a GitHub release that includes `codex_cli.zip`. If a download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing app image is separate: the app store shows the version, but installing or updating the app fails until that image is published.
@@ -141,7 +141,7 @@ The integration polls the app every 30 seconds. Actions that start, continue, re
 - **Entities are unavailable**: Check that the **Codex for Home Assistant** app is running. The integration finds its internal URL on its own.
 - **The chat page says the integration is missing, out of date, or not connected**: Follow what that banner says: install or update the integration, restart Home Assistant, and add it under **Settings** > **Devices & services**.
 - **Setup can't connect**: Restart the **Codex for Home Assistant** app, then reload or re-add the integration so it can send a fresh API token.
-- **Codex isn't signed in**: Run `codex_cli.start_login`, or choose **Settings** > **Sign in** in the app's chat page.
+- **Codex isn't signed in**: Run `codex_cli.start_login`, or choose **Settings** > **Accounts and connections** > **ChatGPT account** > **Sign in** in the app's chat page.
 - **A task needs input**: Call `codex_cli.reply_task` with the `task_id` and `reply`. Any options Codex offered are in `choices` on **Last task** and in the `codex_cli_task_result` event.
 - **Notification answer buttons**: When `notify_service` is a mobile app service and Codex offers `choices`, the notification includes a button for each option. Tapping one sends that answer to the app (only taps from an active Home Assistant administrator are accepted). If the app rejects the reply, for example because the question was already answered, the integration logs a warning in Home Assistant's log and makes no new notification.
 
