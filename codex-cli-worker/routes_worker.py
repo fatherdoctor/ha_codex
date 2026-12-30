@@ -227,6 +227,7 @@ class WorkerRoutes:
         so the answer never waits for a walk.
         """
         self._refresh_usage_status_async(force=False)
+        disk_used_bytes = self._disk_use.bytes_now()
         self._disk_use.maybe_measure()
         login = self._codex_login_status()
         with self._state.lock:
@@ -257,7 +258,7 @@ class WorkerRoutes:
                 "remote_control": self._remote_control_summary(),
                 "github": self._github_service().status(),
                 "full_access": self._full_access_payload(),
-                "disk_used_bytes": self._disk_use.bytes_now(),
+                "disk_used_bytes": disk_used_bytes,
             }
         )
 

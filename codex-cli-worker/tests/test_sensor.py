@@ -364,6 +364,8 @@ class DiskSpaceSensorTests(unittest.TestCase):
             ("an empty folder", {"disk_used_bytes": 0}, 0),
             ("an older worker sends no such field", {"codex_usage": {}}, None),
             ("a field that is no number", {"disk_used_bytes": "not a size"}, None),
+            ("a numeric string", {"disk_used_bytes": "0"}, None),
+            ("a nonfinite number", {"disk_used_bytes": float("inf")}, None),
             ("a boolean field", {"disk_used_bytes": True}, None),
             ("no data at all", None, None),
         )

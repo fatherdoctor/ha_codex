@@ -62,6 +62,15 @@ class FolderWalkTests(unittest.TestCase):
 
         self.assertEqual(self._walk(), os.lstat(inside).st_blocks * 512)
 
+    def test_a_symlink_as_the_data_root_stays_unknown(self) -> None:
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "file.bin").write_bytes(b"x" * 4096)
+        self.data.rmdir()
+        self.data.symlink_to(outside, target_is_directory=True)
+
+        self.assertIsNone(self._walk())
+
     def test_a_file_that_goes_away_during_the_walk_is_skipped(self) -> None:
         """The walk lists two files; one is removed before its size is read, and the other still counts."""
         keeper = self.data / "keeper.bin"
@@ -100,7 +109,7 @@ class FolderWalkTests(unittest.TestCase):
 
     def test_other_disks_are_not_descended(self) -> None:
         """A mounted directory is pruned before the walk can enter it."""
-        root_info = SimpleNamespace(st_dev=42)
+        root_info = SimpleNamespace(st_dev=42, st_mode=stat.S_IFDIR)
         other_info = SimpleNamespace(st_dev=7, st_mode=stat.S_IFDIR)
         directories = ["mount"]
         with (
@@ -174,8 +183,7 @@ class MeasureTimingTests(unittest.TestCase):
                 raise RuntimeError("the worker has no threads left")
 
         meter = disk_use.DiskUse(self.data, time_fn=lambda: self.clock[0], start_fn=flaky_start)
-        with self.assertRaises(RuntimeError):
-            meter.maybe_measure()
+        meter.maybe_measure()
         meter.maybe_measure()
 
         self.assertEqual(len(attempts), 2)
@@ -242,25 +250,23 @@ class StatusRouteTests(unittest.TestCase):
         stand_ins["working_chats_locked"] = lambda: {"active_task_ids": []}
         return WorkerRoutes(**stand_ins)
 
-    def test_the_route_makes_its_disk_reader_from_its_own_data_folder(self) -> None:
-        """The route holds a disk reader on its paths' data folder, made when the route is made."""
-        routes = self._routes()
+    def test_status_returns_the_cached_value_even_when_the_first_walk_finishes_quickly(self) -> None:
+        expected = (self.folder / "chat.json").stat().st_blocks * 512
 
-        self.assertIsInstance(routes._disk_use, disk_use.DiskUse)
-        self.assertEqual(routes._disk_use._root, self.folder)
+        def fast_meter(root: Path) -> disk_use.DiskUse:
+            return real_meter(root, start_fn=lambda target: target())
 
-    def test_status_asks_for_a_measurement_and_answers_the_last_number_only(self) -> None:
-        """One status call asks the reader to measure, and the answer carries the number and no path or file name."""
-        routes = self._routes()
-        asked: list = []
-        routes._disk_use = SimpleNamespace(maybe_measure=lambda: asked.append(True), bytes_now=lambda: 12288)
+        real_meter = disk_use.DiskUse
+        with patch.object(disk_use, "DiskUse", side_effect=fast_meter):
+            routes = self._routes()
 
         with Flask("disk-status-test").test_request_context():
-            body = routes.status().get_json()
+            first = routes.status().get_json()
+            second = routes.status().get_json()
 
-        self.assertEqual(asked, [True])
-        self.assertEqual(body["disk_used_bytes"], 12288)
-        self.assertNotIn(str(self.folder), json.dumps(body))
+        self.assertIsNone(first["disk_used_bytes"])
+        self.assertEqual(second["disk_used_bytes"], expected)
+        self.assertNotIn(str(self.folder), json.dumps(second))
 
 
 if __name__ == "__main__":

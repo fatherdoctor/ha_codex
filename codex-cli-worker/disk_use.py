@@ -21,7 +21,10 @@ MEASURE_EVERY_SECONDS = 3600
 
 def _folder_bytes(root: Path) -> int:
     """Return the disk space in bytes of every file under root; a file that goes away or cannot be read is skipped."""
-    root_dev = os.lstat(root).st_dev
+    root_info = os.lstat(root)
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise NotADirectoryError
+    root_dev = root_info.st_dev
     total = 0
     seen: set[tuple[int, int]] = set()
     def onerror(error: OSError) -> None:
@@ -97,10 +100,9 @@ class DiskUse:
         # fails leaves the reader not running, so the next question can start a walk again.
         try:
             self._start(self._measure)
-        except Exception:
+        except RuntimeError:
             with self._lock:
                 self._running = False
-            raise
 
     def _measure(self) -> None:
         """Walk the data folder in the background thread; a failed walk keeps the last number."""

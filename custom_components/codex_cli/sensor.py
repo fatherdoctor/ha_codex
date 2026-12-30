@@ -260,16 +260,6 @@ class CodexFiveHourLimitSensor(_CodexSensor):
         }
 
 
-def _parse_disk_bytes(value: Any) -> int | None:
-    """Return a whole number of bytes, or None when the value is missing, a boolean, or not a number."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 class CodexDiskSpaceSensor(_CodexSensor):
     """Show how much disk space the add-on keeps in its own data folder."""
 
@@ -292,7 +282,8 @@ class CodexDiskSpaceSensor(_CodexSensor):
         An older worker sends no disk_used_bytes field, and a field that is no number stays unknown too, never 0.
         """
         data = self.coordinator.data or {}
-        return _parse_disk_bytes(data.get("disk_used_bytes"))
+        value = data.get("disk_used_bytes")
+        return value if type(value) is int and value >= 0 else None
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
