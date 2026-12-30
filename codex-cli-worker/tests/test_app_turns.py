@@ -45,6 +45,11 @@ class HistoryPeer(SocketPeer):
         self.release = threading.Event()
         super().__init__()
 
+    def stop(self):
+        super().stop()
+        self.release.set()
+        self._serve_thread.join(timeout=5)
+
     def _answer(self, message):
         if message.get("method") == "turn/start" and self.start_reply is not None:
             self.served.append(message)
