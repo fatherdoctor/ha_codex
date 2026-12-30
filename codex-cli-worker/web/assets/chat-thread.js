@@ -186,12 +186,15 @@ async function takeBackChat(id) {
   await Promise.allSettled([loadList()]);
   if (failure && state.id === id) showError(failure);
 }
-/** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 let sharedChatRead = false;
+
+function sharedChatDelay() {
+  return state.task?.shared_possible || state.task?.shared_live ? 5000 : 60000;
+}
 
 async function refreshSharedChat() {
   if (sharedChatRead || document.hidden || !state.id || state.loading || state.busy
-      || state.settingsBusy || taskActive() || !(state.task?.shared_possible || state.task?.shared_live)) return;
+      || state.settingsBusy || taskActive()) return;
   sharedChatRead = true;
   try {
     await fetchSelected(false, {shared: true});
@@ -201,8 +204,7 @@ async function refreshSharedChat() {
     sharedChatRead = false;
   }
 }
-poll("sharedChat", refreshSharedChat, () => 5000);
-polls.sharedChat.after(5000);
+poll("sharedChat", refreshSharedChat, sharedChatDelay);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) polls.sharedChat.run();
 });
@@ -213,6 +215,7 @@ function currentPageTurn() {
     || (!task?.current_turn_id && task?.turns?.findLast(turn => !turn.shared_source));
 }
 
+/** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;

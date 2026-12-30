@@ -549,6 +549,7 @@ async function fetchSelected(force = false, {shared = false} = {}) {
   appliedSelectedRead = read;
   const before = state.task?.status;
   state.task = data.task;
+  if (!shared) polls.sharedChat.after(sharedChatDelay());
   if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers, helperRead); // Seed the helper group from the task read.
   // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.

@@ -8,7 +8,7 @@ const TURN = "2".repeat(32);
 const MESSAGE = "A message from Remote Control";
 const REPLY = "The shared reply";
 
-async function check(browser, viewport) {
+async function check(browser, viewport, initiallyPossible) {
   const page = await browser.newPage({ viewport });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -25,7 +25,7 @@ async function check(browser, viewport) {
       wait.arrived();
       await wait.release;
     }
-    data.task.shared_possible = true;
+    data.task.shared_possible = initiallyPossible || stage > 0;
     data.task.shared_live = stage > 0; // Poll also while the socket is reconnecting.
     if (stage) data.task.turns.push({
       turn_id: TURN, shared_source: "remote", shared_steps: 1, shared_steps_version: stage,
@@ -41,10 +41,12 @@ async function check(browser, viewport) {
         text: stage === 1 ? "Checking a file" : "Checked a file" }] },
   }));
   try {
+    await page.clock.install();
     await page.goto("http://127.0.0.1:9137/preview/");
     await page.evaluate(id => selectChat(id), CHAT);
     const readBefore = reads;
     stage = 1;
+    if (!initiallyPossible) await page.clock.fastForward(60000);
     await page.getByText(MESSAGE, { exact: true }).waitFor({ timeout: 10000 });
     const exchange = page.locator(".exchange").filter({ hasText: MESSAGE });
     await exchange.locator(".activity-toggle").click();
@@ -87,7 +89,8 @@ async function check(browser, viewport) {
   const browser = await chromium.launch();
   try {
     for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }])
-      await check(browser, viewport);
+      for (const initiallyPossible of [true, false])
+        await check(browser, viewport, initiallyPossible);
   } finally {
     await browser.close();
   }
