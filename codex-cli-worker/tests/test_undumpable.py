@@ -15,9 +15,11 @@ class UndumpableWorkerTests(unittest.TestCase):
         # Only the function is run (server.py starts threads on import); PR_GET_DUMPABLE is 3.
         code = (
             "import ctypes, sys;"
+            "sys.path.insert(0, sys.argv[1]);"
+            "from worker_constants import PR_SET_DUMPABLE;"
             "src = open(sys.argv[1] + '/server.py').read();"
-            "start = src.index('PR_SET_DUMPABLE = 4'); end = src.index('def main()');"
-            "ns = {}; exec(src[start:end], ns);"
+            "start = src.index('def make_worker_undumpable'); end = src.index('def main()');"
+            "ns = {'PR_SET_DUMPABLE': PR_SET_DUMPABLE}; exec(src[start:end], ns);"
             "assert ns['make_worker_undumpable']();"
             "libc = ctypes.CDLL(None); print(libc.prctl(3, 0, 0, 0, 0))"
         )

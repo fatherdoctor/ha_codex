@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import task_store
+from worker_constants import (
+    CANCELLABLE_TASK_STATUSES, CANCELLED_TASK_SUMMARY, EMPTY_CONFIG_CHECK, PHONE_HAS_CHAT,
+    SIGN_IN_LOG_STREAMS, TASK_LOG_LINE_RE,
+)
+from worker_state import WorkerState
 
 
 class MessageStop:
@@ -19,24 +24,11 @@ class MessageStop:
     def __init__(
         self,
         *,
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
+        state: WorkerState,
         store: Callable[[], Any],
-        approval_sessions: Callable[[], dict[str, Any]],
-        running_processes: Callable[[], dict[str, Any]],
-        active_task_runners: Callable[[], set[str]],
-        sign_in_check_lock: Callable[[], Any],
-        task_sign_in_signatures: Callable[[], dict[str, Any]],
-        task_log_starts: Callable[[], dict[str, int]],
-        cancellable_task_statuses: Callable[[], frozenset[str]],
-        cancelled_task_summary: Callable[[], str],
-        empty_config_check: Callable[[], dict[str, str]],
-        task_log_line_re: Callable[[], re.Pattern[str]],
-        sign_in_log_streams: Callable[[], frozenset[str]],
         signature_now: Callable[[], Any],
         codex_binary: Callable[[], str],
         sign_in_expired_summary: Callable[[], str],
-        phone_has_chat: Callable[[], str],
         os_module: Callable[[], Any],
         redact: Callable[[str], str],
         save_task_index: Callable[[], None],
@@ -62,24 +54,11 @@ class MessageStop:
         fail_task_launch_fn: Callable[..., None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._tasks = tasks
-        self._lock = lock
+        self._state = state
         self._store = store
-        self._approval_sessions = approval_sessions
-        self._running_processes = running_processes
-        self._active_task_runners = active_task_runners
-        self._sign_in_check_lock = sign_in_check_lock
-        self._task_sign_in_signatures = task_sign_in_signatures
-        self._task_log_starts = task_log_starts
-        self._cancellable_task_statuses = cancellable_task_statuses
-        self._cancelled_task_summary = cancelled_task_summary
-        self._empty_config_check = empty_config_check
-        self._task_log_line_re = task_log_line_re
-        self._sign_in_log_streams = sign_in_log_streams
         self._signature_now = signature_now
         self._codex_binary = codex_binary
         self._sign_in_expired_summary = sign_in_expired_summary
-        self._phone_has_chat = phone_has_chat
         self._os = os_module
         self._redact = redact
         self._save_task_index = save_task_index
@@ -110,7 +89,7 @@ class MessageStop:
         A closed session stays closed, so a repeated Stop may call this again. The close also saves the expired
         permission requests; when that fails, the session is closed all the same.
         """
-        session = self._approval_sessions().get(task_id)
+        session = self._state.approval_sessions.get(task_id)
         if session is None:
             return
         try:
@@ -135,16 +114,16 @@ class MessageStop:
 
         The live session is closed before anything is saved, so Codex stops also when the disk is full.
         """
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return False, None, "task not found"
 
             status = str(task.get("status") or "")
             if task.get("cancellation_requested"):
                 self._close_stopped_session(task_id)
-                return True, self._running_processes().get(task_id), ""
-            if status not in self._cancellable_task_statuses():
+                return True, self._state.running_processes.get(task_id), ""
+            if status not in CANCELLABLE_TASK_STATUSES:
                 return False, None, f"task is not active (status={status or 'unknown'})"
 
             waited = self._task_waits_on_owner(task)
@@ -158,7 +137,7 @@ class MessageStop:
                     "status": "cancelled",
                     "completed_at": completed_at,
                     "returncode": None,
-                    "summary": self._cancelled_task_summary(),
+                    "summary": CANCELLED_TASK_SUMMARY,
                     "question": "",
                     "details": "",
                     "error": "",
@@ -166,13 +145,13 @@ class MessageStop:
                     "validation_errors": [],
                     "lovelace_results": [],
                     "attachments": [],
-                    "config_check": dict(self._empty_config_check()),
+                    "config_check": dict(EMPTY_CONFIG_CHECK),
                     "recovery_files": [],
                     "backups": [],
                 },
                 task["updated_at"],
             )
-            proc = self._running_processes().get(task_id)
+            proc = self._state.running_processes.get(task_id)
             self._close_stopped_session(task_id)
             self._save_stopped_task(task_id, task)
         if waited:
@@ -182,8 +161,8 @@ class MessageStop:
 
     def publish_cancelled_task_outcome(self, task_id: str, returncode: int | None = None) -> bool:
         """Publish one, and only one, final cancelled task event."""
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if not task or not task.get("cancellation_requested"):
                 return False
             if task.get("cancellation_event_emitted"):
@@ -198,7 +177,7 @@ class MessageStop:
         changes = final_task.get("changes") or {"added": [], "changed": [], "deleted": []}
         validation_errors = final_task.get("validation_errors") or []
         lovelace_results = final_task.get("lovelace_results") or []
-        summary = self._cancelled_task_summary()
+        summary = CANCELLED_TASK_SUMMARY
         event_data = {
             "task_id": task_id,
             "status": "cancelled",
@@ -213,7 +192,7 @@ class MessageStop:
             "validation_errors": validation_errors,
             "lovelace_results": lovelace_results,
             "attachments": [],
-            "config_check": dict(self._empty_config_check()),
+            "config_check": dict(EMPTY_CONFIG_CHECK),
             "recovery_files": [],
             "backups": [],
             "response": {
@@ -236,23 +215,23 @@ class MessageStop:
             log_start = (self._get_task_dir(task_id) / "codex.log").stat().st_size
         except OSError:
             log_start = 0  # No log yet.
-        with self._sign_in_check_lock():
-            self._task_sign_in_signatures()[task_id] = self._auth_signature()
-            self._task_log_starts()[task_id] = log_start
+        with self._state.sign_in_check_lock:
+            self._state.task_sign_in_signatures[task_id] = self._auth_signature()
+            self._state.task_log_starts[task_id] = log_start
 
     def take_task_sign_in(self, task_id: str, default: Any = None) -> Any:
         """Forget what note_task_sign_in noted for a task's exchange; return its sign-in signature, or the default."""
-        with self._sign_in_check_lock():
-            self._task_log_starts().pop(task_id, None)
-            return self._task_sign_in_signatures().pop(task_id, default)
+        with self._state.sign_in_check_lock:
+            self._state.task_log_starts.pop(task_id, None)
+            return self._state.task_sign_in_signatures.pop(task_id, default)
 
     def task_log_error_text(self, task_id: str) -> str:
         """Return the stderr and worker lines that the current exchange wrote to the task's log, without Codex's events.
 
         Lines of earlier exchanges are left out: they can be about another sign-in. Only the end of a long log is read.
         """
-        with self._sign_in_check_lock():
-            log_start = self._task_log_starts().get(task_id)
+        with self._state.sign_in_check_lock:
+            log_start = self._state.task_log_starts.get(task_id)
         if log_start is None:
             return ""
         os_mod = self._os()
@@ -265,8 +244,8 @@ class MessageStop:
             return ""
         kept: list[str] = []
         stream = ""
-        line_re = self._task_log_line_re()
-        streams = self._sign_in_log_streams()
+        line_re = TASK_LOG_LINE_RE
+        streams = SIGN_IN_LOG_STREAMS
         for line in log.splitlines():
             match = line_re.match(line)
             if match:
@@ -305,11 +284,11 @@ class MessageStop:
         details = self._redact(f"{prefix}: {exc}")
         if self._task_failed_on_sign_in(task_id, details):
             summary = self._sign_in_expired_summary()
-        with self._lock():
-            existing_session_id = str(self._tasks().get(task_id, {}).get("session_id") or "")
+        with self._state.lock:
+            existing_session_id = str(self._state.tasks.get(task_id, {}).get("session_id") or "")
         resolved_session_id = str(session_id or existing_session_id)
         self._write_task_log(task_id, "worker", details)
-        empty_check = dict(self._empty_config_check())
+        empty_check = dict(EMPTY_CONFIG_CHECK)
         task_updates: dict[str, Any] = {
             "status": "failed",
             "completed_at": completed_at,
@@ -362,8 +341,8 @@ class MessageStop:
 
     def record_background_start_failure(self, task_id: str, exc: Exception) -> None:
         """Release a runner reservation and record a terminal startup failure."""
-        with self._lock():
-            self._active_task_runners().discard(task_id)
+        with self._state.lock:
+            self._state.active_task_runners.discard(task_id)
         try:
             self._fail_task_launch(
                 task_id,
@@ -375,8 +354,8 @@ class MessageStop:
         except Exception as persist_exc:
             details = self._redact(f"Could not start the background task runner: {exc}")
             completed_at = self._utc_now()
-            with self._lock():
-                task = self._tasks().setdefault(task_id, {"task_id": task_id})
+            with self._state.lock:
+                task = self._state.tasks.setdefault(task_id, {"task_id": task_id})
                 if not task.get("cancellation_requested"):
                     task["updated_at"] = completed_at
                     task_store.record_result(
@@ -393,7 +372,7 @@ class MessageStop:
                             "validation_errors": [],
                             "lovelace_results": [],
                             "attachments": [],
-                            "config_check": dict(self._empty_config_check()),
+                            "config_check": dict(EMPTY_CONFIG_CHECK),
                             "recovery_files": [],
                             "backups": [],
                         },
@@ -415,7 +394,7 @@ class MessageStop:
         if self._task_cancellation_requested(task_id):
             return
         self._write_task_log(task_id, "worker", f"Remote Control holds this chat's thread ({self._redact(str(exc))}).")
-        result = {"status": "failed", "summary": self._phone_has_chat(), "question": "", "details": ""}
+        result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
         if not self._update_task(task_id, **result, completed_at=self._utc_now(), returncode=None,
                                  error="", phone_holds_chat=True):
             return

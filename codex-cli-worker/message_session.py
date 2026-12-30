@@ -21,6 +21,12 @@ import memory_home
 import remote_host
 import scheduling
 import tool_threads
+import worker_constants
+from worker_constants import (
+    BACKUP_DIR, COMMAND_PASSWORD_RE, DEFAULT_CHAT_SETTINGS, FAST_SERVICE_TIER,
+    LIVE_REPLY_SECONDS, PHONE_THREAD_HELD, SHARED_NOT_READY, TEXT_PASSWORD_RE,
+)
+from worker_state import WorkerPaths, WorkerState
 
 PROMPT_KINDS = ("command", "command_input", "file_change", "other")
 STATUS_TOOLS = {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS}
@@ -44,30 +50,11 @@ class MessageSession:
     def __init__(
         self,
         *,
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        running_processes: Callable[[], dict[str, Any]],
-        approval_sessions: Callable[[], dict[str, Any]],
+        paths: WorkerPaths,
+        state: WorkerState,
         helper_tracker: Callable[[], Any],
-        live_codex: Callable[[], Any],
         remote_control_supervisor: Callable[[], Any],
         codex_binary: Callable[[], str],
-        codex_home: Callable[[], Path],
-        agents_path: Callable[[], Path],
-        codex_agents_link: Callable[[], Path],
-        legacy_agents_path: Callable[[], Path],
-        config_root: Callable[[], Path],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        fast_service_tier: Callable[[], str],
-        backup_dir: Callable[[], str],
-        text_password_re: Callable[[], re.Pattern[str]],
-        command_password_re: Callable[[], re.Pattern[str]],
-        choices_max: Callable[[], int],
-        choice_max_length: Callable[[], int],
-        live_reply_seconds: Callable[[], float],
-        shared_join_seconds: Callable[[], float],
-        shared_not_ready: Callable[[], str],
-        phone_thread_held: Callable[[], str],
         app_server_session_cls: Callable[[], Any],
         exchange_end_cls: Callable[[], Any],
         launch_refused_exc: Callable[[], type[Exception]],
@@ -128,30 +115,11 @@ class MessageSession:
         end_live_turn_fn: Callable[[Any, str, Any, str, float], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._tasks = tasks
-        self._lock = lock
-        self._running_processes = running_processes
-        self._approval_sessions = approval_sessions
+        self._paths = paths
+        self._state = state
         self._helper_tracker = helper_tracker
-        self._live_codex = live_codex
         self._remote_control_supervisor = remote_control_supervisor
         self._codex_binary = codex_binary
-        self._codex_home = codex_home
-        self._agents_path = agents_path
-        self._codex_agents_link = codex_agents_link
-        self._legacy_agents_path = legacy_agents_path
-        self._config_root = config_root
-        self._default_chat_settings = default_chat_settings
-        self._fast_service_tier = fast_service_tier
-        self._backup_dir = backup_dir
-        self._text_password_re = text_password_re
-        self._command_password_re = command_password_re
-        self._choices_max = choices_max
-        self._choice_max_length = choice_max_length
-        self._live_reply_seconds = live_reply_seconds
-        self._shared_join_seconds = shared_join_seconds
-        self._shared_not_ready = shared_not_ready
-        self._phone_thread_held = phone_thread_held
         self._app_server_session_cls = app_server_session_cls
         self._exchange_end = exchange_end_cls
         self._launch_refused_exc = launch_refused_exc
@@ -290,7 +258,7 @@ class MessageSession:
             private = [root for folder in (*folders, self._chat_files_dir(task_id))
                        for root in self._private_writable_root(folder)]
             # The memory folder is last: it opens a folder that .codex closes.
-            policy["writableRoots"] = [*self._task_writable_roots(), *private, *memory_home.root(self._config_root())]
+            policy["writableRoots"] = [*self._task_writable_roots(), *private, *memory_home.root(self._paths.config_root)]
         return {"sandboxPolicy": policy, "approvalPolicy": settings["approval_policy"],
                 "approvalsReviewer": settings["approvals_reviewer"]}
 
@@ -316,16 +284,16 @@ class MessageSession:
         open_thread(thread_params) loads the chat's thread in the live process of codex_host and returns the thread id
         and that process (it raises codex_host.HostError when it cannot), and the session sends only the turn.
         """
-        with self._lock():
-            task = self._tasks().get(task_id, {})
+        with self._state.lock:
+            task = self._state.tasks.get(task_id, {})
             turn_id = str(task.get("current_turn_id") or "")
             unattended = self._unattended_run(task)
             latest_turn = copy.deepcopy((task.get("turns") or [{}])[-1])
             execution = latest_turn.get("execution_settings") or self._resolve_chat_settings(
-                task.get("chat_settings", self._default_chat_settings()), options)
+                task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
 
-        text_passwords = self._text_password_re()
-        command_passwords = self._command_password_re()
+        text_passwords = TEXT_PASSWORD_RE
+        command_passwords = COMMAND_PASSWORD_RE
 
         def approval_redact(text: str, passwords: re.Pattern[str] = text_passwords) -> str:
             """Hide what redact() hides, then the value after a password label."""
@@ -344,9 +312,9 @@ class MessageSession:
 
         def active() -> bool:
             """Refuse stale requests, ended processes, and cancelled exchanges under the lock."""
-            task = self._tasks().get(task_id, {})
+            task = self._state.tasks.get(task_id, {})
             # The live process is never in running_processes: a cancel there would end it for every chat.
-            holder = self._live_codex().process if open_thread else self._running_processes().get(task_id)
+            holder = self._state.live_codex.process if open_thread else self._state.running_processes.get(task_id)
             return (task.get("status") == "running" and not task.get("cancellation_requested")
                     and str(task.get("current_turn_id") or "") == turn_id
                     and holder is proc and proc.poll() is None)
@@ -363,7 +331,7 @@ class MessageSession:
             for item in records:
                 if item["status"] != "pending" and item["approval_id"] in alerts:
                     alerts.pop(item["approval_id"]).set()
-            task = self._tasks().get(task_id, {})
+            task = self._state.tasks.get(task_id, {})
             if str(task.get("current_turn_id") or "") != turn_id:
                 return
             previous = {item["approval_id"]: item for item in task.get("approvals") or []}
@@ -398,7 +366,7 @@ class MessageSession:
             record in memory only: the update that ends the turn saves them.
             """
             if event.get("type") == "token_usage":
-                task = self._tasks().get(task_id, {})
+                task = self._state.tasks.get(task_id, {})
                 if str(task.get("current_turn_id") or "") == turn_id:
                     task["token_usage"] = {key: event[key] for key in ("last_tokens", "total_tokens", "context_window")}
                 return
@@ -430,7 +398,7 @@ class MessageSession:
         model = execution["model"]
         if model not in {"default", "gpt-5.3-codex"}:
             thread_params["model"] = model
-        policy = self.turn_policy(task_id, settings, final_file.parent / self._backup_dir())
+        policy = self.turn_policy(task_id, settings, final_file.parent / BACKUP_DIR)
         if open_thread:
             thread_params["threadId"], proc = open_thread(thread_params)
         assert proc is not None
@@ -442,7 +410,7 @@ class MessageSession:
         # The exchange that starts now belongs to this worker turn; a spawn binds its row to the message that started it.
         helpers.begin(task_id, turn_id, str(thread_params.get("threadId") or ""))
         return self._app_server_session_cls()(
-            proc.stdin, lock=self._lock(), thread_params=thread_params, command=command,
+            proc.stdin, lock=self._state.lock, thread_params=thread_params, command=command,
             turn_params=self._command_fields(command, str(latest_turn.get("message") or "")) if command else {
                          "input": [{"type": "text", "text": prompt},
                                    *({"type": "localImage", "path": str(path)}
@@ -485,7 +453,7 @@ class MessageSession:
         fast = execution.get("fast")
         if fast is None:
             return {}
-        return {"serviceTier": self._fast_service_tier() if fast else None}
+        return {"serviceTier": FAST_SERVICE_TIER if fast else None}
 
     def status_call(self, item: Any) -> dict[str, Any] | None:
         """Return a finished ask_owner or report_failure call from an exchange event's item, or None.
@@ -508,14 +476,14 @@ class MessageSession:
 
     def exchange_unattended(self, task_id: str) -> bool:
         """Return whether nobody attends the chat's current exchange, so its question must not leave the chat waiting."""
-        with self._lock():
-            return self._unattended_run(self._tasks().get(task_id, {}))
+        with self._state.lock:
+            return self._unattended_run(self._state.tasks.get(task_id, {}))
 
     def clean_choices(self, value: Any) -> list[str]:
         """Return the answers Codex offered with its question: text only, distinct, at most three, none overly long."""
         choices: list[str] = []
-        max_len = self._choice_max_length()
-        max_count = self._choices_max()
+        max_len = ha_data_mcp.CHOICE_MAX_LENGTH
+        max_count = ha_data_mcp.CHOICES_MAX
         for item in value if isinstance(value, list) else []:
             text = " ".join(item.split()) if isinstance(item, str) else ""
             if not text or len(text) > max_len or text.casefold() in {choice.casefold() for choice in choices}:
@@ -558,8 +526,8 @@ class MessageSession:
             # CODEX_AGENTS_LINK is normally a link to AGENTS_PATH and then gives None. It counts only when the owner keeps a
             # regular file there, which link_agents_file() leaves alone and Codex loads instead.
             "rules": [self._rule_file_text(path) for path in (
-                full_access.REQUIREMENTS_PATH, self._agents_path(), self._codex_agents_link(),
-                self._legacy_agents_path())],
+                full_access.REQUIREMENTS_PATH, self._paths.agents_path, self._paths.codex_agents_link,
+                self._paths.legacy_agents_path)],
             "page_instructions": self._build_page_instructions(),
             # A loaded thread keeps the folder it started in, so a folder that is gone (or back) needs a new process.
             "working_folder": self._codex_workdir(),
@@ -592,9 +560,9 @@ class MessageSession:
             "session_file": lambda thread_id: self._session_rollout_path(thread_id),
             "redact": lambda text: self._redact(text),
             "log": lambda line: print(line, flush=True),
-            "lock": self._lock(),
+            "lock": self._state.lock,
             "helpers": self._helper_tracker(),
-            **{"reply_timeout": self._live_reply_seconds(), **limits},
+            **{"reply_timeout": LIVE_REPLY_SECONDS, **limits},
         }
 
     def make_live_codex(self, *, local_only: bool = False, **limits: float) -> codex_host.CodexHost:
@@ -607,7 +575,7 @@ class MessageSession:
         process even then, for the one exchange a Take back sends while the host is down.
         """
         wiring = self.live_host_wiring(**limits)
-        socket_path = remote_host.host_socket_path(self._codex_home())
+        socket_path = remote_host.host_socket_path(self._paths.codex_home)
         if not local_only and self._remote_control_allowed() and socket_path.exists():
             return remote_host.SharedHost(socket_path, enabled=self._remote_control_allowed, **wiring)
         return codex_host.CodexHost(
@@ -623,13 +591,13 @@ class MessageSession:
         is refused with a clear status when it does not. A page that got its own process back meanwhile uses that.
         """
         time_mod = self._time()
-        deadline = time_mod.monotonic() + self._shared_join_seconds()
-        while isinstance(host := self._live_codex(), remote_host.SharedHost):
+        deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
+        while isinstance(host := self._state.live_codex, remote_host.SharedHost):
             if host.join():
                 return host
             self._checkpoint(task_id)
             if time_mod.monotonic() >= deadline:
-                raise self._launch_refused_exc()(ConnectionError("the shared line is down"), self._shared_not_ready())
+                raise self._launch_refused_exc()(ConnectionError("the shared line is down"), SHARED_NOT_READY)
             time_mod.sleep(0.2)
         return host if host.ready_for_message() else None
 
@@ -658,17 +626,17 @@ class MessageSession:
                 open_thread=lambda params: self._live_thread(task_id, params, host=host))
             host.attach(task_id, session)
         except codex_host.HostError as exc:
-            if self._phone_thread_held() in str(exc):
+            if PHONE_THREAD_HELD in str(exc):
                 # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
                 # sentence for the page; the raw error goes to the task log only.
                 raise self._phone_holds_exc()(exc) from exc
             if shared:
-                raise self._launch_refused_exc()(exc, self._shared_not_ready()) from exc
+                raise self._launch_refused_exc()(exc, SHARED_NOT_READY) from exc
             self._write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
                                                     "starting Codex for it.")
             return None
-        with self._lock():
-            self._approval_sessions()[task_id] = session
+        with self._state.lock:
+            self._state.approval_sessions[task_id] = session
         self._write_task_log(task_id, "worker", "Codex runs this message in its live process.")
         errors_mark = host.stderr_mark()
         try:
@@ -699,25 +667,25 @@ class MessageSession:
             host.detach(task_id)
             if not shared and self._remote_control_supervisor().enabled():
                 self._release_live_chat(task_id)
-            with self._lock():
-                sessions = self._approval_sessions()
+            with self._state.lock:
+                sessions = self._state.approval_sessions
                 if sessions.get(task_id) is session:
                     sessions.pop(task_id, None)
 
     def release_live_chat(self, task_id: str) -> None:
         """Release an idle thread for Remote Control and recover from a failed unsubscribe."""
-        with self._lock():
+        with self._state.lock:
             # A helper of this chat is still addressable after the exchange detached, so an idle unload waits for it.
             # This test is apart from the admission of the next message: an ordinary follow-up may still attach.
-            if self._live_codex().chat(task_id).working or self._helper_tracker().live(task_id):
+            if self._state.live_codex.chat(task_id).working or self._helper_tracker().live(task_id):
                 return
         try:
-            self._live_codex().pause(task_id, idle_only=True)
+            self._state.live_codex.pause(task_id, idle_only=True)
         except codex_host.HostError:
-            with self._lock():
-                if self._live_codex().chat(task_id).working or self._helper_tracker().live(task_id):
+            with self._state.lock:
+                if self._state.live_codex.chat(task_id).working or self._helper_tracker().live(task_id):
                     return
-            self._live_codex().request_restart("a chat could not unload for Remote Control")
+            self._state.live_codex.request_restart("a chat could not unload for Remote Control")
 
     def let_go_of_old_rules(self, host: remote_host.SharedHost, task_id: str, thread_params: dict[str, Any]) -> None:
         """Let go of a chat whose working folder or page instructions changed, so that the wake after this loads them.
@@ -725,7 +693,7 @@ class MessageSession:
         A thread that another client still holds stays loaded and keeps the old ones. One log line says so, and each next
         message tries again until every client has let go.
         """
-        with self._lock():
+        with self._state.lock:
             chat = host.chat(task_id)
             if chat.working or not chat.thread_id:
                 return
@@ -757,7 +725,7 @@ class MessageSession:
         of thread/resume for a thread that is loaded. So before a review the chat is paused, and the wake loads it again
         with the settings of now. When that cannot be shown to have happened, the review takes a process of its own.
         """
-        host = self._live_codex() if host is None else host
+        host = self._state.live_codex if host is None else host
         review = self._turn_command(task_id) == "review"
         if isinstance(host, remote_host.SharedHost):
             self.let_go_of_old_rules(host, task_id, thread_params)
@@ -775,7 +743,7 @@ class MessageSession:
             policy = self.turn_policy(task_id, self._task_mode_settings(task_id, self._read_options()))
             if not host.apply_settings(thread_id, policy, thread_params):
                 raise codex_host.HostError("the review's mode could not be applied on the shared host")
-        with self._lock():
+        with self._state.lock:
             process = host.process
         if process is None:
             raise codex_host.HostError("no Codex process")

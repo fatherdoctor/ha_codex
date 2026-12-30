@@ -238,9 +238,9 @@ class SchedulingApiTests(unittest.TestCase):
         # The schedule service holds the worker's functions by name, so the two it shares with the worker's own
         # code are replaced in both places by one mock.
         worker = server.schedule_service.worker
-        read_options = Mock(return_value={**server.DEFAULT_OPTIONS, 'codex_sandbox': 'workspace-write'})
+        read_options = Mock(return_value={**server.state.default_options, 'codex_sandbox': 'workspace-write'})
         start = Mock()
-        self.patches = [patch.object(worker, 'schedule_timezone', return_value='UTC'), patch.object(server, 'DATA_ROOT', self.root), patch.object(server, 'TASK_STATE_FILE', self.root / 'tasks.json'),
+        self.patches = [patch.object(worker, 'schedule_timezone', return_value='UTC'), patch.object(server.paths, 'data_root', self.root), patch.object(server.paths, 'task_state_file', self.root / 'tasks.json'),
                         patch.object(server, 'task_root', return_value=self.root / 'tasks'),
                         patch.object(server, 'read_options', read_options), patch.object(worker, 'read_options', read_options),
                         patch.object(server, 'api_token', return_value='synthetic-worker-credential'),
@@ -249,8 +249,8 @@ class SchedulingApiTests(unittest.TestCase):
                         patch.object(server, 'notify_permission_async')]
         for item in self.patches:
             item.start(); self.addCleanup(item.stop)
-        server.tasks.clear(); server.active_task_runners.clear(); server.running_processes.clear(); server.message_queue.clear(); server.admin_cache.clear()
-        self.addCleanup(server.tasks.clear); self.addCleanup(server.active_task_runners.clear); self.addCleanup(server.running_processes.clear)
+        server.state.tasks.clear(); server.state.active_task_runners.clear(); server.state.running_processes.clear(); server.state.message_queue.clear(); server.state.admin_cache.clear()
+        self.addCleanup(server.state.tasks.clear); self.addCleanup(server.state.active_task_runners.clear); self.addCleanup(server.state.running_processes.clear)
         self.client = server.app.test_client(); self.service = server.schedule_service
         self.owner = {'X-Ingress-Path': '/sample', 'X-Remote-User-Id': 'synthetic-admin'}
         self.owner_env = {'REMOTE_ADDR': server.INGRESS_PROXY_IP}
@@ -261,7 +261,7 @@ class SchedulingApiTests(unittest.TestCase):
     def test_management_requires_real_ingress_administrator(self):
         with patch.object(server, 'lookup_ha_users', return_value=[]):
             self.assertEqual(self.request_owner('POST', '/schedules', proposal()).status_code, 403)
-        server.admin_cache.clear()
+        server.state.admin_cache.clear()
         result = self.request_owner('POST', '/schedules', proposal())
         self.assertEqual(result.status_code, 201)
         self.assertTrue(result.json['schedule']['approved'])
@@ -269,7 +269,7 @@ class SchedulingApiTests(unittest.TestCase):
 
     def agent(self):
         """Open a running turn and return a function that sends one Codex socket request."""
-        task_id = 'synthetic-task'; server.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        task_id = 'synthetic-task'; server.state.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         thread = open_exchange(self, task_id)
         return lambda op, args: self.service.dispatch({'operation': op, 'arguments': args, 'thread_id': thread})
 
@@ -323,13 +323,13 @@ class SchedulingApiTests(unittest.TestCase):
     def exchange_settings(self, task_id):
         """Return what Codex would get for the chat's current exchange, and then end that exchange."""
         proc = types.SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
-        with patch.object(server, 'AppServerSession') as constructor, patch.object(server, 'CONFIG_ROOT', self.root):
+        with patch.object(server, 'AppServerSession') as constructor, patch.object(server.paths, 'config_root', self.root):
             server.create_approval_session(task_id, proc, 'Sample prompt', self.root / 'final.json', None, {}, server.task_options(task_id))
         thread, turn = (constructor.call_args.kwargs[name] for name in ('thread_params', 'turn_params'))
         self.assertEqual((thread['approvalPolicy'], thread['approvalsReviewer']),
                          (turn['approvalPolicy'], turn['approvalsReviewer']))
         server.update_task(task_id, status='completed')
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         return thread['sandbox'], turn['sandboxPolicy']['type'], turn['approvalPolicy'], turn['approvalsReviewer']
 
     def test_only_the_owners_wider_modes_are_not_narrowed_by_a_read_only_chat(self):
@@ -338,7 +338,7 @@ class SchedulingApiTests(unittest.TestCase):
         read_only = ('read-only', 'readOnly', 'on-request', 'user')
         automatic = ('workspace-write', 'workspaceWrite', 'on-request', 'auto_review')
         full = ('danger-full-access', 'dangerFullAccess', 'never', 'user')
-        server.tasks[chat] = {
+        server.state.tasks[chat] = {
             'task_id': chat, 'status': 'completed', 'title': 'Sample chat', 'prompt': 'First message',
             'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'permission_mode': 'read-only',
             'current_turn_id': 'first', 'turns': [{'turn_id': 'first', 'message': 'First message', 'status': 'completed'}]}
@@ -369,7 +369,7 @@ class SchedulingApiTests(unittest.TestCase):
                     self.assertTrue(answer['approved'])
                     self.assertEqual(self.exchange_settings(chat), read_only)
                 self.service.engine().tick(time.time() + 7200)
-                turn = server.current_turn(server.tasks[chat])
+                turn = server.current_turn(server.state.tasks[chat])
                 self.assertEqual((turn['task_source'], turn['background_mode']), ('schedule', mode))
                 self.assertEqual(self.exchange_settings(chat), expected)
                 owner_message()
@@ -377,7 +377,7 @@ class SchedulingApiTests(unittest.TestCase):
 
     def test_a_due_run_waits_only_for_a_message_that_is_ready_to_start(self):
         """A message held by its chat's question, or one whose chat works, does not stop the schedule of another chat."""
-        self.addCleanup(server.message_queue.clear)
+        self.addCleanup(server.state.message_queue.clear)
         server.read_options.return_value['simultaneous_chats'] = 2
         available = patch.object(self.service.worker, 'session_available', return_value=True)
         available.start(); self.addCleanup(available.stop)
@@ -386,23 +386,23 @@ class SchedulingApiTests(unittest.TestCase):
                                      ('its chat works', 'running', True),
                                      ('ready to start', 'completed', False)):
             with self.subTest(what):
-                server.tasks.clear(); server.active_task_runners.clear(); server.message_queue.clear()
+                server.state.tasks.clear(); server.state.active_task_runners.clear(); server.state.message_queue.clear()
                 for chat, state in (('message-chat', status), ('schedule-chat', 'completed')):
-                    server.tasks[chat] = {
+                    server.state.tasks[chat] = {
                         'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
                         'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
                         'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
                 entry = {'queue_id': 'a' * 32, 'task_id': 'message-chat', 'turn_id': 'b' * 32, 'message': 'Next message',
                          'sent_during_turn_id': 'first'}
-                server.message_queue.append(entry)
+                server.state.message_queue.append(entry)
                 before = len(store.runs())
                 schedule = store.save(proposal(chat_id='schedule-chat'), owner=True, now=time.time() - 3601)
                 self.service.engine().tick()
                 store.action(schedule['id'], 'delete', time.time())
-                sources = [turn.get('task_source') for turn in server.tasks['schedule-chat']['turns']]
+                sources = [turn.get('task_source') for turn in server.state.tasks['schedule-chat']['turns']]
                 self.assertEqual(sources, [None, 'schedule'] if starts else [None])
                 self.assertEqual(len(store.runs()) - before, int(starts), 'a run that waits leaves no line in the run log')
-                self.assertEqual(server.message_queue, [entry])
+                self.assertEqual(server.state.message_queue, [entry])
                 if not starts:
                     with self.assertRaises(scheduling.Busy):
                         self.service.runner.submit('new-chat', 'Sample prompt', 'default', 'Sample', schedule['id'])
@@ -418,9 +418,9 @@ class SchedulingApiTests(unittest.TestCase):
             ('the first has an unfinished run and the chat of the second works', 'waiting_for_input', 'running', True, 0),
         ):
             with self.subTest(what):
-                server.tasks.clear(); server.active_task_runners.clear()
+                server.state.tasks.clear(); server.state.active_task_runners.clear()
                 for chat, state in (('first-chat', first_status), ('second-chat', second_status)):
-                    server.tasks[chat] = {
+                    server.state.tasks[chat] = {
                         'task_id': chat, 'status': state, 'title': 'Sample chat', 'prompt': 'First message',
                         'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'current_turn_id': 'first',
                         'turns': [{'turn_id': 'first', 'message': 'First message', 'status': state}]}
@@ -465,7 +465,7 @@ class SchedulingApiTests(unittest.TestCase):
                 call(operation, {})
         with self.assertRaises(ValueError):
             call('approve_schedule', {'id': value['schedule_id']})
-        server.tasks[task_id]['current_turn_id'] = 'different-turn'
+        server.state.tasks[task_id]['current_turn_id'] = 'different-turn'
         with self.assertRaises(ValueError):
             call('propose_schedule', proposal())
         server.start_background_task.assert_not_called()
@@ -487,7 +487,7 @@ class SchedulingApiTests(unittest.TestCase):
             import pytest_socket
             self.addCleanup(setattr, socket.socket, 'connect', socket.socket.connect)
             pytest_socket.socket_allow_hosts([], allow_unix_socket=True)
-        task_id = 'synthetic-task'; server.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        task_id = 'synthetic-task'; server.state.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         thread = open_exchange(self, task_id)
         path = self.root / 'schedules.sock'; listener = self.service.serve(path)
         self.addCleanup(listener.server_close); self.addCleanup(listener.shutdown)
@@ -499,7 +499,7 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_native_session_gets_actual_readonly_sandbox_and_on_request_approvals(self):
-        task_id = 'synthetic-task'; server.tasks[task_id] = {'status': 'running', 'task_source': 'schedule', 'background_mode': 'read-only', 'current_turn_id': 'synthetic-turn'}
+        task_id = 'synthetic-task'; server.state.tasks[task_id] = {'status': 'running', 'task_source': 'schedule', 'background_mode': 'read-only', 'current_turn_id': 'synthetic-turn'}
         proc = types.SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
         with patch.object(server, 'AppServerSession') as constructor:
             server.create_approval_session(task_id, proc, 'Sample prompt', self.root / 'final.json', None, {}, server.task_options(task_id))
@@ -537,8 +537,9 @@ class ScheduleWorkerInterfaceTests(unittest.TestCase):
         """Each field holds the object that server.py has under that name; the store and the data folder differ."""
         worker = server.schedule_service.worker
         self.assertIs(worker.store, server.store)
-        self.assertEqual(worker.data_root(), server.DATA_ROOT)
-        for name in sorted(self.fields - {'store', 'data_root'}):
+        self.assertIs(worker.message_queue, server.state.message_queue)
+        self.assertEqual(worker.data_root(), server.paths.data_root)
+        for name in sorted(self.fields - {'store', 'message_queue', 'data_root'}):
             self.assertIs(getattr(worker, name), getattr(server, name), name)
 
 

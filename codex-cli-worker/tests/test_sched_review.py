@@ -149,7 +149,7 @@ class ReviewApiTests(unittest.TestCase):
         store=self.service.engine().store
         for i in range(scheduling.MAX_SCHEDULES): store.save(proposal(),owner=True,now=NOW)
         for i in range(scheduling.MAX_PROPOSALS): store.save(proposal(),owner=False,author='codex',now=NOW)
-        task_id='sample'; server.tasks[task_id]={'status':'running','current_turn_id':'verified-turn'}
+        task_id='sample'; server.state.tasks[task_id]={'status':'running','current_turn_id':'verified-turn'}
         thread=fixtures.open_exchange(self, task_id)
         result=self.service.dispatch({'operation':'list_schedules','arguments':{'offset':110,'limit':10},'thread_id':thread})
         self.assertEqual(len(result['items']),10); self.assertIsNone(result['next_offset'])
@@ -157,13 +157,13 @@ class ReviewApiTests(unittest.TestCase):
     def test_background_and_chat_push_only_what_needs_the_owner(self):
         with patch.object(server,'notify') as notify, patch.object(server,'notify_question') as question:
             for source in ('lead','schedule'):
-                server.tasks['background']={'task_source':source}
+                server.state.tasks['background']={'task_source':source}
                 for status, notices in (('completed',0),('failed',0),('needs_input',1)):
                     notify.reset_mock()
                     server.notify_task_outcome('background',status,'sample','turn','question',['choice'])
                     self.assertEqual(notify.call_count,notices)
             notify.reset_mock(); question.assert_not_called()
-            server.tasks['chat']={}
+            server.state.tasks['chat']={}
             server.notify_task_outcome('chat','completed','sample'); notify.assert_not_called()
             server.notify_task_outcome('chat','failed','sample'); notify.assert_not_called()
             server.notify_task_outcome('chat','needs_input','sample','turn','question',['choice']); question.assert_called_once()
@@ -204,7 +204,7 @@ class ReviewApiTests(unittest.TestCase):
         store.save(proposal(spec={'kind':'once','at':NOW+60}),owner=True,now=NOW)
         original=store.reserve
         def reserve(*args):
-            self.assertTrue(server.lock._is_owned())
+            self.assertTrue(server.state.lock._is_owned())
             return original(*args)
         with patch.object(store,'reserve',side_effect=reserve): self.service.engine().tick(NOW+61)
         server.start_background_task.assert_called_once()

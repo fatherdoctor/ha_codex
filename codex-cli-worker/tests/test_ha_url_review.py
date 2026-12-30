@@ -34,8 +34,8 @@ class ReviewTests(unittest.TestCase):
         value='x'*40
         quiet={name:Mock(return_value={}) for name in ('codex_login_status','auth_status_payload','usage_status_payload',
             'integration_status','remote_control_summary','refresh_usage_status_async')}
-        with patch.multiple(server,api_token=lambda:value,read_options=lambda:dict(server.DEFAULT_OPTIONS),**quiet), \
-             patch.object(server.account_access,'snapshot',return_value={}),patch.dict(server.tasks,clear=True):
+        with patch.multiple(server,api_token=lambda:value,read_options=lambda:dict(server.state.default_options),**quiet), \
+             patch.object(server.account_access,'snapshot',return_value={}),patch.dict(server.state.tasks,clear=True):
             client=server.app.test_client()
             by_worker={'headers':{'Authorization':f'Bearer {value}'}}
             on_page={'headers':{'X-Ingress-Path':'/api/hassio_ingress/test'},

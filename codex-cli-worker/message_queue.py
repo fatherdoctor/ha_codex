@@ -16,6 +16,12 @@ from flask import Response, jsonify
 
 import retention
 import task_store
+import worker_constants
+from worker_constants import (
+    ATTACHMENT_ID_RE, CHAT_RETENTION_INTERVAL_SECONDS, COMMAND_STEPS, DEFAULT_CHAT_SETTINGS,
+    IN_QUEUE_STATUS, RETENTION_TIMES_NAME, SESSION_UNAVAILABLE, TASK_ID_RE,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class MessageQueue:
@@ -24,24 +30,9 @@ class MessageQueue:
     def __init__(
         self,
         *,
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
+        paths: WorkerPaths,
+        state: WorkerState,
         store: Callable[[], Any],
-        message_queue: Callable[[], list[dict[str, Any]]],
-        active_task_runners: Callable[[], set[str]],
-        shared_handoff: Callable[[], str],
-        data_root: Callable[[], Path],
-        attachments_root: Callable[[], Path],
-        message_queue_file: Callable[[], Path],
-        task_id_re: Callable[[], Any],
-        attachment_id_re: Callable[[], Any],
-        retention_times_name: Callable[[], str],
-        chat_retention_interval_seconds: Callable[[], int],
-        queue_max_messages: Callable[[], int],
-        in_queue_status: Callable[[], str],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        command_steps: Callable[[], dict[str, str]],
-        session_unavailable: Callable[[], str],
         shutil_module: Callable[[], Any],
         time_module: Callable[[], Any],
         scheduled_chat_activity: Callable[[], dict[str, float] | None],
@@ -79,24 +70,9 @@ class MessageQueue:
         start_next_queued_fn: Callable[..., None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._tasks = tasks
-        self._lock = lock
+        self._paths = paths
+        self._state = state
         self._store = store
-        self._message_queue = message_queue
-        self._active_task_runners = active_task_runners
-        self._shared_handoff = shared_handoff
-        self._data_root = data_root
-        self._attachments_root = attachments_root
-        self._message_queue_file = message_queue_file
-        self._task_id_re = task_id_re
-        self._attachment_id_re = attachment_id_re
-        self._retention_times_name = retention_times_name
-        self._chat_retention_interval_seconds = chat_retention_interval_seconds
-        self._queue_max_messages = queue_max_messages
-        self._in_queue_status = in_queue_status
-        self._default_chat_settings = default_chat_settings
-        self._command_steps = command_steps
-        self._session_unavailable = session_unavailable
         self._shutil = shutil_module
         self._time = time_module
         self._scheduled_chat_activity = scheduled_chat_activity
@@ -148,8 +124,8 @@ class MessageQueue:
         def due_ids(schedule_facts: dict[str, float]) -> list[str]:
             # Called with the lock held; saves each warning time that changed. A message waiting in the queue counts as
             # a message, so its chat stays, and so does a chat that waits on the owner.
-            tasks_map = self._tasks()
-            busy = self._active_task_ids_locked() | {entry["task_id"] for entry in self._message_queue()}
+            tasks_map = self._state.tasks
+            busy = self._active_task_ids_locked() | {entry["task_id"] for entry in self._state.message_queue}
             busy.update(task_id for task_id, task in tasks_map.items() if self._task_waits_on_owner(task))
             previous = {task_id: task.get(retention.WARNED_SINCE) for task_id, task in tasks_map.items()}
             due_now = retention.expired_ids(tasks_map.values(), now, days, schedule_facts, busy, not_before)
@@ -167,18 +143,17 @@ class MessageQueue:
             latest = self._scheduled_chat_activity()
             return latest is not None and task_id in due_ids(latest)
 
-        with self._lock():
+        with self._state.lock:
             due = due_ids(scheduled)
         deleted = []
-        task_id_re = self._task_id_re()
         for task_id in due:
-            if task_id_re.fullmatch(task_id) is None:
+            if TASK_ID_RE.fullmatch(task_id) is None:
                 continue
             outcome, _error = self._delete_chat(task_id, still_due)
             if outcome == "deleted":
                 deleted.append(task_id)
         waiting = {"not_before": not_before} if not_before > now else {}
-        self._atomic_json_write(self._data_root() / self._retention_times_name(), {"last_pass": now, **waiting})
+        self._atomic_json_write(self._paths.data_root / RETENTION_TIMES_NAME, {"last_pass": now, **waiting})
         if deleted:
             print(f"Deleted {len(deleted)} chat(s) with no message for {days} days.", flush=True)
         return deleted
@@ -190,16 +165,16 @@ class MessageQueue:
                 self._delete_expired_chats()
             except Exception as exc:
                 print(f"Chat retention failed: {self._redact(str(exc))}", flush=True)
-            self._time().sleep(self._chat_retention_interval_seconds())
+            self._time().sleep(CHAT_RETENTION_INTERVAL_SECONDS)
 
     def save_message_queue(self) -> None:
         """Write the queue to disk so waiting messages survive a worker restart."""
-        with self._lock():
-            task_store.atomic_json_write(self._message_queue_file(), self._message_queue())
+        with self._state.lock:
+            task_store.atomic_json_write(self._paths.message_queue_file, self._state.message_queue)
 
     def load_message_queue(self) -> None:
         """Restore the queue after a restart, skipping messages that already started or lost their chat."""
-        queue_file = self._message_queue_file()
+        queue_file = self._paths.message_queue_file
         if not queue_file.exists():
             return
         try:
@@ -207,11 +182,9 @@ class MessageQueue:
         except Exception as exc:
             print(f"Could not load the message queue: {exc}", flush=True)
             return
-        task_id_re = self._task_id_re()
-        attachment_id_re = self._attachment_id_re()
-        with self._lock():
-            tasks_map = self._tasks()
-            queue = self._message_queue()
+        with self._state.lock:
+            tasks_map = self._state.tasks
+            queue = self._state.message_queue
             for entry in loaded if isinstance(loaded, list) else []:
                 if not isinstance(entry, dict) or not all(
                     isinstance(entry.get(key), str) and entry[key]
@@ -219,7 +192,7 @@ class MessageQueue:
                 ):
                     continue
                 # The ids name directories, so accept only the shapes the worker generates.
-                if task_id_re.fullmatch(entry["task_id"]) is None or attachment_id_re.fullmatch(entry["turn_id"]) is None:
+                if TASK_ID_RE.fullmatch(entry["task_id"]) is None or ATTACHMENT_ID_RE.fullmatch(entry["turn_id"]) is None:
                     continue
                 task = tasks_map.get(entry["task_id"])
                 started = task is not None and any(
@@ -239,7 +212,7 @@ class MessageQueue:
         Such a message is no answer to the question, so it stays in the queue
         until the question is answered, and the messages behind it go first.
         """
-        task = self._tasks().get(entry["task_id"])
+        task = self._state.tasks.get(entry["task_id"])
         return bool(entry.get("sent_during_turn_id")) and task is not None and task.get("status") == "waiting_for_input"
 
     def next_ready_locked(self) -> int | None:
@@ -249,10 +222,10 @@ class MessageQueue:
         reasons hold for the chat, so the messages of one chat keep their order.
         """
         active = self._active_task_ids_locked()
-        if self._shared_handoff():
+        if self._state.shared_handoff:
             # A handoff to or from the shared host is under way: no page message starts until it is over.
             return None
-        return next((index for index, entry in enumerate(self._message_queue())
+        return next((index for index, entry in enumerate(self._state.message_queue)
                      if entry["task_id"] not in active and not self._held_by_question(entry)), None)
 
     def message_ready_locked(self) -> bool:
@@ -264,7 +237,7 @@ class MessageQueue:
 
         Call with the lock held, in the same step that stops the chat, so the message cannot start in between.
         """
-        queue = self._message_queue()
+        queue = self._state.message_queue
         returned = [entry for entry in queue if entry["task_id"] == task_id]
         if not returned:
             return ""
@@ -278,13 +251,13 @@ class MessageQueue:
         """Describe the queued messages with their place in line, optionally for one chat only."""
         return [
             {**copy.deepcopy(entry), "position": index + 1}
-            for index, entry in enumerate(self._message_queue())
+            for index, entry in enumerate(self._state.message_queue)
             if task_id is None or entry["task_id"] == task_id
         ]
 
     def find_queued_attachment(self, task_id: str, attachment_id: str) -> dict[str, Any] | None:
         """Return the metadata of an image attached to a message still waiting in the queue."""
-        for entry in self._message_queue():
+        for entry in self._state.message_queue:
             if entry["task_id"] != task_id:
                 continue
             for attachment in entry.get("prompt_attachments") or []:
@@ -300,7 +273,7 @@ class MessageQueue:
         shutil_mod.rmtree(self._upload_dir(entry["task_id"], entry["turn_id"]), ignore_errors=True)
         if entry.get("new_chat"):
             # A chat that never started owns nothing else, so drop its empty directories.
-            for path in (self._attachments_root() / entry["task_id"], task_dir / "turns", task_dir):
+            for path in (self._paths.attachments_root / entry["task_id"], task_dir / "turns", task_dir):
                 try:
                     path.rmdir()
                 except OSError:
@@ -320,8 +293,8 @@ class MessageQueue:
         A message sent while its own chat works keeps the turn that ran then, so it
         is never taken for the answer to a question asked later (held_by_question).
         """
-        queue = self._message_queue()
-        max_messages = self._queue_max_messages()
+        queue = self._state.message_queue
+        max_messages = worker_constants.QUEUE_MAX_MESSAGES
         if len(queue) >= max_messages:
             return jsonify({"ok": False, "error": f"The queue is full ({max_messages} messages). Remove a queued message or wait for one to start."}), 409
         now = self._utc_now()
@@ -347,7 +320,7 @@ class MessageQueue:
             self._discard_queued_files(entry)
             return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
         response = {
-            "ok": True, "task_id": task_id, "status": self._in_queue_status(), "queue_id": entry["queue_id"],
+            "ok": True, "task_id": task_id, "status": IN_QUEUE_STATUS, "queue_id": entry["queue_id"],
             "position": len(queue), **self._working_chats_locked(),
         }
         # Nothing may be running after all, for example right after the last task ended.
@@ -374,8 +347,8 @@ class MessageQueue:
         """
         task_id = entry["task_id"]
         message = entry["message"]
-        settings = entry.get("chat_settings") or dict(self._default_chat_settings())
-        task = self._tasks().get(task_id)
+        settings = entry.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS)
+        task = self._state.tasks.get(task_id)
         if (task is None) != bool(entry.get("new_chat")):
             print(f"Skipped a queued message for {task_id}: its chat is no longer in the expected state.", flush=True)
             self._sync_message_queue()
@@ -390,14 +363,14 @@ class MessageQueue:
         turn = {**self._new_turn(message), "turn_id": entry["turn_id"],
                 "prompt_attachments": entry.get("prompt_attachments") or [],
                 "permission_mode": self._parse_permission_mode(entry)}
-        if entry.get("command") in self._command_steps():
+        if entry.get("command") in COMMAND_STEPS:
             turn["command"] = entry["command"]
         try:
             turn["execution_settings"] = self._resolve_chat_settings(settings, self._read_options())
         except ValueError:
             pass  # The add-on defaults changed while it waited; the run reports the mismatch.
         session_id = str((task or {}).get("session_id") or "")
-        self._active_task_runners().add(task_id)
+        self._state.active_task_runners.add(task_id)
         try:
             if task is None:
                 self._open_task(task_id, str(entry.get("title") or message[:80]), message, settings, turn)
@@ -407,7 +380,7 @@ class MessageQueue:
             if task is None:
                 self._start_background_task(task_id, message)
             elif not session_id or not self._session_available(session_id):
-                raise RuntimeError(self._session_unavailable())
+                raise RuntimeError(SESSION_UNAVAILABLE)
             else:
                 self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
         except Exception as exc:
@@ -424,14 +397,14 @@ class MessageQueue:
         """
         self._check_host_restart()
         while True:
-            with self._lock():
+            with self._state.lock:
                 if release is not None:
-                    self._active_task_runners().discard(release)
+                    self._state.active_task_runners.discard(release)
                     release = None
                 index = None if self._full_locked() else self._next_ready_locked()
                 if index is None:
                     return
-                entry = self._message_queue().pop(index)
+                entry = self._state.message_queue.pop(index)
                 failure = self._start_queued_message(entry)
             if failure is not None:
                 self._record_background_start_failure(entry["task_id"], failure)

@@ -32,8 +32,8 @@ class GitHubRouteTests(unittest.TestCase):
         self.service = server.github_service
         self.http = FakeHttp(app_answers())
         self.patches = [
-            patch.object(server, "DATA_ROOT", self.root),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS,
+            patch.object(server.paths, "data_root", self.root),
+            patch.object(server, "read_options", return_value={**server.state.default_options,
                                                                "github_client_id": "Iv23liExampleClient"}),
             patch.object(server, "api_token", return_value="synthetic-worker-credential"),
             patch.object(server, "lookup_ha_users", return_value=[
@@ -46,7 +46,7 @@ class GitHubRouteTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
-        server.admin_cache.clear()
+        server.state.admin_cache.clear()
         self.addCleanup(self.service.disconnect)
         self.client = server.app.test_client()
         self.worker = {"Authorization": "Bearer synthetic-worker-credential"}
@@ -80,7 +80,7 @@ class GitHubRouteTests(unittest.TestCase):
         self.assertEqual(response.json["error"], "Only a Home Assistant administrator can manage GitHub.")
         self.assertEqual(self.ingress("POST", "/github/connect", user="").json["error"], server.UNVERIFIED_ACCOUNT)
         with patch.object(server, "lookup_ha_users", side_effect=RuntimeError("synthetic outage")):
-            server.admin_cache.clear()
+            server.state.admin_cache.clear()
             self.assertEqual(self.ingress("POST", "/github/connect").json["error"], server.UNVERIFIED_ACCOUNT)
 
     def test_a_permission_answer_keeps_its_own_refusal(self):
@@ -131,7 +131,7 @@ class GitHubRouteTests(unittest.TestCase):
             "codex_login_status", "auth_status_payload", "model_pin", "usage_status_payload",
             "integration_status", "remote_control_summary", "refresh_usage_status_async")}
         quiet["account_access"] = patch.object(server.account_access, "snapshot", return_value={})
-        quiet["tasks"] = patch.dict(server.tasks, {}, clear=True)
+        quiet["tasks"] = patch.dict(server.state.tasks, {}, clear=True)
         for item in quiet.values():
             item.start()
             self.addCleanup(item.stop)
@@ -247,7 +247,7 @@ class GitHubRouteTests(unittest.TestCase):
         scheduled = {"task_source": "schedule", "background_mode": "read-only"}
         for task in ({"permission_mode": "read-only"}, scheduled):
             with self.subTest(task=task), patch.object(self.service, "find_task", return_value="chat"), \
-                    patch.dict(server.tasks, {"chat": task}, clear=True):
+                    patch.dict(server.state.tasks, {"chat": task}, clear=True):
                 self.http.calls.clear()
                 done.reset_mock()
                 for operation, arguments in writing.items():
@@ -259,7 +259,7 @@ class GitHubRouteTests(unittest.TestCase):
                     answer = ask(operation, arguments)
                     self.assertTrue(answer["ok"], answer["text"])
         with patch.object(self.service, "find_task", return_value="chat"), \
-                patch.dict(server.tasks, {"chat": {"permission_mode": "default"}}, clear=True):
+                patch.dict(server.state.tasks, {"chat": {"permission_mode": "default"}}, clear=True):
             self.assertTrue(ask("push", writing["push"])["ok"])
 
     def test_a_refused_write_names_what_makes_the_chat_read_only(self):
@@ -274,13 +274,13 @@ class GitHubRouteTests(unittest.TestCase):
             ("workspace-write", "read-only", False),
         )
         for sandbox, mode, named in cases:
-            options = {**server.DEFAULT_OPTIONS, "codex_sandbox": sandbox}
+            options = {**server.state.default_options, "codex_sandbox": sandbox}
             (self.root / "options.json").write_text(json.dumps(options), encoding="utf-8")
             with self.subTest(sandbox=sandbox, mode=mode), \
                     patch.object(server, "read_options", return_value=options), \
                     patch.object(self.service, "find_task", return_value="chat"), \
                     patch.object(self.service.runner, "push") as push, \
-                    patch.dict(server.tasks, {"chat": {"permission_mode": mode}}, clear=True):
+                    patch.dict(server.state.tasks, {"chat": {"permission_mode": mode}}, clear=True):
                 answer = self.service.answer(request)
                 self.assertFalse(answer["ok"])
                 self.assertEqual("Sandbox mode" in answer["text"], named, answer["text"])

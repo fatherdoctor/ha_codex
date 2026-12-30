@@ -23,6 +23,7 @@ import codex_host
 import hass_mcp
 import remote_host
 import websocket
+import worker_constants
 
 SOCKET = Path("/kept/app-server-control/app-server-control.sock")
 THREAD = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -429,7 +430,7 @@ class SharedHostWiringTests(unittest.TestCase):
         value = "x" * 40
         with patch.dict(server.os.environ, {"SUPERVISOR_TOKEN": value}), \
                 patch.object(server, "read_options",
-                             return_value={**server.DEFAULT_OPTIONS, "home_assistant_mcp": True}):
+                             return_value={**server.state.default_options, "home_assistant_mcp": True}):
             wiring = server.live_host_wiring()
             args, env = wiring["args"](), wiring["env"]()
         # Today's option on: the page's Home Assistant tool program is among the host's arguments.
@@ -438,7 +439,7 @@ class SharedHostWiringTests(unittest.TestCase):
         self.assertEqual(env["HA_TOKEN"], value)
         self.assertEqual(env["HA_URL"], "http://supervisor/core")
         # Today's option off: the shared host loads no Home Assistant server either.
-        with patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, "home_assistant_mcp": False}):
+        with patch.object(server, "read_options", return_value={**server.state.default_options, "home_assistant_mcp": False}):
             self.assertNotIn(hass_mcp.SERVER_NAME, " ".join(server.live_host_wiring()["args"]()))
 
 
@@ -637,14 +638,16 @@ class SharedHostRestartTests(SharedHostBase):
                 self.host.request_restart("fixture")
                 self.assertFalse(self.host.ready_for_message(), "a new message waits for the restart")
                 runners = {"task"} if page_work else set()
-                with patch.multiple(server, live_codex=self.host, shared_handoff="restarting", shared_handoff_error="",
-                                    active_task_runners=runners, running_processes={}), \
+                with patch.object(server.state, "shared_handoff_error", ""), \
+                        patch.object(server.state, "shared_handoff", "restarting"), \
+                        patch.object(server.state, "live_codex", self.host), \
+                        patch.multiple(server.state, active_task_runners=runners, running_processes={}), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
                         patch.object(server, "write_host_inputs") as written, \
                         patch.object(server, "begin_shared_handoff") as handoff:
                     supervisor.stop_keeping_choice.return_value = {"state": "off"}
                     done = server.restart_host_when_idle()
-                    self.assertTrue(server.shared_handoff, "the page's messages stay in the queue")
+                    self.assertTrue(server.state.shared_handoff, "the page's messages stay in the queue")
                 steps = [supervisor.stop_keeping_choice, written, supervisor.resume, handoff]
                 self.assertEqual([done, *(step.called for step in steps)], [restarts] * 5, "the host itself restarts")
                 self.assertEqual(self.host.running(), not restarts, "the page's line goes with the old host")
@@ -673,8 +676,10 @@ class RestartHostTests(unittest.TestCase):
                 host = Mock(spec=remote_host.SharedHost)
                 host.running.return_value = connected
                 host.host_reports_work.return_value = reports_work
-                with patch.multiple(server, live_codex=host, shared_handoff="", shared_handoff_error="",
-                                    active_task_runners=set(), running_processes={}), \
+                with patch.object(server.state, "shared_handoff_error", ""), \
+                        patch.object(server.state, "shared_handoff", ""), \
+                        patch.object(server.state, "live_codex", host), \
+                        patch.multiple(server.state, active_task_runners=set(), running_processes={}), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
                         patch.object(server, "remote_control_refusal", return_value=""), \
                         patch.object(server, "host_listens", return_value=connected), \
@@ -685,7 +690,7 @@ class RestartHostTests(unittest.TestCase):
                     supervisor.stop_keeping_choice.return_value = {"state": stop_state}
                     server.restart_remote_control()
                     if stop_state == "error":
-                        self.assertTrue(server.shared_handoff_error)
+                        self.assertTrue(server.state.shared_handoff_error)
                 self.assertEqual(supervisor.stop_keeping_choice.called, stops)
                 self.assertEqual(host.close_line.called, stops)
                 self.assertEqual(supervisor.resume.called, resumes)
@@ -711,7 +716,7 @@ class TurnOffTests(unittest.TestCase):
 
                 with patch.object(server, "ingress_admin", return_value=({"user_id": "rivet-id"}, "")), \
                         patch.object(server, "remote_control_supervisor") as supervisor, \
-                        patch.object(server, "shared_handoff", ""), \
+                        patch.object(server.state, "shared_handoff", ""), \
                         patch.object(server, "close_shared_line", side_effect=lambda: calls.append("line")), \
                         patch.object(server, "finish_shared_host") as finish:
                     supervisor.stop.side_effect = stop
@@ -729,27 +734,27 @@ class HandoffTests(unittest.TestCase):
     """The handoff from the worker's own process: holds the sends, joins, then resumes; a failure retries."""
 
     def setUp(self) -> None:
-        self.enterContext(patch.object(server, "active_task_runners", set()))
-        self.enterContext(patch.object(server, "running_processes", {}))
-        self.enterContext(patch.object(server, "message_queue", []))
-        self.enterContext(patch.object(server, "tasks", {}))
+        self.enterContext(patch.object(server.state, "active_task_runners", set()))
+        self.enterContext(patch.object(server.state, "running_processes", {}))
+        self.enterContext(patch.object(server.state, "message_queue", []))
+        self.enterContext(patch.object(server.state, "tasks", {}))
         self.enterContext(patch.object(server, "start_next_queued"))
         self.enterContext(patch.object(server, "schedule_shared_retry"))
-        self.enterContext(patch.object(server, "shared_handoff", ""))
-        self.enterContext(patch.object(server, "shared_handoff_error", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
 
     def assert_held_for_a_retry(self) -> None:
         """The messages wait for the next try; none of them starts a process beside the host."""
-        self.assertEqual(server.shared_handoff, "retry")
+        self.assertEqual(server.state.shared_handoff, "retry")
         server.schedule_shared_retry.assert_called_once_with()
         server.start_next_queued.assert_not_called()
 
     def test_the_queue_waits_while_a_handoff_is_under_way(self) -> None:
-        with server.lock:
-            server.message_queue.append({"queue_id": "q1", "task_id": "task", "turn_id": "t", "message": "hi"})
+        with server.state.lock:
+            server.state.message_queue.append({"queue_id": "q1", "task_id": "task", "turn_id": "t", "message": "hi"})
             for handoff in ("", "holding", "connecting", "retry", "restarting", "stopping", "stop failed"):
                 with self.subTest(handoff=handoff or "no handoff"):
-                    server.shared_handoff = handoff
+                    server.state.shared_handoff = handoff
                     ready = server.next_ready_locked()
                     self.assertEqual(ready is not None, handoff == "", "a handoff holds every send in the queue")
 
@@ -763,13 +768,13 @@ class HandoffTests(unittest.TestCase):
         for label, shared, restart, starts in cases:
             with self.subTest(label=label):
                 # The hold is set before the handoff thread runs: it says whether the handoff started.
-                server.shared_handoff = ""
+                server.state.shared_handoff = ""
                 with patch.object(server, "remote_control_allowed", return_value=True), \
-                        patch.object(server, "live_codex",
+                        patch.object(server.state, "live_codex",
                                      Mock(spec=remote_host.SharedHost) if shared else Mock()), \
                         patch.object(server, "_shared_handoff"):
                     server.begin_shared_handoff(restart=restart)
-                    self.assertEqual(server.shared_handoff == "holding", starts)
+                    self.assertEqual(server.state.shared_handoff == "holding", starts)
 
     def test_turn_on_joins_the_socket_then_resumes_the_queue(self) -> None:
         shared = Mock(spec=remote_host.SharedHost)
@@ -783,12 +788,12 @@ class HandoffTests(unittest.TestCase):
         with patch.object(server, "remote_control_allowed", return_value=True), \
                 patch.object(server, "host_state", return_value="ready"), \
                 patch.object(server, "_joined_host", side_effect=join_host), \
-                patch.object(server, "live_codex", old):
-            server.shared_handoff = "holding"
+                patch.object(server.state, "live_codex", old):
+            server.state.shared_handoff = "holding"
             server._shared_handoff()
-            self.assertEqual(server.shared_handoff, "")
-            self.assertEqual(server.shared_handoff_error, "")
-            self.assertIs(server.live_codex, shared)
+            self.assertEqual(server.state.shared_handoff, "")
+            self.assertEqual(server.state.shared_handoff_error, "")
+            self.assertIs(server.state.live_codex, shared)
         server.start_next_queued.assert_called_once_with()
 
     def test_a_failed_join_leaves_the_message_to_retry(self) -> None:
@@ -796,43 +801,43 @@ class HandoffTests(unittest.TestCase):
         with patch.object(server, "remote_control_allowed", return_value=True), \
                 patch.object(server, "host_state", return_value="ready"), \
                 patch.object(server, "_joined_host", return_value=None), \
-                patch.object(server, "live_codex", old):
-            server.shared_handoff = "holding"
+                patch.object(server.state, "live_codex", old):
+            server.state.shared_handoff = "holding"
             server._shared_handoff()
             self.assert_held_for_a_retry()
-            self.assertEqual(server.shared_handoff_error, NOT_STARTED)
+            self.assertEqual(server.state.shared_handoff_error, NOT_STARTED)
         old.stop.assert_called_once()
 
     def test_a_host_that_is_not_ready_keeps_the_handoff_pending_then_fails_clearly(self) -> None:
         with patch.object(server, "remote_control_allowed", return_value=True), \
                 patch.object(server, "host_state", return_value="starting"), \
                 patch.object(remote_host, "CONNECT_SECONDS", 0.1):
-            server.shared_handoff = "holding"
+            server.state.shared_handoff = "holding"
             server._shared_handoff()
             self.assert_held_for_a_retry()
-            self.assertIn("not ready", server.shared_handoff_error)
+            self.assertIn("not ready", server.state.shared_handoff_error)
 
     def test_a_busy_page_keeps_its_messages_and_retries(self) -> None:
-        server.active_task_runners.add("task")
-        with patch.object(server, "SHARED_HANDOFF_SECONDS", 0.1):
-            server.shared_handoff = "holding"
+        server.state.active_task_runners.add("task")
+        with patch.object(worker_constants, "SHARED_HANDOFF_SECONDS", 0.1):
+            server.state.shared_handoff = "holding"
             server._shared_handoff()
             self.assert_held_for_a_retry()
-            self.assertIn("still working", server.shared_handoff_error)
+            self.assertIn("still working", server.state.shared_handoff_error)
 
     def test_begin_shared_handoff_skips_when_already_shared_or_not_allowed(self) -> None:
         with patch.object(server, "remote_control_allowed", return_value=True), \
-                patch.object(server, "live_codex", Mock(spec=remote_host.SharedHost)):
+                patch.object(server.state, "live_codex", Mock(spec=remote_host.SharedHost)):
             server.begin_shared_handoff()
-            self.assertEqual(server.shared_handoff, "", "a chat already on the shared host does not hand off again")
+            self.assertEqual(server.state.shared_handoff, "", "a chat already on the shared host does not hand off again")
         with patch.object(server, "remote_control_allowed", return_value=False), \
-                patch.object(server, "live_codex", Mock()):
+                patch.object(server.state, "live_codex", Mock()):
             server.begin_shared_handoff()
-            self.assertEqual(server.shared_handoff, "", "with Remote Control off the page keeps its own process")
+            self.assertEqual(server.state.shared_handoff, "", "with Remote Control off the page keeps its own process")
 
     def test_turn_off_closes_the_attached_line_before_the_stop(self) -> None:
         host = Mock(spec=remote_host.SharedHost)
-        with patch.object(server, "live_codex", host):
+        with patch.object(server.state, "live_codex", host):
             server.close_shared_line()
         host.close_line.assert_called_once_with()
 
@@ -845,12 +850,12 @@ class HandoffTests(unittest.TestCase):
         for label, confirmed, error, resumed in cases:
             with self.subTest(label=label):
                 shared = Mock(spec=remote_host.SharedHost)
-                with patch.object(server, "live_codex", shared), patch.object(server, "make_live_codex",
+                with patch.object(server.state, "live_codex", shared), patch.object(server, "make_live_codex",
                                                                               return_value=local), \
                         patch.object(server, "start_next_queued") as queued:
                     server.finish_shared_host(confirmed)
-                self.assertEqual(bool(server.shared_handoff), not confirmed)
-                self.assertEqual(server.shared_handoff_error, error)
+                self.assertEqual(bool(server.state.shared_handoff), not confirmed)
+                self.assertEqual(server.state.shared_handoff_error, error)
                 shared.leave.assert_called_once_with()
                 self.assertEqual(queued.call_count, 1 if resumed else 0)
 
@@ -871,7 +876,7 @@ class MakeLiveCodexSelectionTests(unittest.TestCase):
                 (home / "app-server-control").mkdir(parents=True)
                 if socket:
                     (home / "app-server-control" / remote_host.HOST_SOCKET_NAME).touch()
-                with patch.object(server, "CODEX_HOME", home), \
+                with patch.object(server.paths, "codex_home", home), \
                         patch.object(server, "remote_control_allowed", return_value=allowed):
                     host = server.make_live_codex(local_only=local_only)
                 try:
@@ -884,17 +889,17 @@ class ChatSettingsTests(unittest.TestCase):
     """Mode choice on the page: the host's acknowledged settings update decides what the page reports as saved."""
 
     def setUp(self) -> None:
-        self.enterContext(patch.object(server, "tasks", {}))
-        self.enterContext(patch.object(server, "message_queue", []))
-        self.enterContext(patch.object(server, "active_task_runners", set()))
-        self.enterContext(patch.object(server, "running_processes", {}))
+        self.enterContext(patch.object(server.state, "tasks", {}))
+        self.enterContext(patch.object(server.state, "message_queue", []))
+        self.enterContext(patch.object(server.state, "active_task_runners", set()))
+        self.enterContext(patch.object(server.state, "running_processes", {}))
         self.enterContext(patch.object(server, "remember_chat_settings"))
         self.enterContext(patch.object(server, "save_task_index"))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(server.store, "task_dir", return_value=root))
-        self.enterContext(patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)))
+        self.enterContext(patch.object(server, "read_options", return_value=dict(server.state.default_options)))
         self.task_id = "shared-settings"
-        server.tasks[self.task_id] = {"task_id": self.task_id, "status": "completed", "title": "A chat",
+        server.state.tasks[self.task_id] = {"task_id": self.task_id, "status": "completed", "title": "A chat",
                                       "session_id": THREAD, "permission_mode": "default",
                                       "chat_settings": dict(server.DEFAULT_CHAT_SETTINGS), "turns": []}
         self.client = server.app.test_client()
@@ -912,13 +917,13 @@ class ChatSettingsTests(unittest.TestCase):
         for label, acknowledged, status, mode_after in cases:
             with self.subTest(label=label):
                 # A fresh chat for each case: the last saved mode is what the failure case keeps.
-                server.tasks[self.task_id]["permission_mode"] = "default"
+                server.state.tasks[self.task_id]["permission_mode"] = "default"
                 host = Mock(spec=remote_host.SharedHost)
                 host.apply_settings.return_value = acknowledged
-                with patch.object(server, "live_codex", host):
+                with patch.object(server.state, "live_codex", host):
                     reply = self.choose()
                 self.assertEqual(reply.status_code, status)
-                self.assertEqual(server.tasks[self.task_id]["permission_mode"], mode_after)
+                self.assertEqual(server.state.tasks[self.task_id]["permission_mode"], mode_after)
                 if acknowledged:
                     host.apply_settings.assert_called_once()
                     self.assertEqual(host.apply_settings.call_args.args[:2], (THREAD, READ_ONLY))
@@ -926,9 +931,9 @@ class ChatSettingsTests(unittest.TestCase):
                     self.assertEqual(reply.get_json()["error"], server.MODE_NOT_APPLIED)
 
     def test_a_mode_that_writes_sends_its_folders_too(self) -> None:
-        server.tasks[self.task_id]["permission_mode"] = "read-only"
+        server.state.tasks[self.task_id]["permission_mode"] = "read-only"
         host = Mock(spec=remote_host.SharedHost)
-        with patch.object(server, "live_codex", host), \
+        with patch.object(server.state, "live_codex", host), \
                 patch.object(server, "task_writable_roots", return_value=["/share"]):
             self.assertEqual(self.choose("default").status_code, 200)
         settings = host.apply_settings.call_args.args[1]
@@ -938,31 +943,31 @@ class ChatSettingsTests(unittest.TestCase):
     def test_a_message_that_starts_during_the_update_is_refused_and_not_saved(self) -> None:
         def apply(*_args) -> bool:
             # A queued message starts while the host's update is in the air.
-            server.tasks[self.task_id]["status"] = "running"
+            server.state.tasks[self.task_id]["status"] = "running"
             return True
 
         host = Mock(spec=remote_host.SharedHost)
         host.apply_settings.side_effect = apply
-        with patch.object(server, "live_codex", host):
+        with patch.object(server.state, "live_codex", host):
             reply = self.choose()
         host.apply_settings.assert_called_once()
         # The turn that started keeps its own policy; the page hears the refusal, not a saved mode.
         self.assertEqual(reply.status_code, 409)
-        self.assertEqual(server.tasks[self.task_id]["permission_mode"], "default")
+        self.assertEqual(server.state.tasks[self.task_id]["permission_mode"], "default")
 
     def test_a_running_turn_keeps_its_own_policy(self) -> None:
-        server.tasks[self.task_id]["status"] = "running"
+        server.state.tasks[self.task_id]["status"] = "running"
         host = Mock(spec=remote_host.SharedHost)
-        with patch.object(server, "live_codex", host):
+        with patch.object(server.state, "live_codex", host):
             reply = self.choose()
         self.assertEqual(reply.status_code, 409)
         host.apply_settings.assert_not_called()
 
     def test_a_chat_on_the_worker_own_process_saves_without_the_host(self) -> None:
-        with patch.object(server, "live_codex", Mock()):  # Not a SharedHost: no update to acknowledge.
+        with patch.object(server.state, "live_codex", Mock()):  # Not a SharedHost: no update to acknowledge.
             reply = self.choose()
         self.assertEqual(reply.status_code, 200)
-        self.assertEqual(server.tasks[self.task_id]["permission_mode"], "read-only")
+        self.assertEqual(server.state.tasks[self.task_id]["permission_mode"], "read-only")
 
     def test_the_read_only_app_option_still_refuses_full_access(self) -> None:
         reply = self.choose("full-access")
@@ -972,7 +977,7 @@ class ChatSettingsTests(unittest.TestCase):
     def test_a_chat_the_page_never_opened_keeps_its_remote_control_mode(self) -> None:
         # Not the page's task: no settings update is sent, and the host keeps the chat's Remote Control mode.
         host = Mock(spec=remote_host.SharedHost)
-        with patch.object(server, "live_codex", host):
+        with patch.object(server.state, "live_codex", host):
             reply = self.client.post("/tasks/never-opened/settings", json={"permission_mode": "read-only"},
                                      **self.page)
         self.assertEqual(reply.status_code, 404)

@@ -206,11 +206,11 @@ class BackupFolderTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp,
             patch.object(server, "task_root", return_value=Path(temp)),
             patch.object(server.full_access, "is_on", return_value=True),
-            patch.dict(server.tasks, clear=True),
+            patch.dict(server.state.tasks, clear=True),
         ):
             for mode, option, expected in cases:
                 with self.subTest(mode=mode, option=option):
-                    server.tasks["chat"] = {"permission_mode": mode}
+                    server.state.tasks["chat"] = {"permission_mode": mode}
                     run_dir = Path(temp) / mode / option
                     with patch.object(server, "read_options", return_value={"codex_sandbox": option}):
                         options = server.task_options("chat")
@@ -222,13 +222,13 @@ class BackupFolderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
             outside = Path(temp) / "config" / "codex_tasks" / "t"
-            with patch.object(server, "DATA_ROOT", data):
+            with patch.object(server.paths, "data_root", data):
                 self.assertIsNone(server.codex_backup_dir(outside, "workspace-write"))
                 self.assertEqual(server.codex_backup_dir(outside, "danger-full-access"), outside / "backups")
 
     def test_exchange_info_carries_the_backup_folder_only_when_there_is_one(self):
         """exchange_info gives the backup instruction when a folder is given, and says to make no copies without one."""
-        with patch.dict(server.tasks, {}, clear=True):
+        with patch.dict(server.state.tasks, {}, clear=True):
             folder = Path("/data/codex_tasks/t/turns/a/backups")
             backups = server.exchange_info("t", folder)["backups"]
             self.assertIn(f"copy it to {folder} under the same relative path", backups)
@@ -269,7 +269,7 @@ class ConfigEntriesTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         (self.config / "big.yaml").write_bytes(b"#" * (server.SNAPSHOT_MAX_BYTES + 1))
         (self.config / "linked.yaml").symlink_to(self.config / "automations.yaml")
-        self.enterContext(patch.object(server, "CONFIG_ROOT", self.config))
+        self.enterContext(patch.object(server.paths, "config_root", self.config))
         self.enterContext(patch.object(server, "task_root", return_value=self.config / "my_tasks"))
 
     def test_the_archive_leaves_out_links_excluded_and_secret_files(self):
@@ -297,14 +297,14 @@ class RunTests(unittest.TestCase):
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(isolated_app_folders(server, self.root / "app"))  # the interaction log and others
         self.config = self.root / "config"
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("task_activity", {}), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config))
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.config))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.config / "codex_tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.options = {"task_timeout_seconds": 30, "auto_save_lovelace": False, "config_check": False}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
@@ -321,7 +321,7 @@ class RunTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         self.task_id = "20261002T000000Z-abcdef12"
         self.turn_id = "0123456789abcdef0123456789abcdef"
-        server.tasks[self.task_id] = {
+        server.state.tasks[self.task_id] = {
             "task_id": self.task_id, "status": "queued", "current_turn_id": self.turn_id,
             "turns": [{"turn_id": self.turn_id, "message": "Rename the automation", "status": "queued"}],
         }
@@ -351,8 +351,8 @@ class RunTests(unittest.TestCase):
 
     def steps(self):
         """The kind, text, and status of the steps recorded for the exchange."""
-        with server.lock:
-            return [(step["kind"], step["text"], step["status"]) for step in server.task_activity[self.task_id]["steps"]]
+        with server.state.lock:
+            return [(step["kind"], step["text"], step["status"]) for step in server.state.task_activity[self.task_id]["steps"]]
 
     def test_per_file_copies_are_kept_and_not_judged(self):
         """By default no archive is made; Codex's copies stay in the folder and the turn carries no verdict on them."""
@@ -361,7 +361,7 @@ class RunTests(unittest.TestCase):
         with self.codex(keep_copy=True), \
              patch.object(server.ha_data, "set_exchange_info", side_effect=lambda *a: (recorded.append(a), keep(*a))):
             server.run_task(self.task_id, "Rename the automation")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["changes"], {"added": [], "changed": [], "deleted": []})
         saved = self.run_dir / "backups" / "automations.yaml"
@@ -400,7 +400,7 @@ class RunTests(unittest.TestCase):
         process = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {"status": "completed", "summary": "Done"})
         with patch.object(server.subprocess, "Popen", return_value=process), audited(watch):
             server.run_task(self.task_id, "Which lights are on?")
-        self.assertEqual(server.tasks[self.task_id]["status"], "completed")
+        self.assertEqual(server.state.tasks[self.task_id]["status"], "completed")
         self.assertEqual(read, [])
 
     def test_full_snapshot_is_archived_and_not_reported(self):
@@ -408,7 +408,7 @@ class RunTests(unittest.TestCase):
         self.options["full_snapshot"] = True
         with self.codex(keep_copy=False):
             server.run_task(self.task_id, "Rename the automation")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertNotIn("backups", task)
         self.assertEqual(task["details"], "Notes")
         # Files under .storage hold secrets and stay out of the archive (test_secret_guard.py).
@@ -430,7 +430,7 @@ class RunTests(unittest.TestCase):
         self.options["full_snapshot"] = True
         with self.codex(keep_copy=True), patch.object(server, "create_snapshot", side_effect=OSError("disk full")):
             server.run_task(self.task_id, "Rename the automation")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["snapshot_error"], "disk full")
         failed = ("phase", "Saving a full snapshot of your configuration", "failed")
@@ -445,7 +445,7 @@ class RunTests(unittest.TestCase):
         (self.run_dir / server.BASELINE_FILE).write_text("{}", encoding="utf-8")
         with self.codex(keep_copy=True):
             server._run_background_task(self.task_id, "Rename the automation", None, None)
-        self.assertEqual(server.tasks[self.task_id]["status"], "completed")
+        self.assertEqual(server.state.tasks[self.task_id]["status"], "completed")
         self.assertFalse((self.run_dir / server.BASELINE_FILE).exists())
         self.assertTrue((self.run_dir / "backups" / "automations.yaml").is_file())
         stored = json.loads((self.run_dir / server.ACTIVITY_FILE).read_text(encoding="utf-8"))
@@ -461,15 +461,15 @@ class CleanupTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "tasks"
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root))
         self.options = {}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.old, self.recent, self.current = "a" * 32, "b" * 32, "c" * 32
         self.task_id = "20261002T000000Z-abcdef12"
-        server.tasks[self.task_id] = {
+        server.state.tasks[self.task_id] = {
             "task_id": self.task_id, "status": "completed", "current_turn_id": self.current,
             "updated_at": "2026-10-02T00:00:00+00:00",
             "turns": [
@@ -478,7 +478,7 @@ class CleanupTests(unittest.TestCase):
                 {"turn_id": self.current, "status": "waiting_for_input", "completed_at": "", "updated_at": self.ago(days=30)},
             ],
         }
-        server.tasks["legacy"] = {"task_id": "legacy", "status": "completed", "completed_at": self.ago(days=40), "prompt": "Old"}
+        server.state.tasks["legacy"] = {"task_id": "legacy", "status": "completed", "completed_at": self.ago(days=40), "prompt": "Old"}
         for turn_id in (self.old, self.recent, self.current):
             self.fill(self.root / self.task_id / "turns" / turn_id)
         self.fill(self.root / "legacy")
@@ -510,9 +510,9 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.names(turns / self.recent), ["backups", "changes.json", "prompt.txt", "recovery", "snapshot-before.tar.gz"])
         self.assertEqual(self.names(turns / self.current), ["changes.json", "prompt.txt"])
         self.assertEqual(self.names(self.root / "legacy"), ["changes.json", "prompt.txt"])
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual([turn.get("backups_removed", False) for turn in task["turns"]], [True, False, True])
-        self.assertTrue(server.tasks["legacy"]["backups_removed"])
+        self.assertTrue(server.state.tasks["legacy"]["backups_removed"])
         self.assertEqual(task["updated_at"], "2026-10-02T00:00:00+00:00")
         stored = json.loads((self.root / self.task_id / "task.json").read_text(encoding="utf-8"))
         self.assertTrue(stored["turns"][0]["backups_removed"])
@@ -522,12 +522,12 @@ class CleanupTests(unittest.TestCase):
 
     def test_the_running_exchange_is_left_alone(self):
         """Nothing of the exchange that is running is removed."""
-        server.tasks[self.task_id]["status"] = "running"
+        server.state.tasks[self.task_id]["status"] = "running"
         server.cleanup_backups()
         turns = self.root / self.task_id / "turns"
         self.assertEqual(len(self.names(turns / self.current)), 7)
         self.assertEqual(self.names(turns / self.old), ["changes.json", "prompt.txt"])
-        self.assertNotIn("backups_removed", server.tasks[self.task_id]["turns"][2])
+        self.assertNotIn("backups_removed", server.state.tasks[self.task_id]["turns"][2])
 
     def test_the_setting_decides_how_long_backups_are_kept(self):
         """A shorter retention setting removes more recent backups."""
@@ -539,7 +539,7 @@ class CleanupTests(unittest.TestCase):
     def test_a_continued_chat_from_before_history_loses_its_old_archive(self):
         """The chat's own folder is cleaned for early exchanges, also after the chat was continued."""
         newer = "d" * 32
-        server.tasks["continued"] = {
+        server.state.tasks["continued"] = {
             "task_id": "continued", "status": "running", "current_turn_id": newer,
             "turns": [
                 {"turn_id": "legacy", "created_at": self.ago(days=50), "legacy": True},
@@ -552,18 +552,18 @@ class CleanupTests(unittest.TestCase):
         server.cleanup_backups()
         self.assertEqual(self.names(self.root / "continued"), ["changes.json", "prompt.txt"])
         self.assertEqual(len(self.names(self.root / "continued" / "turns" / newer)), 7)
-        task = server.tasks["continued"]
+        task = server.state.tasks["continued"]
         self.assertTrue(task["backups_removed"])
         self.assertFalse(any("backups_removed" in turn for turn in task["turns"]))
         # Early exchanges that are still recent keep their backups and lose only the working files.
-        server.tasks["younger"] = {"task_id": "younger", "status": "completed", "current_turn_id": newer, "turns": [
+        server.state.tasks["younger"] = {"task_id": "younger", "status": "completed", "current_turn_id": newer, "turns": [
             {"turn_id": "legacy", "completed_at": self.ago(days=2), "legacy": True},
             {"turn_id": newer, "status": "completed", "completed_at": self.ago(days=1)},
         ]}
         self.fill(self.root / "younger")
         server.cleanup_backups()
         self.assertEqual(self.names(self.root / "younger"), ["backups", "changes.json", "prompt.txt", "recovery", "snapshot-before.tar.gz"])
-        self.assertNotIn("backups_removed", server.tasks["younger"])
+        self.assertNotIn("backups_removed", server.state.tasks["younger"])
 
     def test_a_linked_backup_folder_is_unlinked_not_emptied(self):
         """A link in place of the backup folder is removed without deleting its target."""
@@ -579,8 +579,8 @@ class CleanupTests(unittest.TestCase):
 
     def test_unusual_task_and_turn_names_are_never_used_as_paths(self):
         """Names that could lead outside the task folder are skipped."""
-        server.tasks["../escape"] = {"task_id": "../escape", "status": "completed", "completed_at": self.ago(days=40)}
-        server.tasks[self.task_id]["turns"].append({"turn_id": "../../x", "status": "completed", "completed_at": self.ago(days=40)})
+        server.state.tasks["../escape"] = {"task_id": "../escape", "status": "completed", "completed_at": self.ago(days=40)}
+        server.state.tasks[self.task_id]["turns"].append({"turn_id": "../../x", "status": "completed", "completed_at": self.ago(days=40)})
         outside = self.root.parent / "escape"
         self.fill(outside)
         server.cleanup_backups()
@@ -594,16 +594,16 @@ class ActivityPhaseTests(unittest.TestCase):
         """Start collecting steps for one running exchange."""
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "task_activity", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "task_activity", {}))
         self.stack.enter_context(own_runners(server))
-        server.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
+        server.state.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
         server.start_activity("t", "turn-1")
 
     def payload(self):
         """What the activity endpoint would return now."""
-        with server.lock:
-            return server.activity_payload_locked(server.task_activity["t"])
+        with server.state.lock:
+            return server.activity_payload_locked(server.state.task_activity["t"])
 
     def test_phases_follow_the_start_of_codex(self):
         """The worker's steps close as Codex starts, thinks, and reports its first step."""
@@ -624,15 +624,15 @@ class ActivityPhaseTests(unittest.TestCase):
 
     def test_timer_is_reported_only_while_running(self):
         """The running time is sent while the exchange lasts and not afterwards."""
-        with patch.object(server.time, "monotonic", return_value=server.task_activity["t"]["started"] + 12.5):
+        with patch.object(server.time, "monotonic", return_value=server.state.task_activity["t"]["started"] + 12.5):
             self.assertEqual(self.payload()["elapsed_ms"], 12500)
-        server.task_activity["t"]["running"] = False
+        server.state.task_activity["t"]["running"] = False
         self.assertNotIn("elapsed_ms", self.payload())
 
     def test_open_worker_steps_close_with_a_successful_exchange(self):
         """A worker step still open at a successful end is saved as done."""
         server.start_phase("t", "review", "Checking the changes")
-        server.tasks["t"]["status"] = "completed"
+        server.state.tasks["t"]["status"] = "completed"
         with tempfile.TemporaryDirectory() as folder, patch.object(server.task_store, "atomic_json_write") as write, \
                 patch.object(server, "task_root", return_value=Path(folder)):
             server.finish_activity("t")

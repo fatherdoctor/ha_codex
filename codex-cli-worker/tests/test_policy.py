@@ -33,10 +33,10 @@ class SandboxOptionTests(unittest.TestCase):
         root = Path(temp.name)
         home = root / "codex-home"
         with (
-            patch.object(server, "CODEX_HOME", home),
-            patch.object(server, "CODEX_CONFIG_PATH", home / "config.toml"),
-            patch.object(server, "DATA_ROOT", root),
-            patch.object(server, "OLD_AUTH_QR_DIR", root / "qr"),
+            patch.object(server.paths, "codex_home", home),
+            patch.object(server.paths, "codex_config_path", home / "config.toml"),
+            patch.object(server.paths, "data_root", root),
+            patch.object(server.paths, "old_auth_qr_dir", root / "qr"),
             patch.object(server, "task_root", return_value=root / "tasks"),
             patch.object(server, "api_token", return_value="x" * 40),
         ):

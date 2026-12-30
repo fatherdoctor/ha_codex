@@ -24,6 +24,12 @@ import memory_home
 import policy as protected_policy
 import remote_host
 import task_store
+import worker_constants
+from worker_constants import (
+    DEFAULT_CHAT_SETTINGS, FULL_ACCESS_STILL_ALLOWED, PHONE_NOT_STOPPED, REMOTE_CHAT_TOOLS,
+    REMOTE_NEEDS_WRITE, SUPERVISOR_SELF_URL,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class ControlRoutes:
@@ -32,37 +38,13 @@ class ControlRoutes:
     def __init__(
         self,
         *,
+        paths: WorkerPaths,
+        state: WorkerState,
         require_auth: Callable[[], Callable[..., Any]],
         require_ingress: Callable[[], Callable[..., Any]],
         codex_binary: Callable[[], str],
-        codex_home: Callable[[], Path],
-        config_root: Callable[[], Path],
-        data_root: Callable[[], Path],
-        options_path: Callable[[], Path],
-        supervisor_self_url: Callable[[], str],
-        remote_needs_write: Callable[[], str],
-        remote_chat_tools: Callable[[], str],
-        phone_not_stopped: Callable[[], str],
-        full_access_still_allowed: Callable[[], str],
-        restart_poll_seconds: Callable[[], float],
-        turn_result_fields: Callable[[], frozenset[str]],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        active_task_runners: Callable[[], set[str]],
-        running_processes: Callable[[], dict[str, Any]],
-        message_queue: Callable[[], list[dict[str, Any]]],
-        taken_back: Callable[[], set[str]],
-        working_folder_choice: Callable[[], dict[str, Path | None]],
         remote_control_supervisor: Callable[[], Any],
         full_access: Callable[[], Any],
-        live_codex: Callable[[], Any],
-        set_live_codex: Callable[[Any], None],
-        shared_handoff: Callable[[], str],
-        set_shared_handoff: Callable[[str], None],
-        shared_handoff_error: Callable[[], str],
-        schedule_timezone_cache: Callable[[], dict[str, Any]],
-        schedule_timezone_lock: Callable[[], Any],
         os_module: Callable[[], Any],
         requests_module: Callable[[], Any],
         socket_module: Callable[[], Any],
@@ -118,37 +100,13 @@ class ControlRoutes:
         schedule_timezone_fn: Callable[[], str | None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
+        self._paths = paths
+        self._state = state
         self._require_auth = require_auth
         self._require_ingress = require_ingress
         self._codex_binary = codex_binary
-        self._codex_home = codex_home
-        self._config_root = config_root
-        self._data_root = data_root
-        self._options_path = options_path
-        self._supervisor_self_url = supervisor_self_url
-        self._remote_needs_write = remote_needs_write
-        self._remote_chat_tools = remote_chat_tools
-        self._phone_not_stopped = phone_not_stopped
-        self._full_access_still_allowed = full_access_still_allowed
-        self._restart_poll_seconds = restart_poll_seconds
-        self._turn_result_fields = turn_result_fields
-        self._default_chat_settings = default_chat_settings
-        self._tasks = tasks
-        self._lock = lock
-        self._active_task_runners = active_task_runners
-        self._running_processes = running_processes
-        self._message_queue = message_queue
-        self._taken_back = taken_back
-        self._working_folder_choice = working_folder_choice
         self._remote_control_supervisor = remote_control_supervisor
         self._full_access = full_access
-        self._live_codex = live_codex
-        self._set_live_codex = set_live_codex
-        self._shared_handoff = shared_handoff
-        self._set_shared_handoff = set_shared_handoff
-        self._shared_handoff_error = shared_handoff_error
-        self._schedule_timezone_cache = schedule_timezone_cache
-        self._schedule_timezone_lock = schedule_timezone_lock
         self._os = os_module
         self._requests = requests_module
         self._socket = socket_module
@@ -224,7 +182,7 @@ class ControlRoutes:
         The page sends task_writable_roots() with each turn; a chat from the app has only the process's config. Without
         these folders it may write only its start folder (codex_workdir) and asks before each change in CONFIG_ROOT.
         """
-        return [*self._task_writable_roots(), *memory_home.root(self._config_root())]
+        return [*self._task_writable_roots(), *memory_home.root(self._paths.config_root)]
 
     def relay_writable_roots_args(self) -> list[str]:
         """Return relay_writable_roots() as command line options; the terminal's Codex takes them at its start."""
@@ -246,13 +204,13 @@ class ControlRoutes:
         """Return the Remote Control host with this worker's folders and options; making it runs and writes nothing."""
         return remote_host.RemoteHost(
             run=remote_host.command_runner(self._codex_binary(), lambda: self._remote_host_env()),
-            codex_home=self._codex_home(),
-            state_path=self._data_root() / "remote_control.json",
+            codex_home=self._paths.codex_home,
+            state_path=self._paths.data_root / "remote_control.json",
             name_factory=lambda: self._read_options().get("remote_control_name"),
             signed_in=lambda: bool(self._codex_login_status().get("status_ok")),
             workdir_factory=self._codex_workdir_fn(),
             keep_folders=lambda: memory_home.keep_folders(
-                self._config_root(), self._working_folder_choice()["folder"], self._make_chosen_folder_fn()),
+                self._paths.config_root, self._state.working_folder_choice["folder"], self._make_chosen_folder_fn()),
             zone=lambda: self._house_zone(),
         )
 
@@ -262,7 +220,7 @@ class ControlRoutes:
         A session over the host's socket chooses its own sandbox within the managed requirements, and a command that a
         user allows in the ChatGPT app runs outside the sandbox. So only a host that does not run keeps to read-only.
         """
-        return self._remote_needs_write() if self._read_options().get("codex_sandbox") == "read-only" else ""
+        return REMOTE_NEEDS_WRITE if self._read_options().get("codex_sandbox") == "read-only" else ""
 
     def resume_remote_control(self) -> None:
         """At the add-on's start, start the host if the owner left it on and Codex is signed in, then watch it.
@@ -307,9 +265,9 @@ class ControlRoutes:
         token. Nobody else gets the pairing code.
         """
         state = dict(self._remote_control_supervisor().snapshot())
-        state["read_tools"] = self._remote_chat_tools()
-        if state.get("enabled") and self._shared_handoff_error():
-            state["message"] = self._shared_handoff_error()  # Why the page's messages wait in the queue.
+        state["read_tools"] = REMOTE_CHAT_TOOLS
+        if state.get("enabled") and self._state.shared_handoff_error:
+            state["message"] = self._state.shared_handoff_error  # Why the page's messages wait in the queue.
         state["policy_warning"] = self._remote_control_refusal()
         if state["policy_warning"] and state["enabled"]:
             # The watch finds no host and advises off and on; on is refused, and off drops the saved choice.
@@ -340,11 +298,11 @@ class ControlRoutes:
         headers = {"Authorization": f"Bearer {self._ha_token()}"}
         reqs = self._requests()
         try:
-            info = reqs.get(f"{self._supervisor_self_url()}/info", headers=headers, timeout=15)
+            info = reqs.get(f"{SUPERVISOR_SELF_URL}/info", headers=headers, timeout=15)
             info.raise_for_status()
             options = dict(info.json()["data"]["options"])
             options["remote_control_name"] = name
-            saved = reqs.post(f"{self._supervisor_self_url()}/options", headers=headers, json={"options": options}, timeout=15)
+            saved = reqs.post(f"{SUPERVISOR_SELF_URL}/options", headers=headers, json={"options": options}, timeout=15)
             saved.raise_for_status()
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("Home Assistant did not save the name. Try again, or change it in the app's "
@@ -361,7 +319,7 @@ class ControlRoutes:
         The new text is written in the private GitHub folder, which codex-bwrap hides (HIDDEN_DIRS) and which is on the
         same file system, and then takes the name in one step. A write that fails leaves no file there.
         """
-        options_path = self._options_path()
+        options_path = self._paths.options_path
         os_mod = self._os()
         current = json.loads(options_path.read_text(encoding="utf-8")) if options_path.exists() else {}
         current[key] = value
@@ -406,16 +364,16 @@ class ControlRoutes:
         if action in ("start", "pair") and (refusal := self._remote_control_refusal()):
             return jsonify({"ok": False, "error": refusal, "remote_control": self._remote_control_supervisor().snapshot()}), 409
         if action == "start":
-            with self._lock():
-                if self._shared_handoff() in ("stopping", "stop failed"):
-                    return jsonify({"ok": False, "error": self._shared_handoff_error() or remote_host.STOP_FAILED}), 409
+            with self._state.lock:
+                if self._state.shared_handoff in ("stopping", "stop failed"):
+                    return jsonify({"ok": False, "error": self._state.shared_handoff_error or remote_host.STOP_FAILED}), 409
             was_enabled = self._remote_control_supervisor().enabled()
             if not was_enabled or self._host_state() != "ready":  # A host that runs keeps what it started with.
                 self._write_host_inputs()
             state = self._remote_control_supervisor().start()
             if self._remote_control_supervisor().enabled():
                 if not was_enabled:
-                    for task_id in self._live_codex().live_chats():
+                    for task_id in self._state.live_codex.live_chats():
                         self._release_live_chat(task_id)
                 # Once Turn on is accepted, the page's sends wait while the local turns drain and the local process
                 # stops; the socket joins and initializes before the sends resume. Also when the choice was saved as on
@@ -444,13 +402,13 @@ class ControlRoutes:
 
         The page joins the host again once it is up, so the chat the phone took back goes on shared.
         """
-        with self._lock():
-            if task_id not in self._taken_back():
+        with self._state.lock:
+            if task_id not in self._state.taken_back:
                 return
-            self._taken_back().discard(task_id)
-            if self._taken_back() or self._shared_handoff() == "stop failed":
+            self._state.taken_back.discard(task_id)
+            if self._state.taken_back or self._state.shared_handoff == "stop failed":
                 return
-            self._set_shared_handoff("")
+            self._state.shared_handoff = ""
             if self._remote_control_allowed():
                 self._write_host_inputs()
                 self._remote_control_supervisor().resume()
@@ -460,17 +418,17 @@ class ControlRoutes:
 
     def send_held_message(self, task_id: str) -> None:
         """Run the message that the phone's hold stopped, in its own place, with its files, mode and command."""
-        with self._lock():
-            task = self._tasks()[task_id]
+        with self._state.lock:
+            task = self._state.tasks[task_id]
             turns = self._task_turns(task)
             held = turns.pop()
             kept = {key: value for key, value in held.items()
-                    if key not in self._turn_result_fields() and key not in ("turn_id", "created_at", "updated_at")}
+                    if key not in task_store.TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
             # open_turn adds the exchange and its reply again, so both leave the record it starts from.
             before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
             prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")
             self._open_turn(task_id, before, {**self._new_turn(held["message"]), **kept},
-                            task.get("chat_settings") or dict(self._default_chat_settings()))
+                            task.get("chat_settings") or dict(DEFAULT_CHAT_SETTINGS))
         self._start_background_task(task_id, prompt, session_id=session_id, reply=held["message"])
 
     def take_back_chat(self, task_id: str) -> Response | tuple[Response, int]:
@@ -486,8 +444,8 @@ class ControlRoutes:
         admin, refusal = self._ingress_admin("take this chat back from Remote Control")
         if admin is None:
             return jsonify({"ok": False, "error": refusal}), 403
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "This chat does not exist."}), 404
             if not task.get("phone_holds_chat") or task.get("status") != "failed":
@@ -495,19 +453,19 @@ class ControlRoutes:
             if self._full_locked(task_id):
                 return jsonify({"ok": False, "error": "Another chat is working. Take this chat back when it is done."}), 409
             # The place is taken before the stop, so no other message can take it and a second press is refused.
-            self._active_task_runners().add(task_id)
-            self._taken_back().add(task_id)
-        error, code = self._phone_not_stopped(), 409
+            self._state.active_task_runners.add(task_id)
+            self._state.taken_back.add(task_id)
+        error, code = PHONE_NOT_STOPPED, 409
         confirmed = False
         try:
             # The page's attached line closes before the existing stop path; the host serves the other client on.
             self._hold_for_remote_stop()
             confirmed = self._remote_control_supervisor().stop_keeping_choice()["state"] == "off"
             if confirmed:
-                if isinstance(self._live_codex(), remote_host.SharedHost):
+                if isinstance(self._state.live_codex, remote_host.SharedHost):
                     # The kept message sends locally while the host is down; the page joins again after its answer.
-                    self._live_codex().leave()
-                    self._set_live_codex(self._make_live_codex(local_only=True))
+                    self._state.live_codex.leave()
+                    self._state.live_codex = self._make_live_codex(local_only=True)
                 self._send_held_message(task_id)
                 return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
         except Exception as exc:
@@ -516,8 +474,8 @@ class ControlRoutes:
         if confirmed:
             self._start_host_after_take_back(task_id)
         else:
-            with self._lock():
-                self._taken_back().discard(task_id)
+            with self._state.lock:
+                self._state.taken_back.discard(task_id)
             self._finish_shared_host(False)
         self._start_next_queued(release=task_id)
         return jsonify({"ok": False, "error": error}), code
@@ -537,8 +495,8 @@ class ControlRoutes:
         """
         tasks_changed = False
         queue_changed = False
-        with self._lock():
-            for task_id, task in self._tasks().items():
+        with self._state.lock:
+            for task_id, task in self._state.tasks.items():
                 if task.get("permission_mode") != protected_policy.FULL_ACCESS_MODE:
                     continue
                 task["permission_mode"] = protected_policy.DEFAULT_MODE
@@ -549,7 +507,7 @@ class ControlRoutes:
                     task_store.atomic_json_write(task_dir / "task.json", task)
                 except OSError as exc:
                     print(f"Could not save chat {task_id} in Ask for approval: {exc}", flush=True)
-            for entry in self._message_queue():
+            for entry in self._state.message_queue:
                 if entry.get("permission_mode") == protected_policy.FULL_ACCESS_MODE:
                     entry["permission_mode"] = protected_policy.DEFAULT_MODE
                     queue_changed = True
@@ -592,7 +550,7 @@ class ControlRoutes:
             self._return_full_access_chats_to_default()
             self._restart_remote_control(now=True)
             if not restored:
-                return jsonify({"ok": False, "error": self._full_access_still_allowed()}), 503
+                return jsonify({"ok": False, "error": FULL_ACCESS_STILL_ALLOWED}), 503
             return jsonify({"ok": False, "error": "Could not change Full access. It is off."}), 503
         if not payload["enabled"]:
             self._return_full_access_chats_to_default()
@@ -614,7 +572,7 @@ class ControlRoutes:
             fa.set_enabled(False, changed_by)
             fa.write_requirements()
         except (OSError, ValueError) as exc:
-            print(f"{self._full_access_still_allowed()} ({exc})", flush=True)
+            print(f"{FULL_ACCESS_STILL_ALLOWED} ({exc})", flush=True)
             return False
         return True
 
@@ -627,11 +585,11 @@ class ControlRoutes:
         """
         if not self._remote_control_supervisor().enabled() or self._remote_control_refusal():
             return
-        with self._lock():
+        with self._state.lock:
             # A stop under way is left alone. After a failed one the host may hold old rules, so `now` asks again.
-            if self._shared_handoff() == "stopping" or (self._shared_handoff() in ("restarting", "stop failed") and not now):
+            if self._state.shared_handoff == "stopping" or (self._state.shared_handoff in ("restarting", "stop failed") and not now):
                 return
-            self._set_shared_handoff("restarting")
+            self._state.shared_handoff = "restarting"
         if not self._restart_host_when_idle(now=now):
             print("Remote Control restart waits for work on the page or on the host.", flush=True)
             threading.Thread(target=self._await_host_restart_fn(), daemon=True, name="remote-host-restart").start()
@@ -639,7 +597,7 @@ class ControlRoutes:
     def await_host_restart(self) -> None:
         """Keep a due restart until nothing works, and do it then."""
         while not self._restart_host_when_idle():
-            self._time().sleep(self._restart_poll_seconds())
+            self._time().sleep(worker_constants.RESTART_POLL_SECONDS)
 
     def host_listens(self) -> bool:
         """Whether a process listens on the host's socket; when none does, no host runs and no work can be lost."""
@@ -647,7 +605,7 @@ class ControlRoutes:
         with sock_mod.socket(sock_mod.AF_UNIX) as probe:
             probe.settimeout(5)
             try:
-                probe.connect(str(remote_host.host_socket_path(self._codex_home())))
+                probe.connect(str(remote_host.host_socket_path(self._paths.codex_home)))
             except (FileNotFoundError, ConnectionRefusedError):
                 return False
             except OSError:
@@ -656,7 +614,7 @@ class ControlRoutes:
 
     def host_works(self) -> bool:
         """Whether the host reports work on any thread it has loaded; also True when it runs and cannot be asked."""
-        host = self._live_codex()
+        host = self._state.live_codex
         if isinstance(host, remote_host.SharedHost) and host.running():
             return host.host_reports_work()
         if not self._host_listens():
@@ -671,17 +629,17 @@ class ControlRoutes:
 
     def restart_host_when_idle(self, *, now: bool = False) -> bool:
         """Do a due restart when nothing works; return False when it has to wait. The caller does not hold the lock."""
-        with self._lock():
-            if self._shared_handoff() != "restarting":
+        with self._state.lock:
+            if self._state.shared_handoff != "restarting":
                 return True  # A stop took its place.
-            if not now and (self._active_task_runners() or self._running_processes()):
+            if not now and (self._state.active_task_runners or self._state.running_processes):
                 return False
         if not now and self._host_works():
             return False
-        with self._lock():
-            if self._shared_handoff() != "restarting":
+        with self._state.lock:
+            if self._state.shared_handoff != "restarting":
                 return True
-            self._set_shared_handoff("stopping")
+            self._state.shared_handoff = "stopping"
         self._close_shared_line()
         try:
             stopped = self._remote_control_supervisor().stop_keeping_choice().get("state") == "off"
@@ -691,11 +649,11 @@ class ControlRoutes:
         if not stopped:
             self._finish_shared_host(False)
             return True
-        with self._lock():
-            if self._taken_back() or not self._remote_control_supervisor().enabled():
+        with self._state.lock:
+            if self._state.taken_back or not self._remote_control_supervisor().enabled():
                 return True  # Take back starts the host after its answer; Turn off keeps it stopped.
-            host = self._live_codex()
-            self._set_shared_handoff("retry")
+            host = self._state.live_codex
+            self._state.shared_handoff = "retry"
         if isinstance(host, remote_host.SharedHost):
             host.leave()
         self._write_host_inputs()
@@ -706,9 +664,9 @@ class ControlRoutes:
     def schedule_timezone(self):
         """Read the Home Assistant IANA time zone; unavailable metadata stays unavailable."""
         now = self._time().monotonic()
-        with self._schedule_timezone_lock():
-            if now < self._schedule_timezone_cache()['until']:
-                return self._schedule_timezone_cache()['name']
+        with self._state.schedule_timezone_lock:
+            if now < self._state.schedule_timezone_cache['until']:
+                return self._state.schedule_timezone_cache['name']
         name = None
         token = self._ha_token()
         if token:
@@ -731,8 +689,8 @@ class ControlRoutes:
                         name = candidate
             except Exception:
                 name = None
-        with self._schedule_timezone_lock():
-            self._schedule_timezone_cache().update(name=name, until=now + (60 if name else 5))
+        with self._state.schedule_timezone_lock:
+            self._state.schedule_timezone_cache.update(name=name, until=now + (60 if name else 5))
         return name
 
     def terminal_launch(self) -> tuple[dict[str, str], str, list[str]]:

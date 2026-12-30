@@ -165,8 +165,8 @@ def worker_approval_session(proc, workspace, root, mode, resume_id, approve, fin
         return True
 
     with (
-        patch.dict(server.tasks, {task_id: task}, clear=True),
-        patch.object(server, "running_processes", {task_id: proc}),
+        patch.dict(server.state.tasks, {task_id: task}, clear=True),
+        patch.object(server.state, "running_processes", {task_id: proc}),
         patch.object(server, "api_token", return_value="fixture-worker-token"),
         patch.object(server, "update_task", side_effect=update_task),
         patch.object(server, "write_task_log"),

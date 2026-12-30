@@ -19,6 +19,7 @@ from test_attachments import (
     png_bytes,
 )
 from test_server import server
+import worker_constants
 
 
 class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
@@ -33,20 +34,20 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         response = self.client.post("/tasks", json={"prompt": "Look", "attachments": [self.upload("a.png", png_bytes())]},
                                     headers=self.headers)
         task_id = response.json["task_id"]
-        item = server.tasks[task_id]["turns"][0]["prompt_attachments"][0]
-        stored = server.ATTACHMENTS_ROOT / task_id / item["path"]
+        item = server.state.tasks[task_id]["turns"][0]["prompt_attachments"][0]
+        stored = server.paths.attachments_root / task_id / item["path"]
         self.assertTrue(stored.is_file())
         self.assertFalse(stored.is_relative_to(server.get_task_dir(task_id)))
         self.assertFalse(list(server.get_task_dir(task_id).rglob("*.png")))
-        server.tasks[task_id]["status"] = "completed"
-        server.active_task_runners.discard(task_id)
+        server.state.tasks[task_id]["status"] = "completed"
+        server.state.active_task_runners.discard(task_id)
         self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 200)
-        self.assertFalse((server.ATTACHMENTS_ROOT / task_id).exists())
+        self.assertFalse((server.paths.attachments_root / task_id).exists())
 
     def test_cleanup_removes_only_uploads_older_than_seven_days(self):
         """The cleanup age is 7 days by file time; newer files and the folder tree stay."""
-        old = server.ATTACHMENTS_ROOT / "t1" / "turn1" / "old.png"
-        new = server.ATTACHMENTS_ROOT / "t1" / "turn2" / "new.png"
+        old = server.paths.attachments_root / "t1" / "turn1" / "old.png"
+        new = server.paths.attachments_root / "t1" / "turn2" / "new.png"
         for path in (old, new):
             path.parent.mkdir(parents=True)
             path.write_bytes(b"x")
@@ -63,7 +64,7 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
 
     def test_cleanup_keeps_the_empty_folder_of_a_new_upload(self):
         """A folder just made for an upload, with its file not yet written, is not removed."""
-        folder = server.ATTACHMENTS_ROOT / "t1" / "turn1"
+        folder = server.paths.attachments_root / "t1" / "turn1"
         folder.mkdir(parents=True)
         self.assertEqual(server.cleanup_attachments(), 0)
         self.assertTrue(folder.is_dir())
@@ -76,7 +77,7 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         legacy.write_bytes(png_bytes())
         record = {"attachment_id": "b" * 32, "kind": "image", "origin": "user",
                   "path": legacy.relative_to(task_dir).as_posix()}
-        server.tasks[task_id] = {"task_id": task_id, "turns": [{"turn_id": "turn1", "prompt_attachments": [record]}]}
+        server.state.tasks[task_id] = {"task_id": task_id, "turns": [{"turn_id": "turn1", "prompt_attachments": [record]}]}
         return legacy, record
 
     def test_a_failed_move_is_tried_again_at_the_next_start(self):
@@ -95,15 +96,15 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         legacy, record = self.legacy_upload("c" * 32)
         self.assertEqual(server.migrate_attachments(), 1)
         self.assertFalse(legacy.exists())
-        self.assertTrue((server.ATTACHMENTS_ROOT / ("c" * 32) / record["path"]).is_file())
+        self.assertTrue((server.paths.attachments_root / ("c" * 32) / record["path"]).is_file())
 
     def test_removed_upload_answers_with_the_removal_message(self):
         """A chat whose upload was cleaned up gets 410 and the plain message, not a broken image."""
         response = self.client.post("/tasks", json={"prompt": "Look", "attachments": [self.upload("a.png", png_bytes())]},
                                     headers=self.headers)
         task_id = response.json["task_id"]
-        item = server.tasks[task_id]["turns"][0]["prompt_attachments"][0]
-        (server.ATTACHMENTS_ROOT / task_id / item["path"]).unlink()
+        item = server.state.tasks[task_id]["turns"][0]["prompt_attachments"][0]
+        (server.paths.attachments_root / task_id / item["path"]).unlink()
         gone = self.client.get(item["url"], headers=self.headers)
         self.assertEqual(gone.status_code, 410)
         self.assertEqual(gone.json["error"], "attachment removed after 7 days")
@@ -115,7 +116,7 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         self.assertEqual(server.migrate_attachments(), 1)
         self.assertFalse(legacy.exists())
         self.assertEqual(record["store"], "data")
-        self.assertTrue((server.ATTACHMENTS_ROOT / task_id / record["path"]).is_file())
+        self.assertTrue((server.paths.attachments_root / task_id / record["path"]).is_file())
         self.assertEqual(server.migrate_attachments(), 0)
 
     def test_the_backup_leaves_out_uploads_and_codex_own_pictures_but_not_the_chat(self):
@@ -140,10 +141,10 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         self.assertTrue(left_out(uploads / ("a" * 32) / "turn1" / ("b" * 32 + ".png")))
         # This test's CODEX_HOME is a temporary folder, so only the part of each path below it is taken.
         codex_home = data / CODEX_HOME_NAME
-        pictures = codex_home / server.generated_images_dir(SESSION_ID).relative_to(server.CODEX_HOME)
+        pictures = codex_home / server.generated_images_dir(SESSION_ID).relative_to(server.paths.codex_home)
         self.assertTrue(left_out(pictures.parent))
         self.assertTrue(left_out(pictures / "exec-1.png"))
-        self.assertFalse(left_out(codex_home / self.rollout.relative_to(server.CODEX_HOME)))
+        self.assertFalse(left_out(codex_home / self.rollout.relative_to(server.paths.codex_home)))
         self.assertFalse(left_out(chat / "turns" / "turn1" / "attachments" / ("c" * 32 + ".png")))
         self.assertFalse(left_out(chat / "turns" / "turn1" / "attachments"))
         self.assertFalse(left_out(chat / "codex.log"))
@@ -160,12 +161,12 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         task_id = response.json["task_id"]
-        turn = server.tasks[task_id]["turns"][0]
+        turn = server.state.tasks[task_id]["turns"][0]
         sent = turn["prompt_attachments"]
         self.assertEqual([(item["name"], item["mime_type"], item["origin"]) for item in sent],
                          [("Screen shot.PNG", "image/png", "user"), ("photo.jpg", "image/jpeg", "user")])
         for item in sent:
-            path = server.ATTACHMENTS_ROOT / task_id / item["path"]
+            path = server.paths.attachments_root / task_id / item["path"]
             self.assertTrue(path.is_file())
             self.assertEqual(path.parent.name, turn["turn_id"])
             self.assertEqual(item["store"], "data")
@@ -182,7 +183,7 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
         self.assertIn("attached 2 image(s) to this message: Screen shot.PNG, photo.jpg", info["attachments"])
         options = {"codex_sandbox": "workspace-write"}
         session = server.create_approval_session(task_id, StubAppServer(SESSION_ID), "Fix the card", Path("final"), None, {}, options)
-        paths = [str((server.ATTACHMENTS_ROOT / task_id / item["path"]).resolve()) for item in sent]
+        paths = [str((server.paths.attachments_root / task_id / item["path"]).resolve()) for item in sent]
         self.assertEqual(session.turn_params["input"][1:], [{"type": "localImage", "path": path} for path in paths])
         # A continued exchange supplies its own images.
         self.run_codex(task_id)
@@ -192,25 +193,25 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(response.status_code, 200)
-        second = server.tasks[task_id]["turns"][1]["prompt_attachments"]
+        second = server.state.tasks[task_id]["turns"][1]["prompt_attachments"]
         self.assertEqual([item["name"] for item in second], ["second.png"])
-        self.assertEqual(server.tasks[task_id]["turns"][0]["prompt_attachments"], sent)
+        self.assertEqual(server.state.tasks[task_id]["turns"][0]["prompt_attachments"], sent)
         self.assertIn("attached 1 image(s) to this message: second.png", server.exchange_info(task_id, None)["attachments"])
         session = server.create_approval_session(task_id, StubAppServer(SESSION_ID), "Follow up", Path("final"), SESSION_ID, {}, options)
-        second_path = str((server.ATTACHMENTS_ROOT / task_id / second[0]["path"]).resolve())
+        second_path = str((server.paths.attachments_root / task_id / second[0]["path"]).resolve())
         self.assertEqual(session.thread_params["threadId"], SESSION_ID)
         self.assertEqual(session.turn_params["input"][1:], [{"type": "localImage", "path": second_path}])
         # Uploads survive a worker restart and both kinds resolve through find_attachment.
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
-        loaded = server.tasks[task_id]
+        loaded = server.state.tasks[task_id]
         self.assertEqual([item["name"] for item in loaded["turns"][1]["prompt_attachments"]], ["second.png"])
         self.assertEqual(server.find_attachment(loaded, sent[1]["attachment_id"])["name"], "photo.jpg")
         self.assertEqual(self.client.get(sent[1]["url"], headers=self.headers).mimetype, "image/jpeg")
         # A message without attachments records an empty list and passes no images.
         self.run_codex(task_id, session_id=SESSION_ID, reply="And this one?")
         self.client.post(f"/tasks/{task_id}/continue", json={"message": "Thanks"}, headers=self.headers)
-        self.assertEqual(server.tasks[task_id]["turns"][2]["prompt_attachments"], [])
+        self.assertEqual(server.state.tasks[task_id]["turns"][2]["prompt_attachments"], [])
         session = server.create_approval_session(task_id, StubAppServer(SESSION_ID), "Follow up", Path("final"), SESSION_ID, {}, options)
         self.assertEqual(session.turn_params["input"], [{"type": "text", "text": "Follow up"}])
         self.assertNotIn("attachments", server.exchange_info(task_id, None))
@@ -231,14 +232,14 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
                 response = self.client.post("/tasks", json={"prompt": "Look", **extra}, headers=self.headers)
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(message, response.json["error"])
-        with patch.object(server, "UPLOAD_MAX_BYTES", 64):
+        with patch.object(worker_constants, "UPLOAD_MAX_BYTES", 64):
             response = self.client.post(
                 "/tasks", json={"prompt": "Look", "attachments": [self.upload("big.png", png_bytes(width=64, height=64))]},
                 headers=self.headers,
             )
         self.assertEqual(response.status_code, 400)
         self.assertIn("MB or smaller", response.json["error"])
-        self.assertEqual(server.tasks, {})
+        self.assertEqual(server.state.tasks, {})
         self.assertFalse((self.root / "tasks").exists())
         # Names are reduced to a safe basename and get the sniffed suffix.
         self.assertEqual(server.upload_name("  C:\\Users\\me\\..\\..\\Shot: 1?.png ", ".png"), "Shot 1.png")
@@ -264,8 +265,8 @@ class UploadedAttachmentTests(AttachmentTestBase, unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(len(server.tasks[task_id]["turns"]), 1)
-        self.assertEqual(server.tasks[task_id]["status"], "completed")
+        self.assertEqual(len(server.state.tasks[task_id]["turns"]), 1)
+        self.assertEqual(server.state.tasks[task_id]["status"], "completed")
 
     def test_partial_attachment_writes_remove_only_the_failed_target(self):
         """Remove partial byte writes and copies while preserving the original exception and existing images."""

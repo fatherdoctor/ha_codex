@@ -18,6 +18,7 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 import codex_host
 import remote_host
 import tool_threads
+import worker_constants
 import test_shared_host as shared  # As a module: its own tests do not run a second time here.
 
 THREAD = shared.THREAD
@@ -245,7 +246,9 @@ class TurnOnTests(unittest.TestCase):
             host = Mock(spec=kind)
             host.live_chats.return_value = ["task"]
             with self.subTest(label=label), \
-                    patch.multiple(server, live_codex=host, shared_handoff="", shared_handoff_error=""), \
+                    patch.object(server.state, "shared_handoff_error", ""), \
+                    patch.object(server.state, "shared_handoff", ""), \
+                    patch.object(server.state, "live_codex", host), \
                     patch.object(server, "ingress_admin", return_value=({"user_id": "rivet-id"}, "")), \
                     patch.object(server, "remote_control_refusal", return_value=""), \
                     patch.object(server, "write_host_inputs"), \
@@ -260,7 +263,7 @@ class TurnOnTests(unittest.TestCase):
                     "/remote-control/start", json={}, headers={"X-Ingress-Path": "/api/hassio_ingress/test"},
                     environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
                 self.assertEqual(reply.status_code, 200)
-                self.assertEqual((release.called, server.shared_handoff == "holding"), (releases, starts))
+                self.assertEqual((release.called, server.state.shared_handoff == "holding"), (releases, starts))
 
 
 class NoSecondProcessTests(unittest.TestCase):
@@ -284,7 +287,7 @@ class NoSecondProcessTests(unittest.TestCase):
                 def run():
                     return server.run_live_exchange("task", "hi", Path("final.json"), THREAD, {}, {}, [], 1, 1)
 
-                with patch.object(server, "live_codex", host), patch.object(server, "SHARED_JOIN_SECONDS", 0), \
+                with patch.object(server.state, "live_codex", host), patch.object(worker_constants, "SHARED_JOIN_SECONDS", 0), \
                         patch.object(server, "checkpoint"), patch.object(server, "write_task_log"):
                     if refused:
                         with self.assertRaises(server.LaunchRefused) as caught:
@@ -310,12 +313,12 @@ class ReviewModeTests(unittest.TestCase):
                 host.process = object()
                 host.apply_settings.return_value = acknowledged
                 host.chat.return_value.thread_params = dict(LOAD)
-                with patch.object(server, "live_codex", host), \
+                with patch.object(server.state, "live_codex", host), \
                         patch.object(server, "turn_command", return_value="review"), \
                         patch.object(server, "live_tool_programs", return_value=[]), \
                         patch.object(server, "task_mode_settings", return_value={
                             "sandbox": "read-only", "approval_policy": "on-request", "approvals_reviewer": "user"}), \
-                        patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)):
+                        patch.object(server, "read_options", return_value=dict(server.state.default_options)):
                     if starts:
                         thread_id, process = server.live_thread("review-task", LOAD)
                         self.assertEqual(thread_id, THREAD)
@@ -338,11 +341,17 @@ class DueRestartTests(unittest.TestCase):
         self.host = Mock(spec=remote_host.SharedHost)
         self.host.restart_due = False
         self.host.running.return_value = True
+        self.enterContext(patch.object(worker_constants, "RESTART_POLL_SECONDS", 0.01))
+        self.enterContext(patch.object(server.state, "live_codex", self.host))
         self.enterContext(patch.multiple(
-            server, CODEX_HOME=self.home, CODEX_CONFIG_PATH=self.config, live_codex=self.host, host_inputs={},
-            shared_handoff="", shared_handoff_error="", active_task_runners=set(), running_processes={},
-            taken_back=set(), RESTART_POLL_SECONDS=0.01,
+            server,
             runtime_config_text=lambda: self.given["config"], remote_host_env=lambda: self.given["environment"]))
+        self.enterContext(patch.object(server.state, "host_inputs", {}))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
+        self.enterContext(patch.multiple(server.paths, codex_home=self.home, codex_config_path=self.config))
+        self.enterContext(patch.multiple(
+            server.state, active_task_runners=set(), running_processes={}, taken_back=set()))
         self.supervisor = self.enterContext(patch.object(server, "remote_control_supervisor"))
         self.supervisor.enabled.return_value = True
         self.supervisor.stop_keeping_choice.return_value = {"state": "off"}
@@ -356,7 +365,7 @@ class DueRestartTests(unittest.TestCase):
 
     def test_only_what_the_host_reads_at_its_start_makes_a_restart_due(self) -> None:
         def due_without_start_inputs() -> None:
-            server.host_inputs = {}
+            server.state.host_inputs = {}
             self.host.restart_due = True
 
         cases = (  # label, the change, the restart is due
@@ -372,12 +381,12 @@ class DueRestartTests(unittest.TestCase):
         )
         for label, change, due in cases:
             with self.subTest(label=label), patch.object(server, "await_host_restart"):
-                server.shared_handoff = ""
+                server.state.shared_handoff = ""
                 self.host.restart_due = False
                 server.write_host_inputs()
                 change()
                 server.check_host_restart()
-                self.assertEqual(server.shared_handoff, "restarting" if due else "")
+                self.assertEqual(server.state.shared_handoff, "restarting" if due else "")
                 self.assertEqual(self.host.restart_due, due)
 
     def test_a_due_restart_waits_for_the_work_and_starts_the_host_on_the_new_config(self) -> None:
@@ -397,7 +406,7 @@ class DueRestartTests(unittest.TestCase):
 
     def test_taking_full_access_away_waits_for_no_work(self) -> None:
         self.host.host_reports_work.return_value = True
-        server.active_task_runners.add("task")
+        server.state.active_task_runners.add("task")
         server.restart_remote_control(now=True)
         self.supervisor.stop_keeping_choice.assert_called_once_with()
         self.supervisor.resume.assert_called_once_with()
@@ -415,7 +424,7 @@ class DueRestartTests(unittest.TestCase):
                 self.supervisor.reset_mock()
                 self.handoff.reset_mock()
                 self.supervisor.snapshot.return_value = {"state": state}
-                server.shared_handoff = handoff
+                server.state.shared_handoff = handoff
                 server.retry_shared_handoff()
                 self.assertEqual([self.supervisor.resume.called, self.handoff.called, planned.called], expected)
 
@@ -430,7 +439,7 @@ class DecisionToolBindingTests(shared.SharedHostBase):
     def test_the_thread_is_bound_only_while_the_pages_turn_runs(self) -> None:
         task_id = "page-turn"
         tasks = {task_id: {"task_id": task_id, "status": "running", "cancellation_requested": False}}
-        self.enterContext(patch.object(server, "tasks", tasks))
+        self.enterContext(patch.object(server.state, "tasks", tasks))
         self.enterContext(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
         self.enterContext(patch.dict(server.ha_data.capabilities, {task_id: object()}))
 

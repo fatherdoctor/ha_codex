@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 COMPAT = Path(__file__).resolve().parents[2] / "tests" / "compat"
-SERVER = Path(__file__).resolve().parents[1] / "server.py"
+WORKER_CONSTANTS = Path(__file__).resolve().parents[1] / "worker_constants.py"
 sys.path.insert(0, str(COMPAT))
 
 import cx01_install  # noqa: E402
@@ -283,7 +283,7 @@ class SignInTests(unittest.TestCase):
     def test_the_wait_outlasts_the_apps_usage_refresh_interval(self):
         # A status read starts the server check only when the app's last usage read is older than this interval,
         # so a shorter wait can report a good sign-in as a FAIL.
-        source = SERVER.read_text(encoding="utf-8")
+        source = WORKER_CONSTANTS.read_text(encoding="utf-8")
         self.assertIn(
             f"USAGE_REFRESH_INTERVAL_SECONDS = {cx02_sign_in.APP_USAGE_REFRESH_SECONDS}\n",
             source,

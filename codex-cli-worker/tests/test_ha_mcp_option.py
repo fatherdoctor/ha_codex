@@ -132,7 +132,7 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual([value for value in configured(args) if hass_mcp.SERVER_NAME in value], [])
 
     def test_the_default_options_and_the_option_schema_agree(self):
-        self.assertIs(server.DEFAULT_OPTIONS["home_assistant_mcp"], True)
+        self.assertIs(server.state.default_options["home_assistant_mcp"], True)
         config = yaml.safe_load((WORKER / "config.yaml").read_text(encoding="utf-8"))
         self.assertIs(config["options"]["home_assistant_mcp"], True)
         self.assertEqual(config["schema"]["home_assistant_mcp"], "bool")

@@ -23,22 +23,22 @@ class ChoiceTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         # These tests are about one chat at a time; test_parallel_chats.py has the cases with two.
-        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.default_options, {"simultaneous_chats": 1}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("running_processes", {}), ("message_queue", [])):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
         self.runner = self.stack.enter_context(patch.object(server, "start_background_task"))
         self.client = server.app.test_client()
         self.headers = {"Authorization": "Bearer test-token"}
         self.session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        session_dir = server.CODEX_HOME / "sessions" / "2026" / "09" / "20"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
         session_dir.mkdir(parents=True)
         (session_dir / f"rollout-2026-09-20T01-00-00-{self.session_id}.jsonl").write_text("{}\n")
 
@@ -58,8 +58,8 @@ class ChoiceTests(unittest.TestCase):
             task_id, status="waiting_for_input", session_id=self.session_id, summary="Two automations are duplicates.",
             question="Remove the duplicate?", choices=list(choices),
         )
-        server.active_task_runners.discard(task_id)
-        return server.tasks[task_id]["current_turn_id"]
+        server.state.active_task_runners.discard(task_id)
+        return server.state.tasks[task_id]["current_turn_id"]
 
     def run_codex(self, task_id, final, *, reply=None):
         """Run one exchange with a stand-in Codex that returns the given final answer; return the events and notify calls."""
@@ -68,7 +68,7 @@ class ChoiceTests(unittest.TestCase):
 
         process = StubAppServer(session, final)
         with (
-            patch.object(server, "CONFIG_ROOT", self.root),
+            patch.object(server.paths, "config_root", self.root),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server.subprocess, "Popen", return_value=process),
@@ -76,7 +76,7 @@ class ChoiceTests(unittest.TestCase):
             patch.object(server, "notify"), patch.object(server, "notify_question") as question,
         ):
             server.run_task(task_id, "Tidy up my automations", self.session_id if reply else None, reply)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         return events, question
 
     def test_choices_keep_only_short_distinct_text(self):
@@ -108,7 +108,7 @@ class ChoiceTests(unittest.TestCase):
         final = {"status": "needs_input", "summary": "Two automations are duplicates.", "question": "Remove the duplicate?",
                  "details": "", "choices": ["Go ahead", " Don't change anything ", "Go ahead"]}
         events, question = self.run_codex(task_id, final)
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         turn_id = task["current_turn_id"]
         choices = ["Go ahead", "Don't change anything"]
         self.assertEqual(task["status"], "waiting_for_input")
@@ -132,20 +132,20 @@ class ChoiceTests(unittest.TestCase):
             with self.subTest(name):
                 task_id = self.create()
                 self.run_codex(task_id, final)
-                turn = server.tasks[task_id]["turns"][0]
+                turn = server.state.tasks[task_id]["turns"][0]
                 self.assertTrue(turn.get("started_at"), name)
                 self.assertGreaterEqual(turn["completed_at"], turn["started_at"], name)
-                self.assertEqual(bool(server.tasks[task_id]["completed_at"]), final["status"] != "needs_input", name)
+                self.assertEqual(bool(server.state.tasks[task_id]["completed_at"]), final["status"] != "needs_input", name)
         task_id = self.create()
         self.run_codex(task_id, question)
-        asked_end = server.tasks[task_id]["turns"][0]["completed_at"]
+        asked_end = server.state.tasks[task_id]["turns"][0]["completed_at"]
         server.update_task(task_id, title="Duplicate automations")
-        asked_turn = server.tasks[task_id]["current_turn_id"]
+        asked_turn = server.state.tasks[task_id]["current_turn_id"]
         # The reply opens the second exchange; a run alone would write the answer over the question's turn.
         reply = self.post(f"/tasks/{task_id}/reply", {"reply": "Go ahead", "turn_id": asked_turn})
         self.assertEqual(reply.status_code, 200, reply.json)
         self.run_codex(task_id, answer, reply="Go ahead")
-        turns = server.tasks[task_id]["turns"]
+        turns = server.state.tasks[task_id]["turns"]
         self.assertEqual(len(turns), 2)
         self.assertTrue(turns[1].get("completed_at"))
         self.assertEqual(turns[0]["completed_at"], asked_end)
@@ -156,13 +156,13 @@ class ChoiceTests(unittest.TestCase):
         task_id = self.create()
         final = {"status": "completed", "summary": "Done.", "question": "", "details": "", "choices": ["Go ahead"]}
         events, question = self.run_codex(task_id, final)
-        self.assertEqual(server.tasks[task_id]["choices"], [])
+        self.assertEqual(server.state.tasks[task_id]["choices"], [])
         self.assertEqual(events[-1]["choices"], [])
         question.assert_not_called()
         # An answer from before choices existed has no list at all.
         other = self.create("Another request")
         events, _ = self.run_codex(other, {"status": "needs_input", "summary": "", "question": "Which one?", "details": ""})
-        self.assertEqual(server.tasks[other]["choices"], [])
+        self.assertEqual(server.state.tasks[other]["choices"], [])
         self.assertEqual(events[-1]["choices"], [])
 
     def test_reply_by_choice_sends_its_text_and_clears_the_choices(self):
@@ -172,7 +172,7 @@ class ChoiceTests(unittest.TestCase):
         response = self.post(f"/tasks/{task_id}/reply", {"choice": 1, "turn_id": turn_id})
         self.assertEqual(response.status_code, 200)
         self.runner.assert_called_with(task_id, "Tidy up my automations", session_id=self.session_id, reply="Don't change anything")
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual(task["turns"][1]["message"], "Don't change anything")
         self.assertEqual(task["choices"], [])
         # The question keeps its choices in the history.
@@ -185,14 +185,14 @@ class ChoiceTests(unittest.TestCase):
         turn_id = self.ask(task_id)
         response = self.post(f"/tasks/{task_id}/continue", {"choice": 0, "turn_id": turn_id})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][1]["message"], "Go ahead")
+        self.assertEqual(server.state.tasks[task_id]["turns"][1]["message"], "Go ahead")
 
     def test_typed_reply_still_works_with_and_without_a_turn(self):
         """A typed reply is accepted as before, and with the waiting turn's id as well."""
         task_id = self.create()
         turn_id = self.ask(task_id)
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"reply": "Keep the newer one", "turn_id": turn_id}).status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][1]["message"], "Keep the newer one")
+        self.assertEqual(server.state.tasks[task_id]["turns"][1]["message"], "Keep the newer one")
         # An empty turn id counts as none, as in a reply without one.
         self.ask(task_id)
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"reply": "Yes", "turn_id": ""}).status_code, 200)
@@ -206,14 +206,14 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"choice": 0, "turn_id": first}).status_code, 200)
         second = self.ask(task_id, ["Keep the older one", "Keep the newer one"])
         self.assertNotEqual(first, second)
-        before = copy.deepcopy(server.tasks[task_id])
+        before = copy.deepcopy(server.state.tasks[task_id])
         self.runner.reset_mock()
         for path, body in (("reply", {"choice": 0, "turn_id": first}), ("reply", {"reply": "Yes", "turn_id": first}),
                            ("continue", {"message": "Yes", "turn_id": first})):
             response = self.post(f"/tasks/{task_id}/{path}", body)
             self.assertEqual(response.status_code, 409)
             self.assertEqual(response.json["error"], server.QUESTION_NOT_WAITING)
-        self.assertEqual(server.tasks[task_id], before)
+        self.assertEqual(server.state.tasks[task_id], before)
         self.runner.assert_not_called()
         # The same holds once the chat is no longer waiting at all.
         server.update_task(task_id, status="completed")
@@ -233,7 +233,7 @@ class ChoiceTests(unittest.TestCase):
             response = self.post(f"/tasks/{task_id}/{path}", body)
             self.assertEqual((response.status_code, response.json["error"]),
                              (400, "choice needs the turn_id of the question it answers"))
-        self.assertEqual(len(server.tasks[task_id]["turns"]), 1)
+        self.assertEqual(len(server.state.tasks[task_id]["turns"]), 1)
         self.runner.assert_called_once()  # Only the chat's first message ever started.
         server.update_task(task_id, status="completed")
         for path in ("reply", "continue"):
@@ -249,15 +249,15 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"choice": 0, "turn_id": turn_id}).status_code, 409)
         response = self.post(f"/tasks/{task_id}/reply", {"choice": 0, "turn_id": turn_id, "queue": True})
         self.assertEqual((response.status_code, response.json["status"]), (202, "in_queue"))
-        self.assertEqual([entry["message"] for entry in server.message_queue], ["Go ahead"])
+        self.assertEqual([entry["message"] for entry in server.state.message_queue], ["Go ahead"])
         self.assertEqual(response.json["active_task_id"], working)
         # The waiting answer remembers which question it is for.
-        self.assertEqual(server.message_queue[0]["answers_turn_id"], turn_id)
+        self.assertEqual(server.state.message_queue[0]["answers_turn_id"], turn_id)
 
     def release(self, task_id):
         """End a working chat's run and free the worker without letting the queue move on yet."""
         server.update_task(task_id, status="completed", session_id=self.session_id, summary="Done", completed_at=server.utc_now())
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
 
     def test_direct_message_cannot_overtake_a_queued_answer(self):
         """A chat whose answer waits in the queue takes no other message, so the answer still meets its own question."""
@@ -273,11 +273,11 @@ class ChoiceTests(unittest.TestCase):
             response = self.post(f"/tasks/{task_id}/{path}", body)
             self.assertEqual(response.status_code, 409, body)
             self.assertIn("already has a message in the queue", response.json["error"])
-        self.assertEqual(len(server.tasks[task_id]["turns"]), 1)
+        self.assertEqual(len(server.state.tasks[task_id]["turns"]), 1)
         self.runner.assert_not_called()
         server.start_next_queued()
         self.runner.assert_called_once_with(task_id, "Tidy up my automations", session_id=self.session_id, reply="Go ahead")
-        self.assertEqual([turn["message"] for turn in server.tasks[task_id]["turns"]], ["Tidy up my automations", "Go ahead"])
+        self.assertEqual([turn["message"] for turn in server.state.tasks[task_id]["turns"]], ["Tidy up my automations", "Go ahead"])
 
     def test_queued_answer_is_dropped_when_its_question_is_gone(self):
         """A queued answer is not sent to a chat that moved on from its question, and the queue carries on."""
@@ -287,7 +287,7 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"choice": 0, "turn_id": turn_id, "queue": True}).status_code, 202)
         later = self.post("/tasks", {"prompt": "A later chat", "queue": True})
         self.assertEqual(later.status_code, 202)
-        before = len(server.tasks[task_id]["turns"])
+        before = len(server.state.tasks[task_id]["turns"])
         # However the chat got there, its question is no longer the one waiting.
         server.update_task(task_id, status="completed", question="", choices=[])
         self.runner.reset_mock()
@@ -295,12 +295,12 @@ class ChoiceTests(unittest.TestCase):
         with patch("builtins.print") as log:
             server.start_next_queued(release=working)
         self.assertIn("its question is no longer waiting", log.call_args_list[0].args[0])
-        self.assertEqual(len(server.tasks[task_id]["turns"]), before)
-        self.assertEqual(server.message_queue, [])
-        self.assertEqual(json.loads(server.MESSAGE_QUEUE_FILE.read_text()), [])
+        self.assertEqual(len(server.state.tasks[task_id]["turns"]), before)
+        self.assertEqual(server.state.message_queue, [])
+        self.assertEqual(json.loads(server.paths.message_queue_file.read_text()), [])
         # The message behind it started, on the worker the ended run freed in the same step.
         self.runner.assert_called_once_with(later.json["task_id"], "A later chat")
-        self.assertNotIn(working, server.active_task_runners)
+        self.assertNotIn(working, server.state.active_task_runners)
 
     def test_queued_answer_survives_a_restart_with_its_question(self):
         """After a restart a queued answer still names its question, and is sent while that question waits."""
@@ -310,18 +310,18 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(self.post(f"/tasks/{task_id}/reply", {"choice": 1, "turn_id": turn_id, "queue": True}).status_code, 202)
         self.release(working)
         self.runner.reset_mock()
-        server.tasks.clear()
-        server.active_task_runners.clear()
-        server.message_queue.clear()
+        server.state.tasks.clear()
+        server.state.active_task_runners.clear()
+        server.state.message_queue.clear()
         server.load_task_index()
         server.load_message_queue()
-        self.assertEqual([entry.get("answers_turn_id") for entry in server.message_queue], [turn_id])
+        self.assertEqual([entry.get("answers_turn_id") for entry in server.state.message_queue], [turn_id])
         server.start_next_queued()
         self.runner.assert_called_once_with(task_id, "Tidy up my automations", session_id=self.session_id, reply="Don't change anything")
 
     def waiting(self, task_id, turn_id):
         """Record a chat whose current turn waits for the owner's answer; a question is sent only for such a chat."""
-        server.tasks[task_id] = {"task_id": task_id, "status": "waiting_for_input", "current_turn_id": turn_id}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "waiting_for_input", "current_turn_id": turn_id}
 
     def test_mobile_app_notification_has_a_button_per_choice(self):
         """A mobile app notify service gets each choice as a button whose action names the position, turn, and task.

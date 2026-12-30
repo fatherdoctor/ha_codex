@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import worker_constants
 
 # The reply `codex app-server` 0.166.0 gave on a lab install (ids already redacted there): one weekly window,
 # sent as `primary`, with no `secondary` and no 5-hour window on that plan.
@@ -90,7 +91,7 @@ class ReadRateLimitsTests(unittest.TestCase):
 
         with (patch.object(server, "codex_env", return_value=dict(os.environ)),
               patch.object(server.subprocess, "Popen", side_effect=popen),
-              patch.object(server, "RATE_LIMITS_TIMEOUT_SECONDS", limit)):
+              patch.object(worker_constants, "RATE_LIMITS_TIMEOUT_SECONDS", limit)):
             return server.read_codex_rate_limits(self.fake_codex(answer))
 
     def test_initialize_then_read_returns_the_result(self) -> None:
@@ -165,7 +166,7 @@ class FetchCodexUsageTests(unittest.TestCase):
 
     def test_the_payload_keeps_only_the_fixed_reasons(self) -> None:
         """The state the page and the sensors read carries the fixed reason text, never other error text."""
-        with patch.dict(server.usage_state):
+        with patch.dict(server.state.usage_state):
             server._update_usage_state(**server.usage_unavailable("signed_out"))
             self.assertEqual(server.usage_status_payload()["error"], "Codex usage is unavailable. Codex is not signed in.")
             server._update_usage_state(error="raw upstream text", rate_limits_error="raw upstream text",
@@ -180,7 +181,7 @@ class FetchCodexUsageTests(unittest.TestCase):
             usage = self.fetch(active="task")
             read.assert_not_called()
         self.assertEqual(usage, {"status": "deferred", "error": server.USAGE_DEFERRED})
-        with patch.dict(server.usage_state, {"weekly_percent": "70", "source": "rate_limits"}):
+        with patch.dict(server.state.usage_state, {"weekly_percent": "70", "source": "rate_limits"}):
             server._update_usage_state(**usage)
             payload = server.usage_status_payload()
         self.assertEqual((payload["status"], payload["weekly_percent"], payload["source"]),

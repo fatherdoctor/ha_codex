@@ -162,7 +162,7 @@ class SandboxGitIdentity(unittest.TestCase):
             root = Path(folder)
             home = root / "data" / "codex-home"
             home.mkdir(parents=True)
-            with (patch.multiple(server, DATA_ROOT=home.parent, CODEX_HOME=home),
+            with (patch.multiple(server.paths, data_root=home.parent, codex_home=home),
                   patch.object(server, "read_options", return_value={})):
                 server.write_git_identity_defaults({})
                 env = server.codex_env()

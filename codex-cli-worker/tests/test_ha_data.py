@@ -276,7 +276,7 @@ class DataMcpTests(unittest.TestCase):
                 stack.enter_context(patch.object(server, "run_task", side_effect=failure))
                 failed = stack.enter_context(patch.object(server, "fail_task_launch"))
                 for name in ("running_processes", "approval_sessions"):
-                    stack.enter_context(patch.object(server, name, {}))
+                    stack.enter_context(patch.object(server.state, name, {}))
                 for name in ("finish_activity", "remove_run_artifacts", "start_next_queued", "cleanup_backups"):
                     stack.enter_context(patch.object(server, name))
                 stack.enter_context(patch.object(server, "get_run_dir", return_value=Path("unused")))

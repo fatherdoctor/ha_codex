@@ -202,7 +202,12 @@ class ReplacedNameTests(unittest.TestCase):
                 with self.subTest(label=label):
                     with ExitStack() as stack:
                         for name, replacement in replacements.items():
-                            stack.enter_context(patch.object(server, name, replacement))
+                            if name.isupper() and hasattr(server.paths, name.lower()):
+                                stack.enter_context(patch.object(server.paths, name.lower(), replacement))
+                            elif name == "working_folder_choice":
+                                stack.enter_context(patch.object(server.state, name, replacement))
+                            else:
+                                stack.enter_context(patch.object(server, name, replacement))
                         self.assertEqual(call(), expected)
 
 

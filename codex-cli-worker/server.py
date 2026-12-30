@@ -22,11 +22,10 @@ import tempfile
 import threading
 import time
 import uuid
-from contextvars import ContextVar
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, NamedTuple
+from typing import Any, BinaryIO, Callable
 
 import requests
 import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
@@ -87,10 +86,10 @@ from model_usage import (CodexDefault, FIVE_HOUR_WINDOW_MAX_MINUTES, NO_REMOTE_C
                          USAGE_FAILURE_MESSAGES, USAGE_UNAVAILABLE, WEEKLY_WINDOW_MIN_MINUTES,
                          _queue_app_server_lines, _read_app_server_reply, _window_reset, parse_codex_default,
                          usage_error_text, usage_from_rate_limits, usage_unavailable, without_remote_control)
-from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
+from interaction_diagnostics import RollingDiagnostics
 from exchange_wait import reap_approval_process, stall_summary, terminate_and_reap_process, wait_for_exchange
 from turn_answer import apply_status_calls, end_without_question, parse_final
-from app_paths import CONFIG_ROOT, OLD_CONFIG_ROOT
+from app_paths import OLD_CONFIG_ROOT
 from start_files import OLD_CONTROL_FOLDER_NAME, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles  # noqa: F401
 from notices import (GITHUB_WAITS, MOBILE_APP_NOTIFY_PREFIX, NEEDS_YES_MAX,  # noqa: F401
                      PERMISSION_REASON_MAX, WAIT_NOTIFY_PREFIX, Notices)
@@ -111,16 +110,39 @@ from message_session_parts import MessageSessionParts  # noqa: F401
 from message_stop import MessageStop  # noqa: F401
 from message_run import Cancelled, LaunchRefused, MessageRun, PhoneHolds, PreparedExchange  # noqa: F401
 from message_queue import MessageQueue  # noqa: F401
+import worker_constants
+from worker_constants import (  # noqa: F401
+    ACTIVITY_FILE, ACTIVITY_LIMIT_NOTE, ACTIVITY_OUTPUT_MAX, AGENTS_MAX_BYTES, ANSI_RE, AUTH_NOTIFY_ID,
+    BACKUP_ARTIFACTS, BACKUP_DIR, BASELINE_FILE, CANCELLED_TASK_SUMMARY, CHAT_FILES_DIR, CHAT_FILES_LIST_MAX,
+    CHAT_MODELS, CHAT_MODEL_EFFORTS, CHOICE_ACTION_PREFIX, CLI_DEFAULT_MODEL, CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS,
+    COMMAND_STEPS, CONTINUABLE_STATUSES, ChatModel, DEFAULT_CHAT_SETTINGS, EMPTY_CONFIG_CHECK, FINAL_RESPONSE_SCHEMA,
+    FULL_ACCESS_STILL_ALLOWED, HELPER_STOP_GONE, INTEGRATION_CONTACT_SECONDS,
+    MODEL_LIST_MAX_MODELS, MODEL_LIST_TTL_SECONDS, MODE_NOT_APPLIED, PERMISSION_NAMES,
+    PHONE_HAS_CHAT, PHONE_NOT_STOPPED, PR_SET_DUMPABLE, QUESTION_NOT_WAITING, REASONING_EFFORTS, REQUEST_MAX_BYTES,
+    RETENTION_TIMES_NAME, RETIRED_MODELS, REVIEW_READ_ONLY, RUNTIME_PROBE_TIMEOUT_SECONDS, SHARED_NOT_READY,
+    SNAPSHOT_FILE, SNAPSHOT_MAX_BYTES, UPLOADS_PER_MESSAGE_MAX, UPLOAD_NAME_MAX_LENGTH, UUID_RE, WORKING_FILES,
+)
+from worker_state import WorkerPaths, WorkerState
 
-# Codex's working folder: its notes, scratch files and drafts go here, not into Home Assistant's
-# configuration. It is in /media because the automatic backup leaves /media out, so scratch files do not
-# make every backup larger. It is created at start and is never moved or emptied. CONFIG_ROOT stays a writable
-# root (TASK_WRITABLE_ROOTS), so configuration edits work as before; only the folder Codex starts in changes.
-# This is the default: the working_folder option can name another folder, and working_folder() gives the one in use.
-# Generated pictures and the link to the memory folder stay here, whatever the option says.
-MEDIA_ROOT = Path("/media")
-SHARE_ROOT = Path("/share")
-CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
+paths = WorkerPaths()
+# The chats, their lock and their files (task_store.py). The store owns the lock, tasks dict, and active_runners
+# set, and state aliases those exact objects so there is one home for every mutable value.
+store = task_store.TaskStore(
+    root=lambda: task_root(),
+    index_file=lambda: paths.task_state_file,
+    now=lambda: utc_now(),
+    waits_on_owner=lambda task: task_waits_on_owner(task),
+    wait_ended=lambda task_id: dismiss_wait_notice_async(task_id),
+)
+# Rows an interrupted run left open are closed in main(), after the interactions_to_keep option is applied, so the
+# repair keeps as many rows as the option says and not the number saved before it.
+state = WorkerState(
+    lock=store.lock,
+    tasks=store.tasks,
+    active_task_runners=store.active_runners,
+    interaction_logs=RollingDiagnostics(paths.data_root / "interaction-diagnostics.json", repair=False),
+)
+
 # Where a workspace-write task may write without an approval. /share is the owner's ruling of 2026-11-16:
 # the add-on gets /share access (clones live there). /media is the ruling of
 # 2026-11-22, for the same reason: the add-on writes anywhere in /media, and Codex's working folder
@@ -133,169 +155,30 @@ CODEX_WORKDIR = MEDIA_ROOT / ".agents" / "codex"
 # folder, so Codex may change the owner's AGENTS.md there without a permission card. The editor under Settings
 # already wrote it without one, and CONFIG_ROOT, which Home Assistant runs, needs no card either.
 # /data/github stays masked by codex-bwrap and is never a writable root.
-# The app's own folder (config.yaml maps addon_config here); AGENTS_PATH below is in it.
-ADDON_CONFIG_ROOT = Path("/addon_config")
 TASK_WRITABLE_ROOTS = (
-    str(CONFIG_ROOT), str(SHARE_ROOT), str(MEDIA_ROOT), str(CODEX_WORKDIR.parent), str(ADDON_CONFIG_ROOT),
+    str(paths.config_root), str(paths.share_root), str(paths.media_root), str(paths.codex_workdir.parent),
+    str(paths.addon_config_root),
 )
-# The folder of the working_folder option, read once at the start (ensure_codex_workdir). None: the option is empty,
-# or its folder cannot be used.
-working_folder_choice: dict[str, Path | None] = {"folder": None}
-DATA_ROOT = Path("/data")
-TERMINAL_FOLDER = terminal_door.FOLDER
-# Files a person attaches to a message live in their own folder in the app's data folder, and the
-# backup leaves them out (config.yaml, backup_exclude: "*/chat_uploads"). The Supervisor matches each
-# pattern from the right of the full path, so the folder name must be one no other folder has.
-# A picture that Codex makes is in up to three places. Two are left out of the backup: the stored picture in
-# CODEX_WORKDIR/files (/media is not in it) and Codex's own file in CODEX_HOME/generated_images ("*/generated_images").
-# Codex's session file is not left out, because a chat cannot go on without it, and it can hold the picture's data.
-# A picture stored the old way, in /data/codex_tasks/<chat>/turns/<turn>/attachments, is in the backup too.
-ATTACHMENTS_ROOT = DATA_ROOT / "chat_uploads"
-ATTACHMENT_KEEP_DAYS = 7
-ATTACHMENT_CLEANUP_INTERVAL_SECONDS = 86400
-ATTACHMENT_FOLDER_GRACE_SECONDS = 3600
-ATTACHMENT_REMOVED_MESSAGE = "attachment removed after 7 days"
-# Rows an interrupted run left open are closed in main(), after the interactions_to_keep option is applied, so the
-# repair keeps as many rows as the option says and not the number saved before it.
-interaction_logs = RollingDiagnostics(DATA_ROOT / "interaction-diagnostics.json", repair=False)
-diagnostics = InteractionRecorder(interaction_logs, os.environ.get("ADDON_VERSION", "unknown"),
-                                 os.environ.get("CODEX_VERSION", "unknown"))
+
+
 def record_diagnostic(method, *args, **kwargs):
     """Diagnostics are observational, including when a recorder is broken."""
     try:
-        return getattr(diagnostics, method)(*args, **kwargs)
+        return getattr(state.diagnostics, method)(*args, **kwargs)
     except Exception:
         try:
-            interaction_logs.unavailable = True
+            state.interaction_logs.unavailable = True
         except Exception:
             pass
         return None
 
 
-CODEX_HOME = DATA_ROOT / "codex-home"
-OPTIONS_PATH = DATA_ROOT / "options.json"
-WORKER_TOKEN_PATH = DATA_ROOT / "worker_api_token"
-CODEX_CONFIG_PATH = CODEX_HOME / "config.toml"
 CODEX_BINARY = "/usr/local/bin/codex"
-# The owner's workspace instructions live in the app's own addon_config folder (config.yaml maps it at
-# /addon_config; HA's config folder is CONFIG_ROOT). Codex loads them as its global instructions
-# through a link at CODEX_HOME/AGENTS.md. Versions before 0.4 wrote their starter text to CONFIG_ROOT/AGENTS.md;
-# that file is moved out of CONFIG_ROOT once and never copied. Any other CONFIG_ROOT/AGENTS.md belongs to the owner or to
-# another tool and stays where it is.
-AGENTS_PATH = ADDON_CONFIG_ROOT / "AGENTS.md"
-LEGACY_AGENTS_PATH = CONFIG_ROOT / "AGENTS.md"
-CODEX_AGENTS_LINK = CODEX_HOME / "AGENTS.md"
-AGENTS_MOVE_BACKUP = DATA_ROOT / "agents_before_move.md"
-# Every starter text this app wrote to /homeassistant/AGENTS.md holds this sentence. A file without it is not the app's.
-LEGACY_STARTER_MARKER = b"The app wrote this starter text once"
-# The starter text for a home with no AGENTS.md; it ships beside this file in the app image.
-STARTER_AGENTS_PATH = Path(__file__).resolve().parent / "starter_agents.md"
 # The built-in layer of the instructions: the app's own rules (paths, tools, logs, secrets, git), sent with every
 # chat's developer instructions, so an update of the app updates them. The owner's AGENTS.md is the other layer.
 # This is the text as shipped, with the mark @@WORKDIR@@; builtin_instructions() fills it.
 BUILTIN_INSTRUCTIONS = (Path(__file__).resolve().parent / "builtin_instructions.md").read_text(encoding="utf-8").strip()
-TASK_STATE_FILE = DATA_ROOT / "task_index.json"
-MESSAGE_QUEUE_FILE = DATA_ROOT / "message_queue.json"
 
-DEFAULT_OPTIONS = {
-    "model_choice": "Account default",
-    "codex_model": "default",
-    "reasoning_effort_choice": "Account default",
-    "model_reasoning_effort": "medium",
-    "reasoning_summary": "concise",
-    "codex_sandbox": "workspace-write",
-    "notify_service": "",
-    "task_timeout_seconds": 3600,
-    "task_stall_seconds": 600,
-    "full_snapshot": False,
-    "backup_retention_days": 7,
-    "chat_retention_days": retention.DEFAULT_DAYS,
-    "local_docs": True,
-    "warm_start": True,
-    "ha_url": "",
-    "HA_TOKEN": "",
-    "home_assistant_mcp": True,
-    "simultaneous_chats": 2,
-}
-BACKUP_RETENTION_DAYS_RANGE = (1, 365)
-# The live process holds three chats (codex_host.LIVE_CHATS_MAX), so no more than three can work.
-SIMULTANEOUS_CHATS_RANGE = (1, 3)
-# The levels the add-on's model_reasoning_effort option offered before it became free text. The pinned
-# CLI takes any level a model advertises (app-server-protocol ReasoningEffort is a string at rust-v0.166.0).
-REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-# A model id or a level that the worker passes on to Codex: plain characters only, never a flag or a path.
-MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
-EFFORT_RE = re.compile(r"[a-z][a-z0-9_-]{0,19}")
-# Codex only emits reasoning items when summaries are requested; "auto" produced none.
-REASONING_SUMMARIES = {"concise", "detailed", "none"}
-
-
-class ChatModel(NamedTuple):
-    """One model the chat page offers, parsed once from Codex's `model/list` (or the built-in list).
-
-    fast is None when the model has no Fast service tier, False when Fast is offered but off unless a chat turns it
-    on, and True when Codex runs the model on Fast by default (its catalog's defaultServiceTier).
-    """
-
-    id: str
-    label: str
-    efforts: tuple[str, ...]
-    fast: bool | None = None
-
-
-# The service tier Codex names Fast ("2x speed, increased usage"). turn/start's serviceTier sets it for the turn
-# and the turns after it; JSON null sets the standard tier instead, and leaving the field out keeps the last one.
-FAST_SERVICE_TIER = "priority"
-# Choices from the model catalog of the bundled CLI 0.180.0, without the retired ones (RETIRED_MODELS). gpt-6.2-sol is
-# first because CLI_DEFAULT_MODEL is the first entry. Availability still depends on the signed-in account; the CLI
-# reports unavailable models normally.
-# Every one offers Fast; gpt-6-sol and gpt-6-luna run on it unless a chat turns it off.
-# config.yaml's model_choice lists these in the same order, then the retired names it once offered.
-CHAT_MODELS = (
-    ChatModel("gpt-6.2-sol", "GPT-6.2 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6.3-astra", "GPT-6.3 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6.2-astra", "GPT-6.2 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6-astra", "GPT-6 Astra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6.1-sol", "GPT-6.1 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6.1-terra", "GPT-6.1 Terra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-6-sol", "GPT-6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), True),
-    ChatModel("gpt-6-luna", "GPT-6 Luna", ("low", "medium", "high", "xhigh", "max"), True),
-    ChatModel("gpt-5.6-luna", "GPT-5.6 Luna", ("low", "medium", "high", "xhigh", "max"), False),
-)
-CHAT_MODEL_EFFORTS = {model.id: model.efforts for model in CHAT_MODELS}
-CHAT_MODEL_FAST = {model.id: model.fast for model in CHAT_MODELS}
-# The account's live model list from `codex app-server` (`model/list`), read again after this many seconds.
-# Until a read succeeds, and after a failed one, the chat page offers the built-in CHAT_MODELS.
-MODEL_LIST_TTL_SECONDS = 60 * 60
-MODEL_LIST_RETRY_SECONDS = 5 * 60
-MODEL_LIST_TIMEOUT_SECONDS = 20
-MODEL_LIST_MAX_PAGES = 5
-MODEL_LIST_MAX_MODELS = 100
-model_list_lock = threading.Lock()
-# The times are time.monotonic() values, or None before the first read; 0 would be a real time on a fresh boot.
-# "default" is the account's default model and its level (CodexDefault), or None when the list marked none.
-model_list_state: dict[str, Any] = {
-    "models": None, "default": None, "read_at": None, "tried_at": None, "reading": False}
-# True while a request takes the list as it is: a stale or missing list then starts no read (the status card).
-model_list_as_is: ContextVar[bool] = ContextVar("model_list_as_is", default=False)
-# The model a chat on default shows before Codex named one: the first of the built-in list (default_model has the
-# order that comes before it).
-CLI_DEFAULT_MODEL = CHAT_MODELS[0].id
-# A Sol model id and its version numbers: gpt-6.2-sol -> "6.2".
-SOL_MODEL_RE = re.compile(r"gpt-(\d+(?:\.\d+)*)-sol")
-# Models that are no longer offered, each with the next model up. An add-on option
-# or a chat that still has one selected runs on the first model in that chain
-# that is still offered. The `codex_model` option is free text, so any saved value
-# keeps starting; a retired one is replaced when it is read. A replacement does not run on
-# Fast by default: Codex's catalog names gpt-6-sol, which would use more of the account's plan.
-RETIRED_MODELS = {"gpt-5.5": "gpt-6.2-sol", "gpt-5.6-sol": "gpt-6.2-sol", "gpt-5.6-terra": "gpt-6.1-terra"}
-# The levels and Fast of retired models, for a `model_pin` that names one: the pin is never replaced.
-RETIRED_CHAT_MODELS = {model.id: model for model in (
-    ChatModel("gpt-5.6-sol", "GPT-5.6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-    ChatModel("gpt-5.6-terra", "GPT-5.6 Terra", ("low", "medium", "high", "xhigh", "max", "ultra"), False),
-)}
-# fast None follows the model: Fast when Codex runs it on Fast by default, else standard speed.
-DEFAULT_CHAT_SETTINGS = {"model": None, "reasoning_effort": None, "fast": None}
 # The `model_pin` option is empty as shipped, and empty means no pin: runs use the
 # configured model. When the owner sets it, an explicit chat choice or saved turn
 # naming any other model is refused instead of running on it.
@@ -303,103 +186,7 @@ DEFAULT_CHAT_SETTINGS = {"model": None, "reasoning_effort": None, "fast": None}
 # first start of 0.4, and sets MODEL_PIN_CLEARED so that start does not read the stale
 # copy in options.json. A value set after that is kept.
 OLD_DEFAULT_MODEL_PIN = "gpt-6.1-sol"
-
-AGENTS_MAX_BYTES = 256 * 1024
-SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024
-LOG_TAIL_BYTES = 300_000
-AUTH_NOTIFY_ID = "codex_cli_login"
-# Left by app versions before 0.3.2, which started one sign-in by themselves; removed at start.
-AUTO_SIGN_IN_MARK = DATA_ROOT / "auto_sign_in_started"
-# Where versions before 0.4 wrote the sign-in QR codes. Home Assistant serves www/ at /local/ without a sign-in,
-# so the worker no longer writes there; the first start of 0.4 removes the images it left (retire_public_sign_in_images).
-OLD_AUTH_QR_DIR = CONFIG_ROOT / "www" / "codex_cli_auth"
-OLD_AUTH_QR_GLOB = "codex_login_*.svg"
 INGRESS_PROXY_IP = "172.30.32.2"
-# Where Home Assistant keeps the Codex integration once it is installed.
-INTEGRATION_MANIFEST_PATH = CONFIG_ROOT / "custom_components" / "codex_cli" / "manifest.json"
-# The oldest Codex integration that every feature of this worker works with. Raise it
-# only when the worker starts to rely on something a newer integration added.
-MIN_INTEGRATION_VERSION = "0.1.69"
-# The integration asks for /status every 30 seconds. It counts as connected for this
-# long after a call, and a worker that has just started gives it this long to call.
-INTEGRATION_CONTACT_SECONDS = 120
-USAGE_REFRESH_INTERVAL_SECONDS = 300
-# How long one account read (`account/rateLimits/read`) may take before the worker abandons it.
-RATE_LIMITS_TIMEOUT_SECONDS = 20
-RUNTIME_PROBE_TIMEOUT_SECONDS = 5
-# The Codex execution probe starts Node, the native CLI, and several Bubblewrap
-# processes. A timeout blocks every task, so allow for slow or busy hardware.
-CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS = 20
-DIAGNOSTIC_ERROR_MAX_CHARS = 1000
-CANCELLABLE_TASK_STATUSES = frozenset({"queued", "running"})
-CANCELLED_TASK_SUMMARY = "Task cancelled"
-ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
-ATTACHMENTS_PER_TURN_MAX = 12
-# Images the user attaches to a message. They travel as base64 inside the JSON
-# request, so the request limit below leaves room for the largest allowed set.
-UPLOAD_MAX_BYTES = 10 * 1024 * 1024
-UPLOADS_PER_MESSAGE_MAX = 6
-UPLOAD_NAME_MAX_LENGTH = 120
-REQUEST_MAX_BYTES = UPLOADS_PER_MESSAGE_MAX * (UPLOAD_MAX_BYTES * 4 // 3) + 1024 * 1024
-TASK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-ATTACHMENT_ID_RE = re.compile(r"[0-9a-f]{32}")
-UUID_RE = re.compile(
-    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
-)
-URL_RE = re.compile(r"https?://[^\s<>)\"']+")
-DEVICE_CODE_RE = re.compile(r"\b[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+\b")
-# How long the one-time code works, as `codex login --device-auth` prints it: "(expires in 15 minutes)".
-CODE_LIFETIME_RE = re.compile(r"\bexpires in (\d{1,3}) minutes?\b", re.IGNORECASE)
-# A line of `codex login` output that says why a sign-in stopped.
-SIGN_IN_ERROR_LINE_RE = re.compile(r"\b(?:error|denied|expired|failed|refused|timed out)\b", re.IGNORECASE)
-ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[PX^_].*?\x1b\\|[@-Z\\-_])")
-
-EXCLUDED_PARTS = {
-    ".cache",
-    "__pycache__",
-    "ai_history",
-    "audio",
-    "codex_tasks",
-    "deps",
-    "downloads",
-    "image",
-    "log",
-    "media",
-    "model_cache",
-    "tmp",
-    "tts",
-    "www",
-}
-EXCLUDED_SUFFIXES = {
-    ".db",
-    ".db-shm",
-    ".db-wal",
-    ".fault",
-    ".log",
-    ".old",
-    ".png",
-    ".webp",
-    ".jpg",
-    ".jpeg",
-    ".mp3",
-    ".mp4",
-    ".pickle",
-    ".pkl",
-    ".ttf",
-}
-# The labelled-password rule of a chat's steps, log and permission cards (create_approval_session). A value is a quoted
-# text or one word; a !secret reference names an entry of secrets.yaml and holds no value, so it stays readable.
-PASSWORD_LABELS = r"(?:password|passwd|passphrase|client[_-]secret)"
-LABELLED_VALUE = (r'''(?!!secret[ \t]+[\w.-]+|"!secret[ \t]+[\w.-]+"|'!secret[ \t]+[\w.-]+')'''
-                  r'''("[^"\r\n]*"|'[^'\r\n]*'|[^\s,\r\n]+)''')
-# In a command: after a colon, an equals sign, or an option such as --password or --mqtt-password. The word alone is
-# often a search, and a masked word there would turn "Allow once" off.
-COMMAND_PASSWORD_RE = re.compile(
-    rf'''(\b{PASSWORD_LABELS}\b["']?\s*[:=]\s*|(?<![\w-])--?(?:[\w.]+-)*{PASSWORD_LABELS}\b["']?\s+(?![:=]))'''
-    + LABELLED_VALUE, re.IGNORECASE)
-# In all other text, such as the changed lines on a card or a command's output: also after a space.
-TEXT_PASSWORD_RE = re.compile(
-    rf'''(\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+(?![:=])))''' + LABELLED_VALUE, re.IGNORECASE)
 
 
 class AppServerSession(SafetyBlockSession):
@@ -423,33 +210,14 @@ class AppServerSession(SafetyBlockSession):
             self.redact = text_redact
 
 
-WEB_ROOT = Path(__file__).resolve().parent / "web"
-app = Flask(__name__, static_folder=str(WEB_ROOT / "assets"), static_url_path="/assets")
+app = Flask(__name__, static_folder=str(paths.web_root / "assets"), static_url_path="/assets")
 app.config["MAX_CONTENT_LENGTH"] = REQUEST_MAX_BYTES
 # The folders and start files (start_files.py). Each reader reads the name in server.py at the moment of the call,
 # so a test that replaces a name on server reaches the moved code too.
 start_files_engine = StartFiles(
-    data_root=lambda: DATA_ROOT,
-    config_root=lambda: CONFIG_ROOT,
-    media_root=lambda: MEDIA_ROOT,
-    share_root=lambda: SHARE_ROOT,
-    addon_config_root=lambda: ADDON_CONFIG_ROOT,
-    codex_home=lambda: CODEX_HOME,
-    codex_workdir_const=lambda: CODEX_WORKDIR,
-    codex_config_path=lambda: CODEX_CONFIG_PATH,
-    options_path=lambda: OPTIONS_PATH,
-    agents_path=lambda: AGENTS_PATH,
-    legacy_agents_path=lambda: LEGACY_AGENTS_PATH,
-    codex_agents_link=lambda: CODEX_AGENTS_LINK,
-    agents_move_backup=lambda: AGENTS_MOVE_BACKUP,
-    starter_agents_path=lambda: STARTER_AGENTS_PATH,
-    legacy_starter_marker=lambda: LEGACY_STARTER_MARKER,
-    agents_max_bytes=lambda: AGENTS_MAX_BYTES,
-    old_auth_qr_dir=lambda: OLD_AUTH_QR_DIR,
-    old_auth_qr_glob=lambda: OLD_AUTH_QR_GLOB,
+    paths=paths,
+    state=state,
     task_writable_roots_base=lambda: TASK_WRITABLE_ROOTS,
-    terminal_folder=lambda: TERMINAL_FOLDER,
-    working_folder_choice=lambda: working_folder_choice,
     read_options=lambda: read_options(),
     create_persistent_notification=lambda *args, **kwargs: create_persistent_notification(*args, **kwargs),
     api_token=lambda: api_token(),
@@ -497,63 +265,7 @@ ensure_runtime_files = start_files_engine.ensure_runtime_files
 runtime_config_text = start_files_engine.runtime_config_text
 mcp_config_lines = start_files_engine.mcp_config_lines
 remote_host_config_lines = start_files_engine.remote_host_config_lines
-# The chats, their lock and their files (task_store.py). The names below are the same objects, for the code here.
-store = task_store.TaskStore(
-    root=lambda: task_root(),
-    index_file=lambda: TASK_STATE_FILE,
-    now=lambda: utc_now(),
-    waits_on_owner=lambda task: task_waits_on_owner(task),
-    wait_ended=lambda task_id: dismiss_wait_notice_async(task_id),
-)
-lock = store.lock
-auth_lock = threading.RLock()
-tasks = store.tasks
-running_processes: dict[str, subprocess.Popen] = {}
-approval_sessions: dict[str, AppServerSession] = {}
-active_task_runners = store.active_runners
-# Messages that could not start when they were sent, oldest first. Each one starts
-# on its own once its chat is free and fewer chats work than the option allows.
-message_queue: list[dict[str, Any]] = []
-auth_state: dict[str, Any] = {}
-auth_process: subprocess.Popen | None = None
 
-
-def get_auth_process() -> subprocess.Popen | None:
-    """Return the sign-in process the worker holds, or None; the moved sign-in code reaches it only through this."""
-    return auth_process
-
-
-def set_auth_process(process: subprocess.Popen | None) -> None:
-    """Store the sign-in process the worker holds; the moved sign-in code reaches it only through this, never a copy."""
-    global auth_process
-    auth_process = process
-
-
-usage_lock = threading.RLock()
-usage_state: dict[str, Any] = {
-    "status": "unavailable",
-    "updated_at": "",
-    "five_hour_limit": "",
-    "five_hour_percent": "",
-    "five_hour_reset": "",
-    "five_hour_reset_at": "",
-    "weekly_limit": "",
-    "weekly_percent": "",
-    "weekly_reset": "",
-    "weekly_reset_at": "",
-    "context_remaining": "",
-    "context_percent": "",
-    "raw_excerpt": "",
-    "error": "",
-    "source": "",
-    "note": "",
-    "rate_limits_error": "",
-    "_updated_monotonic": 0.0,
-    "_refreshing": False,
-}
-# When the worker started, and when the Codex integration last called it with the API
-# token (None until it has), both on the monotonic clock.
-integration_state: dict[str, float | None] = {"started": time.monotonic(), "seen": None}
 
 # The masks (masking.py) and the door checks (request_access.py). Each holds one class and takes the server names it
 # uses as small functions that read the name at the moment of the call, so a test that replaces a name on server
@@ -567,10 +279,9 @@ share_redact = masking_engine.share_redact
 share_step_line = masking_engine.share_step_line
 share_transcript = masking_engine.share_transcript
 access = RequestAccess(
-    ingress_proxy_ip=lambda: INGRESS_PROXY_IP, api_token=lambda: api_token(), ha_token=lambda: ha_token(),
-    admin_cache=lambda: admin_cache, admin_cache_lock=lambda: admin_cache_lock,
+    state=state, ingress_proxy_ip=lambda: INGRESS_PROXY_IP,
+    api_token=lambda: api_token(), ha_token=lambda: ha_token(),
     lookup_ha_users=lambda: lookup_ha_users(), is_ingress_request=lambda: is_ingress_request(),
-    integration_state=lambda: integration_state, admin_cache_seconds=lambda: ADMIN_CACHE_SECONDS,
     monotonic=lambda: time.monotonic(),
 )
 require_auth = access.require_auth
@@ -585,19 +296,12 @@ require_ingress = access.require_ingress
 # them. The methods are bound here, before their first use below; server.py and the tests keep every moved name
 # reachable as a name of this module.
 uploads_engine = Uploads(
-    attachments_root=lambda: ATTACHMENTS_ROOT, attachment_max_bytes=lambda: ATTACHMENT_MAX_BYTES,
-    attachments_per_turn_max=lambda: ATTACHMENTS_PER_TURN_MAX, upload_max_bytes=lambda: UPLOAD_MAX_BYTES,
-    attachment_keep_days=lambda: ATTACHMENT_KEEP_DAYS,
-    attachment_folder_grace_seconds=lambda: ATTACHMENT_FOLDER_GRACE_SECONDS,
-    task_id_re=lambda: TASK_ID_RE, codex_home=lambda: CODEX_HOME, codex_workdir=lambda: CODEX_WORKDIR,
-    uploads_per_message_max=lambda: UPLOADS_PER_MESSAGE_MAX,
-    upload_name_max_length=lambda: UPLOAD_NAME_MAX_LENGTH,
+    paths=paths, state=state,
     get_task_dir=lambda task_id: get_task_dir(task_id), get_run_dir=lambda task_id: get_run_dir(task_id),
     session_rollout_path=lambda session_id: session_rollout_path(session_id),
     is_plain_folder=lambda folder: is_plain_folder(folder),
     write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
     file_hash=lambda path: file_hash(path), utc_now=lambda: utc_now(), task_turns=lambda task: task_turns(task),
-    tasks=lambda: tasks, lock=lambda: lock,
     write_uploaded_document=lambda task_id, turn_id, name, content: _write_uploaded_document(task_id, turn_id,
                                                                                             name, content),
 )
@@ -624,12 +328,7 @@ migrate_attachments = uploads_engine.migrate_attachments
 # What the account's model list and its usage read (model_usage.py) use of the worker, by name. Each one reads the
 # name at the moment of the call, so a test that replaces a name on server reaches the moved code too.
 model_usage_worker = model_usage.WorkerNames(
-    # The usage state and the model list state, with their locks; both stay here.
-    usage_state=lambda: usage_state, usage_lock=lambda: usage_lock,
-    model_list_state=lambda: model_list_state, model_list_lock=lambda: model_list_lock,
-    # The two numbers: how long a usage read stays fresh, and how long one account read may take.
-    usage_refresh_interval_seconds=lambda: USAGE_REFRESH_INTERVAL_SECONDS,
-    rate_limits_timeout_seconds=lambda: RATE_LIMITS_TIMEOUT_SECONDS,
+    state=state,
     # What the worker knows of the account, its sign-in and the chat that runs.
     codex_binary_path=lambda: codex_binary_path(), codex_env=lambda: codex_env(),
     codex_workdir=lambda: codex_workdir(), codex_login_status=lambda: codex_login_status(),
@@ -640,16 +339,6 @@ model_usage_worker = model_usage.WorkerNames(
     read_codex_models=lambda codex: read_codex_models(codex),
     read_codex_rate_limits=lambda codex: read_codex_rate_limits(codex),
     refresh_models=lambda: refresh_models(), live_models=lambda wait=False: live_models(wait),
-    # The built-in model list, and the rules that read Codex's own answers.
-    chat_model=lambda model, label, efforts, fast: ChatModel(model, label, efforts, fast),
-    builtin_models=lambda: CHAT_MODELS, chat_model_efforts=lambda: CHAT_MODEL_EFFORTS,
-    chat_model_fast=lambda: CHAT_MODEL_FAST, retired_chat_models=lambda: RETIRED_CHAT_MODELS,
-    retired_models=lambda: RETIRED_MODELS, model_id_re=lambda: MODEL_ID_RE, effort_re=lambda: EFFORT_RE,
-    fast_service_tier=lambda: FAST_SERVICE_TIER, model_list_as_is=lambda: model_list_as_is,
-    model_list_max_models=lambda: MODEL_LIST_MAX_MODELS,
-    model_list_timeout_seconds=lambda: MODEL_LIST_TIMEOUT_SECONDS,
-    model_list_max_pages=lambda: MODEL_LIST_MAX_PAGES, model_list_ttl_seconds=lambda: MODEL_LIST_TTL_SECONDS,
-    model_list_retry_seconds=lambda: MODEL_LIST_RETRY_SECONDS,
     # The log's clock, and the one redacted line a failure may leave in the log.
     utc_now=lambda: utc_now(), diagnostic_error=lambda value: _diagnostic_error(value),
 )
@@ -703,10 +392,10 @@ def utc_now() -> str:
 
 def read_options() -> dict[str, Any]:
     """Return the add-on options on top of the defaults; an options file that cannot be read leaves only the defaults."""
-    options = dict(DEFAULT_OPTIONS)
-    if OPTIONS_PATH.exists():
+    options = dict(state.default_options)
+    if paths.options_path.exists():
         try:
-            options.update(json.loads(OPTIONS_PATH.read_text(encoding="utf-8")))
+            options.update(json.loads(paths.options_path.read_text(encoding="utf-8")))
         except Exception as exc:
             print(f"Could not read add-on options: {exc}", flush=True)
     if os.environ.get("MODEL_PIN_CLEARED") == "1" and options.get("model_pin") == OLD_DEFAULT_MODEL_PIN:
@@ -717,18 +406,8 @@ def read_options() -> dict[str, Any]:
 
 # Model, reasoning effort, Fast tier, and permission mode resolution (model_settings.py).
 model_settings_engine = ModelSettings(
-    default_options=lambda: DEFAULT_OPTIONS,
-    effort_re=lambda: EFFORT_RE,
-    reasoning_summaries=lambda: REASONING_SUMMARIES,
-    backup_retention_days_range=lambda: BACKUP_RETENTION_DAYS_RANGE,
-    simultaneous_chats_range=lambda: SIMULTANEOUS_CHATS_RANGE,
-    retired_models=lambda: RETIRED_MODELS,
-    cli_default_model=lambda: CLI_DEFAULT_MODEL,
-    sol_model_re=lambda: SOL_MODEL_RE,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    data_root=lambda: DATA_ROOT,
-    lock=lambda: lock,
-    tasks=lambda: tasks,
+    paths=paths,
+    state=state,
     read_options=lambda: read_options(),
     live_models=lambda: live_models(),
     live_default=lambda: live_default(),
@@ -777,9 +456,6 @@ latest_execution = model_settings_engine.latest_execution
 # The Codex binary, version, and sandbox checks plus MCP launch arguments (codex_checks.py).
 codex_checks_engine = CodexChecks(
     codex_binary=lambda: CODEX_BINARY,
-    diagnostic_error_max_chars=lambda: DIAGNOSTIC_ERROR_MAX_CHARS,
-    runtime_probe_timeout_seconds=lambda: RUNTIME_PROBE_TIMEOUT_SECONDS,
-    codex_sandbox_probe_timeout_seconds=lambda: CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS,
     redact=lambda text: redact(text),
     codex_workdir=lambda: codex_workdir(),
     codex_env=lambda: codex_env(),
@@ -802,9 +478,9 @@ github_mcp_args = codex_checks_engine.github_mcp_args
 
 def api_token() -> str:
     """Return the worker API token from its file, or from CODEX_WORKER_TOKEN when the file is missing or unreadable."""
-    if WORKER_TOKEN_PATH.exists():
+    if paths.worker_token_path.exists():
         try:
-            return WORKER_TOKEN_PATH.read_text(encoding="utf-8").strip()
+            return paths.worker_token_path.read_text(encoding="utf-8").strip()
         except Exception as exc:
             print(f"Could not read worker API token: {exc}", flush=True)
     return str(os.environ.get("CODEX_WORKER_TOKEN") or "")
@@ -814,62 +490,24 @@ def set_api_token(token: str) -> bool:
     """Store the worker API token in private app storage."""
     if not isinstance(token, str) or len(token) < 32:
         return False
-    WORKER_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{WORKER_TOKEN_PATH.name}-", dir=WORKER_TOKEN_PATH.parent)
+    paths.worker_token_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{paths.worker_token_path.name}-", dir=paths.worker_token_path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(token)
-        os.replace(temporary, WORKER_TOKEN_PATH)
+        os.replace(temporary, paths.worker_token_path)
     except OSError:
         Path(temporary).unlink(missing_ok=True)
         raise
     return True
 
 
-# The final answer of a turn with an output schema. Codex enforces the schema strictly, so every property is required;
-# a strict schema may have descriptions (https://developers.openai.com/api/docs/guides/structured-outputs).
-# A page turn sends no schema: the report_failure rule in _PAGE_INSTRUCTIONS_TEMPLATE says the same for it.
-FINAL_RESPONSE_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "status": {"type": "string", "enum": ["completed", "needs_input", "failed"], "description": (
-            "failed only when the work could not be done because of a fault. An answer that something is not possible, "
-            "or that there is nothing to do, is completed. needs_input when you need an answer to go on.")},
-        "summary": {"type": "string", "description": "The answer for the user."},
-        "question": {"type": "string", "description": "The question of needs_input, else empty."},
-        "details": {"type": "string", "description": (
-            "Only what summary does not say, else empty. Never repeat summary, also not in other words.")},
-        "choices": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["status", "summary", "question", "details", "choices"],
-}
-
-
 # Task record persistence, snapshots, chat files, active-chat state, and secret-backup guards (task_records.py).
 task_records_engine = TaskRecords(
+    paths=paths,
+    state=state,
     store=lambda: store,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    active_task_runners=lambda: active_task_runners,
-    running_processes=lambda: running_processes,
-    codex_home=lambda: CODEX_HOME,
-    config_root=lambda: CONFIG_ROOT,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    snapshot_max_bytes=lambda: SNAPSHOT_MAX_BYTES,
-    uuid_re=lambda: UUID_RE,
-    excluded_parts=lambda: EXCLUDED_PARTS,
-    excluded_suffixes=lambda: EXCLUDED_SUFFIXES,
-    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
-    continuable_statuses=lambda: CONTINUABLE_STATUSES,
-    title_max_length=lambda: TITLE_MAX_LENGTH,
-    command_steps=lambda: COMMAND_STEPS,
-    review_read_only=lambda: REVIEW_READ_ONLY,
-    snapshot_file=lambda: SNAPSHOT_FILE,
-    backup_dir=lambda: BACKUP_DIR,
-    chat_files_dir_name=lambda: CHAT_FILES_DIR,
-    chat_files_list_max=lambda: CHAT_FILES_LIST_MAX,
     launch_refused=lambda: LaunchRefused,
     time_module=lambda: time,
     utc_now=lambda: utc_now(),
@@ -965,51 +603,10 @@ def clean_cli_text(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "\n")
 
 
-# Live activity: the steps Codex reports for the running exchange. Kept in
-# memory while the run lasts and written once to the turn directory at the end.
-ACTIVITY_MAX_STEPS = 500
-ACTIVITY_TEXT_MAX = 4000
-ACTIVITY_OUTPUT_MAX = 2048
-ACTIVITY_FILE = "activity.json"
-ACTIVITY_LIMIT_NOTE = "Step limit reached. The rest of this run is only in codex.log."
-SHELL_WRAPPER_RE = re.compile(r"^(?:/usr)?(?:/bin/)?(?:ba|z|da)?sh\s+-l?c\s+(['\"])(.*)\1\s*$", re.DOTALL)
-MARKDOWN_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
-FILE_CHANGE_VERBS = {"add": "Added", "update": "Edited", "delete": "Deleted"}
-# A change that is still waiting, for permission or to finish, or that was refused has not happened.
-PENDING_FILE_CHANGE_VERBS = {"add": "Adding", "update": "Editing", "delete": "Deleting"}
-DECLINED_FILE_CHANGE_VERBS = {"add": "Did not add", "update": "Did not edit", "delete": "Did not delete"}
-task_activity: dict[str, dict[str, Any]] = {}
-
-
-# What Codex's reviewer checked, in plain words (the action types of app-server-protocol at rust-v0.166.0).
-AUTO_REVIEW_ACTIONS = {
-    "command": "a command", "execve": "a command", "writeStdin": "input to a command",
-    "applyPatch": "a file change", "networkAccess": "network access", "mcpToolCall": "a tool call",
-}
-
-TURN_TIMING_TOOLS = {
-    "home_assistant_data · exchange_info": "exchange_info",
-}
-
 # Live activity collection, step conversion, timing, and stored activity persistence (activity_events.py).
 activity_events_engine = ActivityEvents(
-    task_activity=lambda: task_activity,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    config_root=lambda: CONFIG_ROOT,
-    activity_max_steps=lambda: ACTIVITY_MAX_STEPS,
-    activity_text_max=lambda: ACTIVITY_TEXT_MAX,
-    activity_output_max=lambda: ACTIVITY_OUTPUT_MAX,
-    activity_file_name=lambda: ACTIVITY_FILE,
-    activity_limit_note=lambda: ACTIVITY_LIMIT_NOTE,
-    shell_wrapper_re=lambda: SHELL_WRAPPER_RE,
-    markdown_bold_re=lambda: MARKDOWN_BOLD_RE,
-    file_change_verbs=lambda: FILE_CHANGE_VERBS,
-    pending_file_change_verbs=lambda: PENDING_FILE_CHANGE_VERBS,
-    declined_file_change_verbs=lambda: DECLINED_FILE_CHANGE_VERBS,
-    auto_review_actions=lambda: AUTO_REVIEW_ACTIONS,
-    command_steps=lambda: COMMAND_STEPS,
-    turn_timing_tools=lambda: TURN_TIMING_TOOLS,
+    paths=paths,
+    state=state,
     activity_phase_clock=lambda: ActivityPhaseClock,
     time_module=lambda: time,
     utc_now=lambda: utc_now(),
@@ -1059,41 +656,10 @@ finish_activity = activity_events_engine.finish_activity
 load_stored_activity = activity_events_engine.load_stored_activity
 
 
-TURN_RESULT_FIELDS = task_store.TURN_RESULT_FIELDS
-# The check result recorded when no check ran: launch failures, cancellations, and new turns.
-EMPTY_CONFIG_CHECK = {"result": "skipped", "errors": "", "warnings": ""}
-
-CONTINUABLE_STATUSES = frozenset({"completed", "waiting_for_input", "failed", "cancelled"})
-TASK_STATUSES = CONTINUABLE_STATUSES | {"queued", "running"}
-TASK_ORDERS = frozenset({"created_asc", "updated_desc", "pinned_first"})
-TITLE_MAX_LENGTH = 200
-QUEUE_MAX_MESSAGES = 50
-# Reported for a chat that exists only as a message waiting in the queue.
-IN_QUEUE_STATUS = "in_queue"
-QUEUED_MESSAGE_GONE = "This message is no longer in the queue. It may have already started."
-SESSION_UNAVAILABLE = "The saved Codex session is unavailable. Start a new chat and include the context you need."
-# Said when the shared host did not acknowledge a mode change: the choice is not saved, and the last saved mode
-# stays the chat's until the update goes through.
-MODE_NOT_APPLIED = ("The chat's mode could not be applied on the shared host. The last saved mode is still the "
-                    "chat's; check the chat's mode before sending it again.")
-MODE_WAITS_FOR_HOST = "The page is connecting to Remote Control. Change the mode in a moment."
 # Answers Codex may offer with a question. Three is what an Android notification has buttons for.
 # ha_data_mcp holds them, because its ask_owner tool checks the same limits.
 CHOICES_MAX = ha_data_mcp.CHOICES_MAX
 CHOICE_MAX_LENGTH = ha_data_mcp.CHOICE_MAX_LENGTH
-# A notification button's action: this prefix, the choice's position, the turn that asked, and the task.
-# The Codex integration parses it, so keep the two in step.
-CHOICE_ACTION_PREFIX = "CODEX_CLI_CHOICE_"
-QUESTION_NOT_WAITING = "This question is no longer waiting for an answer."
-# Codex's own commands that a message can run in a chat (approvals.COMMANDS), each with the step the chat shows.
-COMMAND_STEPS = {"compact": "Shortening the chat", "review": "Reviewing the changes"}
-NOTHING_TO_SHORTEN = "There is nothing to shorten yet."
-# review/start has no sandbox field, and Codex runs the review as an agent of its own. Nothing here proves that this
-# agent keeps the read-only sandbox, so a chat that promises to change nothing does not run it.
-REVIEW_READ_ONLY = ("Codex cannot run a review in a Read only chat, because this app cannot make sure that the review "
-                    "changes nothing. Choose another mode in Permissions, or ask for the review in a message.")
-
-
 task_turns = task_store.task_turns
 
 
@@ -1125,39 +691,18 @@ def stdin_reader() -> None:
             handle_stdin_message(payload)
 
 
-BASELINE_FILE = "manifest-before.json"  # Versions up to 0.6.0 made it; only cleaned up now.
-SNAPSHOT_FILE = "snapshot-before.tar.gz"
-# Copies Codex makes of files before it changes them.
-BACKUP_DIR = "backups"
-# Folder name used for recovery copies before 0.1.63; only cleaned up now.
-RECOVERY_DIR = "recovery"
-
-# Files Codex makes for the person, such as a spreadsheet or a report, go in the chat's own files folder. The chat
-# page turns a link to a file in it into a download; the worker serves no other file this way. The folder is deleted
-# with the chat, and nothing in it is part of the CONFIG_ROOT change review.
-CHAT_FILES_DIR = "files"
-# The page polls GET /tasks/<id> while a chat is open, and the listing rides on that answer, so it stays bounded.
-CHAT_FILES_LIST_MAX = 200
-
-
-# Every notification replaces the same persistent notification, so the last one delivered is the
-# one the user sees. They are delivered one at a time, in the order they were asked for.
-notification_lock = threading.RLock()
 # The task sources of unattended work. 'lead' marks a task the lead agent channel started in version 0.3 or
 # earlier; that channel is gone, but such a task may still be in the saved chats and keeps the same limits.
 BACKGROUND_SOURCES = frozenset({'schedule', 'lead'})
 # The notifications (notices.py). Each reader reads the name in server.py at the moment of the call, so a test
 # that replaces a name on server reaches the moved code too.
 notices_engine = Notices(
-    notification_lock=lambda: notification_lock,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
+    state=state,
     read_options=lambda: read_options(),
     call_ha_service=lambda service, data: call_ha_service(service, data),
     dismiss_persistent_notification=lambda notification_id: dismiss_persistent_notification(notification_id),
     redact=lambda text: redact(text),
     schedule_service=lambda: schedule_service,
-    choice_action_prefix=lambda: CHOICE_ACTION_PREFIX,
     background_sources=lambda: BACKGROUND_SOURCES,
     notify_fn=lambda *args, **kwargs: notify(*args, **kwargs),
     background_task_fn=lambda task_id: background_task(task_id),
@@ -1185,34 +730,25 @@ notify_permission_async = notices_engine.notify_permission_async
 
 
 # The sign-in flow (worker_signin.py): the device sign-in, the sign-in state the page reads, the checks that
-# record what OpenAI last said, the cancel and the sign-out. What stays here is the state above (auth_state with
-# auth_lock, the sign-in process through get_auth_process and set_auth_process), the check of OpenAI's last answer
-# with its lock, the mark of an automatic sign-in (AUTO_SIGN_IN_MARK) and all the routes. The moved functions take
-# the names below and read them at the moment of the call, so a test that replaces a name on server reaches them.
+# record what OpenAI last said, the cancel and the sign-out. What stays here is the check of OpenAI's last answer
+# and all the routes. The moved functions take the names below and read them at the moment of the call, so a test that
+# replaces a name on server reaches them.
 signin_worker = worker_signin.WorkerNames(
-    # The sign-in state and its lock, the sign-in process through the one getter and the one setter, and the
-    # check of OpenAI's last answer with its lock; all stay here, and the module never keeps a copy.
-    auth_state=lambda: auth_state, auth_lock=lambda: auth_lock,
-    auth_process=lambda: get_auth_process(), set_auth_process=lambda process: set_auth_process(process),
-    sign_in_check=lambda: sign_in_check, sign_in_check_lock=lambda: sign_in_check_lock,
-    auto_sign_in_mark=lambda: AUTO_SIGN_IN_MARK,
+    paths=paths, state=state,
     # Codex and the worker around it.
-    codex_home=lambda: CODEX_HOME, codex_binary=lambda: CODEX_BINARY,
+    codex_binary=lambda: CODEX_BINARY,
     codex_binary_path=lambda: codex_binary_path(), codex_env=lambda: codex_env(),
     codex_workdir=lambda: codex_workdir(), redact=lambda text: redact(text),
     write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
     active_task_id=lambda: active_task_id(), stop_remote_control_for_sign_out=lambda: stop_remote_control_for_sign_out(),
     forget_default_model=lambda: forget_default_model(), refresh_usage_status_async=lambda force=False: refresh_usage_status_async(force),
-    # The log's clock, the text cleaner, and the rules that read `codex login` output.
+    # The log's clock, and the text cleaner.
     utc_now=lambda: utc_now(), clean_cli_text=lambda text: clean_cli_text(text),
-    url_re=lambda: URL_RE, device_code_re=lambda: DEVICE_CODE_RE,
-    code_lifetime_re=lambda: CODE_LIFETIME_RE, sign_in_error_line_re=lambda: SIGN_IN_ERROR_LINE_RE,
-    # The three notifications and the id they are posted under.
+    # The three notifications.
     notify=lambda title, message, **kwargs: notify(title, message, **kwargs),
     create_persistent_notification=lambda title, message, notification_id: create_persistent_notification(
         title, message, notification_id),
     dismiss_persistent_notification=lambda notification_id: dismiss_persistent_notification(notification_id),
-    auth_notify_id=lambda: AUTH_NOTIFY_ID,
     # The functions tests replace on server: read at the moment of the call, so a replaced name is the one
     # the moved code uses.
     auth_signature=lambda: _auth_signature(), codex_login_status=lambda: codex_login_status(),
@@ -1221,10 +757,6 @@ signin_worker = worker_signin.WorkerNames(
     update_auth_state=lambda **updates: update_auth_state(**updates),
     auth_status_payload=lambda: auth_status_payload(),
 )
-sign_in_check_lock = threading.Lock()
-# What OpenAI last said about the sign-in in auth.json, tied to that file's size and change time:
-# a new sign-in or a sign-out writes the file, which makes the old answer stale.
-sign_in_check: dict[str, Any] = {"result": "", "auth_signature": None, "checked_at": ""}
 
 
 # The moved functions of the sign-in flow, as names of this module: each passes those names, so a test that
@@ -1287,12 +819,12 @@ def codex_env() -> dict[str, str]:
     for key in ("WERKZEUG_SERVER_FD", "HASSIO_TOKEN", "HA_TOKEN", "HA_VERIFICATION_CAPABILITY", "HA_DATA_CAPABILITY", "HA_DATA_SOCKET", "HA_RELAY_CAPABILITY", "HA_RELAY_SOCKET", "CODEX_SCHEDULE_SOCKET",
                 "HA_CALL_CAPABILITY", "HA_CALL_SOCKET", "HA_MCP_CAPABILITY"):
         env.pop(key, None)
-    env["CODEX_HOME"] = str(CODEX_HOME)
-    env["HOME"] = str(DATA_ROOT)
+    env["CODEX_HOME"] = str(paths.codex_home)
+    env["HOME"] = str(paths.data_root)
     # Direct author variables override even a repository's own identity.
     for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         env.pop(key, None)
-    env["GIT_CONFIG_SYSTEM"] = str(DATA_ROOT / "codex-git-defaults")
+    env["GIT_CONFIG_SYSTEM"] = str(paths.data_root / "codex-git-defaults")
     env["HA_URL"] = "http://supervisor/core"
     if env.get("SUPERVISOR_TOKEN"):
         env["HA_TOKEN"] = env["SUPERVISOR_TOKEN"]
@@ -1341,28 +873,21 @@ If these tools are not available, ask your question or explain the failure in yo
 """
 
 
-# Cached session-level exchange_info entries keyed by task_id. Only a speed-up: what a thread was told is the
-# task's told_exchange_info, which survives a restart.
-exchange_info_cache: dict[str, dict[str, Any]] = {}
 # The instructions, exchange info, and message texts (run_words.py). Each reader reads the name in server.py at the
 # moment of the call, so a test that replaces a name on server reaches the moved code too.
 run_words_engine = RunWords(
+    paths=paths,
+    state=state,
     attachment_base=lambda task_id, attachment: attachment_base(task_id, attachment),
-    lock=lambda: lock,
-    tasks=lambda: tasks,
-    config_root=lambda: CONFIG_ROOT,
     old_config_root=lambda: OLD_CONFIG_ROOT,
-    data_root=lambda: DATA_ROOT,
     page_instructions_template=lambda: _PAGE_INSTRUCTIONS_TEMPLATE,
     builtin_instructions_text=lambda: BUILTIN_INSTRUCTIONS,
     working_folder=lambda: working_folder(),
-    agents_path=lambda: AGENTS_PATH,
     open_plain_file=lambda path: open_plain_file(path),
     chat_files_dir=lambda task_id: chat_files_dir(task_id),
     private_writable_root=lambda folder: private_writable_root(folder),
     ha_docs=lambda: ha_docs,
     github_service=lambda: github_service,
-    exchange_info_cache=lambda: exchange_info_cache,
     ha_data=lambda: ha_data,
     update_task=lambda task_id, **fields: update_task(task_id, **fields),
     attached_image_note_fn=lambda task_id: attached_image_note(task_id),
@@ -1396,97 +921,22 @@ PAGE_INSTRUCTIONS = build_page_instructions()  # for callers that read it at imp
 
 
 
-# The auth.json signature each task's current exchange started with (see note_task_sign_in).
-task_sign_in_signatures: dict[str, Any] = {}
-# The size of each task's codex.log, in bytes, when its current exchange began. A task without an entry has no exchange
-# under way, so nothing in its log is about the sign-in of now.
-task_log_starts: dict[str, int] = {}
-TASK_LOG_LINE_RE = re.compile(r"^\[[^\]\n]*\] (\w+): ")
-# Streams in codex.log that can say why Codex failed. `stdout` is left out: it carries Codex's
-# events, including the output of the commands it ran, and a command that printed an HTTP 401
-# from some other service says nothing about the ChatGPT sign-in.
-SIGN_IN_LOG_STREAMS = frozenset({"stderr", "worker"})
-# The host's wait for a reply. thread/start and thread/resume wait for the required tool programs, so this must be
-# longer than their limit: otherwise the host counts a slow start as a crash before Codex has answered.
-LIVE_REPLY_SECONDS = hass_mcp.TOOL_START_SECONDS + 15
 # The one runtime tracker of the helpers the chats started. The host feeds it from its reader, an exchange that runs
 # on a process of its own feeds it from its session, and both GET reads and the activity route project its rows.
 helper_tracker = helper_activity.HelperTracker(
     redact=lambda text: redact(text),
-    owner_of=lambda thread_id: live_codex.chat_for_thread(thread_id) if hasattr(live_codex, "chat_for_thread") else "",
-    lock=lock,
+    owner_of=lambda thread_id: state.live_codex.chat_for_thread(thread_id) if hasattr(state.live_codex, "chat_for_thread") else "",
+    lock=state.lock,
 )
-# Why the page's sends wait in the queue, or "" when they may start: "holding" while the page's turns drain,
-# "connecting" while the socket joins and initializes, "retry" after a handoff that did not finish (it is tried again,
-# and the page starts no process of its own beside the host), "restarting" while a due restart of the host waits for
-# work, "stopping" while the host stops, and "stop failed". shared_handoff_error is the clear status for the page.
-shared_handoff = ""
-shared_handoff_error = ""
-# How long the drain of the local turns may take before the handoff gives up with a clear status.
-SHARED_HANDOFF_SECONDS = 120.0
-SHARED_RETRY_SECONDS = 30.0  # The pause before a handoff that did not finish is tried again.
-RESTART_POLL_SECONDS = 2.0  # How often a due restart of the host looks whether the work has ended.
-SHARED_JOIN_SECONDS = 60.0  # How long a message that has started waits for a broken shared line to come back.
-SHARED_NOT_READY = ("The shared connection is not ready, so the message was not sent. Try sending it again in a "
-                    "moment.")
-# The hashes of what the host started with (host_input_rows); empty until this worker has started it.
-host_inputs: dict[str, str] = {}
-SANDBOX_MISSING_SUMMARY = "Codex needs support: the sandbox it must run in is not available, so this task was not started."
-# The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
-# live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
-# raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the
-# answer, starts the host again (take_back_chat).
-PHONE_THREAD_HELD = "already has an active writer"
-PHONE_HAS_CHAT = "Remote Control has this chat."
-PHONE_NOT_STOPPED = "Codex did not stop in time. Remote Control may still be working in this chat. Your message is kept."
-
-
-def _set_shared_handoff(value: str) -> None:
-    global shared_handoff
-    shared_handoff = value
-
-
-def _set_shared_handoff_error(value: str) -> None:
-    global shared_handoff_error
-    shared_handoff_error = value
-
-
-def _set_host_inputs(value: dict[str, str]) -> None:
-    global host_inputs
-    host_inputs = value
-
-
-def _set_live_codex(value: Any) -> None:
-    global live_codex
-    live_codex = value
 
 
 # Exchange session setup, app-server arguments, and live Codex host coordination (message_session.py).
 message_session_engine = MessageSession(
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    running_processes=lambda: running_processes,
-    approval_sessions=lambda: approval_sessions,
+    paths=paths,
+    state=state,
     helper_tracker=lambda: helper_tracker,
-    live_codex=lambda: live_codex,
     remote_control_supervisor=lambda: globals().get("remote_control_supervisor"),
     codex_binary=lambda: CODEX_BINARY,
-    codex_home=lambda: CODEX_HOME,
-    agents_path=lambda: AGENTS_PATH,
-    codex_agents_link=lambda: CODEX_AGENTS_LINK,
-    legacy_agents_path=lambda: LEGACY_AGENTS_PATH,
-    config_root=lambda: CONFIG_ROOT,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    fast_service_tier=lambda: FAST_SERVICE_TIER,
-    backup_dir=lambda: BACKUP_DIR,
-    text_password_re=lambda: TEXT_PASSWORD_RE,
-    command_password_re=lambda: COMMAND_PASSWORD_RE,
-    choices_max=lambda: CHOICES_MAX,
-    choice_max_length=lambda: CHOICE_MAX_LENGTH,
-    live_reply_seconds=lambda: LIVE_REPLY_SECONDS,
-    shared_join_seconds=lambda: SHARED_JOIN_SECONDS,
-    shared_not_ready=lambda: SHARED_NOT_READY,
-    phone_thread_held=lambda: PHONE_THREAD_HELD,
     app_server_session_cls=lambda: AppServerSession,
     exchange_end_cls=lambda: ExchangeEnd,
     launch_refused_exc=lambda: LaunchRefused,
@@ -1578,22 +1028,9 @@ end_live_turn = message_session_engine.end_live_turn
 
 # Shared Remote Control host handoff helpers (message_session_parts.py).
 message_session_parts_engine = MessageSessionParts(
-    lock=lambda: lock,
-    running_processes=lambda: running_processes,
-    active_task_runners=lambda: active_task_runners,
-    live_codex=lambda: live_codex,
-    set_live_codex=_set_live_codex,
-    shared_handoff=lambda: shared_handoff,
-    set_shared_handoff=_set_shared_handoff,
-    shared_handoff_error=lambda: shared_handoff_error,
-    set_shared_handoff_error=_set_shared_handoff_error,
-    host_inputs=lambda: host_inputs,
-    set_host_inputs=_set_host_inputs,
+    paths=paths,
+    state=state,
     remote_control_supervisor=lambda: globals().get("remote_control_supervisor"),
-    codex_home=lambda: CODEX_HOME,
-    codex_config_path=lambda: CODEX_CONFIG_PATH,
-    shared_handoff_seconds=lambda: SHARED_HANDOFF_SECONDS,
-    shared_retry_seconds=lambda: SHARED_RETRY_SECONDS,
     os_module=lambda: os,
     threading_module=lambda: threading,
     time_module=lambda: time,
@@ -1631,28 +1068,15 @@ hold_for_remote_stop = message_session_parts_engine.hold_for_remote_stop
 close_shared_line = message_session_parts_engine.close_shared_line
 finish_shared_host = message_session_parts_engine.finish_shared_host
 
-live_codex = make_live_codex()
+state.live_codex = make_live_codex()
 
 # Task cancellation, sign-in failure tracking, and launch failure reporting (message_stop.py).
 message_stop_engine = MessageStop(
-    tasks=lambda: tasks,
-    lock=lambda: lock,
+    state=state,
     store=lambda: store,
-    approval_sessions=lambda: approval_sessions,
-    running_processes=lambda: running_processes,
-    active_task_runners=lambda: active_task_runners,
-    sign_in_check_lock=lambda: sign_in_check_lock,
-    task_sign_in_signatures=lambda: task_sign_in_signatures,
-    task_log_starts=lambda: task_log_starts,
-    cancellable_task_statuses=lambda: CANCELLABLE_TASK_STATUSES,
-    cancelled_task_summary=lambda: CANCELLED_TASK_SUMMARY,
-    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
-    task_log_line_re=lambda: TASK_LOG_LINE_RE,
-    sign_in_log_streams=lambda: SIGN_IN_LOG_STREAMS,
     signature_now=lambda: _SIGNATURE_NOW,
     codex_binary=lambda: CODEX_BINARY,
     sign_in_expired_summary=lambda: SIGN_IN_EXPIRED_SUMMARY,
-    phone_has_chat=lambda: PHONE_HAS_CHAT,
     os_module=lambda: os,
     redact=lambda text: redact(text),
     save_task_index=lambda: save_task_index(),
@@ -1691,21 +1115,12 @@ fail_phone_holds_chat = message_stop_engine.fail_phone_holds_chat
 
 # Message exchange preflight, Codex launch, run_task, and background runner lifecycle (message_run.py).
 message_run_engine = MessageRun(
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    running_processes=lambda: running_processes,
-    approval_sessions=lambda: approval_sessions,
-    active_task_runners=lambda: active_task_runners,
+    state=state,
     ha_data=lambda: ha_data,
     ha_docs=lambda: ha_docs,
     helper_tracker=lambda: helper_tracker,
-    snapshot_file=lambda: SNAPSHOT_FILE,
     unattended_note=lambda: UNATTENDED_NOTE,
-    sandbox_missing_summary=lambda: SANDBOX_MISSING_SUMMARY,
-    phone_thread_held=lambda: PHONE_THREAD_HELD,
     sign_in_expired_summary=lambda: SIGN_IN_EXPIRED_SUMMARY,
-    working_files=lambda: WORKING_FILES,
-    empty_config_check=lambda: EMPTY_CONFIG_CHECK,
     cancelled_exc=lambda: Cancelled,
     launch_refused_exc=lambda: LaunchRefused,
     phone_holds_exc=lambda: PhoneHolds,
@@ -1815,30 +1230,11 @@ start_background_task = message_run_engine.start_background_task
 open_task = message_run_engine.open_task
 open_turn = message_run_engine.open_turn
 
-TURN_ID_RE = task_store.TURN_ID_RE
-# Only needed while an exchange runs; exchanges from before 0.1.63 left them behind.
-WORKING_FILES = (BASELINE_FILE, "manifest-after.json")
-BACKUP_ARTIFACTS = (SNAPSHOT_FILE, BACKUP_DIR, RECOVERY_DIR)
-BACKUP_CLEANUP_INTERVAL_SECONDS = 3600
-CHAT_RETENTION_INTERVAL_SECONDS = 3600
-# When the last deletion pass ran and, during a wait after a long stop, the time before which no chat is deleted.
-RETENTION_TIMES_NAME = "chat_retention.json"
-backup_cleanup_lock = threading.Lock()
-
 # Backup and chat retention rules and background cleanup loops (data_keeping.py).
 data_keeping_engine = DataKeeping(
-    data_root=lambda: DATA_ROOT,
+    paths=paths,
+    state=state,
     task_root=lambda: task_root(),
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    backup_cleanup_lock=lambda: backup_cleanup_lock,
-    task_id_re=lambda: TASK_ID_RE,
-    turn_id_re=lambda: TURN_ID_RE,
-    working_files=lambda: WORKING_FILES,
-    backup_artifacts=lambda: BACKUP_ARTIFACTS,
-    retention_times_name=lambda: RETENTION_TIMES_NAME,
-    backup_cleanup_interval_seconds=lambda: BACKUP_CLEANUP_INTERVAL_SECONDS,
-    attachment_cleanup_interval_seconds=lambda: ATTACHMENT_CLEANUP_INTERVAL_SECONDS,
     time_module=lambda: time,
     read_options=lambda: read_options(),
     redact=lambda text: redact(text),
@@ -1866,24 +1262,9 @@ backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 
 # Message queue persistence, scheduling/dispatch, and chat-retention deletion loop (message_queue.py).
 message_queue_engine = MessageQueue(
-    tasks=lambda: tasks,
-    lock=lambda: lock,
+    paths=paths,
+    state=state,
     store=lambda: store,
-    message_queue=lambda: message_queue,
-    active_task_runners=lambda: active_task_runners,
-    shared_handoff=lambda: shared_handoff,
-    data_root=lambda: DATA_ROOT,
-    attachments_root=lambda: ATTACHMENTS_ROOT,
-    message_queue_file=lambda: MESSAGE_QUEUE_FILE,
-    task_id_re=lambda: TASK_ID_RE,
-    attachment_id_re=lambda: ATTACHMENT_ID_RE,
-    retention_times_name=lambda: RETENTION_TIMES_NAME,
-    chat_retention_interval_seconds=lambda: CHAT_RETENTION_INTERVAL_SECONDS,
-    queue_max_messages=lambda: QUEUE_MAX_MESSAGES,
-    in_queue_status=lambda: IN_QUEUE_STATUS,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    command_steps=lambda: COMMAND_STEPS,
-    session_unavailable=lambda: SESSION_UNAVAILABLE,
     shutil_module=lambda: shutil,
     time_module=lambda: time,
     scheduled_chat_activity=lambda: scheduled_chat_activity(),
@@ -1937,88 +1318,19 @@ start_queued_message = message_queue_engine.start_queued_message
 start_next_queued = message_queue_engine.start_next_queued
 
 
-SCHEDULING_MARKUP = re.compile(r"[ \t]*<!-- scheduling:begin -->.*?<!-- scheduling:end -->[ \t]*\n?", re.DOTALL)
 # The mailbox is gone. The integration's unread-mail sensor still reads this key from /status, so it stays as
 # "not available" (the sensor then shows unknown) until the integration drops the sensor.
 MAILBOX_GONE = {'available': False, 'unread': {'lead': None, 'owner': None}}
-DELETE_STATUS_CODES = {"missing": 404, "active": 409, "failed": 500}
-# The names the chat page uses: studio.js for the permission modes, chat-core.js for the levels it does not just
-# capitalize, index.html for the two usage windows.
-PERMISSION_NAMES = {"default": "Ask for approval", "auto-review": "Approve for me", "read-only": "Read only",
-                    "full-access": "Full access"}
-EFFORT_NAMES = {"xhigh": "Extra High"}
-USAGE_WINDOW_NAMES = (("five_hour", "5h"), ("weekly", "7d"))
-# The stop of one helper, which is another thing than the whole-chat Stop above: this one names one child run, and the
-# chat's status, its pending approvals, its queue, its parent turn, its other helpers and the other chats go on. The
-# press names the run by the revision of its row, so a press that arrives after the helper moved on is stale, and a
-# second press of the same run is refused while one waits.
-HELPER_STOP_MISSING = "This helper is no longer part of this conversation."
-HELPER_STOP_IDLE = "This helper has no turn running now."
-HELPER_STOP_GONE = "This helper's connection is gone. Send a new message."
-HELPER_STOP_STALE = "This helper is working on something else now. Reload this chat to stop it."
-HELPER_STOP_PENDING = "This helper is already being stopped."
-HELPER_STOP_TRY_AGAIN = "The stop did not reach Codex. Try again."
-HELPER_STOP_REFUSALS = {helper_activity.STOP_MISSING: HELPER_STOP_MISSING,
-                        helper_activity.STOP_IDLE: HELPER_STOP_IDLE,
-                        helper_activity.STOP_STALE: HELPER_STOP_STALE,
-                        helper_activity.STOP_PENDING: HELPER_STOP_PENDING}
-ADMIN_CACHE_SECONDS = 60
-# Home Assistant user IDs confirmed as active administrators, with when, on the monotonic clock.
-admin_cache: dict[str, tuple[float, dict[str, str]]] = {}
-admin_cache_lock = threading.Lock()
-REMOTE_NEEDS_WRITE = ('Remote Control does not run while the app option "Sandbox mode" is read-only. To use it, set the '
-                      "option to workspace-write on the app's Configuration tab and restart the app.")
-REMOTE_CHAT_TOOLS = ("A chat from the ChatGPT app works on files and runs commands. When the option Enable Home "
-                     "Assistant MCP is on, it also has the Home Assistant tools: reads run, and each write asks in the "
-                     "app; no Core API token is needed.")
-SUPERVISOR_SELF_URL = "http://supervisor/addons/self"
-# A Supervisor slug: the repository's prefix, an underscore, then the app's own slug.
-ADDON_SLUG_RE = re.compile(r"[a-z0-9_]{1,64}")
-_addon_slug: str | None = None
-# The chats whose Take back is under way: the host stays down until the last of them has its answer.
-taken_back: set[str] = set()
-# Said when the switch could not be saved off, or Codex's requirements could not be written back to the shipped copy.
-FULL_ACCESS_STILL_ALLOWED = ("Could not turn Full access off completely. Chats on this page run in Ask for "
-                             "approval, but the ChatGPT app can still use Full access. Restart the app to turn it off.")
-_schedule_timezone_cache = {'name': None, 'until': 0.0}
-_schedule_timezone_lock = threading.Lock()
-
-
-def _get_addon_slug() -> str | None:
-    return _addon_slug
-
-
-def _set_addon_slug(slug: str | None) -> None:
-    global _addon_slug
-    _addon_slug = slug
-
-
 
 # Worker status, diagnostics, workspace instructions, auth, and update routes (routes_worker.py).
 worker_routes_engine = WorkerRoutes(
+    paths=paths,
+    state=state,
     require_auth=lambda: require_auth,
-    web_root=lambda: WEB_ROOT,
-    scheduling_markup=lambda: SCHEDULING_MARKUP,
-    integration_manifest_path=lambda: INTEGRATION_MANIFEST_PATH,
-    min_integration_version=lambda: MIN_INTEGRATION_VERSION,
-    integration_contact_seconds=lambda: INTEGRATION_CONTACT_SECONDS,
-    integration_state=lambda: integration_state,
     mailbox_gone=lambda: MAILBOX_GONE,
-    agents_path=lambda: AGENTS_PATH,
-    starter_agents_path=lambda: STARTER_AGENTS_PATH,
-    supervisor_self_url=lambda: SUPERVISOR_SELF_URL,
-    addon_slug_re=lambda: ADDON_SLUG_RE,
-    get_addon_slug=_get_addon_slug,
-    set_addon_slug=_set_addon_slug,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    message_queue=lambda: message_queue,
-    auth_state=lambda: auth_state,
-    auth_lock=lambda: auth_lock,
     account_access=lambda: account_access,
     ha_docs=lambda: ha_docs,
     github_service=lambda: github_service,
-    interaction_logs=lambda: interaction_logs,
     time_module=lambda: time,
     requests_module=lambda: requests,
     api_token=lambda: api_token(),
@@ -2080,32 +1392,10 @@ worker_routes_engine.register(app)
 
 # Non-route helpers for chats, status cards, stored activity, helper stop, and continue/reply (routes_chats_parts.py).
 chat_routes_parts_engine = ChatRoutesParts(
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    active_task_runners=lambda: active_task_runners,
-    message_queue=lambda: message_queue,
-    task_activity=lambda: task_activity,
+    paths=paths,
+    state=state,
     helper_tracker=lambda: helper_tracker,
-    live_codex=lambda: live_codex,
-    shared_handoff=lambda: shared_handoff,
-    attachments_root=lambda: ATTACHMENTS_ROOT,
-    agents_path=lambda: AGENTS_PATH,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    continuable_statuses=lambda: CONTINUABLE_STATUSES,
-    retired_chat_models=lambda: RETIRED_CHAT_MODELS,
-    chat_models_const=lambda: CHAT_MODELS,
-    permission_names=lambda: PERMISSION_NAMES,
-    effort_names=lambda: EFFORT_NAMES,
-    usage_window_names=lambda: USAGE_WINDOW_NAMES,
     usage_unavailable=lambda: USAGE_UNAVAILABLE,
-    question_not_waiting=lambda: QUESTION_NOT_WAITING,
-    session_unavailable=lambda: SESSION_UNAVAILABLE,
-    review_read_only=lambda: REVIEW_READ_ONLY,
-    helper_stop_missing=lambda: HELPER_STOP_MISSING,
-    helper_stop_idle=lambda: HELPER_STOP_IDLE,
-    helper_stop_gone=lambda: HELPER_STOP_GONE,
-    helper_stop_refusals=lambda: HELPER_STOP_REFUSALS,
-    helper_stop_try_again=lambda: HELPER_STOP_TRY_AGAIN,
     shutil_module=lambda: shutil,
     active_task_ids_locked=lambda: _active_task_ids_locked(),
     get_task_dir=lambda task_id: get_task_dir(task_id),
@@ -2162,36 +1452,13 @@ continue_task_request = chat_routes_parts_engine.continue_task_request
 
 # Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
 chat_routes_engine = ChatRoutes(
+    paths=paths,
+    state=state,
     require_auth=lambda: require_auth,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    active_task_runners=lambda: active_task_runners,
-    approval_sessions=lambda: approval_sessions,
-    message_queue=lambda: message_queue,
-    task_activity=lambda: task_activity,
     helper_tracker=lambda: helper_tracker,
-    live_codex=lambda: live_codex,
-    shared_handoff=lambda: shared_handoff,
-    attachments_root=lambda: ATTACHMENTS_ROOT,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    task_statuses=lambda: TASK_STATUSES,
-    task_orders=lambda: TASK_ORDERS,
-    in_queue_status=lambda: IN_QUEUE_STATUS,
-    queued_message_gone=lambda: QUEUED_MESSAGE_GONE,
-    mode_waits_for_host=lambda: MODE_WAITS_FOR_HOST,
-    mode_not_applied=lambda: MODE_NOT_APPLIED,
-    nothing_to_shorten=lambda: NOTHING_TO_SHORTEN,
-    delete_status_codes=lambda: DELETE_STATUS_CODES,
-    task_id_re=lambda: TASK_ID_RE,
-    turn_id_re=lambda: TURN_ID_RE,
-    attachment_id_re=lambda: ATTACHMENT_ID_RE,
-    log_tail_bytes=lambda: LOG_TAIL_BYTES,
     share_max_lines=lambda: SHARE_MAX_LINES,
-    attachment_max_bytes=lambda: ATTACHMENT_MAX_BYTES,
-    attachment_removed_message=lambda: ATTACHMENT_REMOVED_MESSAGE,
     decisions=lambda: DECISIONS,
     approval_gone=lambda: APPROVAL_GONE,
-    model_list_as_is=lambda: model_list_as_is,
     os_module=lambda: os,
     shutil_module=lambda: shutil,
     time_module=lambda: time,
@@ -2295,37 +1562,13 @@ chat_routes_engine.register(app)
 
 # Remote Control, take-back, Full access, schedule timezone, and terminal launch routes/helpers (routes_control.py).
 control_routes_engine = ControlRoutes(
+    paths=paths,
+    state=state,
     require_auth=lambda: require_auth,
     require_ingress=lambda: require_ingress,
     codex_binary=lambda: CODEX_BINARY,
-    codex_home=lambda: CODEX_HOME,
-    config_root=lambda: CONFIG_ROOT,
-    data_root=lambda: DATA_ROOT,
-    options_path=lambda: OPTIONS_PATH,
-    supervisor_self_url=lambda: SUPERVISOR_SELF_URL,
-    remote_needs_write=lambda: REMOTE_NEEDS_WRITE,
-    remote_chat_tools=lambda: REMOTE_CHAT_TOOLS,
-    phone_not_stopped=lambda: PHONE_NOT_STOPPED,
-    full_access_still_allowed=lambda: FULL_ACCESS_STILL_ALLOWED,
-    restart_poll_seconds=lambda: RESTART_POLL_SECONDS,
-    turn_result_fields=lambda: TURN_RESULT_FIELDS,
-    default_chat_settings=lambda: DEFAULT_CHAT_SETTINGS,
-    tasks=lambda: tasks,
-    lock=lambda: lock,
-    active_task_runners=lambda: active_task_runners,
-    running_processes=lambda: running_processes,
-    message_queue=lambda: message_queue,
-    taken_back=lambda: taken_back,
-    working_folder_choice=lambda: working_folder_choice,
     remote_control_supervisor=lambda: remote_control_supervisor,
     full_access=lambda: full_access,
-    live_codex=lambda: live_codex,
-    set_live_codex=_set_live_codex,
-    shared_handoff=lambda: shared_handoff,
-    set_shared_handoff=_set_shared_handoff,
-    shared_handoff_error=lambda: shared_handoff_error,
-    schedule_timezone_cache=lambda: _schedule_timezone_cache,
-    schedule_timezone_lock=lambda: _schedule_timezone_lock,
     os_module=lambda: os,
     requests_module=lambda: requests,
     socket_module=lambda: socket,
@@ -2415,19 +1658,19 @@ control_routes_engine.register(app)
 
 # The worker's data tool. It takes the chat store and the functions it uses, by name, and is built here because
 # those functions are defined above.
-ha_data = HomeAssistantData(store, DATA_ROOT / "ha-data", ha_token=ha_token, api_token=api_token,
-                            read_options=read_options, redact=redact, diagnostics=diagnostics)
+ha_data = HomeAssistantData(store, paths.data_root / "ha-data", ha_token=ha_token, api_token=api_token,
+                            read_options=read_options, redact=redact, diagnostics=state.diagnostics)
 
 
 # The worker's local copy of the Home Assistant documentation. It takes the two folders it works in and the
 # functions it uses, by name, and is built here for the same reason as the data tool above.
-ha_docs = HomeAssistantDocs(DATA_ROOT / "ha-docs", CONFIG_ROOT / ".HA_VERSION", read_options=read_options,
+ha_docs = HomeAssistantDocs(paths.data_root / "ha-docs", paths.config_root / ".HA_VERSION", read_options=read_options,
                             codex_env=codex_env, redact=redact, diagnostic_error=_diagnostic_error)
 
 
 schedule_service = schedule_api.register(schedule_api.ScheduleWorker(
-    app=app, store=store, message_queue=message_queue, ha_data=ha_data,
-    CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: DATA_ROOT,
+    app=app, store=store, message_queue=state.message_queue, ha_data=ha_data,
+    CONTINUABLE_STATUSES=CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS=DEFAULT_CHAT_SETTINGS, data_root=lambda: paths.data_root,
     full_locked=full_locked, message_ready_locked=message_ready_locked, delete_chat=delete_chat,
     ingress_admin=ingress_admin, new_turn=new_turn, open_task=open_task, open_turn=open_turn, parse_chat_settings=parse_chat_settings,
     read_options=read_options, record_background_start_failure=record_background_start_failure, redact=redact,
@@ -2443,7 +1686,7 @@ github_page = github_access.WorkerPage(
     login_qr_svg=login_qr_svg, active_task_id=active_task_id,
 )
 github_service = github_access.register(github_page, github_access.GitHubService(
-    lambda: DATA_ROOT / "github",
+    lambda: paths.data_root / "github",
     client_id=lambda: str(read_options().get("github_client_id") or ""),
     fire_event=lambda event, data: fire_ha_event(event, data),
     notify=lambda title, message: notify(title, message, notification_id="codex_cli_github"),
@@ -2453,11 +1696,8 @@ github_service = github_access.register(github_page, github_access.GitHubService
 ))
 
 
-terminal = terminal_door.Terminal(TERMINAL_FOLDER, terminal_launch)
+terminal = terminal_door.Terminal(paths.terminal_folder, terminal_launch)
 app.register_blueprint(terminal_door.door(read_options, ingress_admin, lambda: terminal))
-
-
-PR_SET_DUMPABLE = 4
 
 
 def make_worker_undumpable() -> bool:
@@ -2508,7 +1748,7 @@ def main() -> None:
     link_agents_file()  # After ensure_runtime_files(), which removes an old bundled copy of CODEX_HOME/AGENTS.md.
     write_full_access_requirements_at_start()
     apply_interaction_limit(read_options())
-    interaction_logs.close_abandoned()
+    state.interaction_logs.close_abandoned()
     version = codex_version_status()
     sandbox = sandbox_readiness()
     if version["version"]:
@@ -2521,24 +1761,24 @@ def main() -> None:
     schedule_service.engine()  # Materialize the private database/journal before any task or relay starts.
     schedule_service.log_held_schedules()
     # One time, after the move of the configuration folder in 0.6 (remove after 0.7, see old_path_scan).
-    old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, CODEX_WORKDIR,
+    old_path_scan.scan_once(paths.data_root, paths.agents_path, paths.codex_workdir,
                             lambda: schedule_service.engine().store.schedules(), create_persistent_notification)
     ha_data.cleanup()
     threading.Thread(target=backup_cleanup_loop, daemon=True).start()
     threading.Thread(target=chat_retention_loop, daemon=True).start()
     migrate_attachments()
     threading.Thread(target=attachment_cleanup_loop, daemon=True).start()
-    ha_data.serve(DATA_ROOT / "ha-data.sock")
+    ha_data.serve(paths.data_root / "ha-data.sock")
     # Remove socket files left by retired tools and Remote Control.
-    for old in (DATA_ROOT / "ha-call.sock", DATA_ROOT / "ha-call-relay.sock", DATA_ROOT / "relay-read.sock",
-                DATA_ROOT / "verification.sock"):
+    for old in (paths.data_root / "ha-call.sock", paths.data_root / "ha-call-relay.sock",
+                paths.data_root / "relay-read.sock", paths.data_root / "verification.sock"):
         try:
             old.unlink(missing_ok=True)
         except OSError as exc:
             print(f"Could not remove the old socket {old.name}: {exc}", flush=True)
     retire_old_control_folder()  # The empty control folder of the old engine goes; a full one or a link stays.
-    schedule_service.serve(DATA_ROOT / "schedules.sock")
-    github_service.serve(DATA_ROOT / "github.sock")
+    schedule_service.serve(paths.data_root / "schedules.sock")
+    github_service.serve(paths.data_root / "github.sock")
     # Nothing else is running yet, so interrupted work from the last run can go.
     for leftover in ("download", "old"):
         shutil.rmtree(ha_docs.sibling(leftover), ignore_errors=True)
@@ -2552,9 +1792,9 @@ def main() -> None:
     threading.Thread(target=stdin_reader, daemon=True).start()
     # The live Codex process starts now when the owner left warm_start on and a sign-in exists, so the first
     # message does not wait for it. A message that comes first takes the start path; nothing waits on this.
-    threading.Thread(target=live_codex.ready_for_message, daemon=True, name="codex-host-start").start()
+    threading.Thread(target=state.live_codex.ready_for_message, daemon=True, name="codex-host-start").start()
     # atexit runs on a normal exit only; on SIGTERM the container's stop ends the Codex process.
-    atexit.register(live_codex.close)
+    atexit.register(state.live_codex.close)
     atexit.register(terminal.close)
     # Messages that were waiting when the worker stopped carry on in order.
     start_next_queued()

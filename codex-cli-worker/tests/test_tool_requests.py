@@ -152,20 +152,20 @@ class TwoChats(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        patcher = patch.dict(server.tasks, {}, clear=True)
+        patcher = patch.dict(server.state.tasks, {}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for key, value in {"DATA_ROOT": self.root, "TASK_STATE_FILE": self.root / "index.json"}.items():
-            patcher = patch.object(server, key, value)
+        for key, value in {"data_root": self.root, "task_state_file": self.root / "index.json"}.items():
+            patcher = patch.object(server.paths, key, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS,
+        patcher = patch.object(server, "read_options", return_value={**server.state.default_options,
                                                                        "task_root": str(self.root / "tasks")})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.data = fresh_data(server, self.root / "ha-data")
         for task_id, thread_id in (("a", CHAT), ("b", OTHER)):
-            server.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
+            server.state.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
             tool_threads.CHATS.bind(task_id, thread_id)
             self.addCleanup(tool_threads.CHATS.release, task_id)
             self.data.begin(task_id)
@@ -212,9 +212,9 @@ class ModulesFindTheChat(TwoChats):
                 if outcome == "ended":
                     self.data.end("a")
                 elif outcome == "canceled":
-                    server.tasks["a"]["cancellation_requested"] = True
+                    server.state.tasks["a"]["cancellation_requested"] = True
                 elif outcome == "completed":
-                    server.tasks["a"]["status"] = "completed"
+                    server.state.tasks["a"]["status"] = "completed"
                 else:
                     tool_threads.CHATS.release("a")
                 self.assertEqual(self.refused_everywhere(CHAT), [])
@@ -332,19 +332,21 @@ class TheWorkerBindsAndReleases(TwoChats):
 
     def setUp(self):
         super().setUp()
-        for name, value in (("running_processes", {}), ("write_task_log", lambda *_args: None)):
-            patcher = patch.object(server, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch.object(server.state, "running_processes", {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(server, "write_task_log", lambda *_args: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def exchange(self, task_id, thread_id):
         """Return the app-server session of the task's exchange, with the thread that Codex reported."""
         writer = io.StringIO()
         proc = type("Process", (), {"stdin": writer, "poll": lambda _: None})()
-        server.running_processes[task_id] = proc
+        server.state.running_processes[task_id] = proc
         holder = {}
         session = server.create_approval_session(task_id, proc, "Check the porch light", self.root / "final",
-                                                 None, holder, server.DEFAULT_OPTIONS)
+                                                 None, holder, server.state.default_options)
         session.on_event({"type": "thread.started", "thread_id": thread_id})
         session.thread_id = thread_id
         return session, holder
@@ -383,7 +385,7 @@ class TheWorkerBindsAndReleases(TwoChats):
 
     def test_a_follow_up_leaves_its_thread_unbound_during_preparation(self):
         follow_up = "cccccccc-dddd-4eee-8fff-000000000000"
-        server.tasks["c"] = {"task_id": "c", "status": "queued", "current_turn_id": "turn-c", "session_id": follow_up}
+        server.state.tasks["c"] = {"task_id": "c", "status": "queued", "current_turn_id": "turn-c", "session_id": follow_up}
         seen = []
 
         def stop_here(task_id, _turn_id):
@@ -437,7 +439,7 @@ class TheEndAndTheLog(TwoChats):
                  for name in ("record_diagnostic", "finish_activity", "remove_run_artifacts", "start_next_queued",
                               "cleanup_backups")]
         with patch.object(server, "run_task", lambda *_args: None), \
-             patch.dict(server.approval_sessions, {"a": LateSession()}), \
+             patch.dict(server.state.approval_sessions, {"a": LateSession()}), \
              patch.object(server, "ha_data", self.data):
             for patcher in quiet:
                 patcher.start()

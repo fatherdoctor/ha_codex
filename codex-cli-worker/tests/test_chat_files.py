@@ -23,7 +23,7 @@ class ChatFilesTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, {TASK_ID: {"task_id": TASK_ID, "status": "completed"}}, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, {TASK_ID: {"task_id": TASK_ID, "status": "completed"}}, clear=True))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "write_task_log"))
@@ -136,7 +136,7 @@ class ChatFilesTests(unittest.TestCase):
         proc = type("Process", (), {"stdin": io.StringIO(), "poll": lambda _: None})()
         final = self.task_dir / "turns" / "t1" / "final.json"
         final.parent.mkdir(parents=True)
-        options = {**server.DEFAULT_OPTIONS, "codex_sandbox": "workspace-write"}
+        options = {**server.state.default_options, "codex_sandbox": "workspace-write"}
         with patch.object(server, "task_mode_settings", return_value={
                 "sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"}):
             session = server.create_approval_session(TASK_ID, proc, "Make a table", final, None, {}, options)

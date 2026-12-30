@@ -43,7 +43,7 @@ def fresh_data(server: Any, export_root: Path) -> Any:
 def own_runners(server: Any, running: Iterable[str] = ()) -> Iterator[None]:
     """Give a test its own running chats, in the one set that the worker and its chat store share.
 
-    Replacing server.active_task_runners with a new set would leave the store reading the old one.
+    Replacing server.state.active_task_runners with a new set would leave the store reading the old one.
     """
     runners = server.store.active_runners
     saved = set(runners)

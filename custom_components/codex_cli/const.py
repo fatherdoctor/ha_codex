@@ -26,7 +26,7 @@ SERVICE_GET_LOGIN_STATUS: Final = "get_login_status"
 
 ATTR_PROMPT: Final = "prompt"
 ATTR_TASK_ID: Final = "task_id"
-# A task ID as the worker makes and checks it (TASK_ID_RE in codex-cli-worker/server.py). The actions check it, so a
+# A task ID as the worker makes and checks it (TASK_ID_RE in codex-cli-worker/worker_constants.py). The actions check it, so a
 # "/", "?" or "#" in an ID can never send the request to a different worker route.
 TASK_ID_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 ATTR_REPLY: Final = "reply"

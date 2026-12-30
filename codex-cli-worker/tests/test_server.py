@@ -32,8 +32,8 @@ server.dismiss_wait_notice_async = lambda task_id: None
 
 # The tests that import this module are about one chat at a time, so the option is 1 for them.
 # tests/test_parallel_chats.py has the cases with more chats and puts back the default of the app, kept here.
-SHIPPED_SIMULTANEOUS_CHATS = server.DEFAULT_OPTIONS["simultaneous_chats"]
-server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
+SHIPPED_SIMULTANEOUS_CHATS = server.state.default_options["simultaneous_chats"]
+server.state.default_options["simultaneous_chats"] = 1
 
 
 class ModelSelectionTests(unittest.TestCase):
@@ -53,7 +53,7 @@ class ModelSelectionTests(unittest.TestCase):
         )
 
         self.assertEqual(config["options"]["codex_model"], "default")
-        self.assertEqual(server.DEFAULT_OPTIONS["codex_model"], "default")
+        self.assertEqual(server.state.default_options["codex_model"], "default")
         # Free text: no list to keep current when Codex adds a model.
         self.assertEqual(config["schema"]["codex_model"], "str?")
 
@@ -64,7 +64,7 @@ class ModelSelectionTests(unittest.TestCase):
         )
 
         self.assertEqual(config["options"]["ha_url"], "")
-        self.assertEqual(server.DEFAULT_OPTIONS["ha_url"], "")
+        self.assertEqual(server.state.default_options["ha_url"], "")
         translations = server.yaml.safe_load(
             (SERVER_PATH.parent / "translations" / "en.yaml").read_text(encoding="utf-8")
         )
@@ -140,10 +140,10 @@ class RuntimeConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             with (
-                patch.object(server, "CODEX_HOME", root / "codex-home"),
-                patch.object(server, "DATA_ROOT", root),
-                patch.object(server, "OLD_AUTH_QR_DIR", root / "auth-qr"),
-                patch.object(server, "CODEX_CONFIG_PATH", root / "codex-home" / "config.toml"),
+                patch.object(server.paths, "codex_home", root / "codex-home"),
+                patch.object(server.paths, "data_root", root),
+                patch.object(server.paths, "old_auth_qr_dir", root / "auth-qr"),
+                patch.object(server.paths, "codex_config_path", root / "codex-home" / "config.toml"),
                 patch.object(server, "task_root", return_value=root / "tasks"),
                 patch.object(server, "api_token", return_value="configured"),
             ):
@@ -167,7 +167,7 @@ class CodexEnvironmentTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Give the worker its default options, which a test may change."""
-        self.options = dict(server.DEFAULT_OPTIONS)
+        self.options = dict(server.state.default_options)
         self.enterContext(patch.object(server, "read_options", return_value=self.options))
 
     def test_the_supervisor_key_is_in_the_codex_environment_and_masked_in_the_log(self) -> None:
@@ -245,21 +245,21 @@ class BackgroundStartFailureTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Start with no tasks, running processes or task runners, and keep the existing ones to restore."""
-        self.saved_tasks = dict(server.tasks)
-        self.saved_processes = dict(server.running_processes)
-        self.saved_runners = set(server.active_task_runners)
-        server.tasks.clear()
-        server.running_processes.clear()
-        server.active_task_runners.clear()
+        self.saved_tasks = dict(server.state.tasks)
+        self.saved_processes = dict(server.state.running_processes)
+        self.saved_runners = set(server.state.active_task_runners)
+        server.state.tasks.clear()
+        server.state.running_processes.clear()
+        server.state.active_task_runners.clear()
 
     def tearDown(self) -> None:
         """Put back the tasks, running processes and task runners from before the test."""
-        server.tasks.clear()
-        server.tasks.update(self.saved_tasks)
-        server.running_processes.clear()
-        server.running_processes.update(self.saved_processes)
-        server.active_task_runners.clear()
-        server.active_task_runners.update(self.saved_runners)
+        server.state.tasks.clear()
+        server.state.tasks.update(self.saved_tasks)
+        server.state.running_processes.clear()
+        server.state.running_processes.update(self.saved_processes)
+        server.state.active_task_runners.clear()
+        server.state.active_task_runners.update(self.saved_runners)
 
     @staticmethod
     def capture_event(events: list[dict[str, object]]):
@@ -295,9 +295,9 @@ class BackgroundStartFailureTests(unittest.TestCase):
         task_id = payload["task_id"]
         self.assertEqual(response.status_code, 500)
         self.assertFalse(payload["ok"])
-        self.assertEqual(server.tasks[task_id]["status"], "failed")
-        self.assertIn("thread unavailable", server.tasks[task_id]["details"])
-        self.assertNotIn(task_id, server.active_task_runners)
+        self.assertEqual(server.state.tasks[task_id]["status"], "failed")
+        self.assertIn("thread unavailable", server.state.tasks[task_id]["details"])
+        self.assertNotIn(task_id, server.state.active_task_runners)
         self.assertIsNone(server.active_task_id())
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "failed")
@@ -307,7 +307,7 @@ class BackgroundStartFailureTests(unittest.TestCase):
         task_id = "reply-start-failure"
         session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
         events: list[dict[str, object]] = []
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "waiting_for_input",
             "session_id": session_id,
@@ -336,9 +336,9 @@ class BackgroundStartFailureTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["task_id"], task_id)
-        self.assertEqual(server.tasks[task_id]["status"], "failed")
-        self.assertEqual(server.tasks[task_id]["session_id"], session_id)
-        self.assertNotIn(task_id, server.active_task_runners)
+        self.assertEqual(server.state.tasks[task_id]["status"], "failed")
+        self.assertEqual(server.state.tasks[task_id]["session_id"], session_id)
+        self.assertNotIn(task_id, server.state.active_task_runners)
         self.assertIsNone(server.active_task_id())
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "failed")

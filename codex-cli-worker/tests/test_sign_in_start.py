@@ -16,7 +16,7 @@ class StartSignInTests(unittest.TestCase):
         """Point the old mark at an empty folder; record sign-in starts and notifications."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.mark = folder / "auto_sign_in_started"
-        self.enterContext(patch.object(server, "AUTO_SIGN_IN_MARK", self.mark))
+        self.enterContext(patch.object(server.paths, "auto_sign_in_mark", self.mark))
         self.signed_in = False
         self.enterContext(
             patch.object(server, "codex_login_status", side_effect=lambda: {"status_ok": self.signed_in})

@@ -96,12 +96,12 @@ class ReplacedNameTests(unittest.TestCase):
 
             with ExitStack() as stack:
                 stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
-                stack.enter_context(patch.object(server, "CONFIG_ROOT", config_dir))
+                stack.enter_context(patch.object(server.paths, "config_root", config_dir))
                 stack.enter_context(patch.object(server, "get_run_dir", return_value=run_dir))
-                stack.enter_context(patch.object(server, "tasks", custom_tasks))
-                stack.enter_context(patch.object(server, "lock", spy_lock))
+                stack.enter_context(patch.object(server.state, "tasks", custom_tasks))
+                stack.enter_context(patch.object(server.state, "lock", spy_lock))
                 stack.enter_context(own_runners(server))
-                stack.enter_context(patch.object(server, "running_processes", {}))
+                stack.enter_context(patch.object(server.state, "running_processes", {}))
                 stack.enter_context(patch.object(server, "simultaneous_chats", return_value=3))
                 stack.enter_context(patch.object(server, "redact", lambda text: text.replace(value, "[masked]")))
 
@@ -110,7 +110,7 @@ class ReplacedNameTests(unittest.TestCase):
                 self.assertEqual(server.active_task_id(), "chat-1")
                 self.assertEqual(server.active_task_count(), 2)
                 self.assertGreaterEqual(spy_lock.entered, 2)
-                with server.lock:
+                with server.state.lock:
                     self.assertFalse(server.full_locked("chat-3"))
                 server.write_task_log("chat-1", "worker", f"seen {value}")
                 log_text = (tasks_dir / "chat-1" / "codex.log").read_text(encoding="utf-8")
@@ -171,13 +171,13 @@ class LegacyRecordAndSnapshotTests(unittest.TestCase):
             task_dir.mkdir(parents=True)
             (task_dir / "task.json").write_text(json.dumps(legacy), encoding="utf-8")
 
-            stack.enter_context(patch.dict(server.tasks, clear=True))
+            stack.enter_context(patch.dict(server.state.tasks, clear=True))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
-            stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
-            stack.enter_context(patch.object(server, "CONFIG_ROOT", root / "config"))
+            stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
+            stack.enter_context(patch.object(server.paths, "config_root", root / "config"))
 
             server.load_task_index()
-            loaded = server.tasks[legacy["task_id"]]
+            loaded = server.state.tasks[legacy["task_id"]]
             for key, expected in legacy.items():
                 self.assertEqual(loaded[key], expected, key)
 
@@ -216,7 +216,7 @@ class LegacyRecordAndSnapshotTests(unittest.TestCase):
             (config_dir / ".storage" / "auth").write_text(value, encoding="utf-8")
             run_dir.mkdir(parents=True)
 
-            stack.enter_context(patch.object(server, "CONFIG_ROOT", config_dir))
+            stack.enter_context(patch.object(server.paths, "config_root", config_dir))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
             stack.enter_context(patch.object(server, "get_run_dir", return_value=run_dir))
 

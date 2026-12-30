@@ -94,7 +94,7 @@ class StatusRunTests(unittest.TestCase):
         proc = self.process(items, final_text)
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
         server.run_task("task", message)
-        return server.tasks["task"]
+        return server.state.tasks["task"]
 
     def mcp_item(self, call):
         """The same call as the app server sends it (camel-case type)."""
@@ -157,7 +157,7 @@ class StatusRunTests(unittest.TestCase):
                                          turn_error="Model connection lost")
         self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
         server.run_task("task", "Tidy up my automations")
-        task = server.tasks["task"]
+        task = server.state.tasks["task"]
         self.assertEqual(task["status"], "failed")
         self.assertEqual(task["question"], "")
         self.assertIn("Model connection lost", task["details"])

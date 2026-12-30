@@ -19,7 +19,7 @@ class LoadStarter(unittest.TestCase):
         self.agents = self.root / "AGENTS.md"
         self.agents.write_text(OWNER_TEXT, encoding="utf-8")
         self.value = secrets.token_hex(16)
-        for patcher in (patch.object(server, "AGENTS_PATH", self.agents),
+        for patcher in (patch.object(server.paths, "agents_path", self.agents),
                         patch.object(server, "api_token", return_value=self.value)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -44,7 +44,7 @@ class LoadStarter(unittest.TestCase):
         self.assertEqual(self.agents.read_text(encoding="utf-8"), OWNER_TEXT)
 
     def test_a_starter_that_cannot_be_read_is_an_error(self):
-        with patch.object(server, "STARTER_AGENTS_PATH", self.root / "missing.md"):
+        with patch.object(server.paths, "starter_agents_path", self.root / "missing.md"):
             response = self.client.get("/agents/starter", headers={"Authorization": f"Bearer {self.value}"})
         self.assertEqual(response.status_code, 500)
         self.assertTrue(response.get_json()["error"])

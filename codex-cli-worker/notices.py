@@ -11,6 +11,8 @@ import threading
 from typing import Any, Callable
 
 import github_mcp
+from worker_constants import CHOICE_ACTION_PREFIX
+from worker_state import WorkerState
 
 # Only the companion app's notify services take buttons, a tag, and the clear_notification message.
 MOBILE_APP_NOTIFY_PREFIX = "notify.mobile_app_"
@@ -30,15 +32,12 @@ class Notices:
     def __init__(
         self,
         *,
-        notification_lock: Callable[[], threading.RLock],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
+        state: WorkerState,
         read_options: Callable[[], dict[str, Any]],
         call_ha_service: Callable[[str, dict[str, Any]], tuple[bool, str]],
         dismiss_persistent_notification: Callable[[str], Any],
         redact: Callable[[str], str],
         schedule_service: Callable[[], Any],
-        choice_action_prefix: Callable[[], str],
         background_sources: Callable[[], frozenset[str]],
         notify_fn: Callable[..., None],
         background_task_fn: Callable[[str], bool],
@@ -47,15 +46,12 @@ class Notices:
         notify_permission_fn: Callable[[], Callable[[str, dict[str, Any], threading.Event], None]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._notification_lock = notification_lock
-        self._tasks = tasks
-        self._lock = lock
+        self._state = state
         self._read_options = read_options
         self._call_ha_service = call_ha_service
         self._dismiss_persistent_notification = dismiss_persistent_notification
         self._redact = redact
         self._schedule_service = schedule_service
-        self._choice_action_prefix = choice_action_prefix
         self._background_sources = background_sources
         self._notify = notify_fn
         self._background_task = background_task_fn
@@ -74,7 +70,7 @@ class Notices:
         callers hold while they send their notification. A `push_tag` tags a push to
         the companion app, so that the push can be cleared later.
         """
-        with self._notification_lock():
+        with self._state.notification_lock:
             service = str(self._read_options().get("notify_service") or "")
             if service:
                 if still_wanted is not None and not still_wanted():
@@ -118,8 +114,8 @@ class Notices:
         return None
 
     def background_task(self, task_id: str) -> bool:
-        with self._lock():
-            return self.unattended_mode(self._tasks().get(task_id, {})) is not None
+        with self._state.lock:
+            return self.unattended_mode(self._state.tasks.get(task_id, {})) is not None
 
     def unattended_run(self, task: dict[str, Any]) -> bool:
         """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
@@ -146,7 +142,7 @@ class Notices:
         except Exception as exc:
             print(f"Could not read the schedule's name: {self._redact(str(exc))}", flush=True)
             name = ""
-        return self._redact(name or str(self._tasks().get(task_id, {}).get("title") or "A scheduled run"))
+        return self._redact(name or str(self._state.tasks.get(task_id, {}).get("title") or "A scheduled run"))
 
     def notify_stopped_early(self, task_id: str, question: str = "") -> None:
         """Send the one notice of a scheduled run that ended with a step that needs a yes, or else with a question.
@@ -154,8 +150,8 @@ class Notices:
         When a refused step is a push or a text for GitHub, the notice says so. Any other run sends none. A person's
         message in a chat that a schedule opened is not a run: its question waits.
         """
-        with self._lock():
-            task = self._tasks().get(task_id, {})
+        with self._state.lock:
+            task = self._state.tasks.get(task_id, {})
             turn = self.current_turn(task)
             turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
             asked = bool(question) and self.unattended_run(task)
@@ -213,9 +209,9 @@ class Notices:
         that fails is not tried again.
         """
         notice_id = self.wait_notification_id(task_id)
-        with self._notification_lock():
+        with self._state.notification_lock:
             # Read without the worker lock, as still_waiting in notify_question does.
-            if self.task_waits_on_owner(self._tasks().get(task_id)):
+            if self.task_waits_on_owner(self._state.tasks.get(task_id)):
                 return
             self._dismiss_persistent_notification(notice_id)
             service = str(self._read_options().get("notify_service") or "")
@@ -240,16 +236,16 @@ class Notices:
 
         def still_waiting() -> bool:
             """Whether the question still waits; read without the worker lock, which the caller may hold."""
-            task = self._tasks().get(task_id)
+            task = self._state.tasks.get(task_id)
             return self.task_waits_on_owner(task) and str((task or {}).get("current_turn_id") or "") == turn_id
 
-        with self._notification_lock():
+        with self._state.notification_lock:
             if not still_waiting():
                 return
             service = str(self._read_options().get("notify_service") or "")
             if choices and turn_id and service.startswith(MOBILE_APP_NOTIFY_PREFIX):
                 actions = [
-                    {"action": f"{self._choice_action_prefix()}{index}_{turn_id}_{task_id}", "title": choice}
+                    {"action": f"{CHOICE_ACTION_PREFIX}{index}_{turn_id}_{task_id}", "title": choice}
                     for index, choice in enumerate(choices)
                 ]
                 push = {"actions": actions, "tag": notice_id}

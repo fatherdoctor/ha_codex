@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 from chat_stores import own_runners  # noqa: E402
+import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 PICTURE = b"\x89PNG\r\n\x1a\n" + b"0123456789"
@@ -70,7 +71,7 @@ class ReplacedNameTests(unittest.TestCase):
             (data_dir / server.RETENTION_TIMES_NAME).write_text(
                 json.dumps({"last_pass": 100.0, "not_before": 200.0}), encoding="utf-8"
             )
-            stack.enter_context(patch.object(server, "DATA_ROOT", data_dir))
+            stack.enter_context(patch.object(server.paths, "data_root", data_dir))
             self.assertEqual(server.retention_times(), (100.0, 200.0))
 
             stack.enter_context(patch.object(server, "read_options", return_value={"chat_retention_days": "400"}))
@@ -91,14 +92,14 @@ class ReplacedNameTests(unittest.TestCase):
             run_dir = tasks_dir / task_id / "turns" / turn_id
             run_dir.mkdir(parents=True)
             alt_dir.mkdir(parents=True)
-            stack.enter_context(patch.dict(server.tasks, {
+            stack.enter_context(patch.dict(server.state.tasks, {
                 task_id: {
                     "task_id": task_id, "status": "completed", "current_turn_id": turn_id,
                     "turns": [{"turn_id": turn_id, "status": "completed", "completed_at": ago(days=8)}],
                 },
             }, clear=True))
             stack.enter_context(own_runners(server))
-            stack.enter_context(patch.object(server, "running_processes", {}))
+            stack.enter_context(patch.object(server.state, "running_processes", {}))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
             stack.enter_context(patch.object(server, "get_task_dir", return_value=alt_dir))
             stack.enter_context(patch.object(server, "backup_retention_days", return_value=5))
@@ -133,9 +134,9 @@ class ReplacedNameTests(unittest.TestCase):
             os.utime(stale_dir, (now - 500, now - 500))
             os.utime(fresh_dir, (now - 30, now - 30))
 
-            stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", uploads))
-            stack.enter_context(patch.object(server, "ATTACHMENT_KEEP_DAYS", 7))
-            stack.enter_context(patch.object(server, "ATTACHMENT_FOLDER_GRACE_SECONDS", 120))
+            stack.enter_context(patch.object(server.paths, "attachments_root", uploads))
+            stack.enter_context(patch.object(worker_constants, "ATTACHMENT_KEEP_DAYS", 7))
+            stack.enter_context(patch.object(worker_constants, "ATTACHMENT_FOLDER_GRACE_SECONDS", 120))
 
             removed = server.cleanup_attachments(now=now)
             self.assertEqual(removed, 1)
@@ -165,7 +166,7 @@ class RetentionAndCleanupBehaviourTests(unittest.TestCase):
             (server.backup_cleanup_loop, "cleanup_backups", "BACKUP_CLEANUP_INTERVAL_SECONDS"),
         ):
             with self.subTest(loop=target_name), ExitStack() as stack:
-                stack.enter_context(patch.object(server, interval_name, 42))
+                stack.enter_context(patch.object(worker_constants, interval_name, 42))
                 stack.enter_context(patch.object(server, target_name, side_effect=RuntimeError(value)))
                 masked = stack.enter_context(patch.object(server, "redact", return_value="[masked]"))
                 sleeps = stack.enter_context(patch.object(server.time, "sleep", side_effect=StopLoop))
@@ -198,7 +199,7 @@ class RetentionAndCleanupBehaviourTests(unittest.TestCase):
                 (run_dir / "prompt.txt").write_text("hi", encoding="utf-8")
             (tasks_dir / task_id / "turns" / old_turn / server.BACKUP_DIR).symlink_to(outside, target_is_directory=True)
 
-            stack.enter_context(patch.dict(server.tasks, {
+            stack.enter_context(patch.dict(server.state.tasks, {
                 task_id: {
                     "task_id": task_id, "status": "running", "current_turn_id": active_turn,
                     "turns": [
@@ -209,7 +210,7 @@ class RetentionAndCleanupBehaviourTests(unittest.TestCase):
                 },
             }, clear=True))
             stack.enter_context(own_runners(server))
-            stack.enter_context(patch.object(server, "running_processes", {}))
+            stack.enter_context(patch.object(server.state, "running_processes", {}))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
             stack.enter_context(patch.object(server, "backup_retention_days", return_value=7))
 

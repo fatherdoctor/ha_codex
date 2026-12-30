@@ -155,7 +155,7 @@ class RealAdminCheckTests(unittest.TestCase):
             ("Ingress, an administrator", through_ingress("rivet-id"), proxy, 200),
         ]
         with patch.object(server, "lookup_ha_users", return_value=users), \
-                patch.object(server, "admin_cache", {}), \
+                patch.object(server.state, "admin_cache", {}), \
                 patch.object(server, "api_token", return_value=worker_key):
             client = app_with_door(ON, server.ingress_admin)
             for name, headers, environ, expected in cases:
@@ -163,7 +163,7 @@ class RealAdminCheckTests(unittest.TestCase):
                     response = client.get(ROUTE, headers=headers, environ_base=environ)
                     self.assertEqual(response.status_code, expected)
         with patch.object(server, "lookup_ha_users", side_effect=RuntimeError("offline")), \
-                patch.object(server, "admin_cache", {}):
+                patch.object(server.state, "admin_cache", {}):
             response = app_with_door(ON, server.ingress_admin).get(
                 ROUTE, headers=through_ingress("rivet-id"), environ_base=proxy)
             self.assertEqual(response.status_code, 403, "Home Assistant does not answer")
@@ -211,14 +211,14 @@ class StartTests(unittest.TestCase):
             """Ends main() where the first sandbox would start."""
 
         def first_sandbox():
-            seen.append(server.TERMINAL_FOLDER.stat().st_mode & 0o7777 if server.TERMINAL_FOLDER.is_dir() else None)
+            seen.append(server.paths.terminal_folder.stat().st_mode & 0o7777 if server.paths.terminal_folder.is_dir() else None)
             raise FirstSandbox
 
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(isolated_app_folders(server, base))
-        server.TERMINAL_FOLDER.rmdir()
+        server.paths.terminal_folder.rmdir()
         if prepare:
-            prepare(server.TERMINAL_FOLDER)
+            prepare(server.paths.terminal_folder)
         with patch.multiple(server, read_options=lambda: {}, make_worker_undumpable=lambda: True,
                             write_full_access_requirements_at_start=lambda: None,
                             codex_version_status=lambda: {"version": "invented", "error": ""},

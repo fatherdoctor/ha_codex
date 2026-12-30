@@ -47,14 +47,14 @@ class ChatListAndPageTests(unittest.TestCase):
                 response = self.post("/tasks", {"prompt": "Review", "chat_settings": {"reasoning_effort": "ultra"}})
                 self.assertEqual(response.status_code, 200)
                 task_id = response.json["task_id"]
-                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"]["reasoning_effort"], "medium")
-                self.assertEqual(server.tasks[task_id]["chat_settings"]["reasoning_effort"], "ultra")
+                self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"]["reasoning_effort"], "medium")
+                self.assertEqual(server.state.tasks[task_id]["chat_settings"]["reasoning_effort"], "ultra")
                 self.finish(task_id)
                 # The reasoning levels are that model's, and the run still names no model.
                 response = self.post("/tasks", {"prompt": "Review", "chat_settings": {"reasoning_effort": highest}})
                 self.assertEqual(response.status_code, 200)
                 task_id = response.json["task_id"]
-                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"],
+                self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"],
                                  {"model": "default", "reasoning_effort": highest, "fast": fast})
                 self.assertNotIn("model", self.codex_session(task_id).thread_params)
                 self.finish(task_id)
@@ -70,11 +70,11 @@ class ChatListAndPageTests(unittest.TestCase):
         """When saving chat settings fails, the worker returns HTTP 500 and keeps the previous selection."""
         task_id = self.create()
         self.finish(task_id)
-        before = copy.deepcopy(server.tasks[task_id])
+        before = copy.deepcopy(server.state.tasks[task_id])
         with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
             response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": {"model": "gpt-6-astra"}})
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(server.tasks[task_id], before)
+        self.assertEqual(server.state.tasks[task_id], before)
 
     def test_log_is_served_only_for_a_saved_task(self):
         """The log route returns a saved task's Codex log, and nothing for the sign-in log or any other folder."""
@@ -116,12 +116,12 @@ class ChatListAndPageTests(unittest.TestCase):
         task_id = self.create()
         self.finish(task_id)
         self.session_file.unlink()
-        before = copy.deepcopy(server.tasks[task_id])
+        before = copy.deepcopy(server.state.tasks[task_id])
         self.runner.reset_mock()
         response = self.post(f"/tasks/{task_id}/continue", {"message": "More"})
         self.assertEqual(response.status_code, 409)
         self.assertIn("unavailable", response.json["error"])
-        self.assertEqual(server.tasks[task_id], before)
+        self.assertEqual(server.state.tasks[task_id], before)
         self.runner.assert_not_called()
 
     def test_active_task_and_duplicate_continue_are_rejected(self):
@@ -134,7 +134,7 @@ class ChatListAndPageTests(unittest.TestCase):
         self.finish(other)
         self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "More"}).status_code, 200)
         self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Duplicate"}).status_code, 409)
-        self.assertEqual(len(server.tasks[task_id]["turns"]), 2)
+        self.assertEqual(len(server.state.tasks[task_id]["turns"]), 2)
 
     def test_recent_summary_pagination_and_status_filters(self):
         """The task list pages by recent activity, gives summaries without the history, and filters by status."""
@@ -142,7 +142,7 @@ class ChatListAndPageTests(unittest.TestCase):
         for index in range(3):
             task_id = self.create(f"Prompt {index}")
             self.finish(task_id)
-            server.tasks[task_id]["updated_at"] = f"2026-09-2{index}T12:00:00+00:00"
+            server.state.tasks[task_id]["updated_at"] = f"2026-09-2{index}T12:00:00+00:00"
             ids.append(task_id)
         page = self.client.get("/tasks?summary=true&order=updated_desc&limit=2", headers=self.headers).json
         self.assertEqual([item["task_id"] for item in page["tasks"]], ids[::-1][:2])
@@ -172,27 +172,27 @@ class ChatListAndPageTests(unittest.TestCase):
 
     def test_legacy_history_is_honest_and_retained_when_continuing(self):
         """A chat from before conversation history gets no invented answers and stays incomplete when continued."""
-        server.tasks["old"] = {"task_id": "old", "prompt": "Original", "status": "completed", "session_id": self.session_id,
+        server.state.tasks["old"] = {"task_id": "old", "prompt": "Original", "status": "completed", "session_id": self.session_id,
                                "summary": "Latest only", "reply_history": [{"at": "2026-09-19", "reply": "Follow-up"}]}
         data = self.client.get("/tasks/old", headers=self.headers).json["task"]
         self.assertTrue(data["history_incomplete"])
         self.assertNotIn("summary", data["turns"][0])
         self.assertEqual(data["turns"][1]["summary"], "Latest only")
         self.assertEqual(self.post("/tasks/old/continue", {"message": "Next"}).status_code, 200)
-        self.assertTrue(server.tasks["old"]["history_incomplete"])
-        self.assertEqual(len(server.tasks["old"]["turns"]), 3)
+        self.assertTrue(server.state.tasks["old"]["history_incomplete"])
+        self.assertEqual(len(server.state.tasks["old"]["turns"]), 3)
 
     def test_restart_marks_current_exchange_failed(self):
         """A worker restart marks an active task and its current exchange as failed and says why in summary and error."""
         task_id = self.create()
-        server.tasks.clear()
-        server.active_task_runners.clear()
+        server.state.tasks.clear()
+        server.state.active_task_runners.clear()
         server.load_task_index()
-        self.assertEqual(server.tasks[task_id]["status"], "failed")
-        self.assertEqual(server.tasks[task_id]["turns"][0]["status"], "failed")
-        self.assertIn("restarted", server.tasks[task_id]["turns"][0]["summary"])
-        self.assertIn("restarted", server.tasks[task_id]["error"])
-        self.assertIn("restarted", server.tasks[task_id]["turns"][0]["error"])
+        self.assertEqual(server.state.tasks[task_id]["status"], "failed")
+        self.assertEqual(server.state.tasks[task_id]["turns"][0]["status"], "failed")
+        self.assertIn("restarted", server.state.tasks[task_id]["turns"][0]["summary"])
+        self.assertIn("restarted", server.state.tasks[task_id]["error"])
+        self.assertIn("restarted", server.state.tasks[task_id]["turns"][0]["error"])
 
     def test_cancellation_updates_only_current_exchange(self):
         """Cancelling a continued chat marks only the current exchange as cancelled."""
@@ -201,8 +201,8 @@ class ChatListAndPageTests(unittest.TestCase):
         self.post(f"/tasks/{task_id}/continue", {"message": "More"})
         accepted, _, _ = server.request_task_cancellation(task_id)
         self.assertTrue(accepted)
-        self.assertEqual(server.tasks[task_id]["turns"][0]["status"], "completed")
-        self.assertEqual(server.tasks[task_id]["turns"][1]["status"], "cancelled")
+        self.assertEqual(server.state.tasks[task_id]["turns"][0]["status"], "completed")
+        self.assertEqual(server.state.tasks[task_id]["turns"][1]["status"], "cancelled")
 
     def test_followup_prompt_does_not_reissue_original_request(self):
         """The text of a follow-up message is that message only, not the chat's original request."""
@@ -218,7 +218,7 @@ class ChatListAndPageTests(unittest.TestCase):
             return StubAppServer(self.session_id, {"status": "completed", "summary": "Saved response"})
 
         with (
-            patch.object(server, "CONFIG_ROOT", self.root),
+            patch.object(server.paths, "config_root", self.root),
             patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
             patch.object(server, "read_options", return_value={"task_timeout_seconds": 30, "auto_save_lovelace": False}),
             patch.object(server.subprocess, "Popen", side_effect=codex),
@@ -226,13 +226,13 @@ class ChatListAndPageTests(unittest.TestCase):
             patch.object(server, "notify"), patch.object(server, "refresh_usage_status_async"),
         ):
             server.run_task(task_id, "Review my automation")
-            server.active_task_runners.discard(task_id)
+            server.state.active_task_runners.discard(task_id)
             self.post(f"/tasks/{task_id}/continue", {"message": "Next change"})
             server.run_task(task_id, "Review my automation", self.session_id, "Next change")
         self.assertNotEqual(output_dirs[0], output_dirs[1])
         self.assertTrue((output_dirs[0] / "final.json").exists())
         self.assertTrue((output_dirs[1] / "final-resume.json").exists())
-        for turn in server.tasks[task_id]["turns"]:
+        for turn in server.state.tasks[task_id]["turns"]:
             self.assertEqual(turn["changes"], {"added": [], "changed": [], "deleted": []})
 
     def test_pin_persists_without_reordering_and_lists_first(self):
@@ -241,21 +241,21 @@ class ChatListAndPageTests(unittest.TestCase):
         for index in range(3):
             task_id = self.create(f"Prompt {index}")
             self.finish(task_id)
-            server.tasks[task_id]["updated_at"] = f"2026-09-2{index}T12:00:00+00:00"
+            server.state.tasks[task_id]["updated_at"] = f"2026-09-2{index}T12:00:00+00:00"
             ids.append(task_id)
         oldest = ids[0]
-        before = copy.deepcopy(server.tasks[oldest])
+        before = copy.deepcopy(server.state.tasks[oldest])
         for body in ({}, [], {"pinned": "yes"}, {"pinned": 1}):
             self.assertEqual(self.post(f"/tasks/{oldest}/pin", body).status_code, 400)
         self.assertEqual(self.post("/tasks/missing/pin", {"pinned": True}).status_code, 404)
         self.assertEqual(self.client.post(f"/tasks/{oldest}/pin", json={"pinned": True}).status_code, 401)
-        self.assertEqual(server.tasks[oldest], before)
+        self.assertEqual(server.state.tasks[oldest], before)
         with patch.object(server, "utc_now", return_value="2027-01-01T00:00:00+00:00"):
             response = self.post(f"/tasks/{oldest}/pin", {"pinned": True})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json, {"ok": True, "task_id": oldest, "pinned": True})
-        self.assertEqual(server.tasks[oldest]["updated_at"], before["updated_at"])
-        self.assertEqual(server.tasks[oldest]["turns"], before["turns"])
+        self.assertEqual(server.state.tasks[oldest]["updated_at"], before["updated_at"])
+        self.assertEqual(server.state.tasks[oldest]["turns"], before["turns"])
         recent = self.client.get("/tasks?summary=true&order=updated_desc", headers=self.headers).json["tasks"]
         self.assertEqual([item["task_id"] for item in recent], ids[::-1])
         self.assertEqual([item["pinned"] for item in recent], [False, False, True])
@@ -263,40 +263,40 @@ class ChatListAndPageTests(unittest.TestCase):
         self.assertEqual([item["task_id"] for item in pinned_first["tasks"]], [oldest, ids[2]])
         self.assertEqual(pinned_first["next_offset"], 2)
         created = self.client.get("/tasks", headers=self.headers).json["tasks"]
-        self.assertEqual([item["task_id"] for item in created], sorted(ids, key=lambda i: (server.tasks[i]["created_at"], i)))
-        server.tasks.clear()
+        self.assertEqual([item["task_id"] for item in created], sorted(ids, key=lambda i: (server.state.tasks[i]["created_at"], i)))
+        server.state.tasks.clear()
         server.load_task_index()
-        self.assertTrue(server.tasks[oldest]["pinned"])
+        self.assertTrue(server.state.tasks[oldest]["pinned"])
         self.assertEqual(self.post(f"/tasks/{oldest}/pin", {"pinned": False}).json["pinned"], False)
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
-        self.assertFalse(server.tasks[oldest]["pinned"])
+        self.assertFalse(server.state.tasks[oldest]["pinned"])
         # Pinning a running chat is allowed and must not disturb its run state.
         running = self.create("Working")
         self.assertEqual(self.post(f"/tasks/{running}/pin", {"pinned": True}).status_code, 200)
-        self.assertEqual(server.tasks[running]["status"], "queued")
+        self.assertEqual(server.state.tasks[running]["status"], "queued")
         self.finish(running)
-        self.assertTrue(server.tasks[running]["pinned"])
-        self.assertEqual(server.tasks[running]["status"], "completed")
+        self.assertTrue(server.state.tasks[running]["pinned"])
+        self.assertEqual(server.state.tasks[running]["status"], "completed")
 
     def test_rename_validates_and_persists_without_touching_history(self):
         """Renaming validates the title and saves it without touching the chat history."""
         task_id = self.create()
         self.finish(task_id)
-        before = copy.deepcopy(server.tasks[task_id])
+        before = copy.deepcopy(server.state.tasks[task_id])
         for body in ({}, [], {"title": ""}, {"title": "   \n\t "}, {"title": 5}, {"title": "x" * 201}):
             self.assertEqual(self.post(f"/tasks/{task_id}/title", body).status_code, 400)
         self.assertEqual(self.post("/tasks/missing/title", {"title": "New"}).status_code, 404)
         self.assertEqual(self.client.post(f"/tasks/{task_id}/title", json={"title": "New"}).status_code, 401)
-        self.assertEqual(server.tasks[task_id], before)
+        self.assertEqual(server.state.tasks[task_id], before)
         with patch.object(server, "utc_now", return_value="2027-01-01T00:00:00+00:00"):
             response = self.post(f"/tasks/{task_id}/title", {"title": "  Kitchen\n  lights   plan  "})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["title"], "Kitchen lights plan")
-        self.assertEqual(server.tasks[task_id]["updated_at"], before["updated_at"])
-        self.assertEqual(server.tasks[task_id]["turns"], before["turns"])
+        self.assertEqual(server.state.tasks[task_id]["updated_at"], before["updated_at"])
+        self.assertEqual(server.state.tasks[task_id]["turns"], before["turns"])
         self.assertEqual(self.post(f"/tasks/{task_id}/title", {"title": "x" * 200}).status_code, 200)
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(task["title"], "x" * 200)
@@ -305,8 +305,8 @@ class ChatListAndPageTests(unittest.TestCase):
         with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
             self.assertEqual(self.post(f"/tasks/{task_id}/title", {"title": "Lost"}).status_code, 500)
             self.assertEqual(self.post(f"/tasks/{task_id}/pin", {"pinned": True}).status_code, 500)
-        self.assertEqual(server.tasks[task_id]["title"], "x" * 200)
-        self.assertNotIn("pinned", server.tasks[task_id])
+        self.assertEqual(server.state.tasks[task_id]["title"], "x" * 200)
+        self.assertNotIn("pinned", server.state.tasks[task_id])
 
     def test_delete_removes_files_session_and_index_but_not_active_chats(self):
         """Deleting removes the files, session, and index entry, and refuses active chats."""
@@ -315,30 +315,30 @@ class ChatListAndPageTests(unittest.TestCase):
         self.finish(task_id)
         other = self.create("Keep me")
         self.finish(other)
-        (server.CODEX_HOME / "generated_images" / self.session_id).mkdir(parents=True)
+        (server.paths.codex_home / "generated_images" / self.session_id).mkdir(parents=True)
         task_dir = server.get_task_dir(task_id)
         self.assertTrue((task_dir / "task.json").exists())
         self.assertEqual(self.client.delete(f"/tasks/{task_id}").status_code, 401)
         self.assertEqual(self.client.delete("/tasks/missing", headers=self.headers).status_code, 404)
         with own_runners(server, {task_id}):
             self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 409)
-        self.assertIn(task_id, server.tasks)
+        self.assertIn(task_id, server.state.tasks)
         with patch.object(server.shutil, "rmtree", side_effect=OSError("busy")):
             self.assertEqual(self.client.delete(f"/tasks/{task_id}", headers=self.headers).status_code, 500)
-        self.assertIn(task_id, server.tasks)
+        self.assertIn(task_id, server.state.tasks)
         self.assertTrue(self.session_file.exists())
         response = self.client.delete(f"/tasks/{task_id}", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json, {"ok": True, "task_id": task_id, "deleted": True})
-        self.assertNotIn(task_id, server.tasks)
+        self.assertNotIn(task_id, server.state.tasks)
         self.assertFalse(task_dir.exists())
         self.assertFalse(self.session_file.exists())
-        self.assertFalse((server.CODEX_HOME / "generated_images" / self.session_id).exists())
-        self.assertNotIn(task_id, json.loads(server.TASK_STATE_FILE.read_text(encoding="utf-8")))
+        self.assertFalse((server.paths.codex_home / "generated_images" / self.session_id).exists())
+        self.assertNotIn(task_id, json.loads(server.paths.task_state_file.read_text(encoding="utf-8")))
         self.assertEqual(self.client.get(f"/tasks/{task_id}", headers=self.headers).status_code, 404)
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
-        self.assertEqual(list(server.tasks), [other])
+        self.assertEqual(list(server.state.tasks), [other])
         self.assertTrue(server.get_task_dir(other).exists())
 
     def test_web_assets_are_packaged_and_load_without_account_calls(self):

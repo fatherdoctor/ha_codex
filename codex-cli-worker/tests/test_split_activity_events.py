@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -62,12 +63,12 @@ class ReplacedNameTests(unittest.TestCase):
             config_dir = root / "alt_config"
             activity_state: dict = {}
 
-            stack.enter_context(patch.object(server, "task_activity", activity_state))
-            stack.enter_context(patch.dict(server.tasks, {"chat-1": {"task_id": "chat-1", "status": "running",
+            stack.enter_context(patch.object(server.state, "task_activity", activity_state))
+            stack.enter_context(patch.dict(server.state.tasks, {"chat-1": {"task_id": "chat-1", "status": "running",
                                                                      "current_turn_id": turn_id}}, clear=True))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
-            stack.enter_context(patch.object(server, "CONFIG_ROOT", config_dir))
-            stack.enter_context(patch.object(server, "ACTIVITY_MAX_STEPS", 2))
+            stack.enter_context(patch.object(server.paths, "config_root", config_dir))
+            stack.enter_context(patch.object(worker_constants, "ACTIVITY_MAX_STEPS", 2))
             stack.enter_context(patch.object(server, "redact", lambda text: text.replace(value, "[custom-mask]")))
             stack.enter_context(patch.object(server, "write_task_log"))
             stack.enter_context(patch.object(server, "record_diagnostic"))
@@ -97,7 +98,7 @@ class ReplacedNameTests(unittest.TestCase):
             self.assertEqual(steps[1]["files"], [{"path": "automations.yaml", "kind": "update"}])
             self.assertEqual(steps[2]["text"], server.ACTIVITY_LIMIT_NOTE)
 
-            server.tasks["chat-1"]["status"] = "completed"
+            server.state.tasks["chat-1"]["status"] = "completed"
             server.finish_activity("chat-1")
             saved_path = server.activity_file("chat-1", turn_id)
             self.assertEqual(saved_path, tasks_dir / "chat-1" / "turns" / turn_id / server.ACTIVITY_FILE)
@@ -109,7 +110,7 @@ class ReplacedNameTests(unittest.TestCase):
     def test_replaced_turn_command_and_phase_helpers_reach_record_activity_event(self):
         """record_activity_event calls the replaced server.turn_command and server.start_phase."""
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "task_activity", {}))
+            stack.enter_context(patch.object(server.state, "task_activity", {}))
             stack.enter_context(patch.object(server, "record_diagnostic"))
             stack.enter_context(patch.object(server, "turn_command", return_value="review"))
             phases: list[tuple[str, str, str]] = []
@@ -132,8 +133,8 @@ class EventOrderFieldsAndMaskingTests(unittest.TestCase):
         final_json = json.dumps({"status": "completed", "summary": "Done", "question": "", "details": ""})
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             tasks_dir = Path(temporary).resolve() / "tasks"
-            stack.enter_context(patch.object(server, "task_activity", {}))
-            stack.enter_context(patch.dict(server.tasks, {"chat-1": {"task_id": "chat-1", "status": "running",
+            stack.enter_context(patch.object(server.state, "task_activity", {}))
+            stack.enter_context(patch.dict(server.state.tasks, {"chat-1": {"task_id": "chat-1", "status": "running",
                                                                      "current_turn_id": turn_id}}, clear=True))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
             stack.enter_context(patch.object(server, "api_token", return_value=value))
@@ -163,9 +164,9 @@ class EventOrderFieldsAndMaskingTests(unittest.TestCase):
             for event in events:
                 server.record_activity_event("chat-1", event)
 
-            with server.lock:
-                running = server.activity_payload_locked(server.task_activity["chat-1"], after=0)
-                partial = server.activity_payload_locked(server.task_activity["chat-1"], after=running["seq"] - 1)
+            with server.state.lock:
+                running = server.activity_payload_locked(server.state.task_activity["chat-1"], after=0)
+                partial = server.activity_payload_locked(server.state.task_activity["chat-1"], after=running["seq"] - 1)
 
             self.assertEqual(list(running.keys()), ["turn_id", "seq", "running", "total", "steps", "elapsed_ms"])
             self.assertEqual(running["total"], 4)
@@ -185,8 +186,8 @@ class EventOrderFieldsAndMaskingTests(unittest.TestCase):
                 if step["kind"] in {"command", "error"}:
                     self.assertIn("[redacted]", step["text"] + step.get("output", ""))
 
-            server.tasks["chat-1"]["status"] = "failed"
-            server.tasks["chat-1"]["summary"] = f"Error {value}"
+            server.state.tasks["chat-1"]["status"] = "failed"
+            server.state.tasks["chat-1"]["summary"] = f"Error {value}"
             server.finish_activity("chat-1")
             stored = server.load_stored_activity("chat-1", turn_id)
             self.assertIsNotNone(stored)

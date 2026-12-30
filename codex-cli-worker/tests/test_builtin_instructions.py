@@ -22,10 +22,10 @@ class BuiltinText(unittest.TestCase):
 
     def test_it_names_the_chosen_working_folder(self):
         chosen = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        with patch.dict(server.working_folder_choice, {"folder": chosen}):
+        with patch.dict(server.state.working_folder_choice, {"folder": chosen}):
             text = server.builtin_instructions()
         self.assertIn(f"`{chosen}`", text)
-        self.assertNotIn(str(server.CODEX_WORKDIR), text)
+        self.assertNotIn(str(server.paths.codex_workdir), text)
         self.assertNotIn("@@", text)
 
     def test_the_image_ships_it_beside_the_worker(self):
@@ -41,7 +41,7 @@ class BuiltinReachesEveryChat(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.agents = Path(folder.name) / "AGENTS.md"
         self.agents.write_text("Synthetic owner rule: answer in French.\n", encoding="utf-8")
-        patcher = patch.object(server, "AGENTS_PATH", self.agents)
+        patcher = patch.object(server.paths, "agents_path", self.agents)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -75,8 +75,8 @@ class BuiltinInSettings(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.agents = Path(folder.name) / "AGENTS.md"
-        for name, value in (("AGENTS_PATH", self.agents),):
-            patcher = patch.object(server, name, value)
+        for name, value in (("agents_path", self.agents),):
+            patcher = patch.object(server.paths, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(server, "api_token", return_value="tok")

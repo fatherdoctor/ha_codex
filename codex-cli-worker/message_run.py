@@ -15,6 +15,10 @@ import safety_block
 import tool_threads
 from exchange_wait import stall_summary
 from turn_answer import apply_status_calls, end_without_question, parse_final
+from worker_constants import (
+    EMPTY_CONFIG_CHECK, PHONE_THREAD_HELD, SANDBOX_MISSING_SUMMARY, SNAPSHOT_FILE, WORKING_FILES,
+)
+from worker_state import WorkerState
 
 
 class Cancelled(Exception):
@@ -58,21 +62,12 @@ class MessageRun:
     def __init__(
         self,
         *,
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        running_processes: Callable[[], dict[str, Any]],
-        approval_sessions: Callable[[], dict[str, Any]],
-        active_task_runners: Callable[[], set[str]],
+        state: WorkerState,
         ha_data: Callable[[], Any],
         ha_docs: Callable[[], Any],
         helper_tracker: Callable[[], Any],
-        snapshot_file: Callable[[], str],
         unattended_note: Callable[[], str],
-        sandbox_missing_summary: Callable[[], str],
-        phone_thread_held: Callable[[], str],
         sign_in_expired_summary: Callable[[], str],
-        working_files: Callable[[], tuple[str, ...]],
-        empty_config_check: Callable[[], dict[str, str]],
         cancelled_exc: Callable[[], type[Exception]],
         launch_refused_exc: Callable[[], type[Exception]],
         phone_holds_exc: Callable[[], type[Exception]],
@@ -164,21 +159,12 @@ class MessageRun:
         run_background_task_fn: Callable[[str, str, str | None, str | None], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._tasks = tasks
-        self._lock = lock
-        self._running_processes = running_processes
-        self._approval_sessions = approval_sessions
-        self._active_task_runners = active_task_runners
+        self._state = state
         self._ha_data = ha_data
         self._ha_docs = ha_docs
         self._helper_tracker = helper_tracker
-        self._snapshot_file = snapshot_file
         self._unattended_note = unattended_note
-        self._sandbox_missing_summary = sandbox_missing_summary
-        self._phone_thread_held = phone_thread_held
         self._sign_in_expired_summary = sign_in_expired_summary
-        self._working_files = working_files
-        self._empty_config_check = empty_config_check
         self._cancelled_exc = cancelled_exc
         self._launch_refused_exc = launch_refused_exc
         self._phone_holds_exc = phone_holds_exc
@@ -281,13 +267,13 @@ class MessageRun:
                           verification_attachments=[])
         self._note_task_sign_in(task_id)
         self._ha_data().begin(task_id)
-        with self._lock():
-            current_turn_id = str(self._tasks().get(task_id, {}).get("current_turn_id") or "")
+        with self._state.lock:
+            current_turn_id = str(self._state.tasks.get(task_id, {}).get("current_turn_id") or "")
         self._start_activity(task_id, current_turn_id)
 
     def record_before_state(self, task_id: str, options: dict[str, Any]) -> None:
         """Save a full snapshot when the owner asked for one and this exchange has none; else read nothing."""
-        if not options.get("full_snapshot") or (self._get_run_dir(task_id) / self._snapshot_file()).exists():
+        if not options.get("full_snapshot") or (self._get_run_dir(task_id) / SNAPSHOT_FILE).exists():
             return
         try:
             self._start_phase(task_id, "snapshot", "Saving a full snapshot of your configuration")
@@ -327,8 +313,8 @@ class MessageRun:
         # records both once the turn starts); with no record (a thread from the ChatGPT app, or from an earlier version of
         # this app) it is told once. For the rules that is a pointer in the message, and exchange_info carries them.
         permissions = prepared.permissions
-        with self._lock():
-            task = self._tasks().get(task_id, {})
+        with self._state.lock:
+            task = self._state.tasks.get(task_id, {})
             told_rules = task.get("told_rules")
             told_permissions = task.get("told_permissions")
             told_exchange_info = task.get("told_exchange_info")
@@ -385,8 +371,8 @@ class MessageRun:
         self._reset_final_file(final_file)
         self._ha_docs().prepare()
         permissions = self._permissions_note(self._task_mode_settings(task_id, options))
-        with self._lock():
-            if self._unattended_run(self._tasks().get(task_id, {})):
+        with self._state.lock:
+            if self._unattended_run(self._state.tasks.get(task_id, {})):
                 permissions += self._unattended_note()
         rules = self._rules_stamp(self._build_page_instructions())
         prepared = self._prepared_exchange_cls()(task_dir, final_file, prompt_file, options, permissions, rules)
@@ -404,7 +390,7 @@ class MessageRun:
         readiness = self._sandbox_readiness()
         self._checkpoint(task_id)
         if readiness["required"] and not readiness["ready"]:
-            raise self._launch_refused_exc()(RuntimeError(str(readiness["message"])), self._sandbox_missing_summary(),
+            raise self._launch_refused_exc()(RuntimeError(str(readiness["message"])), SANDBOX_MISSING_SUMMARY,
                                              "Codex sandbox preflight failed")
         return args
 
@@ -427,15 +413,15 @@ class MessageRun:
             )
         except OSError as exc:
             raise self._launch_refused_exc()(exc) from exc
-        with self._lock():
-            cancel_after_launch = bool(self._tasks().get(task_id, {}).get("cancellation_requested"))
+        with self._state.lock:
+            cancel_after_launch = bool(self._state.tasks.get(task_id, {}).get("cancellation_requested"))
             if not cancel_after_launch:
-                self._running_processes()[task_id] = proc
+                self._state.running_processes[task_id] = proc
         if cancel_after_launch:
             # The cancel route did not see this process: stop it here. A process that will not exit stays registered.
             if not self._terminate_and_reap_process(proc):
-                with self._lock():
-                    self._running_processes()[task_id] = proc
+                with self._state.lock:
+                    self._state.running_processes[task_id] = proc
             raise self._cancelled_exc()
         return proc
 
@@ -445,8 +431,8 @@ class MessageRun:
         assert proc.stdin is not None
         assert proc.stdout is not None
         assert proc.stderr is not None
-        with self._lock():
-            self._approval_sessions()[task_id] = session
+        with self._state.lock:
+            self._state.approval_sessions[task_id] = session
         threading_mod = self._threading()
         sp = self._subprocess()
         stdout_thread = threading_mod.Thread(target=session.read, args=(proc.stdout,), daemon=True)
@@ -489,8 +475,8 @@ class MessageRun:
                     process_exit_confirmed = self._terminate_and_reap_process(proc)
         finally:
             session.close()
-            with self._lock():
-                sessions = self._approval_sessions()
+            with self._state.lock:
+                sessions = self._state.approval_sessions
                 if sessions.get(task_id) is session:
                     sessions.pop(task_id, None)
             try:
@@ -500,8 +486,8 @@ class MessageRun:
             stdout_thread.join(timeout=5)
             stderr_thread.join(timeout=5)
             if process_exit_confirmed:
-                with self._lock():
-                    procs = self._running_processes()
+                with self._state.lock:
+                    procs = self._state.running_processes
                     if procs.get(task_id) is proc:
                         procs.pop(task_id, None)
                 # This exchange's process is gone, so a helper of it cannot run any more: settle rows and clear handles.
@@ -572,7 +558,7 @@ class MessageRun:
         if self._task_cancellation_requested(task_id):
             return
         if lifecycle_error is not None and not approval_session.turn_id:
-            if self._phone_thread_held() in str(lifecycle_error):
+            if PHONE_THREAD_HELD in str(lifecycle_error):
                 # A process of its own met the phone's hold, for example with warm_start off.
                 self._fail_phone_holds_chat(task_id, lifecycle_error)
                 return
@@ -661,7 +647,7 @@ class MessageRun:
         error = ""
         if status == "failed":
             error = self._redact(reason or str(final.get("summary") or final.get("details") or "Codex reported a failure."))
-        tasks_map = self._tasks()
+        tasks_map = self._state.tasks
         session_id = (
             session_holder.get("session_id")
             or session_id
@@ -759,8 +745,8 @@ class MessageRun:
         reply: str | None,
     ) -> None:
         """Run an exchange in its thread and always release the worker and clean up afterwards."""
-        with self._lock():
-            diagnostic_task = self._tasks().get(task_id, {})
+        with self._state.lock:
+            diagnostic_task = self._state.tasks.get(task_id, {})
             source = "scheduled_run" if self._exchange_source(diagnostic_task) == "schedule" else "addon_page"
             model = (diagnostic_task.get("chat_settings") or {}).get("model", "default")
         try:
@@ -773,16 +759,16 @@ class MessageRun:
             self._ha_data().end(task_id)
             self._take_task_sign_in(task_id)
             try:
-                with self._lock():
-                    approval_session = self._approval_sessions().pop(task_id, None)
+                with self._state.lock:
+                    approval_session = self._state.approval_sessions.pop(task_id, None)
                     if approval_session:
                         approval_session.close()
-                    proc = self._running_processes().get(task_id)
+                    proc = self._state.running_processes.get(task_id)
                 if proc is not None:
                     process_exit_confirmed = self._terminate_and_reap_process(proc)
                     if process_exit_confirmed:
-                        with self._lock():
-                            procs = self._running_processes()
+                        with self._state.lock:
+                            procs = self._state.running_processes
                             if procs.get(task_id) is proc:
                                 procs.pop(task_id, None)
                         # The process of a cancelled exchange is reaped here: no helper of it can run any more.
@@ -790,12 +776,12 @@ class MessageRun:
             finally:
                 # After the session is closed and its process reaped, so no late event binds a thread again.
                 tool_threads.CHATS.release(task_id)
-            with self._lock():
-                result = self._tasks().get(task_id, {}).get("status")
+            with self._state.lock:
+                result = self._state.tasks.get(task_id, {}).get("status")
             self._record_diagnostic("finish", task_id, {"completed": "done", "waiting_for_input": "done",
                                                          "cancelled": "stopped", "failed": "failed"}.get(result, "unknown"))
             self._finish_activity(task_id)
-            self._remove_run_artifacts(self._get_run_dir(task_id), self._working_files())
+            self._remove_run_artifacts(self._get_run_dir(task_id), WORKING_FILES)
             self._start_next_queued(release=task_id)
             self._start_host_after_take_back(task_id)
             try:
@@ -815,11 +801,11 @@ class MessageRun:
         The caller has checked with full_locked that the chat itself does not work, and may hold its place already.
         Raises RuntimeError when the other chats fill every place.
         """
-        with self._lock():
+        with self._state.lock:
             if self._full_locked(task_id, reserved=True):
                 others = ", ".join(sorted(self._active_task_ids_locked() - {task_id}))
                 raise RuntimeError(f"another task is already running: {others}")
-            self._active_task_runners().add(task_id)
+            self._state.active_task_runners.add(task_id)
         thread = self._threading().Thread(
             target=self._call_run_background_task,
             args=(task_id, prompt, session_id, reply),
@@ -828,8 +814,8 @@ class MessageRun:
         try:
             thread.start()
         except Exception:
-            with self._lock():
-                self._active_task_runners().discard(task_id)
+            with self._state.lock:
+                self._state.active_task_runners.discard(task_id)
             raise
         return thread
 
@@ -876,6 +862,6 @@ class MessageRun:
             reply_history=reply_history, summary="", question="", choices=[], details="",
             error="", started_at="", completed_at="", returncode=None, phone_holds_chat=False,
             changes={}, validation_errors=[], lovelace_results=[], attachments=[],
-            config_check=dict(self._empty_config_check()), recovery_files=[], backups=[],
+            config_check=dict(EMPTY_CONFIG_CHECK), recovery_files=[], backups=[],
             verification=[], verification_attachments=[], approvals=[],
         )

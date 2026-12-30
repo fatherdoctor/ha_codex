@@ -13,6 +13,9 @@ from typing import Any, Callable
 import codex_host
 import full_access
 import remote_host
+import worker_constants
+from worker_constants import SHARED_RETRY_SECONDS
+from worker_state import WorkerPaths, WorkerState
 
 
 class MessageSessionParts:
@@ -21,22 +24,9 @@ class MessageSessionParts:
     def __init__(
         self,
         *,
-        lock: Callable[[], Any],
-        running_processes: Callable[[], dict[str, Any]],
-        active_task_runners: Callable[[], set[str]],
-        live_codex: Callable[[], Any],
-        set_live_codex: Callable[[Any], None],
-        shared_handoff: Callable[[], str],
-        set_shared_handoff: Callable[[str], None],
-        shared_handoff_error: Callable[[], str],
-        set_shared_handoff_error: Callable[[str], None],
-        host_inputs: Callable[[], dict[str, str]],
-        set_host_inputs: Callable[[dict[str, str]], None],
+        paths: WorkerPaths,
+        state: WorkerState,
         remote_control_supervisor: Callable[[], Any],
-        codex_home: Callable[[], Path],
-        codex_config_path: Callable[[], Path],
-        shared_handoff_seconds: Callable[[], float],
-        shared_retry_seconds: Callable[[], float],
         os_module: Callable[[], Any],
         threading_module: Callable[[], Any],
         time_module: Callable[[], Any],
@@ -60,22 +50,9 @@ class MessageSessionParts:
         close_shared_line_fn: Callable[[], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._lock = lock
-        self._running_processes = running_processes
-        self._active_task_runners = active_task_runners
-        self._live_codex = live_codex
-        self._set_live_codex = set_live_codex
-        self._handoff_state = shared_handoff
-        self._set_shared_handoff = set_shared_handoff
-        self._shared_handoff_error = shared_handoff_error
-        self._set_shared_handoff_error = set_shared_handoff_error
-        self._host_inputs = host_inputs
-        self._set_host_inputs = set_host_inputs
+        self._paths = paths
+        self._state = state
         self._remote_control_supervisor = remote_control_supervisor
-        self._codex_home = codex_home
-        self._codex_config_path = codex_config_path
-        self._shared_handoff_seconds = shared_handoff_seconds
-        self._shared_retry_seconds = shared_retry_seconds
         self._os = os_module
         self._threading = threading_module
         self._time = time_module
@@ -104,7 +81,7 @@ class MessageSessionParts:
         Codex writes the file again whenever it renews the sign-in, so the file's time would restart the host for nothing.
         """
         try:
-            saved = json.loads((self._codex_home() / "auth.json").read_text(encoding="utf-8"))
+            saved = json.loads((self._paths.codex_home / "auth.json").read_text(encoding="utf-8"))
             renewed = saved.pop("tokens", None) or {}
             saved.pop("last_refresh", None)
             return [saved, renewed.get("account_id")]
@@ -130,13 +107,13 @@ class MessageSessionParts:
     def write_host_inputs(self) -> None:
         """Before the host starts: write a changed config.toml, and remember what this start gives the host."""
         rows = self._host_input_rows()
-        config_path = self._codex_config_path()
+        config_path = self._paths.codex_config_path
         try:
             if self._rule_file_text(config_path) != rows["config"]:
                 config_path.write_text(rows["config"], encoding="utf-8")
         except OSError as exc:
             print(f"Could not write Codex's config before the Remote Control host starts: {exc}", flush=True)
-        self._set_host_inputs(codex_host.fingerprint(rows))
+        self._state.host_inputs = codex_host.fingerprint(rows)
 
     def check_host_restart(self) -> None:
         """Make a restart of the shared host due when what reaches it at its start has changed.
@@ -144,21 +121,21 @@ class MessageSessionParts:
         Called before a message takes a place, so it waits in the queue. It asks the host nothing, so the caller may hold
         the lock; a thread of its own waits for the work and restarts the host.
         """
-        host = self._live_codex()
-        if self._handoff_state() or not isinstance(host, remote_host.SharedHost):
+        host = self._state.live_codex
+        if self._state.shared_handoff or not isinstance(host, remote_host.SharedHost):
             return
         changed = []
-        if self._host_inputs():
+        if self._state.host_inputs:
             rows = self._host_input_rows()
             if rows["identity"] is not None:
-                changed = codex_host.changed_rows(self._host_inputs(), codex_host.fingerprint(rows))
+                changed = codex_host.changed_rows(self._state.host_inputs, codex_host.fingerprint(rows))
         if not changed and not host.restart_due:
             return
-        with self._lock():
-            if self._handoff_state() or self._live_codex() is not host:
+        with self._state.lock:
+            if self._state.shared_handoff or self._state.live_codex is not host:
                 return
             host.restart_due = True
-            self._set_shared_handoff("restarting")
+            self._state.shared_handoff = "restarting"
         print(f"Remote Control restart due, changed: {', '.join(changed) or 'the state of the connection'}.", flush=True)
         self._threading().Thread(target=self._await_host_restart, daemon=True, name="remote-host-restart").start()
 
@@ -171,14 +148,14 @@ class MessageSessionParts:
         """
         if not self._remote_control_allowed():
             return
-        with self._lock():
-            handoff = self._handoff_state()
+        with self._state.lock:
+            handoff = self._state.shared_handoff
             again = handoff == "retry"
             if handoff and not again:
                 return
-            if isinstance(self._live_codex(), remote_host.SharedHost) and not restart and not again:
+            if isinstance(self._state.live_codex, remote_host.SharedHost) and not restart and not again:
                 return
-            self._set_shared_handoff("holding")
+            self._state.shared_handoff = "holding"
         self._threading().Thread(target=self._call_shared_handoff, daemon=True, name="shared-host-handoff").start()
 
     def _joined_host(self) -> remote_host.SharedHost | None:
@@ -188,7 +165,7 @@ class MessageSessionParts:
         the selection of make_live_codex is not asked again.
         """
         for _ in range(2):
-            host = remote_host.SharedHost(remote_host.host_socket_path(self._codex_home()),
+            host = remote_host.SharedHost(remote_host.host_socket_path(self._paths.codex_home),
                                           enabled=self._remote_control_allowed, **self._live_host_wiring())
             if host.ready_for_message():
                 return host
@@ -199,16 +176,16 @@ class MessageSessionParts:
         """Drain and stop the local process, then join the socket before resuming the queue."""
         time_mod = self._time()
         try:
-            deadline = time_mod.monotonic() + self._shared_handoff_seconds()
-            while (self._active_task_runners() or self._running_processes()) and time_mod.monotonic() < deadline:
+            deadline = time_mod.monotonic() + worker_constants.SHARED_HANDOFF_SECONDS
+            while (self._state.active_task_runners or self._state.running_processes) and time_mod.monotonic() < deadline:
                 time_mod.sleep(0.05)
-            if self._active_task_runners() or self._running_processes():
+            if self._state.active_task_runners or self._state.running_processes:
                 self._fail_shared_handoff("The page is still working; the message stays and can be sent again.")
                 return
-            with self._lock():
-                if self._handoff_state() != "holding":
+            with self._state.lock:
+                if self._state.shared_handoff != "holding":
                     return
-                self._set_shared_handoff("connecting")
+                self._state.shared_handoff = "connecting"
             # The host may still be starting: its socket is joined only once the start is over. A host that is off has
             # nothing to join, so the handoff gives up at once.
             deadline = time_mod.monotonic() + remote_host.CONNECT_SECONDS
@@ -222,7 +199,7 @@ class MessageSessionParts:
             if not self._remote_control_allowed():
                 self._fail_shared_handoff("Remote Control is no longer on; the message stays and can be sent again.")
                 return
-            old = self._live_codex()
+            old = self._state.live_codex
             if isinstance(old, remote_host.SharedHost):
                 old.leave()  # A restart: the old line is closed already.
             else:
@@ -231,11 +208,11 @@ class MessageSessionParts:
             if host is None or not isinstance(host, remote_host.SharedHost):
                 self._fail_shared_handoff("The shared connection did not start; the message stays and can be sent again.")
                 return
-            with self._lock():
-                if self._handoff_state() == "connecting" and self._remote_control_allowed():
-                    self._set_live_codex(host)
-                    self._set_shared_handoff("")
-                    self._set_shared_handoff_error("")
+            with self._state.lock:
+                if self._state.shared_handoff == "connecting" and self._remote_control_allowed():
+                    self._state.live_codex = host
+                    self._state.shared_handoff = ""
+                    self._state.shared_handoff_error = ""
                 else:
                     host.leave()
                     return
@@ -257,17 +234,17 @@ class MessageSessionParts:
         The page does not go back to a process of its own: Remote Control is still on, and two processes would work in the
         same chats. Turning Remote Control off gives the page its own process.
         """
-        with self._lock():
-            if self._handoff_state() not in ("holding", "connecting"):
+        with self._state.lock:
+            if self._state.shared_handoff not in ("holding", "connecting"):
                 return
-            self._set_shared_handoff("retry")
-            self._set_shared_handoff_error(status)
+            self._state.shared_handoff = "retry"
+            self._state.shared_handoff_error = status
         print(f"Shared host handoff: {status}", flush=True)
         self._schedule_shared_retry()
 
     def schedule_shared_retry(self) -> None:
         """Try the handoff again after a pause."""
-        timer = self._threading().Timer(self._shared_retry_seconds(), self._retry_shared_handoff)
+        timer = self._threading().Timer(SHARED_RETRY_SECONDS, self._retry_shared_handoff)
         timer.daemon = True
         timer.start()
 
@@ -276,7 +253,7 @@ class MessageSessionParts:
 
         A host in error whose socket could not be joined is started again first; its start ends an old one before.
         """
-        if self._handoff_state() != "retry":
+        if self._state.shared_handoff != "retry":
             return
         if not self._remote_control_allowed():
             self._schedule_shared_retry()
@@ -289,14 +266,14 @@ class MessageSessionParts:
 
     def hold_for_remote_stop(self) -> None:
         """Hold page sends before closing the client and asking the host to stop."""
-        with self._lock():
-            self._set_shared_handoff("stopping")
+        with self._state.lock:
+            self._state.shared_handoff = "stopping"
         self._close_shared_line()
 
     def close_shared_line(self) -> None:
         """Close the page's connection to the host's socket before an existing stop path; the host serves the other
         client on its own."""
-        host = self._live_codex()
+        host = self._state.live_codex
         if isinstance(host, remote_host.SharedHost):
             host.close_line()
 
@@ -306,19 +283,19 @@ class MessageSessionParts:
         The waiting messages use the local path only after a confirmed stop, when the host is meant to stay off; an
         unsuccessful stop leaves them held with a clear status.
         """
-        with self._lock():
-            host = self._live_codex()
+        with self._state.lock:
+            host = self._state.live_codex
             if isinstance(host, remote_host.SharedHost):
                 host.leave()
                 if confirmed:
-                    self._set_live_codex(self._make_live_codex(local_only=True))
-            self._set_shared_handoff("" if confirmed else "stop failed")
+                    self._state.live_codex = self._make_live_codex(local_only=True)
+            self._state.shared_handoff = "" if confirmed else "stop failed"
             if confirmed:
-                self._set_shared_handoff_error("")
+                self._state.shared_handoff_error = ""
             else:
-                self._set_shared_handoff_error(
+                self._state.shared_handoff_error = (
                     "Remote Control did not stop cleanly; the waiting messages stay and can be sent again.")
         if confirmed:
             self._start_next_queued()
         else:
-            print(f"Shared host: {self._shared_handoff_error()}", flush=True)
+            print(f"Shared host: {self._state.shared_handoff_error}", flush=True)

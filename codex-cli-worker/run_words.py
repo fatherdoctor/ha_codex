@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
 import scheduling
+from worker_state import WorkerPaths, WorkerState
 
 SCHEDULING_PARAGRAPH = 'Use the codex_scheduling tools to propose a recurring or one-off run and to list the saved schedules. A one-off run (kind once) is on when you save it and runs in this chat at its time. A recurring proposal stays disabled until an administrator approves it on the Codex page; never claim it is scheduled until its approved and enabled state is read back. Give the owner every time in the Home Assistant time zone, as next_run shows, never in UTC. These tools cannot answer native approval requests.'
 
@@ -53,22 +54,18 @@ class RunWords:
     def __init__(
         self,
         *,
+        paths: WorkerPaths,
+        state: WorkerState,
         attachment_base: Callable[[str, dict[str, Any]], Path],
-        lock: Callable[[], Any],
-        tasks: Callable[[], dict[str, Any]],
-        config_root: Callable[[], Path],
         old_config_root: Callable[[], Path],
-        data_root: Callable[[], Path],
         page_instructions_template: Callable[[], str],
         builtin_instructions_text: Callable[[], str],
         working_folder: Callable[[], Path],
-        agents_path: Callable[[], Path],
         open_plain_file: Callable[[Path], Any],
         chat_files_dir: Callable[[str], Path],
         private_writable_root: Callable[[Path], bool],
         ha_docs: Callable[[], Any],
         github_service: Callable[[], Any],
-        exchange_info_cache: Callable[[], dict[str, dict[str, Any]]],
         ha_data: Callable[[], Any],
         update_task: Callable[..., Any],
         attached_image_note_fn: Callable[[str], str],
@@ -77,22 +74,18 @@ class RunWords:
         exchange_info_fn: Callable[..., dict[str, str]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
+        self._paths = paths
+        self._state = state
         self._attachment_base = attachment_base
-        self._lock = lock
-        self._tasks = tasks
-        self._config_root = config_root
         self._old_config_root = old_config_root
-        self._data_root = data_root
         self._page_instructions_template = page_instructions_template
         self._builtin_instructions_const = builtin_instructions_text
         self._working_folder = working_folder
-        self._agents_path = agents_path
         self._open_plain_file = open_plain_file
         self._chat_files_dir = chat_files_dir
         self._private_writable_root = private_writable_root
         self._ha_docs = ha_docs
         self._github_service = github_service
-        self._exchange_info_cache = exchange_info_cache
         self._ha_data = ha_data
         self._update_task = update_task
         self._attached_image_note_fn = attached_image_note_fn
@@ -124,8 +117,8 @@ class RunWords:
 
     def attached_image_note(self, task_id: str) -> str:
         """Tell Codex about the current message's documents and images."""
-        with self._lock():
-            turns = self._tasks().get(task_id, {}).get("turns") or []
+        with self._state.lock:
+            turns = self._state.tasks.get(task_id, {}).get("turns") or []
             turn = turns[-1] if turns else {}
         return self._document_attachment_note(task_id, turn) + self._image_attachment_note(turn)
 
@@ -134,13 +127,13 @@ class RunWords:
         if backup_dir is None:
             return ""
         return (
-            f"Before you change, move, or delete a file that already exists under {self._config_root()}, copy it to {backup_dir} under "
-            f"the same relative path, creating folders as needed: {self._config_root()}/automations.yaml goes to "
+            f"Before you change, move, or delete a file that already exists under {self._paths.config_root}, copy it to {backup_dir} under "
+            f"the same relative path, creating folders as needed: {self._paths.config_root}/automations.yaml goes to "
             f"{backup_dir}/automations.yaml. "
             "Copy each file once, before "
             "your first change to it for this message, and only the files you are about to change. Files you create need no copy. "
             "Never copy secrets.yaml or any file under .storage: they hold secrets, and the worker deletes such copies. "
-            f"Do not leave other backup copies in {self._config_root()}.\n\n"
+            f"Do not leave other backup copies in {self._paths.config_root}.\n\n"
         )
 
     def old_config_note(self) -> str:
@@ -150,8 +143,8 @@ class RunWords:
         Assistant's YAML keeps OLD_CONFIG_ROOT/: that is Home Assistant's own path inside its own container.
         """
         return (
-            f"Home Assistant's configuration folder is {self._config_root()}. {self._old_config_root()} does not exist here; a path in "
-            f"this chat or in the owner's text that starts with {self._old_config_root()}/ means the same file under {self._config_root()}/. "
+            f"Home Assistant's configuration folder is {self._paths.config_root}. {self._old_config_root()} does not exist here; a path in "
+            f"this chat or in the owner's text that starts with {self._old_config_root()}/ means the same file under {self._paths.config_root}/. "
             f"Inside Home Assistant's own YAML, {self._old_config_root()}/ is Home Assistant's own path and stays as it is."
         )
 
@@ -173,7 +166,7 @@ class RunWords:
         paragraph = SCHEDULING_PARAGRAPH + "\n\n" if scheduling.SCHEDULED_RUNS else ""
         text = (self._page_instructions_template().replace("@@SCHEDULING_PARAGRAPH@@", paragraph)
                 .replace("@@WORKDIR@@", str(self._working_folder())))
-        text = text.replace("@@OLD_CONFIG_NOTE@@", self.old_config_note()).replace("@@CONFIG_ROOT@@", self._config_root().as_posix())
+        text = text.replace("@@OLD_CONFIG_NOTE@@", self.old_config_note()).replace("@@CONFIG_ROOT@@", self._paths.config_root.as_posix())
         return self.with_builtin_instructions(text)
 
     def rules_stamp(self, text: str) -> str:
@@ -187,7 +180,7 @@ class RunWords:
         new revision, and a restart of the worker computes the same revision for the same text.
         """
         try:
-            with self._open_plain_file(self._agents_path()) as stream:
+            with self._open_plain_file(self._paths.agents_path) as stream:
                 return hashlib.sha256(stream.read()).hexdigest()[:16]
         except OSError:
             return None
@@ -196,9 +189,9 @@ class RunWords:
         """Say whether the workspace instructions file exists and which revision it is, so Codex reads it again only after a change."""
         revision = self.owner_instructions_revision()
         if revision is None:
-            return (f"There is no {self._agents_path()} now. Do not look for it. If this chat holds a copy of it, "
+            return (f"There is no {self._paths.agents_path} now. Do not look for it. If this chat holds a copy of it, "
                     "the owner removed the file: stop following that copy.")
-        return (f"{self._agents_path()} exists, revision {revision}. Read it now only if this chat does not hold its text, "
+        return (f"{self._paths.agents_path} exists, revision {revision}. Read it now only if this chat does not hold its text, "
                 "or if exchange_info gave a different revision earlier in this chat. Otherwise do not read it again.")
 
     def chat_files_note(self, task_id: str) -> str:
@@ -262,8 +255,8 @@ class RunWords:
 
     def _exchange_info_env_signature(self, task_id: str, permissions: str) -> tuple[Any, ...]:
         """Cheap fingerprint of the inputs behind session-scoped exchange_info entries."""
-        with self._lock():
-            created_at = str(self._tasks().get(task_id, {}).get("created_at") or "")
+        with self._state.lock:
+            created_at = str(self._state.tasks.get(task_id, {}).get("created_at") or "")
         docs_enabled = self._ha_docs().enabled()
         docs_sig = (
             docs_enabled,
@@ -271,9 +264,9 @@ class RunWords:
             self._stat_sig(self._ha_docs().version_file) if docs_enabled else None,
         )
         return (
-            str(self._config_root()),
-            str(self._data_root()),
-            str(self._agents_path()),
+            str(self._paths.config_root),
+            str(self._paths.data_root),
+            str(self._paths.agents_path),
             self.owner_instructions_revision(),
             created_at,
             permissions,
@@ -292,8 +285,8 @@ class RunWords:
     ) -> SessionDetails:
         """Return this message's exchange_info, building its session-level part again only when its inputs changed."""
         sig = self._exchange_info_env_signature(task_id, permissions)
-        with self._lock():
-            entry = self._exchange_info_cache().get(task_id)
+        with self._state.lock:
+            entry = self._state.exchange_info_cache.get(task_id)
         if entry is not None and entry["sig"] == sig and not include_rules:
             info = dict(entry["base"])
             info["backups"] = (
@@ -307,10 +300,10 @@ class RunWords:
         fresh = self._exchange_info_fn(task_id, backup_dir, include_rules=include_rules, permissions=permissions)
         base = {key: value for key, value in fresh.items() if key not in {"rules", "backups", "attachments"}}
         revision = self.session_details_revision(base)
-        with self._lock():
-            self._exchange_info_cache()[task_id] = {"sig": sig, "base": base, "revision": revision}
-            while len(self._exchange_info_cache()) > EXCHANGE_INFO_CACHE_MAX:
-                self._exchange_info_cache().pop(next(iter(self._exchange_info_cache())))
+        with self._state.lock:
+            self._state.exchange_info_cache[task_id] = {"sig": sig, "base": base, "revision": revision}
+            while len(self._state.exchange_info_cache) > EXCHANGE_INFO_CACHE_MAX:
+                self._state.exchange_info_cache.pop(next(iter(self._state.exchange_info_cache)))
         return SessionDetails(fresh, revision)
 
     def record_exchange_info_read(self, task_id: str, revision: str) -> None:
@@ -324,11 +317,11 @@ class RunWords:
 
     def clear_exchange_info_cache(self, task_id: str | None = None) -> None:
         """Drop the cached exchange_info of a deleted chat, or the entire cache when called with no id."""
-        with self._lock():
+        with self._state.lock:
             if task_id is None:
-                self._exchange_info_cache().clear()
+                self._state.exchange_info_cache.clear()
             else:
-                self._exchange_info_cache().pop(task_id, None)
+                self._state.exchange_info_cache.pop(task_id, None)
 
     def page_message(self, user_prompt: str, reply: str | None = None, point_to_rules: bool = False,
                      changed_permissions: str = "", changed_exchange_info: bool = False) -> str:

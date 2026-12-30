@@ -70,9 +70,9 @@ class ModelListStateMixin:
     """Each test starts with no live list and puts the worker's state back afterward."""
 
     def setUp(self) -> None:
-        saved = dict(server.model_list_state)
-        self.addCleanup(lambda: (server.model_list_state.clear(), server.model_list_state.update(saved)))
-        server.model_list_state.update(models=None, default=None, read_at=None, tried_at=None, reading=False)
+        saved = dict(server.state.model_list_state)
+        self.addCleanup(lambda: (server.state.model_list_state.clear(), server.state.model_list_state.update(saved)))
+        server.state.model_list_state.update(models=None, default=None, read_at=None, tried_at=None, reading=False)
         # No test starts a real Codex: a refresh finds no binary unless a test says otherwise.
         patcher = patch.object(server, "codex_binary_path", return_value=None)
         patcher.start()
@@ -81,7 +81,7 @@ class ModelListStateMixin:
     def use_live(self, models=LIVE, default=None) -> None:
         """Make the worker hold a fresh live list, with the account's default model and level when given."""
         now = server.time.monotonic()
-        server.model_list_state.update(models=models, default=default, read_at=now, tried_at=now, reading=False)
+        server.state.model_list_state.update(models=models, default=default, read_at=now, tried_at=now, reading=False)
 
 
 class ParseCodexModelsTests(unittest.TestCase):
@@ -178,14 +178,14 @@ class LiveListTests(ModelListStateMixin, unittest.TestCase):
 
     def test_refresh_keeps_the_last_good_list_after_a_failure(self):
         self.use_live()
-        server.model_list_state["read_at"] = None
+        server.state.model_list_state["read_at"] = None
         with (
             patch.object(server, "codex_binary_path", return_value="/usr/local/bin/codex"),
             patch.object(server, "read_codex_models", side_effect=TimeoutError("no answer")),
         ):
             server.refresh_models()
-        self.assertEqual(server.model_list_state["models"], LIVE)
-        self.assertFalse(server.model_list_state["reading"])
+        self.assertEqual(server.state.model_list_state["models"], LIVE)
+        self.assertFalse(server.state.model_list_state["reading"])
 
     def test_refresh_stores_a_good_answer(self):
         with (
@@ -207,15 +207,15 @@ class LiveListTests(ModelListStateMixin, unittest.TestCase):
         self.use_live()
         # Older than the TTL, whatever the machine's uptime.
         stale = server.time.monotonic() - server.MODEL_LIST_TTL_SECONDS - 1
-        server.model_list_state.update(read_at=stale, tried_at=stale)
+        server.state.model_list_state.update(read_at=stale, tried_at=stale)
         with patch.object(server.threading, "Thread") as thread:
             self.assertEqual(server.live_models(), LIVE)
             self.assertEqual(server.live_models(), LIVE)
         thread.assert_called_once()
-        self.assertTrue(server.model_list_state["reading"])
+        self.assertTrue(server.state.model_list_state["reading"])
 
     def test_no_new_read_soon_after_a_failed_one(self):
-        server.model_list_state["tried_at"] = server.time.monotonic()
+        server.state.model_list_state["tried_at"] = server.time.monotonic()
         with patch.object(server.threading, "Thread") as thread:
             self.assertIsNone(server.live_models())
         thread.assert_not_called()
@@ -480,7 +480,7 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
             ({"model_pin": "gpt-5.6-sol"}, ("runs on gpt-5.6-sol", "gpt-6.2-sol", "Configuration")),
             ({"model_choice": "gpt-5.6-terra", "model_pin": "gpt-6-astra"}, ("gpt-5.6-terra", "runs on gpt-6-astra")),
             ({"model_choice": "gpt-6-astra", "model_pin": "off"}, None),
-            (server.DEFAULT_OPTIONS, None),
+            (server.state.default_options, None),
         ):
             with self.subTest(options=options), patch("builtins.print") as log:
                 server.log_retired_models(options)
@@ -506,7 +506,7 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             options_file = Path(folder) / "options.json"
             options_file.write_text('{"codex_model": "  gpt-9.9-nova  "}')
-            with patch.object(server, "OPTIONS_PATH", options_file):
+            with patch.object(server.paths, "options_path", options_file):
                 options = server.read_options()
         self.assertEqual(server.resolve_chat_settings({}, options)["model"], NEW_MODEL)
         with patch("builtins.print") as log:
@@ -515,7 +515,7 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
             server.default_model(options)
             for choice in ("custom", "gpt-6-sol"):
                 server.log_legacy_model_choice(dict(options, model_choice=choice))
-            server.log_legacy_model_choice(server.DEFAULT_OPTIONS)
+            server.log_legacy_model_choice(server.state.default_options)
         log.assert_called_once()
         self.assertIn("drop-down", log.call_args.args[0])
 
@@ -535,7 +535,7 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
         run = server.resolve_chat_settings({"model": "gpt-6-astra", "reasoning_effort": None}, {})
         self.assertEqual(run["reasoning_effort"], "medium")
         # Before the list is read, medium as before.
-        server.model_list_state["default"] = None
+        server.state.model_list_state["default"] = None
         self.assertEqual(server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, {})["reasoning_effort"], "medium")
 
     def test_chat_options_give_the_reset_its_target(self):

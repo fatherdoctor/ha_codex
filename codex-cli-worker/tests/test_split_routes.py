@@ -164,8 +164,8 @@ class RouteMapTests(unittest.TestCase):
         with (
             patch.object(server, "is_ingress_request", return_value=False),
             patch.object(server, "api_token", return_value=value),
-            patch.dict(server.tasks, clear=True),
-            patch.object(server, "message_queue", []),
+            patch.dict(server.state.tasks, clear=True),
+            patch.object(server.state, "message_queue", []),
         ):
             for method, path, kwargs in requests_by_route:
                 with self.subTest(method=method, path=path, auth=False):
@@ -197,7 +197,7 @@ class ReplacedNameTests(unittest.TestCase):
             ):
                 # 1. chat_options reads replaced read_options and model_pin
                 with (
-                    patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+                    patch.object(server, "read_options", return_value={**server.state.default_options}),
                     patch.object(server, "model_pin", return_value=f"pin-{value}"),
                 ):
                     resp = client.get("/chat-options", headers=headers)
@@ -206,7 +206,7 @@ class ReplacedNameTests(unittest.TestCase):
 
                 # 2. get_log reads replaced tasks and get_task_dir
                 with (
-                    patch.dict(server.tasks, {task_id: {"task_id": task_id}}, clear=True),
+                    patch.dict(server.state.tasks, {task_id: {"task_id": task_id}}, clear=True),
                     patch.object(server, "get_task_dir", return_value=task_dir),
                 ):
                     resp = client.get(f"/tasks/{task_id}/log", headers=headers)
@@ -217,11 +217,11 @@ class ReplacedNameTests(unittest.TestCase):
                 removed_sessions: list[str] = []
                 fake_host = types.SimpleNamespace(pause=lambda tid: None, request_restart=lambda reason: None)
                 with (
-                    patch.dict(server.tasks, {task_id: {"task_id": task_id, "status": "completed", "session_id": value}}, clear=True),
-                    patch.object(server, "active_task_runners", set()),
+                    patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "status": "completed", "session_id": value}}, clear=True),
+                    patch.object(server.state, "active_task_runners", set()),
                     patch.object(server, "get_task_dir", return_value=root / "deleted-dir"),
                     patch.object(server, "save_task_index"),
-                    patch.object(server, "live_codex", fake_host),
+                    patch.object(server.state, "live_codex", fake_host),
                     patch.object(server, "remove_session_files", side_effect=removed_sessions.append),
                 ):
                     resp = client.delete(f"/tasks/{task_id}", headers=headers)
@@ -231,12 +231,12 @@ class ReplacedNameTests(unittest.TestCase):
                 # 4. create_task calls replaced open_task and start_background_task
                 started: list[tuple[str, str]] = []
                 with (
-                    patch.dict(server.tasks, clear=True),
-                    patch.object(server, "active_task_runners", set()),
-                    patch.object(server, "message_queue", []),
+                    patch.dict(server.state.tasks, clear=True),
+                    patch.object(server.state, "active_task_runners", set()),
+                    patch.object(server.state, "message_queue", []),
                     patch.object(server, "full_locked", return_value=False),
                     patch.object(server, "message_ready_locked", return_value=False),
-                    patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+                    patch.object(server, "read_options", return_value={**server.state.default_options}),
                     patch.object(server, "store_uploads", return_value=[]),
                     patch.object(server, "open_task"),
                     patch.object(server, "start_background_task", side_effect=lambda tid, prompt: started.append((tid, prompt))),
@@ -251,7 +251,7 @@ class ReplacedNameTests(unittest.TestCase):
                 queued = [{"queue_id": qid, "task_id": task_id, "turn_id": "b" * 32, "message": value}]
                 saved_calls: list[bool] = []
                 with (
-                    patch.object(server, "message_queue", queued),
+                    patch.object(server.state, "message_queue", queued),
                     patch.object(server, "save_message_queue", side_effect=lambda: saved_calls.append(True)),
                     patch.object(server, "discard_queued_files"),
                 ):
@@ -263,11 +263,11 @@ class ReplacedNameTests(unittest.TestCase):
                 # 6. list_tasks passes replaced is_ingress_request to task_payload
                 seen_private: list[bool] = []
                 with (
-                    patch.dict(server.tasks, {task_id: {"task_id": task_id, "created_at": "2026-12-29T00:00:00"}}, clear=True),
+                    patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "created_at": "2026-12-29T00:00:00"}}, clear=True),
                     patch.object(server, "is_ingress_request", return_value=True),
                     patch.object(server, "retention_context", return_value={}),
                     patch.object(server, "task_payload", side_effect=lambda t, **kw: seen_private.append(bool(kw.get("private"))) or {"task_id": t["task_id"]}),
-                    patch.object(server, "message_queue", []),
+                    patch.object(server.state, "message_queue", []),
                 ):
                     resp = client.get("/tasks", headers=headers)
                     self.assertEqual(resp.status_code, 200)
@@ -275,7 +275,7 @@ class ReplacedNameTests(unittest.TestCase):
 
                 # 7. stop_helper delegates to replaced stop_one_helper in routes_chats_parts
                 with (
-                    patch.dict(server.tasks, {task_id: {"task_id": task_id}}, clear=True),
+                    patch.dict(server.state.tasks, {task_id: {"task_id": task_id}}, clear=True),
                     patch.object(server, "stop_one_helper", return_value=(200, {"ok": True, "marker": value})),
                 ):
                     resp = client.post(f"/tasks/{task_id}/helpers/child-1/stop", json={"revision": 1}, headers=headers)
@@ -284,7 +284,7 @@ class ReplacedNameTests(unittest.TestCase):
 
                 # 8. status_card_rows in routes_chats_parts reads replaced codex_workdir and plan_usage_text
                 with (
-                    patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+                    patch.object(server, "read_options", return_value={**server.state.default_options}),
                     patch.object(server, "codex_workdir", return_value=f"/media/{value[:8]}"),
                     patch.object(server, "plan_usage_text", return_value=f"plan-{value[:8]}"),
                 ):

@@ -33,9 +33,9 @@ class AgentsMigrate(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.addCleanup(isolated_app_folders(server, Path(folder.name)).close)
-        self.legacy = server.LEGACY_AGENTS_PATH
-        self.agents = server.AGENTS_PATH
-        self.backup = server.AGENTS_MOVE_BACKUP
+        self.legacy = server.paths.legacy_agents_path
+        self.agents = server.paths.agents_path
+        self.backup = server.paths.agents_move_backup
         self.backup.parent.mkdir(parents=True, exist_ok=True)
 
     def run_quiet(self, function):

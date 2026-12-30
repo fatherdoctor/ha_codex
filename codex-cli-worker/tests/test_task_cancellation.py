@@ -25,21 +25,21 @@ class TaskCancellationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         # A run writes the interaction log under DATA_ROOT; here it goes to a temporary folder.
         self.addCleanup(isolated_app_folders(server, Path(temporary.name)).close)
-        self.saved_tasks = dict(server.tasks)
-        self.saved_processes = dict(server.running_processes)
-        self.saved_runners = set(server.active_task_runners)
-        server.tasks.clear()
-        server.running_processes.clear()
-        server.active_task_runners.clear()
+        self.saved_tasks = dict(server.state.tasks)
+        self.saved_processes = dict(server.state.running_processes)
+        self.saved_runners = set(server.state.active_task_runners)
+        server.state.tasks.clear()
+        server.state.running_processes.clear()
+        server.state.active_task_runners.clear()
 
     def tearDown(self) -> None:
         """Put back the tasks, running processes and task runners from before the test."""
-        server.tasks.clear()
-        server.tasks.update(self.saved_tasks)
-        server.running_processes.clear()
-        server.running_processes.update(self.saved_processes)
-        server.active_task_runners.clear()
-        server.active_task_runners.update(self.saved_runners)
+        server.state.tasks.clear()
+        server.state.tasks.update(self.saved_tasks)
+        server.state.running_processes.clear()
+        server.state.running_processes.update(self.saved_processes)
+        server.state.active_task_runners.clear()
+        server.state.active_task_runners.update(self.saved_runners)
 
     @staticmethod
     def capture_event(events: list[dict[str, object]]):
@@ -55,7 +55,7 @@ class TaskCancellationTests(unittest.TestCase):
         """A cancelled queued task never starts Codex and fires one cancelled event, also when cancelled twice."""
         task_id = "queued-task"
         events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
@@ -74,8 +74,8 @@ class TaskCancellationTests(unittest.TestCase):
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertTrue(server.tasks[task_id]["cancellation_requested"])
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
+        self.assertTrue(server.state.tasks[task_id]["cancellation_requested"])
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
         self.assertEqual(events[0]["response"]["status"], "cancelled")
@@ -87,7 +87,7 @@ class TaskCancellationTests(unittest.TestCase):
         events: list[dict[str, object]] = []
         cancel_statuses: list[int] = []
         overlap_statuses: list[int] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
@@ -123,8 +123,8 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(cancel_statuses, [200])
         self.assertEqual(overlap_statuses, [409])
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertEqual(server.tasks[task_id]["summary"], server.CANCELLED_TASK_SUMMARY)
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
+        self.assertEqual(server.state.tasks[task_id]["summary"], server.CANCELLED_TASK_SUMMARY)
         self.assertIsNone(server.active_task_id())
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
@@ -134,7 +134,7 @@ class TaskCancellationTests(unittest.TestCase):
         """Cancelling a running task terminates and reaps Codex, blocks new tasks meanwhile, and ends as cancelled."""
         task_id = "running-task"
         events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         class FakeProcess(StubAppServer):
             """An app-server stand-in that holds its turn and lets the test control when the process exits."""
@@ -195,9 +195,9 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertIn("turn/interrupt", [message.get("method") for message in proc.requests])
         self.assertTrue(proc.reaping.is_set())
         self.assertIsNotNone(proc.poll())
-        self.assertNotIn(task_id, server.running_processes)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
+        self.assertNotIn(task_id, server.state.running_processes)
+        self.assertNotIn(task_id, server.state.active_task_runners)
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
 
@@ -277,13 +277,13 @@ class TaskCancellationTests(unittest.TestCase):
 
         task_id = "unkillable-task"
         proc = UnkillableProcess()
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "cancelled",
             "cancellation_requested": True,
         }
-        server.running_processes[task_id] = proc
-        server.active_task_runners.add(task_id)
+        server.state.running_processes[task_id] = proc
+        server.state.active_task_runners.add(task_id)
 
         with patch.object(server, "run_task"):
             server._run_background_task(task_id, "cancelled", None, None)
@@ -291,8 +291,8 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertTrue(proc.terminated)
         self.assertTrue(proc.killed)
         self.assertEqual(proc.wait_calls, 2)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertIs(server.running_processes[task_id], proc)
+        self.assertNotIn(task_id, server.state.active_task_runners)
+        self.assertIs(server.state.running_processes[task_id], proc)
         self.assertEqual(server.active_task_id(), task_id)
         self.assertEqual(server.active_task_count(), 1)
 

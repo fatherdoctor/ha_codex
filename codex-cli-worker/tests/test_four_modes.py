@@ -151,11 +151,11 @@ class LaunchTests(unittest.TestCase):
             {"id": "admin-fixture", "is_active": True, "system_generated": False, "group_ids": ["system-admin"]},
             {"id": "member-fixture", "is_active": True, "system_generated": False, "group_ids": []},
         ]))
-        with server.admin_cache_lock:
-            server.admin_cache.clear()
+        with server.state.admin_cache_lock:
+            server.state.admin_cache.clear()
         self.task_id = self.create()
-        server.tasks[self.task_id]["status"] = "completed"
-        server.active_task_runners.clear()
+        server.state.tasks[self.task_id]["status"] = "completed"
+        server.state.active_task_runners.clear()
 
     def choose(self, mode):
         return self.client.post(f"/tasks/{self.task_id}/settings", json={"permission_mode": mode}, headers=self.headers)
@@ -188,7 +188,7 @@ class LaunchTests(unittest.TestCase):
         for mode, settings in EXPECTED_MODES.items():
             with self.subTest(mode=mode):
                 self.assertEqual(self.choose(mode).status_code, 200)
-                self.assertEqual(server.tasks[self.task_id]["permission_mode"], mode)
+                self.assertEqual(server.state.tasks[self.task_id]["permission_mode"], mode)
                 self.assertEqual(self.launch(), (settings, policy_types[settings["sandbox"]]))
 
     def test_read_only_leaves_every_change_to_the_persons_answer(self):
@@ -201,8 +201,8 @@ class LaunchTests(unittest.TestCase):
     def live_session(self):
         """The chat's real session in a running turn, on a connection that it shares when a thread is open."""
         proc = type("Process", (), {"stdin": approval_tests.Transport(), "poll": lambda _: None})()
-        server.tasks[self.task_id]["status"] = "running"
-        self.stack.enter_context(patch.object(server.live_codex, "process", proc))
+        server.state.tasks[self.task_id]["status"] = "running"
+        self.stack.enter_context(patch.object(server.state.live_codex, "process", proc))
         session = server.create_approval_session(self.task_id, None, "Explain", self.root / "final", None, {},
                                                  server.task_options(self.task_id),
                                                  open_thread=lambda params: (THREAD, proc))
@@ -214,7 +214,7 @@ class LaunchTests(unittest.TestCase):
         for mode, option, option_named in cases:
             with self.subTest(mode=mode, option=option), \
                     patch.object(server, "read_options", return_value={"codex_sandbox": option}):
-                server.tasks[self.task_id]["permission_mode"] = mode
+                server.state.tasks[self.task_id]["permission_mode"] = mode
                 session, events = self.live_session(), []
                 session.on_event = events.append
                 session.receive({"id": 7, "method": "mcpServer/elicitation/request", "params": {
@@ -261,19 +261,19 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(self.switch({"enabled": True, "confirm": full_access.WARNING_ID}).status_code, 200)
         self.assertEqual(self.choose("full-access").status_code, 200)
         self.assertEqual(self.switch({"enabled": False}).status_code, 200)
-        self.assertEqual(server.tasks[self.task_id]["permission_mode"], "default")
-        server.tasks[self.task_id]["permission_mode"] = "full-access"  # As a chat saved before the switch went off.
+        self.assertEqual(server.state.tasks[self.task_id]["permission_mode"], "default")
+        server.state.tasks[self.task_id]["permission_mode"] = "full-access"  # As a chat saved before the switch went off.
         self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
 
     def test_scheduled_work_runs_with_default(self):
-        server.tasks[self.task_id]["task_source"] = "schedule"
-        server.tasks[self.task_id]["permission_mode"] = "auto-review"
+        server.state.tasks[self.task_id]["task_source"] = "schedule"
+        server.state.tasks[self.task_id]["permission_mode"] = "auto-review"
         self.assertEqual(self.launch()[0], EXPECTED_MODES["default"])
 
     def run_schedule(self, mode, chat_id=""):
         """Start a scheduled run in this mode, in a chat of its own or as the next exchange of chat_id."""
         worker = server.schedule_service.worker
-        with patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)), \
+        with patch.object(worker, "read_options", return_value=dict(server.state.default_options)), \
                 patch.object(worker, "start_background_task"), \
                 patch.object(worker, "session_available", return_value=True):
             placed = server.schedule_service.runner.submit(
@@ -283,7 +283,7 @@ class LaunchTests(unittest.TestCase):
 
     def finish(self):
         server.update_task(self.task_id, status="completed", session_id=attachments.SESSION_ID)
-        server.active_task_runners.discard(self.task_id)
+        server.state.active_task_runners.discard(self.task_id)
 
     def send_in_shown_mode(self):
         """Send a message as the page does, with the mode the chat shows; return that mode."""
@@ -300,8 +300,8 @@ class LaunchTests(unittest.TestCase):
         for schedule_mode in EXPECTED_MODES:
             for pick in (None, *EXPECTED_MODES):
                 with self.subTest(schedule=schedule_mode, pick=pick):
-                    server.tasks.clear()
-                    server.active_task_runners.clear()
+                    server.state.tasks.clear()
+                    server.state.active_task_runners.clear()
                     self.run_schedule(schedule_mode)
                     self.assertEqual(self.launch()[0], EXPECTED_MODES[schedule_mode])
                     self.finish()

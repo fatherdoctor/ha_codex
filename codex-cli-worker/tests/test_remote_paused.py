@@ -97,14 +97,15 @@ class RemoteCase(unittest.TestCase):
     """A worker on temporary folders, with a new host on FakeCodex in the place of the real one."""
 
     def setUp(self) -> None:
-        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
         self.enterContext(patch.object(server, "begin_shared_handoff"))  # FakeCodex has no page socket.
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(isolated_app_folders(server, self.base))
         (self.base / "media").mkdir()
-        self.enterContext(patch.dict(server.working_folder_choice, {"folder": None}))
+        self.enterContext(patch.dict(server.state.working_folder_choice, {"folder": None}))
         self.enterContext(patch.multiple(
-            server, MEDIA_ROOT=self.base / "media", CODEX_WORKDIR=self.base / "media" / ".agents" / "codex"))
+            server.paths, media_root=self.base / "media", codex_workdir=self.base / "media" / ".agents" / "codex"))
         self.enterContext(patch.object(remote_host, "socket_folder", return_value=self.base / "socket"))
         self.enterContext(patch.object(server, "api_token", return_value="fixture"))
         self.codex = FakeCodex()
@@ -185,10 +186,12 @@ class SignOutTests(RemoteCase):
             stopped_first.append(stop in self.codex.commands)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        with patch.multiple(server, active_task_id=lambda: None, auth_status_payload=lambda: {}, auth_state={},
-                            auth_process=None, codex_login_status=lambda: {"status_ok": False},
+        with patch.multiple(server, active_task_id=lambda: None, auth_status_payload=lambda: {},
+                            codex_login_status=lambda: {"status_ok": False},
                             dismiss_persistent_notification=MagicMock(), forget_default_model=MagicMock(),
                             notify=MagicMock(), refresh_usage_status_async=MagicMock()), \
+                patch.object(server.state, "auth_process", None), \
+                patch.object(server.state, "auth_state", {}), \
                 patch.object(server.subprocess, "run", side_effect=codex_logout), \
                 contextlib.redirect_stdout(io.StringIO()):
             reply = server.logout_codex()
@@ -228,21 +231,21 @@ class ConfigTests(RemoteCase):
 
     def written(self, **options) -> tuple[str, dict]:
         """Run the start's file step with these options; return config.toml as text and as TOML."""
-        with patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, **options}):
+        with patch.object(server, "read_options", return_value={**server.state.default_options, **options}):
             server.ensure_runtime_files()
-        text = server.CODEX_CONFIG_PATH.read_text(encoding="utf-8")
+        text = server.paths.codex_config_path.read_text(encoding="utf-8")
         return text, tomllib.loads(text)
 
     def test_the_folders_of_the_socket_exist_and_are_private(self) -> None:
         self.written()
-        for folder in (server.CODEX_HOME / "app-server-control", self.base / "socket"):
+        for folder in (server.paths.codex_home / "app-server-control", self.base / "socket"):
             with self.subTest(folder=folder.name):
                 self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
 
     def test_the_writable_folders_are_the_pages_and_the_memory(self) -> None:
         _, config = self.written()
         roots = config["sandbox_workspace_write"]["writable_roots"]
-        self.assertEqual(roots, [*server.TASK_WRITABLE_ROOTS, str(server.memory_home.home(server.CONFIG_ROOT))])
+        self.assertEqual(roots, [*server.TASK_WRITABLE_ROOTS, str(server.memory_home.home(server.paths.config_root))])
         self.assertLessEqual({"/homeassistant", "/share"}, set(roots))
 
     def test_a_folder_with_any_letters_leaves_the_file_readable(self) -> None:
@@ -273,7 +276,7 @@ class ConfigTests(RemoteCase):
                 with self.subTest(version=version, home_assistant_mcp=enabled), \
                         patch.dict(server.os.environ, {"ADDON_VERSION": version}):
                     options = {HOUSE_ACCESS[0]: value, "home_assistant_mcp": enabled}
-                    with patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, **options}):
+                    with patch.object(server, "read_options", return_value={**server.state.default_options, **options}):
                         page = page_server_settings()
                     text, config = self.written(**options)
                     self.assertEqual(flat_servers(config), {
@@ -345,7 +348,7 @@ class SharedToolTests(RemoteCase):
             with self.assertRaises(Prepared):
                 server.prepare_exchange(task, prompt, thread, reply)
             session = server.create_approval_session(
-                task, MagicMock(), prompt, self.base / "final", thread, {"session_id": thread}, server.DEFAULT_OPTIONS,
+                task, MagicMock(), prompt, self.base / "final", thread, {"session_id": thread}, server.state.default_options,
             )
             session.on_event({"type": "thread.started", "thread_id": thread})
             check("page turn", True)
@@ -377,7 +380,7 @@ class EnvironmentTests(RemoteCase):
         for name, start in starts.items():
             with self.subTest(name), patch.object(server.subprocess, "Popen") as popen, \
                     patch.object(server, "codex_env", return_value={"HOME": "/data"}), \
-                    patch.object(server, "write_task_log"), patch.dict(server.running_processes):
+                    patch.object(server, "write_task_log"), patch.dict(server.state.running_processes):
                 start()
                 self.assertEqual(popen.call_args.kwargs["env"], {"HOME": "/data", server.NO_REMOTE_CONTROL_ENV: "1"})
 
@@ -470,7 +473,7 @@ class RouteTests(RemoteCase):
         )
         picture = {"attachment_id": "a" * 32, "kind": "image", "path": "lamp.png"}
         for index, (name, request, person, held, stop_code, status) in enumerate(cases):
-            with self.subTest(name), own_runners(server), patch.dict(server.tasks, clear=True), \
+            with self.subTest(name), own_runners(server), patch.dict(server.state.tasks, clear=True), \
                     patch.object(server, "cleanup_backups"):
                 host = self.new_host(True, stop_code)
                 self.admin.return_value = person
@@ -497,7 +500,7 @@ class RouteTests(RemoteCase):
                         answer.set()
                         self.wait_for_state(host, "ready")
                         self.assertEqual(ran, [((task_id, "first", "session", "kept"), [stop])])
-                        turns = server.tasks[task_id]["turns"]
+                        turns = server.state.tasks[task_id]["turns"]
                         self.assertEqual([turn["message"] for turn in turns], ["first", "kept"])
                         self.assertEqual(turns[-1]["prompt_attachments"], [picture])
                         self.assertIn("cut off for", " ".join(host.snapshot()["log"]))
@@ -505,7 +508,7 @@ class RouteTests(RemoteCase):
                         self.assertEqual(reply.get_json()["error"], server.PHONE_NOT_STOPPED)
                         self.assertEqual(host.snapshot()["state"], "error")
                         self.assertEqual(self.codex.commands, [stop])
-                        self.assertTrue(server.tasks[task_id]["phone_holds_chat"])
+                        self.assertTrue(server.state.tasks[task_id]["phone_holds_chat"])
                     else:
                         self.assertEqual(self.codex.commands, [], "a refused press stops nothing")
                     if status != 200:
@@ -515,7 +518,7 @@ class RouteTests(RemoteCase):
                         if "_run_background_task" in thread.name:
                             thread.join(10)
                 self.assertTrue(host.enabled(), "the saved choice stays")
-                self.assertEqual((server.taken_back, server.active_task_runners), (set(), set()))
+                self.assertEqual((server.state.taken_back, server.state.active_task_runners), (set(), set()))
 
     def test_a_step_that_fails_answers_409_with_its_line(self) -> None:
         host = self.new_host(True, stop_code=1)
@@ -540,7 +543,7 @@ class RouteTests(RemoteCase):
             ("the app starts", True, server.resume_remote_control, None, True),
             ("Full access changed", True, server.restart_remote_control, None, True),
         )
-        options = {**server.DEFAULT_OPTIONS, "codex_sandbox": "read-only"}
+        options = {**server.state.default_options, "codex_sandbox": "read-only"}
         with patch.object(server, "read_options", return_value=options):
             for name, choice, step, status, choice_after in cases:
                 with self.subTest(name):
@@ -594,16 +597,16 @@ class PhoneHoldsTests(RemoteCase):
                 server.update_task(task_id, title="A chat", status="running",
                                    turns=[{"turn_id": "t1", "created_at": "2026-01-01T00:00:00Z", "message": "first"}])
                 if cancelled:
-                    server.tasks[task_id]["cancellation_requested"] = True
+                    server.state.tasks[task_id]["cancellation_requested"] = True
                 with patch.object(server, "record_diagnostic") as diag, patch.object(server, "write_task_log") as log:
                     server.fail_phone_holds_chat(task_id, held)
                 # The raw error is noted in diagnostics whatever the race; it is kept in the task log, never shown.
                 diag.assert_called_once_with("event", task_id, {"kind": "error", "type": "RuntimeError"})
                 if cancelled:
                     log.assert_not_called()
-                    self.assertEqual(server.tasks[task_id]["status"], "running", "cancellation won the race")
+                    self.assertEqual(server.state.tasks[task_id]["status"], "running", "cancellation won the race")
                 else:
-                    task = server.tasks[task_id]
+                    task = server.state.tasks[task_id]
                     self.assertEqual(task["status"], "failed")
                     self.assertEqual(task["summary"], server.PHONE_HAS_CHAT)
                     self.assertTrue(task["phone_holds_chat"])
@@ -620,11 +623,11 @@ class PhoneHoldsTests(RemoteCase):
         task_id = "held-open"
         server.update_task(task_id, title="A chat", status="failed", phone_holds_chat=True,
                            turns=[{"turn_id": "t1", "created_at": "2026-01-01T00:00:00Z", "message": "first"}])
-        self.assertTrue(server.tasks[task_id]["phone_holds_chat"])
+        self.assertTrue(server.state.tasks[task_id]["phone_holds_chat"])
         turn = {"turn_id": "t2", "created_at": "2026-01-02T00:00:00Z", "message": "take it back"}
-        server.open_turn(task_id, server.tasks[task_id], turn, {})
-        self.assertFalse(server.tasks[task_id]["phone_holds_chat"])
-        self.assertEqual(server.tasks[task_id]["status"], "queued")
+        server.open_turn(task_id, server.state.tasks[task_id], turn, {})
+        self.assertFalse(server.state.tasks[task_id]["phone_holds_chat"])
+        self.assertEqual(server.state.tasks[task_id]["status"], "queued")
 
     def test_the_live_process_tells_a_phone_held_thread_apart_from_another_failure(self) -> None:
         """An active-writer error means the phone holds the chat, so run_task records the sentence; any other failure
@@ -633,8 +636,8 @@ class PhoneHoldsTests(RemoteCase):
                                      ("thread/start failed", False)):
             with self.subTest(message=message):
                 error = codex_host.HostError(message)
-                with patch.object(server.live_codex, "ready_for_message", return_value=True), \
-                     patch.object(server.live_codex, "follow", side_effect=error), \
+                with patch.object(server.state.live_codex, "ready_for_message", return_value=True), \
+                     patch.object(server.state.live_codex, "follow", side_effect=error), \
                      patch.object(server, "write_task_log"):
                     if phone_holds:
                         with self.assertRaises(server.PhoneHolds):

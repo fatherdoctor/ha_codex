@@ -51,24 +51,24 @@ class MissingFolders(unittest.TestCase):
             task_root = root / "tasks"
             for name, value in (("tasks", {}), ("task_activity", {}),
                                 ("message_queue", [])):
-                stack.enter_context(patch.object(server, name, value))
+                stack.enter_context(patch.object(server.state, name, value))
             stack.enter_context(own_runners(server))
             stack.enter_context(patch.object(server, "task_root", return_value=task_root))
-            stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
+            stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
             stack.enter_context(patch.object(server, "read_options", return_value={}))
             stack.enter_context(patch.object(server, "scheduled_chat_activity", return_value={}))
             empty = "20270301T000000Z-aaaaaaaa"
             missing = "20270302T000000Z-bbbbbbbb"
             warned = {retention.WARNED_SINCE: (NOW - timedelta(days=9)).isoformat()}
-            server.tasks.update({empty: chat(empty, 20, **warned), missing: chat(missing, 19, **warned)})
+            server.state.tasks.update({empty: chat(empty, 20, **warned), missing: chat(missing, 19, **warned)})
             (task_root / empty).mkdir(parents=True)
             self.assertFalse((task_root / missing).exists())
             # The app was on until now, so no wait after a long stop begins.
-            (server.DATA_ROOT / "chat_retention.json").write_text(
+            (server.paths.data_root / "chat_retention.json").write_text(
                 json.dumps({"last_pass": NOW.timestamp() - 3600}), encoding="utf-8")
             self.assertEqual(server.delete_expired_chats(NOW.timestamp()), [empty, missing])
             self.assertFalse((task_root / empty).exists())
-            self.assertEqual(server.tasks, {})
+            self.assertEqual(server.state.tasks, {})
 
 
 if __name__ == "__main__":

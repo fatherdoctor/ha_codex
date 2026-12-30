@@ -14,7 +14,7 @@ class ParityTests(unittest.TestCase):
     def test_category_settings_removed(self):
         import yaml
         config = yaml.safe_load((ROOT / 'config.yaml').read_text())
-        for options in (config['options'], config['schema'], server.DEFAULT_OPTIONS):
+        for options in (config['options'], config['schema'], server.state.default_options):
             self.assertNotIn('refuse_categories', options)
         self.assertNotIn('refuse_categories', (ROOT / 'translations/en.yaml').read_text())
 
@@ -36,7 +36,7 @@ class DeviceCommandSpeedTests(unittest.TestCase):
         import os
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / 'AGENTS.md'
-            with patch.object(server, 'AGENTS_PATH', target):
+            with patch.object(server.paths, 'agents_path', target):
                 self.assertIn(f'There is no {target} now', server.exchange_info('chat', None)['owner_instructions'])
                 target.write_text('Synthetic owner rules')
                 os.utime(target, (1_800_000_000, 1_800_000_000))

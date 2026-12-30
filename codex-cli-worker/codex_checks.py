@@ -17,6 +17,9 @@ import github_mcp
 import hass_mcp
 import policy as protected_policy
 import scheduling
+from worker_constants import (
+    CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS, DIAGNOSTIC_ERROR_MAX_CHARS, RUNTIME_PROBE_TIMEOUT_SECONDS,
+)
 
 # Each tool is bounded by its own rules (see docs/app-reference.md): a proposal stays disabled until the
 # owner approves it on the page, and the list leaves out each schedule's chat and model.
@@ -31,9 +34,6 @@ class CodexChecks:
         self,
         *,
         codex_binary: Callable[[], str],
-        diagnostic_error_max_chars: Callable[[], int],
-        runtime_probe_timeout_seconds: Callable[[], int],
-        codex_sandbox_probe_timeout_seconds: Callable[[], int],
         redact: Callable[[str], str],
         codex_workdir: Callable[[], str],
         codex_env: Callable[[], dict[str, str]],
@@ -44,9 +44,6 @@ class CodexChecks:
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._codex_binary = codex_binary
-        self._diagnostic_error_max_chars = diagnostic_error_max_chars
-        self._runtime_probe_timeout_seconds = runtime_probe_timeout_seconds
-        self._codex_sandbox_probe_timeout_seconds = codex_sandbox_probe_timeout_seconds
         self._redact = redact
         self._codex_workdir = codex_workdir
         self._codex_env = codex_env
@@ -68,7 +65,7 @@ class CodexChecks:
     def _diagnostic_error(self, value: Any) -> str:
         """Return a short, redacted single-line diagnostic message."""
         text = " ".join(str(value or "").strip().split())
-        return self._redact(text)[:self._diagnostic_error_max_chars()]
+        return self._redact(text)[:DIAGNOSTIC_ERROR_MAX_CHARS]
 
     def codex_version_status(self) -> dict[str, str]:
         """Return the pinned Codex version without using authentication or quota."""
@@ -80,7 +77,7 @@ class CodexChecks:
                 [codex, "--version"],
                 capture_output=True,
                 text=True,
-                timeout=self._runtime_probe_timeout_seconds(),
+                timeout=RUNTIME_PROBE_TIMEOUT_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -123,7 +120,7 @@ class CodexChecks:
                 text=True,
                 # Undecodable CLI output must not raise out of a readiness check.
                 errors="replace",
-                timeout=self._codex_sandbox_probe_timeout_seconds(),
+                timeout=CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -156,7 +153,7 @@ class CodexChecks:
                 args,
                 capture_output=True,
                 text=True,
-                timeout=self._runtime_probe_timeout_seconds(),
+                timeout=RUNTIME_PROBE_TIMEOUT_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired:

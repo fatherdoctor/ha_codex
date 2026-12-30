@@ -45,7 +45,7 @@ class ListZoneTests(unittest.TestCase):
     request_owner = fixtures.SchedulingApiTests.request_owner
 
     def thread(self):
-        server.tasks[CHAT] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        server.state.tasks[CHAT] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         return fixtures.open_exchange(self, CHAT)
 
     def call(self, operation, arguments, thread):

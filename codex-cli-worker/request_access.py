@@ -16,6 +16,8 @@ from typing import Any, Callable
 from flask import jsonify, request
 
 import ha_client
+from worker_constants import ADMIN_CACHE_SECONDS
+from worker_state import WorkerState
 
 UNVERIFIED_ACCOUNT = "Home Assistant could not verify your account. Reopen Codex through Home Assistant, then try again."
 
@@ -23,29 +25,24 @@ UNVERIFIED_ACCOUNT = "Home Assistant could not verify your account. Reopen Codex
 class RequestAccess:
     """The door checks of the worker: require_auth and require_ingress wrap a route, ingress_admin names the person."""
 
-    def __init__(self, ingress_proxy_ip: Callable[[], str], api_token: Callable[[], str],
+    def __init__(self, state: WorkerState,
+                 ingress_proxy_ip: Callable[[], str],
+                 api_token: Callable[[], str],
                  ha_token: Callable[[], str],
-                 admin_cache: Callable[[], dict[str, tuple[float, dict[str, str]]]],
-                 admin_cache_lock: Callable[[], Any],
                  lookup_ha_users: Callable[[], list[dict[str, Any]]],
                  is_ingress_request: Callable[[], bool],
-                 integration_state: Callable[[], dict[str, Any]],
-                 admin_cache_seconds: Callable[[], int],
                  monotonic: Callable[[], float]) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call.
 
         The two callables that name a moved check (lookup_ha_users, is_ingress_request) are kept under their own
         attribute names, because the class holds the checks themselves as methods of those names.
         """
+        self._state = state
         self.ingress_proxy_ip = ingress_proxy_ip
         self.api_token = api_token
         self.ha_token = ha_token
-        self.admin_cache = admin_cache
-        self.admin_cache_lock = admin_cache_lock
         self.ha_users = lookup_ha_users
         self.ingress = is_ingress_request
-        self.integration_state = integration_state
-        self.admin_cache_seconds = admin_cache_seconds
         self.monotonic = monotonic
 
     def require_auth(self, func):
@@ -65,7 +62,7 @@ class RequestAccess:
             if not hmac.compare_digest(supplied, expected):
                 return jsonify({"ok": False, "error": "unauthorized"}), 401
             # Only the Codex integration holds the token; the web UI comes through Ingress.
-            self.integration_state()["seen"] = self.monotonic()
+            self._state.integration_state["seen"] = self.monotonic()
             return func(*args, **kwargs)
 
         return wrapper
@@ -110,10 +107,10 @@ class RequestAccess:
         if not user_id:
             return None, UNVERIFIED_ACCOUNT
         now = self.monotonic()
-        with self.admin_cache_lock():
-            cache = self.admin_cache()
+        with self._state.admin_cache_lock:
+            cache = self._state.admin_cache
             cached = cache.get(user_id)
-            if cached and now - cached[0] < self.admin_cache_seconds():
+            if cached and now - cached[0] < ADMIN_CACHE_SECONDS:
                 return dict(cached[1]), ""
         try:
             users = self.ha_users()
@@ -125,8 +122,8 @@ class RequestAccess:
                 or "system-admin" not in (user.get("group_ids") or [])):
             return None, f"Only a Home Assistant administrator can {action}."
         identity = {"user_id": user_id, "name": str(user.get("name") or request.headers.get("X-Remote-User-Display-Name") or "")}
-        with self.admin_cache_lock():
-            self.admin_cache()[user_id] = (now, identity)
+        with self._state.admin_cache_lock:
+            self._state.admin_cache[user_id] = (now, identity)
         return dict(identity), ""
 
     def require_ingress(self, func):

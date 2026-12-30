@@ -304,7 +304,7 @@ class QuestionRouteTests(unittest.TestCase):
         self.approval_id = self.saved()["approval_id"]
 
     def saved(self):
-        return server.tasks["task"]["approvals"][-1]
+        return server.state.tasks["task"]["approvals"][-1]
 
     def test_only_a_good_answer_of_an_administrator_reaches_codex(self):
         good = {"decision": "answer", "turn_id": "worker-turn", "content": GOOD}
@@ -324,7 +324,7 @@ class QuestionRouteTests(unittest.TestCase):
         self.assertEqual(self.writer.messages(), [
             {"id": 11, "result": {"action": "accept", "content": GOOD, "_meta": None}}])
         self.assertEqual(self.saved()["status"], "allowed")
-        self.assertEqual(server.tasks["task"]["approval_counts"]["other"], 1)
+        self.assertEqual(server.state.tasks["task"]["approval_counts"]["other"], 1)
 
     def test_the_notice_names_a_question(self):
         with patch.object(server, "notify") as notify:
