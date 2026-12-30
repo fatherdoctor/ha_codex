@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import socket
@@ -392,6 +393,10 @@ class GoneSocketTests(unittest.TestCase):
     """A host whose socket refuses the connection, or is gone, is looked at at once and started again."""
 
     def test_the_probe_tells_a_socket_that_listens_from_one_that_does_not(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # The Home Assistant test plugin blocks sockets: allow the Unix socket only, the network stays blocked.
+            import pytest_socket
+            pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
         folder = tempfile.TemporaryDirectory(dir="/tmp")  # A short path: a socket's name has a small limit.
         self.addCleanup(folder.cleanup)
         listening, closed = Path(folder.name) / "listening.sock", Path(folder.name) / "closed.sock"
