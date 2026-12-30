@@ -206,6 +206,10 @@ class ReplacedNameTests(unittest.TestCase):
                                 stack.enter_context(patch.object(server.paths, name.lower(), replacement))
                             elif name == "working_folder_choice":
                                 stack.enter_context(patch.object(server.state, name, replacement))
+                            elif name in ("data_mcp_args", "scheduling_mcp_args", "github_mcp_args"):
+                                stack.enter_context(patch.object(server.start_files, name, replacement))
+                            elif name in ("task_root", "codex_workdir", "builtin_instructions", "relay_writable_roots"):
+                                stack.enter_context(patch.object(server.start_files_engine, name, replacement))
                             else:
                                 stack.enter_context(patch.object(server, name, replacement))
                         self.assertEqual(call(), expected)

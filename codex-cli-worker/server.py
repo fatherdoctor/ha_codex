@@ -90,10 +90,10 @@ from interaction_diagnostics import RollingDiagnostics
 from exchange_wait import reap_approval_process, stall_summary, terminate_and_reap_process, wait_for_exchange
 from turn_answer import apply_status_calls, end_without_question, parse_final
 from app_paths import OLD_CONFIG_ROOT
-from start_files import OLD_CONTROL_FOLDER_NAME, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles  # noqa: F401
+from start_files import OLD_CONTROL_FOLDER_NAME, SCHEDULING_TOOLS, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles, open_plain_file  # noqa: F401
 from notices import (GITHUB_WAITS, MOBILE_APP_NOTIFY_PREFIX, NEEDS_YES_MAX,  # noqa: F401
                      PERMISSION_REASON_MAX, WAIT_NOTIFY_PREFIX, Notices)
-from codex_checks import SCHEDULING_TOOLS, CodexChecks  # noqa: F401
+from codex_checks import CodexChecks
 from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIONS_CHANGED,  # noqa: F401
                        RULES_POINTER, SCHEDULING_PARAGRAPH, SESSION_EXCHANGE_KEYS, UNATTENDED_NOTE,
                        RunWords, SessionDetails)
@@ -110,7 +110,6 @@ from message_session_parts import MessageSessionParts  # noqa: F401
 from message_stop import MessageStop  # noqa: F401
 from message_run import Cancelled, LaunchRefused, MessageRun, PhoneHolds, PreparedExchange  # noqa: F401
 from message_queue import MessageQueue  # noqa: F401
-import worker_constants
 from worker_constants import (  # noqa: F401
     ACTIVITY_FILE, ACTIVITY_LIMIT_NOTE, ACTIVITY_OUTPUT_MAX, AGENTS_MAX_BYTES, ANSI_RE, AUTH_NOTIFY_ID,
     BACKUP_ARTIFACTS, BACKUP_DIR, BASELINE_FILE, CANCELLED_TASK_SUMMARY, CHAT_FILES_DIR, CHAT_FILES_LIST_MAX,
@@ -192,7 +191,8 @@ INGRESS_PROXY_IP = "172.30.32.2"
 app = Flask(__name__, static_folder=str(paths.web_root / "assets"), static_url_path="/assets")
 app.config["MAX_CONTENT_LENGTH"] = REQUEST_MAX_BYTES
 # The folders and start files (start_files.py). Each reader reads the name in server.py at the moment of the call,
-# so a test that replaces a name on server reaches the moved code too.
+# so a test that replaces a name on server reaches the moved code too. What start_files.py defines itself, a test
+# replaces there or on this instance.
 start_files_engine = StartFiles(
     paths=paths,
     state=state,
@@ -203,13 +203,7 @@ start_files_engine = StartFiles(
     set_api_token=lambda token: set_api_token(token),
     make_remote_host=lambda: make_remote_host(),
     github_service=lambda: github_service,
-    builtin_instructions=lambda: builtin_instructions(),
-    data_mcp_args=lambda: data_mcp_args(),
-    scheduling_mcp_args=lambda: scheduling_mcp_args(),
-    github_mcp_args=lambda: github_mcp_args(),
-    relay_writable_roots=lambda: relay_writable_roots(),
-    task_root_fn=lambda: task_root(),
-    codex_workdir_fn=lambda: codex_workdir(),
+    builtin_instructions_text=lambda: BUILTIN_INSTRUCTIONS,
 )
 task_root = start_files_engine.task_root
 old_task_roots = start_files_engine.old_task_roots
@@ -218,7 +212,6 @@ _is_task_entry = start_files_engine._is_task_entry
 migrate_task_folders = start_files_engine.migrate_task_folders
 retire_public_sign_in_images = start_files_engine.retire_public_sign_in_images
 retire_old_control_folder = start_files_engine.retire_old_control_folder
-open_plain_file = start_files_engine.open_plain_file
 read_agents_file = start_files_engine.read_agents_file
 write_agents_file = start_files_engine.write_agents_file
 write_starter_agents_file = start_files_engine.write_starter_agents_file
@@ -239,6 +232,8 @@ is_plain_folder = start_files_engine.is_plain_folder
 working_folder = start_files_engine.working_folder
 codex_workdir = start_files_engine.codex_workdir
 task_writable_roots = start_files_engine.task_writable_roots
+relay_writable_roots = start_files_engine.relay_writable_roots
+builtin_instructions = start_files_engine.builtin_instructions
 write_git_identity_defaults = start_files_engine.write_git_identity_defaults
 ensure_runtime_files = start_files_engine.ensure_runtime_files
 runtime_config_text = start_files_engine.runtime_config_text
@@ -446,7 +441,7 @@ task_mode_settings = model_settings_engine.task_mode_settings
 latest_execution = model_settings_engine.latest_execution
 
 
-# The Codex binary, version, and sandbox checks plus MCP launch arguments (codex_checks.py).
+# The Codex binary, version, and sandbox checks (codex_checks.py), and the MCP launch arguments (start_files.py).
 codex_checks_engine = CodexChecks(
     codex_binary=lambda: CODEX_BINARY,
     redact=lambda text: redact(text),
@@ -454,9 +449,6 @@ codex_checks_engine = CodexChecks(
     codex_env=lambda: codex_env(),
     read_options=lambda: read_options(),
     utc_now=lambda: utc_now(),
-    codex_binary_path_fn=lambda: codex_binary_path(),
-    bubblewrap_probe_fn=lambda binary, mount_proc=False, codex_mode=None: _bubblewrap_probe(
-        binary, mount_proc=mount_proc, codex_mode=codex_mode),
 )
 codex_binary_path = codex_checks_engine.codex_binary_path
 _diagnostic_error = codex_checks_engine._diagnostic_error
@@ -464,9 +456,9 @@ codex_version_status = codex_checks_engine.codex_version_status
 _codex_sandbox_probe = codex_checks_engine._codex_sandbox_probe
 _bubblewrap_probe = codex_checks_engine._bubblewrap_probe
 sandbox_readiness = codex_checks_engine.sandbox_readiness
-data_mcp_args = codex_checks_engine.data_mcp_args
-scheduling_mcp_args = codex_checks_engine.scheduling_mcp_args
-github_mcp_args = codex_checks_engine.github_mcp_args
+data_mcp_args = start_files.data_mcp_args
+scheduling_mcp_args = start_files.scheduling_mcp_args
+github_mcp_args = start_files.github_mcp_args
 
 
 def api_token() -> str:
@@ -871,12 +863,10 @@ If these tools are not available, ask your question or explain the failure in yo
 run_words_engine = RunWords(
     paths=paths,
     state=state,
+    start_files=start_files_engine,
     attachment_base=lambda task_id, attachment: attachment_base(task_id, attachment),
     old_config_root=lambda: OLD_CONFIG_ROOT,
     page_instructions_template=lambda: _PAGE_INSTRUCTIONS_TEMPLATE,
-    builtin_instructions_text=lambda: BUILTIN_INSTRUCTIONS,
-    working_folder=lambda: working_folder(),
-    open_plain_file=lambda path: open_plain_file(path),
     chat_files_dir=lambda task_id: chat_files_dir(task_id),
     private_writable_root=lambda folder: private_writable_root(folder),
     ha_docs=lambda: ha_docs,
@@ -894,7 +884,6 @@ _image_attachment_note = run_words_engine._image_attachment_note
 attached_image_note = run_words_engine.attached_image_note
 backup_instructions = run_words_engine.backup_instructions
 old_config_note = run_words_engine.old_config_note
-builtin_instructions = run_words_engine.builtin_instructions
 with_builtin_instructions = run_words_engine.with_builtin_instructions
 build_page_instructions = run_words_engine.build_page_instructions
 rules_stamp = run_words_engine.rules_stamp
@@ -1587,7 +1576,6 @@ control_routes_engine = ControlRoutes(
     requests_module=lambda: requests,
     socket_module=lambda: socket,
     time_module=lambda: time,
-    task_writable_roots=lambda: task_writable_roots(),
     codex_env=lambda: codex_env(),
     read_options=lambda: read_options(),
     codex_login_status=lambda: codex_login_status(),
@@ -1637,7 +1625,6 @@ control_routes_engine = ControlRoutes(
     restart_host_when_idle_fn=lambda *args, **kwargs: restart_host_when_idle(*args, **kwargs),
     schedule_timezone_fn=lambda: schedule_timezone(),
 )
-relay_writable_roots = control_routes_engine.relay_writable_roots
 relay_writable_roots_args = control_routes_engine.relay_writable_roots_args
 remote_host_env = control_routes_engine.remote_host_env
 house_zone = control_routes_engine.house_zone

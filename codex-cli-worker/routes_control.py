@@ -49,7 +49,6 @@ class ControlRoutes:
         requests_module: Callable[[], Any],
         socket_module: Callable[[], Any],
         time_module: Callable[[], Any],
-        task_writable_roots: Callable[[], list[str]],
         codex_env: Callable[[], dict[str, str]],
         read_options: Callable[[], dict[str, Any]],
         codex_login_status: Callable[[], dict[str, Any]],
@@ -111,7 +110,6 @@ class ControlRoutes:
         self._requests = requests_module
         self._socket = socket_module
         self._time = time_module
-        self._task_writable_roots = task_writable_roots
         self._codex_env = codex_env
         self._read_options = read_options
         self._codex_login_status = codex_login_status
@@ -175,14 +173,6 @@ class ControlRoutes:
         for rule, endpoint, view, methods, needs_ingress in routes:
             wrapped = auth(ingress(view)) if needs_ingress else auth(view)
             app.add_url_rule(rule, endpoint, wrapped, methods=methods)
-
-    def relay_writable_roots(self) -> list[str]:
-        """Return the chat page's writable folders for a chat from the ChatGPT app, the memory folder last.
-
-        The page sends task_writable_roots() with each turn; a chat from the app has only the process's config. Without
-        these folders it may write only its start folder (codex_workdir) and asks before each change in CONFIG_ROOT.
-        """
-        return [*self._task_writable_roots(), *memory_home.root(self._paths.config_root)]
 
     def relay_writable_roots_args(self) -> list[str]:
         """Return relay_writable_roots() as command line options; the terminal's Codex takes them at its start."""
