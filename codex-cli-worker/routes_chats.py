@@ -450,15 +450,16 @@ class ChatRoutes:
         return jsonify({"ok": True, "task_id": task_id, "deleted": True})
 
     def create_task(self) -> Response:
-        """Start a new chat from a prompt, with its settings and attached images.
+        """Start a new chat from a prompt, with its settings and attached files.
 
+        The prompt may be empty when at least one valid file comes with it; the first file's name is then the title.
         When every place is taken (full_locked), the message waits with `queue` and is refused without it.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
             return jsonify({"ok": False, "error": "prompt must be text"}), 400
         prompt = payload["prompt"].strip()
-        if not prompt:
+        if not prompt and not payload.get("attachments"):  # _parse_uploads refuses anything but valid files below.
             return jsonify({"ok": False, "error": "prompt is required"}), 400
         try:
             if self._parse_command(payload):
@@ -471,6 +472,9 @@ class ChatRoutes:
             return jsonify({"ok": False, "error": str(exc)}), 400
         task_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
         title = str(payload.get("title") or prompt[:80])
+        if not title:
+            file_name = str(uploads[0][0] or "").replace("\\", "/").rsplit("/", 1)[-1]
+            title = " ".join(file_name.split())[:80] or "Attached file"
         turn = self._new_turn(prompt)
         turn["permission_mode"] = permission_mode
         turn["execution_settings"] = execution

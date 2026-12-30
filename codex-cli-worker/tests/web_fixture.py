@@ -240,6 +240,8 @@ def main():
             def run():
                 """Play the worker's and Codex's steps for one exchange, then finish it."""
                 server.update_task(task_id, status="running", started_at=server.utc_now())
+                # Codex saves the session of a run. The invented chats share one, and a deleted chat takes it along.
+                (sessions / f"rollout-preview-{session_id}.jsonl").write_text("{}\n")
                 server.start_activity(task_id, server.state.tasks[task_id].get("current_turn_id") or "")
                 # The worker's own step comes first, as in a real run.
                 server.start_phase(task_id, "launch", "Starting Codex")

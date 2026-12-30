@@ -678,10 +678,10 @@ async function acceptFiles(fileList) {
   try {
     await addUploads(fileList);
   } catch (error) {
-    console.error("Attaching images failed", error);
+    console.error("Attaching files failed", error);
     showError(
       new Error(
-        `Could not attach the image: ${String(error?.message || error)}`,
+        `Could not attach the file: ${String(error?.message || error)}`,
       ),
     );
   }
@@ -716,7 +716,10 @@ $("composer").addEventListener("drop", (event) => {
   $("composer").classList.remove("dropping");
   if (!event.dataTransfer?.files?.length) return;
   event.preventDefault();
-  acceptFiles(event.dataTransfer.files);
+  const files = [...event.dataTransfer.files];
+  // Marked like the files of the document picker (studio.js); prepareUpload tells a document from a picture.
+  for (const file of files) file.droppedUpload = true;
+  acceptFiles(files);
 });
 $("message").addEventListener("input", () => {
   resizeInput();

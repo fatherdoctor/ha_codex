@@ -261,8 +261,10 @@ function controls() {
     waiting ||
     // A running task can take a message before its session is saved.
     (state.id !== null && !taskActive() && !task?.can_continue);
+  // A prepared file goes out without a text too. The browser itself refuses an empty box that is required.
+  $("message").required = !state.files.length;
   $("send").disabled =
-    blocked || preparingCount(state.files) > 0 || !$("message").value.trim();
+    blocked || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
   for (const button of document.querySelectorAll("#messages .choice"))
     button.disabled = lost || blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
@@ -375,7 +377,8 @@ function renderRow(chat, queued = null) {
     textNode(
       "span",
       queued
-        ? markdownPlain(queued.message) || queued.message
+        ? markdownPlain(queued.message) || queued.message ||
+            (queued.prompt_attachments || []).map((file) => file.name).join(", ")
         : chat.permission_required ? "Waiting for your permission" : markdownPlain(chat.summary || chat.question) ||
             labels[chat.status] ||
             chat.status,
