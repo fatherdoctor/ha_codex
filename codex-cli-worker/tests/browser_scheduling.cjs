@@ -155,10 +155,8 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
 
       // More options: the name, the model, the permissions and a new chat for each run go with the save.
       await openFromTitle();
-      assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to this chat');
       await openMore();
       await page.locator('#schedule-chat').selectOption('');
-      assert.equal(await page.locator('#schedule-answers').textContent(),'Each run opens a new chat');
       await page.locator('#schedule-model').selectOption({index:1});
       const model=await page.locator('#schedule-model').inputValue();
       await page.locator('#schedule-mode').selectOption('read-only');
@@ -221,8 +219,28 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       }
       await closeEditor();
 
-      // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
+      // The summary names the destination. With a chat selected, it and More options both say when a run opens a new one.
       await page.route('**/tasks/sample-moved', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-moved',title:'Sample newer chat',turns:[]}}}));
+      const fallback=/cannot continue.*new chat/i;
+      for (const [label,saved,selected,answers,fallsBack] of [
+        ['the current chat',chatId,chatId,'Answers come to this chat',true],
+        ['another chat','sample-moved','sample-moved','Answers come to another chat',true],
+        ['a new chat per run',chatId,'','Each run opens a new chat',false],
+      ]) {
+        schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:saved}];
+        await openFromTitle();
+        if (selected!==saved) { await openMore(); await page.locator('#schedule-chat').selectOption(selected); }
+        assert.equal(await page.locator('#schedule-answers').innerText(),answers,label);
+        const summary=await page.locator('#schedule-answers-note').innerText();
+        assert.equal(fallback.test(summary),fallsBack,`${label}: ${summary}`);
+        assert.doesNotMatch(summary,/never/i,label);
+        await openMore();
+        const details=await page.locator('#schedule-chat-note').innerText();
+        assert.equal(fallback.test(details),fallsBack,`${label}, More options: ${details}`);
+        await closeEditor();
+      }
+
+      // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
       schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:'sample-moved'}];
       await openFromTitle();
       assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to another chat');
