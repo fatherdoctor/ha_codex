@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -74,6 +75,10 @@ class HistoryPeer(SocketPeer):
 
 class RemoteTurnTests(unittest.TestCase):
     def setUp(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # The Home Assistant test plugin blocks sockets: allow the Unix socket only, the network stays blocked.
+            import pytest_socket
+            pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(server.store, "task_dir", return_value=root))
         self.enterContext(patch.multiple(server.paths, data_root=root, task_state_file=root / "task_index.json"))
