@@ -52,6 +52,15 @@ def input_signature(parts):
              "url": part.get("url")} for part in parts if isinstance(part, dict)] if isinstance(parts, list) else None
 
 
+def turn_text(prompt: str, turn: dict[str, Any]) -> str:
+    """Return the text of a turn: the prompt as it is, or with the names of the files when the person typed nothing."""
+    names = [str(item.get("name") or "") for item in turn.get("prompt_attachments") or [] if isinstance(item, dict)]
+    if turn.get("message") or not any(names):
+        return prompt
+    # The prompt can still hold the page's own lines, such as changed permissions; they stay in front.
+    return f"{prompt.rstrip()}\n\nAttached files: {', '.join(filter(None, names))}".lstrip()
+
+
 class AppServerSession(SafetyBlockSession):
     """The worker's exchange: the command on a permission card is masked by command_redact, all other text by redact."""
 
@@ -457,7 +466,7 @@ class MessageSession:
         return self._app_server_session_cls()(
             proc.stdin, lock=self._state.lock, thread_params=thread_params, command=command,
             turn_params=self._command_fields(command, str(latest_turn.get("message") or "")) if command else {
-                         "input": [{"type": "text", "text": prompt},
+                         "input": [{"type": "text", "text": turn_text(prompt, latest_turn)},
                                    *({"type": "localImage", "path": str(path)}
                                      for path in self._prompt_attachment_paths(task_id, latest_turn))],
                          # No outputSchema: the thread stores the answer as plain text, and the status comes from
