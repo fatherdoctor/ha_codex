@@ -12,9 +12,9 @@ Before you start, check [what you need](../../codex-cli-worker/DOCS.md#before-yo
 2. Install and start **Codex for Home Assistant**. When it starts, it copies this matching version of the integration into `custom_components/codex_cli` inside your configuration folder.
 3. Choose **Open Web UI** and sign in to Codex (see [the sign-in steps](../../codex-cli-worker/DOCS.md#install-and-sign-in) and [sign-in prerequisites](../../README.md#sign-in)).
 4. Restart Home Assistant when the notification asks you to.
-5. Under **Settings** > **Devices & services**, open **Discovered: Codex for Home Assistant** and choose **Add** > **Submit**.
+5. Under **Settings** > **Devices & services**, open **Discovered: Codex for Home Assistant** and choose **Add** > **Submit**. The card can take a minute to show after the restart. If it isn't there, choose **Add integration** > **Codex for Home Assistant** on the same page.
 
-If you don't see it discovered, check that the app option **Install the integration** is turned on, look at the app's **Log** tab, and check whether **Codex for Home Assistant** is already in your integrations list (its entry and device are named **Codex**).
+If that doesn't work either, check that the app option **Install the integration** is turned on, look at the app's **Log** tab, and check whether **Codex for Home Assistant** is already in your integrations list (its entry and device are named **Codex**).
 
 ### Installing it yourself
 
