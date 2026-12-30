@@ -225,12 +225,9 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
    [checks after the update](docs/updates-and-rollback.md#after-the-release-the-maintainers-update). Add the result to
    the record. If a check fails, fix it in a new release or [roll back](docs/updates-and-rollback.md).
 
-A rollback is the one exception: `python3 scripts/fork_release.py rollback` restores the app folder of the good
-version under a new version number and does not restore `docs/`, so after a rollback the links of the good version
-are the right ones, and they must not be changed. The good version must be a release whose guide already leads to
-its own version: the rollback restores the app folder of that version, and a version older than the first release
-with the tag links keeps its guide's links to main, which the guide test refuses. The cure is to roll back to a
-version that leads to its own version, never to weaken the test.
+A rollback is the one exception to step 2: `python3 scripts/fork_release.py rollback` restores the app folder of the
+good version under a new version number but not `docs/`, so the links of the good version are then the right ones and
+must not be changed.
 
 ### A beta for the maintainer
 

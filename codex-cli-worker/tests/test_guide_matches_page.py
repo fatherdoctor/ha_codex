@@ -31,12 +31,13 @@ APP_PAGE = WORKER / "README.md"
 ROOT_PAGE = ROOT / "README.md"
 INTEGRATION_PAGE = ROOT / "custom_components" / "codex_cli" / "README.md"
 
-# A link of this repository that names a ref: a page on github.com (blob/<ref>/<path>) or a picture on
-# raw.githubusercontent.com (<ref>/<path>). Links to other sites, the issue form, and the repository itself
-# (https://github.com/fatherdoctor/ha_codex without a ref) are not project links.
+# A link of this repository that names a ref: a page or folder on github.com (blob/<ref>/<path>, and the tree, raw,
+# edit and blame forms) or a picture on raw.githubusercontent.com (<ref>/<path>). Links to other sites, the issue
+# form, and the repository itself (https://github.com/fatherdoctor/ha_codex without a ref) are not project links.
 PROJECT_URL = re.compile(
-    r"https://(?:github\.com/fatherdoctor/ha_codex/blob/|raw\.githubusercontent\.com/fatherdoctor/ha_codex/)"
-    r"(?P<ref>[^/\s)\"#]+)/(?P<path>[^\s)\"#]+)(?:#(?P<anchor>[^\s)\"#]+))?"
+    r"https?://(?:(?:www\.)?github\.com/fatherdoctor/ha_codex/(?:blob|tree|raw|edit|blame)/"
+    r"|raw\.githubusercontent\.com/fatherdoctor/ha_codex/)"
+    r"(?P<ref>[^/\s)\"#]+)(?:/(?P<path>[^\s)\"#]*))?(?:#(?P<anchor>[^\s)\"#]+))?"
 )
 
 # The number of project link rows the two pages hold today: 18 links of the guide, the note's own link, and the
@@ -76,7 +77,7 @@ def project_links(page: Path) -> list[tuple[int, str, str, str, str | None]]:
     for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):
         for match in PROJECT_URL.finditer(line):
             found.append((number, match.group(0), match.group("ref"),
-                          match.group("path"), match.group("anchor")))
+                          match.group("path") or "", match.group("anchor")))
     return found
 
 
@@ -94,7 +95,7 @@ def heading_anchors(page: Path) -> set[str]:
         if not match:
             continue
         slug = re.sub(r"[^\w\s-]", "", match.group(1).lower())
-        anchors.add(re.sub(r"\s+", "-", slug))
+        anchors.add(re.sub(r"\s", "-", slug))  # GitHub turns each space into its own dash
     return anchors
 
 
