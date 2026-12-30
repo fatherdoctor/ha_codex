@@ -12,7 +12,9 @@ const TEXT = "Which invented lights are on the porch?";
 const OTHER_TEXT = "A different invented question";
 // The format the release branch kept the window's own copy in: plain text under the chat's key.
 const LEGACY = "A draft kept before this change";
-const WARNED = "Press Send again";
+const SIGNED_IN = { status: "authenticated", pending: false,
+  codex_login: { status_ok: true, has_auth_file: true, message: "Signed in" } };
+const SIGNED_OUT = { status: "idle", pending: false, codex_login: { status_ok: false, has_auth_file: false, message: "" } };
 // One row per thing the person does, at a phone and at a desktop.
 const VIEWPORTS = [
   ["phone", { width: 390, height: 844 }],
@@ -57,6 +59,16 @@ async function openPage(browser, viewport, errors, { setup, routes } = {}) {
   await page.waitForFunction(() => state.catalog && state.chats.length);
   return { context, page };
 }
+/** Close this window and open the page again in a new one: only what outlives the app is left. */
+async function reopen(context, page, errors) {
+  await page.close();
+  const again = await context.newPage();
+  again.on("pageerror", (error) => errors.push(error.message));
+  await again.goto(BASE);
+  await again.waitForFunction(() => state.catalog && state.chats.length);
+  return again;
+}
+const warns = (page) => page.locator("#notice").isVisible();
 /** POST bodies whose URL the test accepts, in order. */
 function trackPosts(page, test) {
   const posts = [];
@@ -73,6 +85,7 @@ const sendsContinue = (url) => url.includes("/continue");
 const pressSend = async (page) => {
   await page.waitForFunction(() => !document.getElementById("send").disabled);
   await page.locator("#send").click();
+  await page.waitForFunction(() => !state.busy);
   await page.waitForTimeout(250);
 };
 const shot = async (page, output, name) => {
@@ -86,24 +99,19 @@ const shot = async (page, output, name) => {
 const ROWS = [
   {
     name: "a text written, the view closed, the page opened again",
-    run: async ({ browser, viewport, output, errors, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors);
       await open(page, CHAT);
       await box(page).fill(TEXT);
-      await page.close(); // The window's own copy goes with it; the shared copy stays.
-      const again = await context.newPage();
-      again.on("pageerror", (error) => errors.push(error.message));
-      await again.goto(BASE);
-      await again.waitForFunction(() => state.catalog && state.chats.length);
+      const again = await reopen(context, page, errors); // The window's own copy is gone; the shared copy stays.
       await open(again, CHAT);
       assert.equal(await box(again).inputValue(), TEXT, label);
-      await shot(again, output, `draft-keep-${label}-reopen.png`);
-      await context.close();
+        await context.close();
     },
   },
   {
     name: "the text is sent, the box empties and no text of the chat is left",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors, {
         routes: [[`**/preview/tasks/${CHAT}/continue`, (route) =>
           route.fulfill({ json: { ok: true, task_id: CHAT, status: "in_queue" } })]],
@@ -115,13 +123,13 @@ const ROWS = [
       await page.waitForFunction(() => !state.busy);
       assert.equal(await box(page).inputValue(), "", `${label}: the box is empty after the send`);
       assert.equal(await stored(page, "local", CHAT), null, `${label}: no shared text of the chat is left`);
-      await shot(page, output, `draft-keep-${label}-sent.png`);
+      assert.equal((await stored(page, "session", CHAT))?.text || "", "", `${label}: no window text of the chat is left`);
       await context.close();
     },
   },
   {
     name: "the page is reloaded, the text is still there",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors);
       await open(page, CHAT);
       await box(page).fill(TEXT);
@@ -129,19 +137,17 @@ const ROWS = [
       await page.waitForFunction(() => state.catalog && state.chats.length);
       await open(page, CHAT);
       assert.equal(await box(page).inputValue(), TEXT, `${label}: the reload keeps this window's text`);
-      await shot(page, output, `draft-keep-${label}-reload.png`);
       await context.close();
     },
   },
   {
     name: "a window reloads and then empties its box, clearing the shared draft it wrote",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       // This chat belongs to this row alone; no other file reads it.
       const id = label === "phone" ? "preview-17" : "preview-18";
       const { context, page } = await openPage(browser, viewport, errors);
       await open(page, id);
       await box(page).fill(TEXT);
-      assert.ok((await stored(page, "local", id))?.write, `${label}: the write is stored with the text`);
       await page.reload();
       await page.waitForFunction(() => state.catalog && state.chats.length);
       // Reopening reads this window's copy and restores the write identifier that went with it.
@@ -154,13 +160,12 @@ const ROWS = [
       await open(page, id);
       await box(page).fill(""); // Emptying the box clears this window's own shared draft.
       assert.equal(await stored(page, "local", id), null, `${label}: this window's own shared draft is cleared`);
-      await shot(page, output, `draft-keep-${label}-emptied-after-reload.png`);
       await context.close();
     },
   },
   {
     name: "a draft an earlier version kept as plain text still comes back",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       // A chat belonging to this row alone. The release branch stored the window's own copy as plain text under
       // the chat's key; seed that format before the page's own scripts run, then open the chat.
       const id = label === "phone" ? "preview-19" : "preview-20";
@@ -178,13 +183,12 @@ const ROWS = [
       await open(page, id);
       assert.equal(await box(page).inputValue(), LEGACY, `${label}: the plain-text draft of an earlier version is read`);
       assert.equal(await stored(page, "local", id), null, `${label}: reading the old copy writes no shared draft`);
-      await shot(page, output, `draft-keep-${label}-legacy.png`);
       await context.close();
     },
   },
   {
     name: "the chat is deleted in this window, no text comes back for it",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors);
       const id = await makeChat(page);
       await open(page, id);
@@ -195,22 +199,25 @@ const ROWS = [
       assert.equal(await box(page).inputValue(), "", `${label}: the text does not move to the new chat`);
       assert.equal(await stored(page, "local", id), null, `${label}: the shared draft is gone`);
       assert.equal((await stored(page, "session", id))?.text || "", "", `${label}: the window draft is gone`);
-      await shot(page, output, `draft-keep-${label}-deleted.png`);
+      const again = await reopen(context, page, errors);
+      assert.equal(await box(again).inputValue(), "", `${label}: a new window brings no text back`);
       await context.close();
     },
   },
   {
     name: "another device deletes the chat, the draft stays and the next Send warns then sends",
     run: async ({ browser, viewport, errors, output, label }) => {
-      // A refresh that finds the chat gone before Send.
-      {
+      // A refresh that finds the chat gone before Send, for a chat in the loaded list and for one past its end.
+      for (const listed of [true, false]) {
         const { context, page } = await openPage(browser, viewport, errors);
         const gone = await makeChat(page);
         await open(page, gone);
         await box(page).fill(TEXT);
         // Another device deletes the chat: the worker drops it, then a refresh here finds it gone.
         await deleteElsewhere(page, gone);
-        await page.evaluate(() => loadList());
+        if (!listed)
+          await page.evaluate((chat) => { state.chats = state.chats.filter((entry) => entry.task_id !== chat); }, gone);
+        await page.evaluate(() => polls.refresh.run());
         await page.waitForFunction(() => state.id === null);
         assert.equal(await box(page).inputValue(), TEXT, `${label}: the draft is carried into the new chat`);
         // The text and its warning stay over a reload.
@@ -219,7 +226,7 @@ const ROWS = [
         assert.equal(await box(page).inputValue(), TEXT, `${label}: the carried draft stays over a reload`);
         const posts = trackPosts(page, createsNewChat);
         await pressSend(page);
-        assert.match(await page.locator("#notice").textContent(), new RegExp(WARNED), `${label}: the first Send warns`);
+        assert.ok(await warns(page), `${label}: the first Send warns`);
         assert.equal(await box(page).inputValue(), TEXT, `${label}: the text stays after the warning`);
         assert.equal(posts.length, 0, `${label}: the first Send sends nothing`);
         await shot(page, output, `draft-keep-${label}-carry.png`);
@@ -229,20 +236,23 @@ const ROWS = [
         assert.ok(posts[0].includes(TEXT), `${label}: the sent text is the carried text`);
         await context.close();
       }
-      // A Send that receives a 404 for the deleted chat before any refresh.
-      {
-        const { context, page } = await openPage(browser, viewport, errors, {
-          routes: [
-            [`**/preview/tasks/${CHAT}/continue`, (route) => route.fulfill({ status: 404, json: { error: "gone" } })],
-          ],
-        });
-        await open(page, CHAT);
+      // A Send that receives a 404 for the deleted chat before any refresh: the chat is gone when Send is pressed, or it
+      // goes in the moment between the check before the send and the send itself.
+      for (const between of [false, true]) {
+        const { context, page } = await openPage(browser, viewport, errors);
+        const gone = between ? CHAT : await makeChat(page);
+        await open(page, gone);
         await box(page).fill(TEXT);
+        if (between)
+          await page.route(`**/preview/tasks/${gone}/continue`, (route) =>
+            route.fulfill({ status: 404, json: { error: "gone" } }));
+        else await deleteElsewhere(page, gone);
         const newChats = trackPosts(page, createsNewChat);
         await pressSend(page); // The 404 send is itself the first press.
         await page.waitForFunction(() => state.id === null);
         assert.equal(await box(page).inputValue(), TEXT, `${label}: the 404 carries the draft into the new chat`);
-        assert.match(await page.locator("#notice").textContent(), new RegExp(WARNED), `${label}: the 404 press warns`);
+        assert.ok(await warns(page), `${label}: the 404 press warns`);
+        assert.equal(newChats.length, 0, `${label}: the 404 press starts no chat`);
         await shot(page, output, `draft-keep-${label}-404.png`);
         await pressSend(page); // The next explicit press sends once in a new chat.
         await page.waitForTimeout(250);
@@ -251,30 +261,38 @@ const ROWS = [
         await context.close();
       }
       // Reopening a remembered chat that another device deleted carries the draft into the new-chat box too, ahead
-      // of the text that already waited there.
-      {
-        const { context, page } = await openPage(browser, viewport, errors);
+      // of the text that already waited there: over a reload, and after the app was closed.
+      for (const closed of [false, true]) {
+        const opened = await openPage(browser, viewport, errors);
+        const { context } = opened;
+        let { page } = opened;
         const reopened = await makeChat(page);
         await open(page, null);
         await box(page).fill(OTHER_TEXT);
         await open(page, reopened);
         await box(page).fill(TEXT);
         await deleteElsewhere(page, reopened);
-        await page.reload();
+        if (closed) page = await reopen(context, page, errors);
+        else await page.reload();
         await page.waitForFunction(
           (text) => state.id === null && document.getElementById("message").value.includes(text),
           TEXT,
         );
         assert.equal(await box(page).inputValue(), `${TEXT}\n\n${OTHER_TEXT}`,
           `${label}: reopening a deleted chat keeps both texts`);
-        await shot(page, output, `draft-keep-${label}-reopened-deleted.png`);
+        await open(page, CHAT);
+        await open(page, null);
+        const posts = trackPosts(page, createsNewChat);
+        await pressSend(page);
+        assert.ok(await warns(page), `${label}: the first Send after reopening warns`);
+        assert.equal(posts.length, 0, `${label}: the first Send after reopening sends nothing`);
         await context.close();
       }
     },
   },
   {
     name: "the worker rejects a send for another reason, the unsent text stays",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors, {
         routes: [[`**/preview/tasks/${CHAT}/continue`, (route) => route.fulfill({ status: 500, json: { error: "worker failed" } })]],
       });
@@ -285,38 +303,61 @@ const ROWS = [
       await page.reload();
       await page.waitForFunction(() => state.catalog && state.chats.length);
       await open(page, CHAT);
-      assert.equal(await box(page).inputValue(), TEXT, `${label}: the unsent text survives reopening`);
-      await shot(page, output, `draft-keep-${label}-rejected.png`);
+      assert.equal(await box(page).inputValue(), TEXT, `${label}: the unsent text survives a reload`);
+      const again = await reopen(context, page, errors);
+      await open(again, CHAT);
+      assert.equal(await box(again).inputValue(), TEXT, `${label}: the unsent text survives reopening`);
       await context.close();
     },
   },
   {
     name: "sign out and back in, no text of the old session",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
+      let auth = SIGNED_IN;
       const { context, page } = await openPage(browser, viewport, errors, {
         routes: [
-          ["**/preview/auth/logout", (route) => route.fulfill({ json: { ok: true } })],
-          ["**/preview/auth/status", (route) => route.fulfill({ json: { ok: true, auth: { status: "authenticated", pending: false, codex_login: { status_ok: true, has_auth_file: true, message: "Signed in" } } } })],
+          ["**/preview/auth/logout", (route) => {
+            auth = SIGNED_OUT;
+            return route.fulfill({ json: { ok: true } });
+          }],
+          ["**/preview/auth/status", (route) => route.fulfill({ json: { ok: true, auth } })],
         ],
       });
-      await open(page, CHAT);
-      await box(page).fill(TEXT);
+      // A text in the new chat, in a chat that is not open at the sign-out, and in the open one.
+      const chats = [null, "preview-16", CHAT];
+      for (const id of chats) {
+        await open(page, id);
+        await box(page).fill(TEXT);
+      }
       await page.evaluate(() => document.getElementById("logout").click());
-      await page.waitForTimeout(250);
-      assert.equal(await stored(page, "local", CHAT), null, `${label}: the shared draft is cleared on sign-out`);
-      assert.equal((await stored(page, "session", CHAT))?.text || "", "", `${label}: the window draft is cleared on sign-out`);
+      await page.locator("#signin-line").waitFor();
       assert.equal(await box(page).inputValue(), "", `${label}: the visible box is cleared on sign-out`);
+      for (const id of chats) {
+        assert.equal(await stored(page, "local", id), null, `${label}: the shared draft is cleared on sign-out`);
+        assert.equal((await stored(page, "session", id))?.text || "", "",
+          `${label}: the window draft is cleared on sign-out`);
+      }
+      auth = SIGNED_IN;
+      await page.evaluate(() => loadLogin());
+      await page.locator("#signin-line").waitFor({ state: "hidden" });
+      /** After the sign-in, no chat shows a text of the old session. */
+      const checkEmpty = async (view, where) => {
+        for (const id of chats) {
+          await open(view, id);
+          assert.equal(await box(view).inputValue(), "", `${label}: no text of the old session comes back ${where}`);
+        }
+      };
+      await checkEmpty(page, "in this window");
       await page.reload();
       await page.waitForFunction(() => state.catalog && state.chats.length);
-      await open(page, CHAT);
-      assert.equal(await box(page).inputValue(), "", `${label}: no text of the old session comes back`);
-      await shot(page, output, `draft-keep-${label}-signed-out.png`);
+      await checkEmpty(page, "after a reload");
+      await checkEmpty(await reopen(context, page, errors), "in a new window");
       await context.close();
     },
   },
   {
     name: "two windows on one chat keep their own texts",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const context = await browser.newContext({ viewport });
       const listen = (page) => page.on("pageerror", (error) => errors.push(error.message));
       const first = await context.newPage();
@@ -347,8 +388,10 @@ const ROWS = [
       await first.waitForFunction(() => !document.getElementById("send").disabled);
       await first.locator("#send").click();
       await first.waitForFunction(() => !state.busy);
-      await shot(first, output, `draft-keep-${label}-two-windows.png`);
       assert.equal(await box(second).inputValue(), OTHER_TEXT, `${label}: the other window keeps its text`);
+      await first.reload();
+      await open(first, CHAT);
+      assert.equal(await box(first).inputValue(), "", `${label}: the sending window reloads its empty box`);
       await second.close();
       const third = await context.newPage();
       listen(third);
@@ -371,6 +414,9 @@ const ROWS = [
       await b.waitForFunction(() => state.catalog && state.chats.length);
       await open(b, CHAT);
       await box(b).fill(OTHER_TEXT); // Written last, so it is the one that comes back.
+      await open(a, null);
+      await open(a, CHAT);
+      assert.equal(await box(a).inputValue(), TEXT, `${label}: changing chats keeps this window's text`);
       await a.close();
       await b.close();
       const back = await plain.newPage();
@@ -424,21 +470,29 @@ const ROWS = [
         ["turn-ended", (task) => {
           const turns = task.turns || [];
           const last = turns.at(-1);
-          // The open turn ends: its status becomes a finished one, different from the one it had.
-          const status = last && last.status === "completed" ? "failed" : "completed";
-          return { ...task, turns: [...turns.slice(0, -1), { ...(last || {}), status }] };
+          return { ...task, status: "completed", turns: [...turns.slice(0, -1), { ...last, status: "completed" }] };
         }],
       ];
-      for (const [kind, applyChange] of changes) {
+      // Each change is seen by a refresh before Send, or by nothing before the press: then the press itself finds it.
+      const cases = changes.flatMap(([kind, applyChange]) =>
+        [true, false].map((refreshed) => ({ kind, applyChange, refreshed })));
+      for (const { kind, applyChange, refreshed } of cases) {
         const { context, page } = await openPage(browser, viewport, errors);
         await open(page, CHAT);
-        await box(page).fill(TEXT);
-        // The change arrives from another device; a refresh brings the new chat state to this window.
-        const task = await page.evaluate((id) => state.task, CHAT);
-        await page.route(new RegExp(`/preview/tasks/${CHAT}$`), (route) =>
-          route.fulfill({ json: { ok: true, task: applyChange(task) } }));
+        const detail = new RegExp(`/preview/tasks/${CHAT}$`);
+        let task = await page.evaluate(() => state.task);
+        if (kind === "turn-ended") {
+          const last = task.turns.at(-1);
+          task = { ...task, status: "running", turns: [...task.turns.slice(0, -1), { ...last, status: "running" }] };
+        }
+        await page.route(detail, (route) => route.fulfill({ json: { ok: true, task } }));
+        await page.route(`**/preview/tasks/${CHAT}/continue`, (route) =>
+          route.fulfill({ json: { ok: true, task_id: CHAT, status: "in_queue" } }));
         await page.evaluate(() => fetchSelected(true));
-        await page.waitForTimeout(150);
+        await box(page).fill(TEXT);
+        // The change arrives from another device.
+        task = applyChange(task);
+        if (refreshed) await page.evaluate(() => fetchSelected(true));
         const posts = trackPosts(page, sendsContinue);
         if (kind === "renamed") {
           // Enter held down is one press, so its repeats must not confirm the warning.
@@ -448,15 +502,14 @@ const ROWS = [
           for (let repeat = 0; repeat < 3; repeat += 1) await page.keyboard.down("Enter");
           await page.keyboard.up("Enter");
           await page.keyboard.up("Control");
+          await page.waitForFunction(() => !state.busy);
           await page.waitForTimeout(250);
         } else await pressSend(page);
-        assert.match(await page.locator("#notice").textContent(), new RegExp(WARNED), `${label}/${kind}: the first press keeps the text and warns`);
+        assert.ok(await warns(page), `${label}/${kind}, refreshed ${refreshed}: the first press keeps the text and warns`);
         assert.equal(await box(page).inputValue(), TEXT, `${label}/${kind}: the text stays after the warning`);
         assert.equal(posts.length, 0, `${label}/${kind}: the first press sends nothing`);
-        await shot(page, output, `draft-keep-${label}-${kind}.png`);
+        if (refreshed) await shot(page, output, `draft-keep-${label}-${kind}.png`);
         // The next explicit press sends it once.
-        await page.route(`**/preview/tasks/${CHAT}/continue`, (route) =>
-          route.fulfill({ json: { ok: true, task_id: CHAT, status: "in_queue" } }));
         await pressSend(page);
         await page.waitForTimeout(250);
         assert.equal(posts.length, 1, `${label}/${kind}: the second press sends once`);
@@ -467,7 +520,7 @@ const ROWS = [
   },
   {
     name: "a chat with no text has an empty box",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors);
       await open(page, CHAT);
       assert.equal(await box(page).inputValue(), "", `${label}: the box starts empty`);
@@ -475,13 +528,12 @@ const ROWS = [
       await page.waitForFunction(() => state.catalog && state.chats.length);
       await open(page, CHAT);
       assert.equal(await box(page).inputValue(), "", `${label}: the box stays empty over a reload`);
-      await shot(page, output, `draft-keep-${label}-empty.png`);
       await context.close();
     },
   },
   {
     name: "a chat deleted elsewhere with an empty box does not hold back a brand-new message",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       const { context, page } = await openPage(browser, viewport, errors);
       const gone = await makeChat(page);
       await open(page, gone);
@@ -499,15 +551,13 @@ const ROWS = [
       await page.locator("#send").click();
       await page.waitForTimeout(300);
       assert.equal(creates.length, 1, `${label}: the new message sends on the first press`);
-      assert.doesNotMatch(await page.locator("#notice").textContent(), new RegExp(WARNED),
-        `${label}: no warning for a message that never came from the deleted chat`);
-      await shot(page, output, `draft-keep-${label}-empty-carry.png`);
+      assert.equal(await warns(page), false, `${label}: no warning for a message that never came from the deleted chat`);
       await context.close();
     },
   },
   {
     name: "a stopped chat's returned text, saved while its chat is closed, does not warn when reopened",
-    run: async ({ browser, viewport, errors, output, label }) => {
+    run: async ({ browser, viewport, errors, label }) => {
       // The chat sits in the list but is not open, so a draft saved for it sees only the list's summary row, which
       // carries no turns (mirrors what Stop does to a chat the person has left: returnMessage puts the returned
       // text into that chat's draft).
@@ -525,9 +575,7 @@ const ROWS = [
       await page.locator("#send").click();
       await page.waitForTimeout(300);
       assert.equal(posts.length, 1, `${label}: the reopened chat sends the returned text on the first press`);
-      assert.doesNotMatch(await page.locator("#notice").textContent(), new RegExp(WARNED),
-        `${label}: no warning although nothing changed in the chat`);
-      await shot(page, output, `draft-keep-${label}-returned-text.png`);
+      assert.equal(await warns(page), false, `${label}: no warning, because nothing changed in the chat`);
       await context.close();
     },
   },

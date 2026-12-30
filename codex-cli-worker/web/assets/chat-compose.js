@@ -538,6 +538,25 @@ $("message-size").onclick = () =>
 $("message-size").addEventListener("mousedown", (event) =>
   event.preventDefault(),
 );
+/**
+ * Read the chat at the worker right before a send, and tell whether it changed since its draft was started: the page
+ * itself reads the chat only every few seconds. When it changed, the page shows the chat as it is now. A 404 reaches
+ * the caller, because the chat is gone. Any other failed or late read holds nothing back: the send that follows says
+ * what is wrong.
+ */
+async function changedElsewhere(id) {
+  if (!id) return false;
+  let task;
+  try {
+    ({ task } = await api(`tasks/${encodeURIComponent(id)}`, undefined, "GET", { limitMs: LATE_READ_MS }));
+  } catch (error) {
+    if (error.status === 404) throw error;
+    return state.drafts.isStale(id);
+  }
+  if (!state.drafts.isStale(id, task)) return false;
+  await fetchSelected().catch(() => {}); // The next refresh reports worker problems.
+  return true;
+}
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
@@ -550,9 +569,10 @@ $("composer").addEventListener("submit", async (event) => {
   const id = state.id;
   // The chat changed while this text waited in the box: the first press keeps the text and warns, and the next
   // explicit press sends it once.
-  if (state.drafts.warned.has(id)) state.drafts.confirm(id);
-  else if (state.drafts.isStale(id)) {
-    state.drafts.warned.add(id);
+  const confirmed = state.drafts.warned.has(id);
+  if (confirmed) state.drafts.confirm(id);
+  else if (id === null && state.drafts.isStale(id)) {
+    state.drafts.warn(id);
     controls();
     return;
   }
@@ -564,7 +584,12 @@ $("composer").addEventListener("submit", async (event) => {
   // A failed send frees the page before its refresh: a refresh that gets no answer must not hold the
   // message box read-only after the plain line shows.
   let freed = false;
+  let accepted = false;
   try {
+    if (!confirmed && (await changedElsewhere(id))) {
+      state.drafts.warn(id);
+      return;
+    }
     const attachments = await Promise.all(
       state.files.map(async (upload) => ({
         name: upload.name,
@@ -588,6 +613,7 @@ $("composer").addEventListener("submit", async (event) => {
       undefined,
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
+    accepted = true;
     state.drafts.discardDraft(id);
     $("message").value = ""; // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
@@ -608,15 +634,12 @@ $("composer").addEventListener("submit", async (event) => {
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    if (id && error.status === 404) {
+    if (!accepted && id && error.status === 404 && state.id === id) {
       // The chat was deleted from another device while the text waited: carry it into the new-chat box. This first
       // press is the warning; the next explicit Send starts a new chat.
-      const text = $("message").value;
       state.busy = false;
       freed = true;
-      await selectChat(null);
-      state.drafts.warned.add(null);
-      carryIntoBox(id, text);
+      leaveGoneChat(id, { pressedSend: true });
       await loadList().catch(() => {}); // Takes the chat out of the list; the next refresh reports worker problems.
     } else {
       showError(error);

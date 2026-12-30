@@ -192,6 +192,31 @@ function carryIntoBox(id, text) {
 }
 // The chats this window is deleting now. Their text goes with them, also when a refresh finds them gone first.
 const deletingHere = new Set();
+/**
+ * The worker says that the open chat is gone: open a new chat and move the text there. Nothing happens when another
+ * chat is open by now, or while this window deletes chats itself, which takes the text away with the chat.
+ */
+function leaveGoneChat(id, { pressedSend = false, keepSidebar = false } = {}) {
+  if (!id || state.id !== id || state.busy || state.settingsBusy || deletingHere.has(id) || chatBatch.busy) return;
+  const text = $("message").value;
+  // Opening New chat is synchronous. Move the box before any refresh can run.
+  selectChat(null, false, keepSidebar);
+  carryIntoBox(id, text);
+  if (pressedSend && text.trim()) {
+    state.drafts.warn(null);
+    controls();
+  }
+}
+/** Refresh the open chat. One that is gone, also one that the loaded list never held, hands its text to a new chat. */
+async function refreshSelected() {
+  const id = state.id;
+  try {
+    await fetchSelected();
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    leaveGoneChat(id);
+  }
+}
 /** Say when the open chat's waiting message will start. The list shows its place in the queue. */
 function queueNote() {
   return heldByQuestion(state.task)
@@ -230,6 +255,8 @@ function controls() {
     !state.catalog ||
     state.settingsBusy ||
     state.busy ||
+    chatBatch.busy ||
+    deletingHere.has(state.id) ||
     state.loading ||
     waiting ||
     // A running task can take a message before its session is saved.
@@ -495,17 +522,17 @@ async function loadList(older = false, closing = false) {
   // The archived view lists other chats, so it leaves the approvals of the main list as they were.
   if (!state.archived)
     noteAttention("approvals", state.chats.filter((chat) => chat.permission_required).map((chat) => chat.task_id));
-  if (hadSelected && !merged.has(state.id)) {
+  // A chat that was only a waiting message is in the queue, not in the list, until it starts or is removed.
+  const leftQueue = state.task?.status === "in_queue" && !state.queue.some((entry) => entry.task_id === state.id);
+  if ((hadSelected || leftQueue) && !merged.has(state.id)) {
     // The open chat left the list. It may only be archived or past the loaded page, and then its draft stays with
-    // it; only a deleted chat hands its text to the new-chat box.
-    const gone = state.id;
-    const deleted = await api(`tasks/${encodeURIComponent(gone)}`).then(() => false, (error) => error.status === 404);
+    // it; only a deleted chat hands its text to the new-chat box. Without an answer the chat stays open, and the next
+    // refresh of it finds out.
+    const left = state.id;
+    const status = await api(`tasks/${encodeURIComponent(left)}`).then(() => 200, (error) => error.status);
     if (mark !== chatBatch.mark) return null; // A batch began meanwhile; it settles its own chats.
-    if (state.id === gone) {
-      const text = $("message").value;
-      await selectChat(null);
-      if (deleted && !deletingHere.has(gone)) carryIntoBox(gone, text);
-    }
+    if (status === 404) leaveGoneChat(left);
+    else if (status === 200 && hadSelected && state.id === left) await selectChat(null);
   }
   noteAnswers();
   seeChat();

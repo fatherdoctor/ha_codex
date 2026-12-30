@@ -80,8 +80,7 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
     const text = $("message").value;
     if (error.status === 404 && (restoring || text.trim())) {
       // The chat was deleted from another tab or device: carry its draft into the new-chat box.
-      await selectChat(null, false, keepSidebar);
-      carryIntoBox(id, text);
+      leaveGoneChat(id, { keepSidebar });
     } else showError(error);
   }
 }
@@ -454,15 +453,21 @@ for (const name of ["rename", "share", "delete"])
   });
 $("delete-confirm").onclick = () => {
   if (chatBatch.plan) return deletePicked();
+  if (state.busy || state.settingsBusy) {
+    dialogError("delete", "The page is still sending or saving. Try again in a moment.");
+    return;
+  }
   const id = $("delete-dialog").dataset.chatId;
   return busyAction($("delete-confirm"), async () => {
     deletingHere.add(id);
+    controls();
     try {
       await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
       $("delete-dialog").close();
       await forgetChat(id);
     } finally {
       deletingHere.delete(id);
+      controls();
     }
     await loadList();
   }, (error) => dialogError("delete", error));
@@ -484,7 +489,7 @@ $("refresh").onclick = async () => {
   polls.usage.run();
   try {
     await loadList();
-    await fetchSelected();
+    await refreshSelected();
     showError(null);
   } catch (error) {
     showError(error);
@@ -627,7 +632,7 @@ async function refresh() {
     }
     await loadList();
     await restore;
-    await fetchSelected();
+    await refreshSelected();
   } catch (error) {
     showError(error);
   }
@@ -639,7 +644,7 @@ window.addEventListener("storage", (event) => state.drafts.keepOwn(event));
 $("message").value = state.drafts.get(null);
 resizeInput();
 controls();
-restore =reopenLastChat();
+restore = reopenLastChat();
 polls.refresh.run();
 polls.usage.run();
 polls.login.run().catch(() => {});

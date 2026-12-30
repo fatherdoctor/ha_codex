@@ -861,7 +861,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_connection.cjs")(browser, output, errors);
     await require("./browser_unread.cjs")(browser, output, errors);
     await require("./browser_drafts.cjs")(browser, errors);
-    // browser_draft_keep.cjs: the unsent text of a chat kept when the app closes, across windows and devices.
+    // browser_draft_keep.cjs covers reopening drafts, two windows, and recovery when a chat changes.
     await require("./browser_draft_keep.cjs")(browser, output, errors);
     await require("./browser_http_upload.cjs")(browser, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);

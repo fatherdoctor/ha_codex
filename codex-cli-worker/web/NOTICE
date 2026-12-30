@@ -17,10 +17,10 @@ noto-sans-math.LICENSE.txt. Copyright 2022 Google LLC. The font file is unchange
 Draft keeping in the chat page (web/assets/chat-core.js, web/assets/chat-shell.js, web/assets/chat-unread.js,
 web/assets/chat-compose.js and web/assets/chat-connections_parts.js) copies code from the Parlor Room repository
 (https://github.com/fatherdoctor/parlor-room), branch release/v0.5, at this commit:
-https://github.com/fatherdoctor/parlor-room/commit/10877eda36c0
+https://github.com/fatherdoctor/parlor-room/commit/10877eda36c041dfce7f018ec9e615374a1eea69
 Taken and adapted: parlor_room/web/lib/device-prefs.js lines 73-119 (the draft key, readDraft, saveDraft and
 clearDrafts) and parlor_room/web/composer/box.js lines 40-41 and 59-66 (the mark that a draft was restored once per
-window). The second press of Send when the text is older than the chat follows the behaviour of
+window). The second press of Send when the text is older than the chat follows the behavior of
 parlor_room/web/composer/ui-composer.js and is written for this page.
 Adapted code keeps the notice of the file it came from.
 

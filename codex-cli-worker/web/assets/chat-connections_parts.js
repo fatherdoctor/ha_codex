@@ -168,6 +168,12 @@ $("settings").addEventListener("close", () => {
 function clearDraftsOnSignOut() {
   state.drafts.clearDrafts();
   state.drafts.clearWindow();
+  for (const files of state.draftFiles.values()) {
+    if (files === state.files) continue;
+    for (const upload of files) URL.revokeObjectURL(upload.url);
+  }
+  state.draftFiles.clear();
+  clearUploads();
   $("message").value = "";
   resizeInput();
   controls();
