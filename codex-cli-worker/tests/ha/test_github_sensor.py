@@ -7,12 +7,14 @@ coordinator, a config entry or the hass fixture run in the full test run, which 
 
 import json
 import sys
+from datetime import timedelta
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
 
@@ -31,7 +33,13 @@ if HAS_HOME_ASSISTANT:
     from homeassistant.components.binary_sensor import BinarySensorDeviceClass
     from homeassistant.const import EntityCategory
     from homeassistant.helpers.device_registry import DeviceEntryType
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from homeassistant.setup import async_setup_component
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import (
+        MockConfigEntry,
+        async_fire_time_changed,
+        async_mock_service,
+    )
 
     from test_github_repair import github_status, worker_status
     from test_integration_polling import integration
@@ -204,6 +212,39 @@ async def test_setup_keeps_the_existing_sensors_and_attaches_the_new_one(hass):
     assert sensor.available is True
     coordinator.last_update_success = False
     assert sensor.available is False
+
+
+# The example automation of the guide, run as a user copies it. "changes" maps a minute to the sensor's new state;
+# "alerts" lists the minutes at which a notification is sent.
+@NEEDS_HOME_ASSISTANT
+@pytest.mark.parametrize(("changes", "alerts"), [
+    ({0: "off"}, [0]),                  # A direct loss.
+    ({0: "unknown"}, [61]),             # The check keeps failing for an hour.
+    ({0: "unknown", 5: "off"}, [5]),    # A loss that is confirmed after a failed check.
+    ({0: "unknown", 5: "on"}, []),      # A short failure.
+])
+async def test_the_alert_of_the_guide(hass, hass_storage, changes, alerts):
+    guide = (ROOT.parents[1] / "codex-cli-worker" / "DOCS.md").read_text(encoding="utf-8")
+    section = guide.split("\n### GitHub connected sensor\n", 1)[1].split("\n## ", 1)[0]
+    automation = yaml.safe_load(section.split("```yaml\n", 1)[1].split("```", 1)[0])
+    entity_id = automation["triggers"][0]["entity_id"]
+    notifications = async_mock_service(hass, "persistent_notification", "create")
+    hass.states.async_set(entity_id, "on")
+    # Without the patch, the setup copies Home Assistant's example blueprints into the test config folder.
+    with patch("homeassistant.components.blueprint.models.DomainBlueprints.async_populate"):
+        assert await async_setup_component(hass, "automation", {"automation": [automation]})
+        await hass.async_block_till_done()
+
+    start = dt_util.utcnow()
+    sent = []
+    for minute in (0, 5, 59, 61):
+        if minute in changes:
+            hass.states.async_set(entity_id, changes[minute])
+            await hass.async_block_till_done()
+        async_fire_time_changed(hass, start + timedelta(minutes=minute))
+        await hass.async_block_till_done()
+        sent += [minute] * (len(notifications) - len(sent))
+    assert sent == alerts
 
 
 def test_the_english_catalog_names_the_sensor():

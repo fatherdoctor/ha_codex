@@ -194,23 +194,50 @@ if GitHub was unreachable). Only choose **Accept this access** if you meant to c
 
 ### GitHub connected sensor
 
-The **GitHub connected** binary sensor is `on` when the connection is `ok`, `off` when disconnected or needing attention
-(`state`, `account`, and `repository_count` attributes show details, or `unknown` on older workers), and `unavailable`
-if polling fails. Replace the entity ID below with yours and dismiss the notification when done:
+The **GitHub connected** binary sensor shows:
+
+- `on` when GitHub access is OK, also in the last 7 days before the sign-in expires.
+- `off` when GitHub is disconnected or connecting, the sign-in is expired or revoked, or repository access has changed.
+  Access can change when there is no repository to write to, or while a previously selected repository remains usable.
+- `unknown` while the app cannot check GitHub, for example after three failed tries in a row to reach it. After a failed
+  check, fetch, pull, and push are blocked until a check works again. An older app that does not report GitHub also gives
+  `unknown`.
+- `unavailable` when the app does not answer.
+
+The `state`, `account`, and `repository_count` attributes show details.
+
+This automation alerts you right away when the connection is lost, also when the loss is confirmed after a failed check.
+It sends a different alert when the sensor goes from `on` to `unknown` and stays there for an hour. Replace the entity ID
+in both triggers with yours and dismiss the notification when done:
 
 ```yaml
 alias: GitHub connection needs attention
 triggers:
   - trigger: state
+    id: lost
+    entity_id: binary_sensor.codex_github_connected
+    from:
+      - "on"
+      - "unknown"
+    to: "off"
+  - trigger: state
+    id: not_checked
     entity_id: binary_sensor.codex_github_connected
     from: "on"
-    to: "off"
+    to: "unknown"
+    for:
+      hours: 1
 actions:
   - action: persistent_notification.create
     data:
       notification_id: codex_github_connection
-      title: GitHub connection needs attention
-      message: Open the GitHub card in Codex settings to check the sign-in.
+      title: >-
+        {{ "GitHub cannot be checked" if trigger.id == "not_checked"
+           else "GitHub connection needs attention" }}
+      message: >-
+        {{ "GitHub status has been unknown for an hour. Open the GitHub card in Codex settings to check the connection."
+           if trigger.id == "not_checked"
+           else "Open the GitHub card in Codex settings to check the sign-in." }}
 mode: single
 ```
 
