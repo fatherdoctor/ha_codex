@@ -236,6 +236,26 @@ class RemoteTurnTests(unittest.TestCase):
         self.launch.assert_called_once_with(CHAT, "Page message", session_id=THREAD, reply="Page message")
         self.assertTrue(any(row.get("shared_inputs") for row in self.get()["turns"]))
 
+    def test_running_page_turn_shows_its_message_once(self):
+        self.until(lambda: self.get().get("shared_live"))
+        page = user_item("ours", "Page message")
+        session = AppServerSession(
+            self.host.process.stdin, lock=server.state.lock, thread_params={"threadId": THREAD},
+            turn_params={"input": page["content"]}, on_event=lambda event: None,
+            on_approvals=lambda approvals: None, on_final=lambda text: None,
+            is_active=lambda: True, redact=lambda text: text, owns_connection=False, helper_chat=CHAT,
+        )
+        self.host.attach(CHAT, session)
+        self.peer.start_reply = turn("page", status="inProgress")
+        self.host.start_page_exchange(session)
+        self.until(lambda: server.state.tasks[CHAT]["turns"][0].get("codex_turn_id") == "page")
+        self.notices("page", "item/completed", item=page)
+        self.until(lambda: server.state.tasks[CHAT]["turns"][0].get("codex_input_id") == "ours")
+        rows = self.get()["turns"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].get("shared_inputs", []), [])
+        self.host.detach(CHAT)
+
     def test_late_send_joins_the_existing_turn_without_a_second_exchange(self):
         self.until(lambda: self.get().get("shared_live"))
         phone = user_item("phone", "Phone starts first")
@@ -252,10 +272,12 @@ class RemoteTurnTests(unittest.TestCase):
         self.peer.thread_status = "active"
         self.notices("remote", "turn/started", turn=turn("remote", phone, status="inProgress"))
         self.until(lambda: self.find_shared(status="running"))
-        self.peer.start_reply = turn("remote", page, status="inProgress")
+        self.peer.start_reply = turn("remote", status="inProgress")  # The start reply names no items.
         self.host.start_page_exchange(session)
         self.assertTrue(session.finished.wait(4))
         self.host.detach(CHAT)
+        self.notices("remote", "item/completed", item=page)
+        self.until(lambda: server.state.tasks[CHAT]["turns"][0].get("codex_input_id") == "page")
         rows = self.get()["turns"]
         self.assertEqual(len(rows), 1)
         self.assertEqual([item["text"] for item in rows[0]["shared_inputs"]],

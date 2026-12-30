@@ -418,6 +418,25 @@ class SharedChatTurns:
         self.refresh_again: set[str] = set()
         self.retries: set[str] = set()
         self.observed: dict[str, tuple[remote_host.SharedHost, int, bool | str]] = {}
+        self.joined: dict[tuple[str, str], list] = {}  # Input sent into another client's turn, not yet claimed.
+
+    def _claim_joined(self, task_id, turn_id, items):
+        """Claim the host's copy of a page message that joined another client's turn, so it is shown once."""
+        sent = self.joined.get((task_id, turn_id))
+        if not sent:
+            return
+        found = [item["id"] for item in items if isinstance(item, dict) and item.get("type") == "userMessage"
+                 and isinstance(item.get("id"), str) and input_signature(item.get("content")) == sent]
+        page = task_store.task_turns(self.state.tasks[task_id])
+        record = next((turn for turn in page if turn.get("codex_turn_id") == turn_id
+                       and turn.get("joined_remote_turn") and not turn.get("codex_input_id")), None)
+        if found and record:
+            record["codex_input_id"] = found[-1]
+            try:
+                self._save(task_id, turns=page)
+                self.joined.pop((task_id, turn_id), None)
+            except OSError:
+                pass
 
     def _connection(self, task_id):
         task = self.state.tasks.get(task_id) or {}
@@ -570,6 +589,8 @@ class SharedChatTurns:
         task.update(fields)
 
     def _merge_history(self, task_id, turns, coverage):
+        for turn in turns:
+            self._claim_joined(task_id, turn["id"], turn["items"])
         task = self.state.tasks[task_id]
         rows = copy.deepcopy(task.get("shared_turns") or {})
         page = task_store.task_turns(task)
@@ -697,6 +718,7 @@ class SharedChatTurns:
             self.observed[task_id] = (host, host.generation, turn_id)
         items = [params.get("item") or {}] if method.startswith("item/") else turn.get("items") or []
         status = turn.get("status")
+        self._claim_joined(task_id, turn_id, items)
         if session is not None and session.turn_params.get("input"):
             sent = input_signature(session.turn_params["input"])
             # A page prompt can contain worker instructions. Render its saved user text for an uncertain copy.
@@ -711,7 +733,8 @@ class SharedChatTurns:
             if current is not None:
                 items = [{**item, "content": [{"type": "text", "text": current.get("message", "")}]}
                          if isinstance(item, dict) and item.get("id") in matched else item for item in items]
-                if method == "turn/completed" and current.get("codex_turn_id") == turn_id and len(matched) == 1:
+                # Claimed at once: the start reply names no items, and a running turn must not show its message twice.
+                if current.get("codex_turn_id") == turn_id and len(matched) == 1:
                     current.setdefault("codex_input_id", next(iter(matched)))
                     try:
                         self._save(task_id, turns=page)
@@ -750,6 +773,8 @@ class SharedChatTurns:
                         joined = joined or matches[0] is not inputs[0]
                     if joined:
                         record["joined_remote_turn"] = True
+                        if not record.get("codex_input_id"):
+                            self.joined[(task_id, turn["id"])] = signature
                     try:
                         self._save(task_id, turns=page)
                     except OSError:
