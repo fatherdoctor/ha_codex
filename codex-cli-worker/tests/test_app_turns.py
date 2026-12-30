@@ -193,6 +193,23 @@ class RemoteTurnTests(unittest.TestCase):
         self.assertEqual(rows[0]["message"], "Page message")
         self.assertEqual([entry["text"] for entry in rows[0]["shared_inputs"]], ["Additional input"])
 
+    def test_page_turn_that_was_cut_off_shows_the_answer_of_the_host(self):
+        sent = user_item("ours", "Page message")
+        server.shared_chat_turns.identify(CHAT, turn("page", sent), sent["content"])
+        self.peer.history = [turn("page", sent, answer("answer", "Finished on the host"))]
+        self.until(lambda: "page" in (self.get() and server.state.tasks[CHAT].get("shared_turns") or {}))
+        for summary, status, shown in (
+            ("The Codex exchange could not finish.", "completed", "Finished on the host"),
+            ("Worker restarted while this task was active.", "completed", "Finished on the host"),
+            ("Codex reported a failure.", "failed", "Codex reported a failure."),
+        ):
+            with self.subTest(summary=summary):
+                with server.state.lock:
+                    server.state.tasks[CHAT]["turns"][0].update(status="failed", summary=summary)
+                record, = self.get()["turns"]
+                self.assertEqual((record["status"], record["summary"]), (status, shown))
+                self.assertEqual(record["message"], "Page message")
+
     def test_queue_starts_once_after_foreign_completion(self):
         self.peer.thread_status = "active"
         self.peer.history = [turn("remote", user_item("remote-input", "Phone message"), status="inProgress")]

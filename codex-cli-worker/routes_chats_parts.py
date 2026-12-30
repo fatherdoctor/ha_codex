@@ -395,6 +395,8 @@ class ChatRoutesParts:
 
 
 SHARED_END_STATES = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}
+# The page's words for its own turn when it lost sight of it (message_run.py, task_records.py); the host can still finish it.
+LOST_TURN_SUMMARIES = ("The Codex exchange could not finish.", "Worker restarted while this task was active.")
 SHARED_STEP_TYPES = {
     "agentMessage": "agent_message", "commandExecution": "command_execution", "fileChange": "file_change",
     "mcpToolCall": "mcp_tool_call", "webSearch": "web_search", "reasoning": "reasoning",
@@ -822,6 +824,7 @@ class SharedChatTurns:
             owned = remaining.get(turn_id)
             inputs = [{"id": item_id, "text": item["input"]} for item_id, item in row["items"].items()
                       if "input" in item and (not owned or item_id != owned.get("codex_input_id"))]
+            answers = [item["answer"] for item in row["items"].values() if "answer" in item]
             if owned:
                 while page_index < len(page):
                     current = page[page_index]
@@ -831,6 +834,12 @@ class SharedChatTurns:
                         break
                 if not owned.get("joined_remote_turn"):
                     owned["shared_inputs"] = inputs
+                    if answers and row["status"] == "completed" and owned.get("status") == "failed" and (
+                        owned.get("summary") in LOST_TURN_SUMMARIES
+                    ):
+                        # The page lost its connection or restarted, and the host finished the turn: show that answer.
+                        owned.update(status="completed", summary="\n\n".join(answers), details="", error="",
+                                     completed_at=row.get("completed_at"))
                     continue
                 result.remove(owned)
                 if owned.get("message"):
@@ -840,7 +849,6 @@ class SharedChatTurns:
             ) <= row["created_at"]:
                 result.append(page[page_index])
                 page_index += 1
-            answers = [item["answer"] for item in row["items"].values() if "answer" in item]
             result.append({
                 "turn_id": row["turn_id"], "status": row["status"], "message": "",
                 "shared_source": "unattributed" if row.get("unattributed") else "remote",
