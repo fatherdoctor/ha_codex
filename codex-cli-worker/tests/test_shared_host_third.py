@@ -20,8 +20,6 @@ import codex_host
 import remote_host
 import test_shared_host as shared  # As a module: its own tests do not run a second time here.
 import websocket
-from test_shared_host import (CHILD, FOREIGN, OTHER_TURN, PAGE_TURN, READ_ONLY, THREAD, RecordingSession,
-                              SocketPeer, build_host)
 
 
 class SharedHostJoinTests(shared.SharedHostBase):
@@ -46,11 +44,11 @@ class SharedHostJoinTests(shared.SharedHostBase):
                     attempts.append(path)
                     if len(attempts) == 1:
                         raise failure
-                    peer = SocketPeer()
+                    peer = shared.SocketPeer()
                     self.peers.append(peer)
                     return peer.line
 
-                host = build_host(connector)
+                host = shared.build_host(connector)
                 self.hosts.append(host)
                 self.assertTrue(host.ready_for_message(), "the join is retried once, like a dead socket")
                 self.assertEqual(len(attempts), 2)
@@ -59,7 +57,7 @@ class SharedHostJoinTests(shared.SharedHostBase):
         def connector(_path: Path) -> remote_host.HostLine:
             raise OSError("no socket")
 
-        host = build_host(connector)
+        host = shared.build_host(connector)
         self.hosts.append(host)
         self.assertFalse(host.ready_for_message())
         self.assertFalse(host.running())
@@ -67,23 +65,23 @@ class SharedHostJoinTests(shared.SharedHostBase):
     def test_a_wake_uses_the_line_and_keeps_the_chat_live(self) -> None:
         peer = self.connect()
         thread_id = self.host.wake("task", {"cwd": "/share"}, [])
-        self.assertEqual(thread_id, THREAD)
+        self.assertEqual(thread_id, shared.THREAD)
         chat = self.host.chat("task")
         self.assertTrue(chat.live)
-        self.assertEqual(chat.thread_id, THREAD)
+        self.assertEqual(chat.thread_id, shared.THREAD)
         self.assertIn("thread/start", [message.get("method") for message in peer.served])
 
     def test_the_mode_update_is_acknowledged_only_when_the_host_agrees(self) -> None:
         peer = self.connect()
-        self.assertTrue(self.host.apply_settings(THREAD, READ_ONLY, {}))
+        self.assertTrue(self.host.apply_settings(shared.THREAD, shared.READ_ONLY, {}))
         update = [message for message in peer.served if message.get("method") == "thread/settings/update"]
-        self.assertEqual(update[-1]["params"], {"threadId": THREAD, **READ_ONLY})
+        self.assertEqual(update[-1]["params"], {"threadId": shared.THREAD, **shared.READ_ONLY})
         # The host answers an error: the update is not acknowledged.
         peer.error_replies.add("thread/settings/update")
-        self.assertFalse(self.host.apply_settings(THREAD, READ_ONLY, {}))
+        self.assertFalse(self.host.apply_settings(shared.THREAD, shared.READ_ONLY, {}))
         # A closed line cannot acknowledge either.
         self.host.close_line()
-        self.assertFalse(self.host.apply_settings(THREAD, READ_ONLY, {}))
+        self.assertFalse(self.host.apply_settings(shared.THREAD, shared.READ_ONLY, {}))
 
 
 class SharedHostToolReadinessTests(shared.SharedHostBase):
@@ -103,14 +101,14 @@ class SharedHostToolReadinessTests(shared.SharedHostBase):
         deadline = time.monotonic() + 2
         while not peer.served and time.monotonic() < deadline:
             time.sleep(0.01)
-        peer.notice("mcpServer/startupStatus/updated", {"name": names[0], "status": status, "threadId": THREAD})
+        peer.notice("mcpServer/startupStatus/updated", {"name": names[0], "status": status, "threadId": shared.THREAD})
         thread.join(5)
         return result
 
     def test_a_ready_tool_program_lets_the_wake_finish(self) -> None:
         peer = self.connect()
         result = self.wake_with_tools(peer, ["codex_scheduling"], "ready")
-        self.assertEqual(result.get("thread_id"), THREAD)
+        self.assertEqual(result.get("thread_id"), shared.THREAD)
         self.assertTrue(self.host.chat("task").live)
 
     def test_a_failed_tool_program_ends_the_wake_and_unloads(self) -> None:
@@ -126,14 +124,19 @@ class SharedHostRoutingTests(shared.SharedHostBase):
 
     def test_only_the_pages_own_requests_are_answered(self) -> None:
         cases = (  # label, params, the request's id, session, answered
-            ("the page's own turn", {"threadId": THREAD, "turnId": PAGE_TURN}, 7, RecordingSession(), True),
-            ("the page's own turn, a text id", {"threadId": THREAD, "turnId": PAGE_TURN}, "r-7", RecordingSession(), True),
-            ("another side's turn", {"threadId": THREAD, "turnId": OTHER_TURN}, 7, RecordingSession(), False),
-            ("another side's turn, a text id", {"threadId": THREAD, "turnId": OTHER_TURN}, "r-7", RecordingSession(), False),
-            ("no turn, a text id", {"threadId": THREAD}, "r-7", RecordingSession(), False),
-            ("a helper's thread", {"threadId": CHILD}, 7, RecordingSession(children=[CHILD]), True),
-            ("a thread no chat holds", {"threadId": FOREIGN, "turnId": PAGE_TURN}, 7, RecordingSession(), False),
-            ("no session on the chat", {"threadId": THREAD, "turnId": PAGE_TURN}, 7, None, False),
+            ("the page's own turn", {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN}, 7,
+             shared.RecordingSession(), True),
+            ("the page's own turn, a text id", {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN}, "r-7",
+             shared.RecordingSession(), True),
+            ("another side's turn", {"threadId": shared.THREAD, "turnId": shared.OTHER_TURN}, 7,
+             shared.RecordingSession(), False),
+            ("another side's turn, a text id", {"threadId": shared.THREAD, "turnId": shared.OTHER_TURN}, "r-7",
+             shared.RecordingSession(), False),
+            ("no turn, a text id", {"threadId": shared.THREAD}, "r-7", shared.RecordingSession(), False),
+            ("a helper's thread", {"threadId": shared.CHILD}, 7, shared.RecordingSession(children=[shared.CHILD]), True),
+            ("a thread no chat holds", {"threadId": shared.FOREIGN, "turnId": shared.PAGE_TURN}, 7,
+             shared.RecordingSession(), False),
+            ("no session on the chat", {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN}, 7, None, False),
         )
         for label, params, request_id, session, answered in cases:
             with self.subTest(label=label):
@@ -150,20 +153,20 @@ class SharedHostRoutingTests(shared.SharedHostBase):
 
     def test_a_resolved_notice_reaches_the_session_that_waits(self) -> None:
         peer = self.connect()
-        session = RecordingSession()
+        session = shared.RecordingSession()
         self.attach(session)
-        peer.notice("serverRequest/resolved", {"threadId": THREAD, "requestId": 7})
+        peer.notice("serverRequest/resolved", {"threadId": shared.THREAD, "requestId": 7})
         deadline = time.monotonic() + 2
         while not session.received and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(session.received, [{"method": "serverRequest/resolved",
-                                             "params": {"threadId": THREAD, "requestId": 7}}])
+                                             "params": {"threadId": shared.THREAD, "requestId": 7}}])
 
     def test_notices_before_the_start_reply_wait_for_it(self) -> None:
         peer = self.connect()
         writer = Mock()
         session = approvals.AppServerSession(
-            writer, lock=threading.RLock(), thread_params={"threadId": THREAD},
+            writer, lock=threading.RLock(), thread_params={"threadId": shared.THREAD},
             turn_params={"input": [{"type": "text", "text": "hi"}]}, on_event=Mock(),
             on_approvals=lambda records: None, on_final=lambda text: None, is_active=lambda: True,
             redact=lambda text: text, owns_connection=False)
@@ -171,15 +174,15 @@ class SharedHostRoutingTests(shared.SharedHostBase):
         self.assertEqual(session.turn_id, "")
         request_id = json.loads(writer.write.call_args.args[0])["id"]
         self.attach(session)
-        peer.notice("item/started", {"threadId": THREAD, "turnId": PAGE_TURN,
+        peer.notice("item/started", {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN,
                                      "item": {"type": "agentMessage", "id": "i1"}})
         time.sleep(0.2)
         self.assertEqual(session.turn_id, "", "the notice waited for the reply that identifies the turn")
-        peer.reply(request_id, {"turn": {"id": PAGE_TURN}})
+        peer.reply(request_id, {"turn": {"id": shared.PAGE_TURN}})
         deadline = time.monotonic() + 5
         while not session.turn_id and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.assertEqual(session.turn_id, PAGE_TURN)
+        self.assertEqual(session.turn_id, shared.PAGE_TURN)
         # The kept notice reached the session once the reply named its turn, translated to its item.
         events = [call.args[0] for call in session.on_event.call_args_list]
         self.assertIn({"type": "item.started", "item": {"type": "agent_message", "id": "i1"}}, events)
@@ -188,18 +191,19 @@ class SharedHostRoutingTests(shared.SharedHostBase):
         peer = self.connect()
         saved: list[list[dict]] = []
         session = approvals.AppServerSession(
-            Mock(), lock=threading.RLock(), thread_params={"threadId": THREAD},
+            Mock(), lock=threading.RLock(), thread_params={"threadId": shared.THREAD},
             turn_params={"input": [{"type": "text", "text": "hi"}]}, on_event=lambda event: None,
             on_approvals=saved.append, on_final=lambda text: None, is_active=lambda: True,
             redact=lambda text: text, owns_connection=False)
-        session.thread_id, session.turn_id = THREAD, PAGE_TURN
+        session.thread_id, session.turn_id = shared.THREAD, shared.PAGE_TURN
         session.receive({"id": 7, "method": approvals.COMMAND_APPROVAL, "params": {
-            "threadId": THREAD, "turnId": PAGE_TURN, "itemId": "item", "command": "ls", "cwd": "/homeassistant"}})
+            "threadId": shared.THREAD, "turnId": shared.PAGE_TURN, "itemId": "item", "command": "ls",
+            "cwd": "/homeassistant"}})
         self.assertEqual(saved[-1][-1]["status"], "pending")
         approval_id = saved[-1][-1]["approval_id"]
         # The phone settles the page's request: the notice goes through the host to the session.
         self.attach(session)
-        peer.notice("serverRequest/resolved", {"threadId": THREAD, "requestId": 7})
+        peer.notice("serverRequest/resolved", {"threadId": shared.THREAD, "requestId": 7})
         deadline = time.monotonic() + 5
         while saved[-1][-1]["status"] == "pending" and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -211,9 +215,9 @@ class SharedHostRoutingTests(shared.SharedHostBase):
 
     def test_a_message_that_joins_the_pages_turn_appears_inside_it(self) -> None:
         cases = (  # label, params, the step reaches the page's session
-            ("joins the page's turn", {"threadId": THREAD, "turnId": PAGE_TURN,
+            ("joins the page's turn", {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN,
                                        "item": {"type": "agentMessage", "id": "a1"}}, True),
-            ("the other side's own turn", {"threadId": THREAD, "turnId": OTHER_TURN,
+            ("the other side's own turn", {"threadId": shared.THREAD, "turnId": shared.OTHER_TURN,
                                            "item": {"type": "agentMessage", "id": "b1"}}, False),
         )
         for label, params, appears in cases:
@@ -221,12 +225,12 @@ class SharedHostRoutingTests(shared.SharedHostBase):
                 self.setUp()
                 peer = self.connect()
                 session = approvals.AppServerSession(
-                    Mock(), lock=threading.RLock(), thread_params={"threadId": THREAD},
+                    Mock(), lock=threading.RLock(), thread_params={"threadId": shared.THREAD},
                     turn_params={"input": [{"type": "text", "text": "hi"}]}, on_event=Mock(),
                     on_approvals=lambda records: None, on_final=lambda text: None, is_active=lambda: True,
                     redact=lambda text: text, owns_connection=False)
                 # The page's turn runs; the other side's message can join it.
-                session.thread_id, session.turn_id = THREAD, PAGE_TURN
+                session.thread_id, session.turn_id = shared.THREAD, shared.PAGE_TURN
                 self.attach(session)
                 peer.notice("item/started", params)
                 time.sleep(0.2)
@@ -240,7 +244,7 @@ class SharedHostDisconnectTests(shared.SharedHostBase):
 
     def test_a_broken_line_fails_the_exchange_and_joins_again(self) -> None:
         self.connect()
-        session = RecordingSession()
+        session = shared.RecordingSession()
         self.attach(session)
         self.peers[-1].end()
         deadline = time.monotonic() + 5
@@ -254,7 +258,7 @@ class SharedHostDisconnectTests(shared.SharedHostBase):
 
     def test_a_closed_line_stays_closed_and_leaves_no_process(self) -> None:
         peer = self.connect()
-        self.attach(RecordingSession())
+        self.attach(shared.RecordingSession())
         self.host.close_line()
         peer.end()
         time.sleep(0.2)
@@ -266,7 +270,7 @@ class SharedHostDisconnectTests(shared.SharedHostBase):
     def test_late_traffic_on_a_closed_line_uses_shared_rules(self) -> None:
         """Late traffic on a closed line uses shared rules: the chat is gone, so nothing reaches a session."""
         peer = self.connect()
-        session = RecordingSession()
+        session = shared.RecordingSession()
         self.attach(session)
         self.host.close_line()
         peer.end()
@@ -274,13 +278,13 @@ class SharedHostDisconnectTests(shared.SharedHostBase):
         generation = self.host._generation
         # A late request of the page's own turn: the chat's session is gone, so it reaches no session.
         self.host._route({"id": 7, "method": "item/commandExecution/requestApproval",
-                          "params": {"threadId": THREAD, "turnId": PAGE_TURN}}, generation)
+                          "params": {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN}}, generation)
         # A late request of the other side's turn: the shared rules leave it alone.
         self.host._route({"id": 8, "method": "item/commandExecution/requestApproval",
-                          "params": {"threadId": FOREIGN, "turnId": OTHER_TURN}}, generation)
+                          "params": {"threadId": shared.FOREIGN, "turnId": shared.OTHER_TURN}}, generation)
         # A late notice of the page's thread: it reaches no session either.
         self.host._route({"method": "item/started",
-                          "params": {"threadId": THREAD, "turnId": PAGE_TURN}}, generation)
+                          "params": {"threadId": shared.THREAD, "turnId": shared.PAGE_TURN}}, generation)
         self.assertEqual(session.received, [])
 
 
@@ -303,16 +307,16 @@ class SharedHostRestartTests(shared.SharedHostBase):
                 peer.thread_status = status
                 if never_opened:
                     # The page's own thread is idle; only the report of the chat the page never opened holds it.
-                    peer.thread_statuses = {FOREIGN: "active"}
-                peer.loaded = [FOREIGN, THREAD] if foreign_work else [FOREIGN]
+                    peer.thread_statuses = {shared.FOREIGN: "active"}
+                peer.loaded = [shared.FOREIGN, shared.THREAD] if foreign_work else [shared.FOREIGN]
                 if query_error:
                     peer.error_replies.add("thread/loaded/list")
                 if page_work:
-                    self.attach(RecordingSession())
+                    self.attach(shared.RecordingSession())
                 elif foreign_work:
                     # The page's chat is subscribed but its session is not working.
-                    self.host.chats["task"] = codex_host.Chat("task", thread_id=THREAD)
-                    self.host._threads[THREAD] = "task"
+                    self.host.chats["task"] = codex_host.Chat("task", thread_id=shared.THREAD)
+                    self.host._threads[shared.THREAD] = "task"
                 self.host.request_restart("fixture")
                 self.assertFalse(self.host.ready_for_message(), "a new message waits for the restart")
                 runners = {"task"} if page_work else set()
@@ -332,7 +336,7 @@ class SharedHostRestartTests(shared.SharedHostBase):
 
     def test_the_restart_check_reads_every_loaded_thread(self) -> None:
         peer = self.connect()
-        peer.loaded = [THREAD, FOREIGN]
+        peer.loaded = [shared.THREAD, shared.FOREIGN]
         peer.thread_status = "idle"
         self.assertFalse(self.host.host_reports_work())
         peer.thread_status = "active"
