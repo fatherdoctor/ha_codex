@@ -62,6 +62,7 @@ def _load_sensor_module() -> types.ModuleType:
         """Stand-in with the information units the disk sensor uses."""
 
         BYTES = "B"
+        GIGABYTES = "GB"
 
     class DeviceEntryType:
         """Stand-in with the device entry type the sensors' device uses."""
@@ -382,6 +383,7 @@ class DiskSpaceSensorTests(unittest.TestCase):
         self.assertEqual(disk_sensor._attr_unique_id, "test-entry_disk_space")
         self.assertEqual(disk_sensor._attr_device_class, "data_size")
         self.assertEqual(disk_sensor._attr_native_unit_of_measurement, "B")
+        self.assertEqual(disk_sensor._attr_suggested_unit_of_measurement, "GB")
         self.assertEqual(disk_sensor._attr_suggested_display_precision, 2)
         self.assertEqual(disk_sensor._attr_state_class, "measurement")
         self.assertEqual(disk_sensor._attr_entity_category, "diagnostic")

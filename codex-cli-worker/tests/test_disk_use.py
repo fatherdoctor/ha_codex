@@ -98,6 +98,32 @@ class FolderWalkTests(unittest.TestCase):
                 ):
                     self.assertEqual(self._walk(), expected)
 
+    def test_other_disks_are_not_descended(self) -> None:
+        """A mounted directory is pruned before the walk can enter it."""
+        root_info = SimpleNamespace(st_dev=42)
+        other_info = SimpleNamespace(st_dev=7, st_mode=stat.S_IFDIR)
+        directories = ["mount"]
+        with (
+            patch.object(disk_use.os, "walk", return_value=iter([(str(self.data), directories, [])])),
+            patch.object(disk_use.os, "lstat", side_effect=[root_info, other_info]),
+        ):
+            self.assertEqual(disk_use._folder_bytes(self.data), 0)
+        self.assertEqual(directories, [])
+
+    def test_root_scan_failure_keeps_last_value(self) -> None:
+        """An error opening the root is a failed walk, not an empty folder."""
+        meter = disk_use.DiskUse(self.data, time_fn=lambda: 0, start_fn=lambda target: target())
+        meter.maybe_measure()
+        last = meter.bytes_now()
+
+        def failed_walk(root, **kwargs):
+            kwargs["onerror"](PermissionError(13, "unreadable", str(root)))
+            return iter(())
+
+        with patch.object(disk_use.os, "walk", side_effect=failed_walk):
+            meter._measure()
+        self.assertEqual(meter.bytes_now(), last)
+
 
 class MeasureTimingTests(unittest.TestCase):
     """When a walk starts: never inside the request, one at a time, and not more than once an hour."""

@@ -24,7 +24,19 @@ def _folder_bytes(root: Path) -> int:
     root_dev = os.lstat(root).st_dev
     total = 0
     seen: set[tuple[int, int]] = set()
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+    def onerror(error: OSError) -> None:
+        if error.filename == os.fspath(root):
+            raise error
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
+        for name in dirnames[:]:
+            try:
+                info = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                dirnames.remove(name)
+                continue
+            if stat.S_ISLNK(info.st_mode) or info.st_dev != root_dev:
+                dirnames.remove(name)
         for name in filenames:
             try:
                 info = os.lstat(os.path.join(dirpath, name))
