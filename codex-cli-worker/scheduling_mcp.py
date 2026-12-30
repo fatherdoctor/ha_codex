@@ -35,6 +35,15 @@ class SaveUnconfirmed(Exception):
     """A proposal may have reached the service, but no usable answer came back: it may be saved or not."""
 
 
+def usable_proposal_answer(answer: dict[str, Any]) -> bool:
+    """A confirmation must contain the details the service gives for a saved proposal."""
+    if not answer['ok']:
+        return isinstance(answer.get('error'), str) and bool(answer['error'])
+    return (all(isinstance(answer.get(field), str) and answer[field]
+                for field in ('schedule_id', 'next_run', 'timezone', 'message'))
+            and all(isinstance(answer.get(field), bool) for field in ('approved', 'enabled')))
+
+
 def fetch(name: Any, arguments: Any, thread_id: str) -> Any:
     """Send one tool call to the add-on's scheduling socket and return its decoded answer.
 
@@ -67,6 +76,8 @@ def fetch(name: Any, arguments: Any, thread_id: str) -> Any:
                 raise ValueError('The scheduling service sent no usable answer.')
             answer = json.loads(raw)
             if not isinstance(answer, dict) or not isinstance(answer.get('ok'), bool):
+                raise ValueError('The scheduling service sent no usable answer.')
+            if name == 'propose_schedule' and not usable_proposal_answer(answer):
                 raise ValueError('The scheduling service sent no usable answer.')
         except (OSError, ValueError) as exc:
             if name == 'propose_schedule':

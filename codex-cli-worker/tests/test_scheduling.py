@@ -530,6 +530,10 @@ class SchedulingApiTests(unittest.TestCase):
             real_answer(raw)
             return []
 
+        def incomplete_reply(raw):
+            real_answer(raw)
+            return {'ok': True}
+
         impatient = types.SimpleNamespace(AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM, socket=ImpatientSocket)
         for what, extra, address, answer, client, ok, outcome, rows in (
             ('confirmed save', {}, path, real_answer, socket, True, None, 1),
@@ -537,6 +541,7 @@ class SchedulingApiTests(unittest.TestCase):
             ('service not reachable', {}, self.root / 'absent.sock', real_answer, socket, False, None, 0),
             ('saved, reply lost', {}, path, held_reply, impatient, False, 'unknown', 1),
             ('saved, reply not usable', {}, path, unusable_reply, socket, False, 'unknown', 1),
+            ('saved, reply incomplete', {}, path, incomplete_reply, socket, False, 'unknown', 1),
         ):
             with self.subTest(what), patch.dict('os.environ', {'CODEX_SCHEDULE_SOCKET': str(address)}), \
                     patch.object(self.service, 'answer', side_effect=answer), \
