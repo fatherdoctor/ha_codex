@@ -17,7 +17,9 @@ const ASKED = 'Ask me before you remove the duplicate automation.';
 
 /**
  * Write a message and press Send message. Right after an exchange the button reads "Add message to queue" until the
- * page has read the list again, so wait for its own name first. If that never comes, the error says what the page holds.
+ * page has read the list again, so wait for its own name first. If that never comes, the error says what the page holds
+ * and, read at that moment, what the worker says: a chat that works in `worker` but was not sent here was left by
+ * another test, and an idle worker beside a page that still waits is a fault of the page.
  */
 async function send(page, text) {
   await page.locator('#message').fill(text);
@@ -36,7 +38,13 @@ async function send(page, text) {
       chat: state.id, status: state.task?.status, canContinue: state.task?.can_continue,
       working: [...state.activeIds], full: state.full, waiting: state.queue.length,
       busy: state.busy, loading: state.loading, settingsBusy: state.settingsBusy, options: Boolean(state.catalog),
+      batch: chatBatch.busy, queuedHere: Boolean(state.task?.queued_message),
     }));
+    seen.worker = await page.evaluate(async () => {
+      const answer = await fetch('tasks?summary=true&limit=1', {signal: AbortSignal.timeout(5000)});
+      const {active_task_ids: working, full, queue} = await answer.json();
+      return {working, full, waiting: queue.length};
+    }).catch(failure => `no answer: ${failure.message}`);
     throw new Error(`Send message did not come back for "${text}": ${JSON.stringify(seen)}`, {cause: error});
   }
   await page.getByRole('button', {name: 'Send message', exact: true}).click();
