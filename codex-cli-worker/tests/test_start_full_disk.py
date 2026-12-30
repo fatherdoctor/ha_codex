@@ -34,8 +34,9 @@ from worker_constants import RETENTION_TIMES_NAME
 )
 def test_start_with_saved_chats(tmp_path, monkeypatch, capsys, failure, available, error):
     with isolated_app_folders(server, tmp_path), patch.dict(server.state.tasks, clear=True), \
-            patch.dict(server.state.model_list_state):
-        run_start(monkeypatch, capsys, failure, available, error)
+            patch.dict(server.state.model_list_state), monkeypatch.context() as start:
+        # The stand-ins, threading.Thread among them, end here: a fixture that ends later may wait for a real thread.
+        run_start(start, capsys, failure, available, error)
 
 
 def run_start(monkeypatch, capsys, failure, available, error):
