@@ -82,15 +82,17 @@ function signinCodeView(auth) {
 }
 /**
  * Step 2 with no code that works: why the last one ended, in the worker's words when it gives any, and a new one. A
- * code whose time is over can still wait at the worker, which must cancel it before it makes another.
+ * code whose time is over can still wait at the worker, which must cancel it before it makes another. The worker keeps
+ * the code of a failed sign-in, so a failure without one stopped before Codex gave a code.
  */
 function signinEndedView(auth) {
   const timeOver = signinCodeEnded(auth);
   const ended = timeOver || auth.status === "failed";
   const reason = timeOver ? "Its time is over. Get a new code to sign in."
     : ended ? auth.error || "The last sign-in did not finish." : "No code is waiting.";
+  const endedTitle = auth.user_code ? "This code has ended" : "The sign-in did not start";
   return {
-    step: 2, title: ended ? "This code has ended" : "Get a code for ChatGPT", help: "",
+    step: 2, title: ended ? endedTitle : "Get a code for ChatGPT", help: "",
     body: [
       textNode("p", reason, ended ? "signin-reason signin-expired" : "signin-reason"),
       signinButton("Get a new code", timeOver ? newChatgptCode : startChatgptSignIn, "signin-go"),
