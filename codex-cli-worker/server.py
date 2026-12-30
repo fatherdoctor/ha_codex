@@ -1412,7 +1412,7 @@ chat_routes_parts_engine = ChatRoutesParts(
     shutil_module=lambda: shutil,
     active_task_ids_locked=lambda: _active_task_ids_locked(),
     get_task_dir=lambda task_id: get_task_dir(task_id),
-    save_task_index=lambda: start_files.save_index_after_delete(save_task_index, paths.task_state_file, startup_notice),
+    save_task_index=lambda: start_files.save_index_after_delete(save_task_index, store, startup_notice),
     task_waits_on_owner=lambda task: task_waits_on_owner(task),
     dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
     queue_payload_locked=lambda task_id=None: queue_payload_locked(task_id),

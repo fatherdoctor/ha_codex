@@ -27,9 +27,10 @@ from worker_constants import RETENTION_TIMES_NAME
         ("config", 0, OSError(errno.ENOSPC, "write failed")),
         ("database", 0, sqlite3.OperationalError("database write failed")),
         ("git", 1_000_000, subprocess.CalledProcessError(1, ["git", "config"])),
+        ("config", 128, PermissionError(errno.EACCES, "permission denied")),
         (None, 1_000_000, None),
     ],
-    ids=["git-full", "git-one-block-left", "config-full", "database-full", "git-error", "healthy"],
+    ids=["git-full", "git-one-block-left", "config-full", "database-full", "git-error", "config-denied", "healthy"],
 )
 def test_start_with_saved_chats(tmp_path, monkeypatch, capsys, failure, available, error):
     with isolated_app_folders(server, tmp_path), patch.dict(server.state.tasks, clear=True), \
@@ -133,6 +134,9 @@ def run_start(monkeypatch, capsys, failure, available, error):
     chat = client.get("/tasks/saved-chat", **ingress)
     assert chat.json["task"]["turns"][0]["message"] == "Review this example"
     # The chat can free less than the index needs; the deletion still has to finish.
+    if failure == "database":
+        server.state.tasks["legacy-chat"] = {"task_id": "legacy-chat", "status": "completed"}
+    server.save_task_index()
     partial = server.paths.task_state_file.with_suffix(".tmp")
 
     def save_partly():
@@ -142,3 +146,8 @@ def run_start(monkeypatch, capsys, failure, available, error):
     monkeypatch.setattr(server.store, "save_index", save_partly)
     assert client.delete("/tasks/saved-chat", **ingress).json["deleted"]
     assert not folder.exists() and not partial.exists()
+    server.state.tasks.clear()
+    server.load_task_index()
+    assert "saved-chat" not in server.state.tasks
+    assert ("expired-chat" in server.state.tasks) == (failure == "database")
+    assert ("legacy-chat" in server.state.tasks) == (failure == "database")
