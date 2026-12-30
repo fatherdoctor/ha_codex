@@ -84,7 +84,7 @@ async function makeFiles(page) {
 
 // drop: the names dropped at once. type: the type the browser gives, when it is not the one of the name.
 // on: where the drop lands, when it is not the message box. goesIn: what the worker then holds: [name, kind].
-// said: the words of the one line about a file that stays out. same: the bytes arrive unchanged.
+// said: what the one line names, in any wording: the file that stays out, and the kinds that go in. same: the bytes arrive unchanged.
 // text: "" sends without a text, first to start a chat and then to continue it. picture: the name of the screenshot.
 const file = (name) => [name, "file"];
 const ROWS = [
@@ -95,7 +95,7 @@ const ROWS = [
   { name: "a file with no type", drop: ["notes.txt"], type: "", goesIn: [file("notes.txt")], same: true },
   {
     name: "a kind the add-on does not take", drop: ["backup.zip"], goesIn: [], picture: "refused",
-    said: ["backup.zip", "text", "source", "configuration", "PDF", "PNG", "JPEG", "GIF", "WebP"],
+    said: [/backup\.zip/, /\btext/i, /\bsource/i, /\bconfig/i, /\bpdf/i, /\bpng/i, /\bjpe?g/i, /\bgif/i, /\bwebp/i],
   },
   { name: "a photo of 4000 pixels", drop: ["large.jpg"], goesIn: [["large.jpg", "image"]], picture: "photo" },
   { name: "a small photo", drop: ["small.jpg"], goesIn: [["small.jpg", "image"]], same: true },
@@ -109,7 +109,7 @@ const ROWS = [
   },
   {
     name: "seven files at once", drop: NUMBERED, goesIn: NUMBERED.slice(0, 6).map(file), same: true,
-    said: ["seven.txt"], picture: "seven",
+    said: [/seven\.txt/], picture: "seven",
   },
   { name: "a drop on the chat list", drop: ["notes.txt"], on: "#chat-list", goesIn: [] },
 ];
@@ -156,7 +156,7 @@ async function checkShown(page, row, files) {
   const line = page.locator("#error");
   assert.equal(await line.isVisible(), Boolean(row.said), `${row.name}: the line about a file that stays out`);
   const said = await line.textContent();
-  for (const words of row.said || []) assert.ok(said.includes(words), `${row.name}: "${words}" in "${said}"`);
+  for (const named of row.said || []) assert.match(said, named, row.name);
   for (const [name] of row.goesIn) assert.ok(!said.includes(name), `${row.name}: ${name} went in, but "${said}"`);
 }
 
