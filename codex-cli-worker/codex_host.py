@@ -55,7 +55,7 @@ from helper_activity import STOP_REQUEST, HelperTracker
 
 
 class ThreadLoadTimeout(HostError):
-    """A thread request expired. Do not retry on a separate process."""
+    """A thread request expired while the process still answers. Do not retry on a separate process."""
 
 
 class CodexHost(HostChats, HostReader):
@@ -384,26 +384,25 @@ class CodexHost(HostChats, HostReader):
             replies = self._reply_count
         reply = self._request(method, params, generation, self.reply_timeout)
         if reply is None:
-            loading = method in ("thread/start", "thread/resume")
-            if not loading or not self._responding(generation, replies):
-                self._crash(generation, f"no reply to {method}")
-            error = ThreadLoadTimeout if loading else HostError
-            raise error(f"{method}: no reply")
+            if method in ("thread/start", "thread/resume") and self._responding(generation, replies):
+                raise ThreadLoadTimeout(f"{method}: no reply")
+            self._crash(generation, f"no reply to {method}")
+            raise HostError(f"{method}: no reply")
         if reply.get("error"):
             raise HostError(f"{method}: {self.redact(str(reply['error'].get('message') or 'failed'))}")
         return reply.get("result") or {}
 
     def _responding(self, generation: int, replies: int) -> bool:
-        """Any reply counts, including a refusal of the read-only probe."""
+        """Any reply counts, including a refusal of the read-only probe. A process that is gone answers nothing."""
         with self.lock:
-            if self._reply_count != replies:
-                return True
-        try:
-            reply = self._request("thread/loaded/list", {"limit": 1}, generation, min(3.0, self.reply_timeout))
-        except HostError:
-            reply = None
-        with self.lock:
-            return reply is not None or self._reply_count != replies
+            answered = self._reply_count != replies
+        if not answered:
+            try:
+                self._request("thread/loaded/list", {"limit": 1}, generation, min(3.0, self.reply_timeout))
+            except HostError:
+                return False
+        with self.lock:  # The reply to the probe is in the count too.
+            return self._reply_count != replies and self._generation == generation and self.process is not None
 
     def _request(self, method: str, params: dict[str, Any], generation: int,
                  timeout: float) -> dict[str, Any] | None:

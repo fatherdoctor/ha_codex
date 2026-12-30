@@ -1,6 +1,7 @@
 """Chat outcomes when several messages use one app server."""
 
 import json
+import threading
 import unittest
 import uuid
 from unittest.mock import patch
@@ -38,6 +39,36 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                                           for m in sibling.received))
                 sibling.received.clear()
         self.host.detach("busy")
+
+    def test_a_message_runs_on_its_own_process_when_the_shared_one_is_gone(self):
+        self.host.reply_timeout = 0.5
+        faults = []
+
+        def next_live():
+            live = LiveCodex()
+            write = live.write
+            quiet = threading.Event()
+
+            def send(line):
+                if faults and json.loads(line).get("method") == "thread/start":
+                    quiet.set()
+                    if faults.pop() == "ended":
+                        live.emit(id="earlier-request", result={})  # It still answered another call before its end.
+                        live.lines.put("")
+                return len(line) if quiet.is_set() else write(line)
+
+            live.write = send
+            return live
+
+        self.next_live = next_live
+        for fault in ("silent", "ended"):
+            with self.subTest(fault=fault), patch.dict(server.state.tasks, clear=True):
+                before = len(self.started_alone)
+                faults.append(fault)
+                task = self.message()
+                self.assertEqual(task["status"], "completed", task.get("error"))
+                self.assertEqual(len(self.started_alone), before + 1)
+                self.assertEqual(faults, [])
 
     def test_error_output_from_an_overlapping_chat_stays_out_of_the_log(self):
         live = LiveCodex(hold=True)

@@ -21,12 +21,15 @@ from worker_constants import (
 from worker_state import WorkerState
 
 
+RETRY_WARNING = "the message may have run, so check the chat's history before sending it again."
+# The two summaries of an exchange whose connection failed; routes_chats_parts.py knows a lost turn by them.
+EXCHANGE_FAILED = "The Codex exchange could not finish."
+EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
+
+
 def exchange_failure_summary(error: Exception) -> str:
     """Show the retry warning without publishing arbitrary transport errors."""
-    warning = "the message may have run, so check the chat's history before sending it again."
-    if warning in str(error):
-        return "The Codex exchange could not finish; " + warning
-    return "The Codex exchange could not finish."
+    return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
 
 
 class Cancelled(Exception):
