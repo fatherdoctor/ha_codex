@@ -131,7 +131,7 @@ async function testBusyAction(page) {
 async function testPagePolls(page) {
   assert.deepEqual(
     await page.evaluate(() => Object.keys(polls).filter((name) => !name.startsWith("test-")).sort()),
-    ["activity", "codeTimes", "github", "login", "refresh", "remote", "usage"],
+    ["activity", "codeTimes", "github", "login", "refresh", "remote", "sharedChat", "usage"],
   );
   await page.waitForFunction(() => polls.refresh.waiting && polls.usage.waiting && polls.github.waiting);
   // The remote-control state is read again only while Settings is open.

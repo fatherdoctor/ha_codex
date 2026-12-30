@@ -210,9 +210,10 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function currentPageTurn() {
-  const task = state.task;
-  return task?.turns?.find(turn => turn.turn_id === task.current_turn_id && !turn.shared_source)
-    || (!task?.current_turn_id && task?.turns?.findLast(turn => !turn.shared_source));
+  const turns = state.task?.turns || [];
+  const current = turns.find(turn => turn.turn_id === state.task.current_turn_id);
+  // A number that the list does not hold: the newest exchange of the page is the current one.
+  return current ? !current.shared_source && current : turns.findLast(turn => !turn.shared_source);
 }
 
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
