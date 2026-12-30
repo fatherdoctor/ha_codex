@@ -643,6 +643,10 @@ class MessageSession:
 
         While the page is on the shared host there is no such process: the message waits for the line to come back, and
         is refused with a clear status when it does not. A page that got its own process back meanwhile uses that.
+
+        A host whose socket refuses the connection, or is gone, is looked at at once and started again. The message
+        waits for that start only, and takes the line of the new host. When the host stays down, no host works in
+        the chats, so the message gets a process of its own.
         """
         time_mod = self._time()
         deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
@@ -650,10 +654,34 @@ class MessageSession:
             if host.join():
                 return host
             self._checkpoint(task_id)
+            state = self.revive_gone_host()
+            if state == "error":
+                return None
+            if state == "starting":
+                supervisor = self._remote_control_supervisor()
+                while supervisor.state == "starting":
+                    self._checkpoint(task_id)
+                    time_mod.sleep(0.2)
+                # The start is over: the line gets its time again, on the new host.
+                deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
+                continue
             if time_mod.monotonic() >= deadline:
                 raise self._launch_refused_exc()(ConnectionError("the shared line is down"), SHARED_NOT_READY)
             time_mod.sleep(0.2)
         return host if host.ready_for_message() else None
+
+    def revive_gone_host(self) -> str:
+        """Look at a Remote Control host whose socket does not answer; return its state after it, or "" otherwise.
+
+        Nothing is asked while a stop, a restart or a handoff is under way or a chat was taken back: the host is then
+        down on purpose. While an exchange runs on a process of its own, no host is started beside it.
+        """
+        supervisor = self._remote_control_supervisor()
+        if supervisor is None or self._state.shared_handoff or self._state.taken_back:
+            return ""
+        if not self._remote_control_allowed() or not supervisor.gone():
+            return ""
+        return supervisor.revive(start=not self._state.running_processes)
 
     def run_live_exchange(
         self,
