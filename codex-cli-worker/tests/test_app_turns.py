@@ -211,6 +211,19 @@ class RemoteTurnTests(unittest.TestCase):
                          ["Page message", "Queued message"])
         self.launch.assert_called_once()
 
+    def test_a_page_on_its_own_process_sends_at_once(self):
+        with patch.object(server.state, "live_codex", server.make_live_codex(local_only=True)):
+            response = self.client.post(f"/tasks/{CHAT}/continue", json={"message": "Next message"}, **self.ingress)
+        self.assertEqual(response.status_code, 200)
+        self.launch.assert_called_once()
+
+    def test_the_task_list_leaves_out_the_shared_history(self):
+        self.peer.history = [turn("remote", user_item("input", "Phone message"))]
+        self.until(lambda: self.find_shared(status="completed"))
+        listed = self.client.get("/tasks", **self.ingress).get_json()["tasks"][0]
+        self.assertNotIn("shared_turns", listed)
+        self.assertNotIn("shared_history_ids", listed)
+
     def test_reconnect_resolves_running_turn_with_the_same_steps_and_identity(self):
         self.peer.thread_status = "active"
         message = user_item("input", "Still working")

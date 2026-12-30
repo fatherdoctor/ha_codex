@@ -468,6 +468,8 @@ class SharedChatTurns:
             threading.Thread(target=self._refresh, args=(task_id,), daemon=True, name="shared-chat-read").start()
 
     def blocked_locked(self, task_id):
+        if not isinstance(self.state.live_codex, remote_host.SharedHost):
+            return False  # The page runs on its own process; a handoff holds the sends by itself.
         possible, live = self.open_locked(task_id)
         if not possible:
             return False

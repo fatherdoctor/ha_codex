@@ -262,6 +262,9 @@ class ChatRoutes:
             summaries = request.args.get("summary") == "true"
             private = self._is_ingress_request()
             result = [self._task_payload(task, summary=summaries, private=private, deletion=deletion) for task in page]
+            for entry in result:  # The shared history is read only through the ingress chat and steps routes.
+                entry.pop("shared_turns", None)
+                entry.pop("shared_history_ids", None)
             working = self._working_chats_locked()
             waiting = self._queue_payload_locked()
         next_offset = offset + len(page)
