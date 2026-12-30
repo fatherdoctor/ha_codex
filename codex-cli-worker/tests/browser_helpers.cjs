@@ -2,6 +2,7 @@
 // state and clocks, the fold, the Stop of one child, and the activity reads that go on while a child runs. Run with
 // tests/web_fixture.py serving the page; the fixture seeds the rows and the real stop route answers the presses.
 const assert = require("node:assert/strict");
+const path = require("node:path");
 
 // The children of A's seed: two that run and one that finished. The names are the invented ones of this repository.
 const CHILDREN = (turnId) => [
@@ -526,8 +527,93 @@ async function checkHelpers(browser, errors, viewport) {
   }
 }
 
+// Where a user is in a running answer when an activity read comes, and where that read may put them. `above` is the
+// distance in pixels to the end of the chat; `grows` says whether the read brings more helpers.
+const PLACES = [
+  {name: "at the end, more helpers", above: 0, grows: true, atEnd: true},
+  {name: "a little above the end, the same helpers", above: 60, grows: false, atEnd: false},
+  {name: "a little above the end, more helpers", above: 60, grows: true, atEnd: false},
+  {name: "at the top, more helpers", above: Infinity, grows: true, atEnd: false},
+];
+
+/**
+ * Check the place of a user in a running answer while its group grows, with the real heights of the page. The chat is
+ * mocked here: a long earlier answer, then a running exchange whose group is in view with other text above it, so
+ * the browser's own scroll anchoring does not move the page along.
+ */
+async function checkGrowth(browser, output, errors, viewport) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const time = new Date(Date.UTC(2026, 11, 1, 12)).toISOString();
+  const [id, turnId] = ["chat-growth", "2".padStart(32, "0")];
+  const turn = {message: "Which lights are off?", created_at: time, updated_at: time};
+  const task = {
+    task_id: id, title: "Porch lights", status: "running", created_at: time, updated_at: time, summary: "", question: "",
+    pinned: false, archived: false, unread: false, can_continue: true, permission_required: false,
+    history_incomplete: false, current_turn_id: turnId, queued_message: null,
+    turns: [
+      {...turn, turn_id: "1".padStart(32, "0"), status: "completed",
+        summary: Array.from({length: 60}, (_, n) => `Invented light ${n + 1} is off.`).join("\n\n")},
+      {...turn, turn_id: turnId, status: "running", summary: ""},
+    ],
+  };
+  let helpers = {revision: 0, turns: {}};
+  const context = await browser.newContext({ viewport });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route(/\/preview\/tasks(\?|\/)/, (route) => {
+      const [, chat, action] = new URL(route.request().url()).pathname.split("/tasks")[1].split("/");
+      if (!chat)
+        return route.fulfill({ json: { ok: true, tasks: [task], total: 1, next_offset: null, queue: [],
+          active_task_id: id, active_task_ids: [id], full: false } });
+      if (action === "activity")
+        return route.fulfill({ json: { ok: true, turn_id: turnId, seq: 0, steps: [], running: true, elapsed_ms: 1000, helpers } });
+      return route.fulfill({ json: { ok: true, task } });
+    });
+    /** Give the running exchange these helpers and wait until the page shows them. */
+    const show = async (names) => {
+      const revision = helpers.revision + 1;
+      helpers = {revision, turns: {[turnId]: names.map((name) => ({
+        child_id: `helper-${name.toLowerCase()}`, label: name, status: "Running", elapsed_ms: 1000, addressable: true, revision: 1,
+      }))}};
+      await readActivity(page);
+      await page.waitForFunction((revision) => state.helperSnapshots.get(state.id)?.revision === revision, revision);
+      // Two frames, so that the browser's own scroll anchoring has had its turn too.
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await page.locator(".helper-row").count(), names.length, size);
+    };
+    const place = () => page.evaluate(() => {
+      const area = $("messages");
+      return {top: area.scrollTop, height: area.scrollHeight, below: area.scrollHeight - area.scrollTop - area.clientHeight};
+    });
+    await page.goto("http://127.0.0.1:9137/preview/");
+    await page.waitForFunction(() => state.catalog && state.chats.length === 1);
+    await page.evaluate((id) => selectChat(id), id);
+    await page.locator("#pending").waitFor();
+    for (const {name, above, grows, atEnd} of PLACES) {
+      const label = `at ${size}, ${name}`;
+      await show(["Rivet"]);
+      await page.evaluate((above) => {
+        const area = $("messages");
+        area.scrollTop = above === null ? 0 : area.scrollHeight - area.clientHeight - above;
+      }, above === Infinity ? null : above);
+      const before = await place();
+      await show(grows ? ["Rivet", "Moss", "Kite", "Scout", "Juniper"] : ["Rivet"]);
+      const after = await place();
+      if (atEnd) await page.screenshot({ path: path.join(output, `helpers-end-${size}.png`), animations: "disabled" });
+      assert.equal(after.height > before.height, grows, `${label}: the height of the chat`);
+      if (atEnd) assert.ok(after.below <= 1, `${label}: the end is ${after.below} px below the edge`);
+      else assert.equal(after.top, before.top, `${label}: the page stays where the user is`);
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 /** Run the Helpers checks at every viewport of the table; page errors go to the caller's list. */
-async function testHelpers(browser, _output, errors) {
+async function testHelpers(browser, output, errors) {
+  for (const viewport of [{width: 390, height: 844}, {width: 1280, height: 900}])
+    await checkGrowth(browser, output, errors, viewport);
   for (const viewport of VIEWPORTS) await checkHelpers(browser, errors, viewport);
 }
 
