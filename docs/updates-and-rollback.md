@@ -64,7 +64,7 @@ A beta still needs a release record, though only for green CI. Put it on `beta` 
 Before tagging a stable release, two checks must pass on its commit:
 
 - **CI:** Every workflow on the release commit is green. `fork_release.py` queries GitHub for that commit's check runs, so the release commit must be the tip of a push to `main` (GitHub doesn't run workflows on earlier commits in a push).
-- **The update test:** `codex-cli-worker/tests/test_upgrades.py` starts the new version on the last release's data folder and checks that chats, schedules, options, and sign-in survive. It runs in CI; before a new release, make sure its fixture matches the last stable version.
+- **The update test:** `codex-cli-worker/tests/test_upgrades.py` runs the new version's start steps twice on invented data in the format of 0.7.1 (`codex-cli-worker/tests/fixtures/upgrade-071.json`). In that data, every choice is already saved, questions are open, and follow-ups are waiting. The test checks the questions, the order of the follow-ups, the Codex sessions, the last model and mode, and the schedule with its chat, next run, and history. It also checks that the app shows as signed in without starting a new login; the answer of Codex's local sign-in check is a stand-in. Older cases start from 0.6.0 data. The test runs in CI; before a new release, make sure its newest fixture matches the last stable version.
 
 Next, add `release/canary-passes/v<version>.json` on `main`:
 
@@ -85,7 +85,7 @@ python3 scripts/fork_release.py check-tag 0.6.0   # shows what would be tagged a
 python3 scripts/fork_release.py tag 0.6.0 --push
 ```
 
-The update test uses synthetic data and doesn't cover Supervisor's own update, a real ChatGPT or GitHub account, or Home Assistant's restart. The next step checks those.
+The update test isn't a live image update. It runs this repository's Python code on synthetic files: no released image is started or replaced, and no Codex program runs. It doesn't cover Supervisor's own update, a real ChatGPT or GitHub account, or Home Assistant's restart. A green run therefore says only that the new code reads the saved data; the maintainer's update in the next step checks the rest.
 
 ## After the release: the maintainer's update
 
