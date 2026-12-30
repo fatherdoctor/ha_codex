@@ -48,6 +48,7 @@ class HistoryPeer(SocketPeer):
     def stop(self):
         super().stop()
         self.release.set()
+        self.line.close()  # A test in which the page never joined leaves it open.
         self._serve_thread.join(timeout=5)
 
     def _answer(self, message):
@@ -93,6 +94,7 @@ class RemoteTurnTests(unittest.TestCase):
         self.enterContext(patch.object(server, "check_host_restart"))
         self.enterContext(patch.object(server, "store_uploads", return_value=[]))
         self.launch = self.enterContext(patch.object(server, "start_background_task"))
+        self.addCleanup(self.join_threads, frozenset(threading.enumerate()))  # Runs after the peer and the host stopped.
         self.peer = HistoryPeer()
         self.addCleanup(self.peer.stop)
         self.host = SharedChatHost(
@@ -108,6 +110,12 @@ class RemoteTurnTests(unittest.TestCase):
         self.client = server.app.test_client()
         self.ingress = {"headers": {"X-Ingress-Path": "/preview"},
                         "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}
+
+    @staticmethod
+    def join_threads(before):
+        """The test harness refuses a thread that outlives its test."""
+        for thread in frozenset(threading.enumerate()) - before:
+            thread.join(5)
 
     def get(self):
         response = self.client.get(f"/tasks/{CHAT}", **self.ingress)
