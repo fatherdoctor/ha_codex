@@ -19,6 +19,7 @@ import approvals
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
 from helper_activity import DONE, RUNNING
+from turn_answer import ANSWER_MAX_LENGTH
 
 
 ADMIN_ID = "a" * 32
@@ -669,6 +670,64 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "done")
         self.assertNotIn("private-content", json.dumps(payload))
+
+    def test_the_words_of_the_answer_reach_the_activity_until_the_full_answer_is_there(self):
+        """Each row is what Codex sent, the answer so far that the read then carries, and the messages in its steps."""
+        def item(method, item_id, phase=None, text="", turn="turn"):
+            return {"method": f"item/{method}", "params": {"threadId": "thread", "turnId": turn, "item": {
+                "id": item_id, "type": "agentMessage", "phase": phase, "text": text}}}
+
+        def piece(item_id, delta, turn="turn", thread="thread"):
+            return {"method": "item/agentMessage/delta", "params": {
+                "threadId": thread, "turnId": turn, "itemId": item_id, "delta": delta}}
+
+        def turn(method, turn_id="turn"):
+            return {"method": f"turn/{method}", "params": {"threadId": "thread", "turn": {"id": turn_id, "status": "completed"}}}
+
+        begun = item("started", "a", "final_answer")
+        full = "word " * (ANSWER_MAX_LENGTH // 5)
+        whole = full + "and more words."
+        rows = (
+            ("the words so far", [begun, piece("a", "The lamp "), piece("a", "is on. ")], "The lamp is on. ", [], []),
+            ("a message with no phase", [item("started", "a"), piece("a", "The lamp ")], "The lamp ", [], []),
+            ("commentary", [item("started", "a", "commentary"), piece("a", "Looking "),
+                            item("completed", "a", "commentary", "Looking now.")], None, ["Looking now."], []),
+            ("a completed message waits for the turn", [begun, piece("a", "The "), item("completed", "a", "final_answer", "The lamp is on."),
+                                                        piece("a", "late ")], "The lamp is on.", [], []),
+            ("a completed message that is a step", [item("started", "a"), piece("a", "The "), item("completed", "a", None, "The lamp.")],
+             None, ["The lamp."], []),
+            ("the turn ends", [begun, piece("a", "The lamp "), item("completed", "a", "final_answer", "The lamp is on."), turn("completed")],
+             None, [], ["The lamp is on."]),
+            ("two messages", [begun, item("started", "b", "final_answer"), piece("a", "One. "), piece("b", "Two. "), piece("a", "More. ")],
+             "One. More. \n\nTwo. ", [], []),
+            ("no open turn of this chat", [begun, piece("a", "x ", turn=None), piece("a", "x ", thread="other"), piece("unknown", "x ")],
+             None, [], []),
+            ("a late piece of the old turn", [begun, piece("a", "Old "), turn("started", "next"), piece("a", "late "),
+                                              piece("a", "late ", turn="next")], None, [], []),
+            ("the next turn", [begun, piece("a", "Old "), turn("started", "next"), item("started", "b", turn="next"),
+                               piece("a", "late "), piece("b", "New ", turn="next")], "New ", [], []),
+            ("a piece past the limit", [begun, piece("a", full), piece("a", "and more "), piece("a", "words. ")], full, [], []),
+            ("the answer past the limit", [begun, piece("a", whole), item("completed", "a", "final_answer", whole), turn("completed")],
+             None, [], [whole]),
+            ("no piece", [begun, item("completed", "a", "final_answer", "Done.")], None, [], []),
+            ("no piece, and the turn ends", [begun, item("completed", "a", "final_answer", "Done."), turn("completed")], None, [], ["Done."]),
+        )
+        self.addCleanup(self.drop_stream_activity)
+        for name, sent, partial, messages, finals in rows:
+            with self.subTest(name):
+                self.start_session()
+                server.start_activity("stream-test", "turn")
+                self.session.on_event = lambda event: server.record_activity_event("stream-test", event)
+                for message in sent:
+                    self.session.receive(message)
+                with server.state.lock:
+                    record = server.state.task_activity["stream-test"]
+                    payload = server.activity_payload_locked(record)
+                    newer = server.activity_payload_locked(record, payload["seq"])
+                self.assertEqual((payload.get("partial_answer"), newer.get("partial_answer")), (partial, partial))
+                self.assertEqual(payload["turn_id"], "turn")
+                self.assertEqual([step["text"] for step in payload["steps"] if step["kind"] == "message"], messages)
+                self.assertEqual(self.finals, finals)
 
     def drop_stream_activity(self):
         with server.state.lock:

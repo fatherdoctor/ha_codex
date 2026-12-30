@@ -162,6 +162,7 @@ class ActivityEvents:
                 "phase_clock": self._activity_phase_clock()(started),
                 "approval_resolved": None,
                 "timings": None,
+                "partial_answer": "",
             }
 
     def note_activity_approvals(self, task_id: str, turn_id: str, records: list[dict[str, Any]], approved: bool) -> None:
@@ -388,13 +389,21 @@ class ActivityEvents:
 
         The events have the shape of Codex's JSON event stream (thread.started,
         item.completed, turn.failed, ...); AppServerSession turns the app server's
-        notifications into this shape before they reach here.
+        notifications into this shape before they reach here. An item with a
+        "partial_answer" is no step: it holds the whole answer so far, already
+        masked and within the answer limit (AppServerSession._show_answer).
         """
         if not isinstance(event, dict):
             return
         self._record_diagnostic("activity", task_id, event)
         kind = str(event.get("type") or "")
-        if kind == "thread.started":
+        item = event.get("item")
+        if kind == "item.updated" and isinstance(item, dict) and isinstance(item.get("partial_answer"), str):
+            with self._state.lock:
+                record = self._state.task_activity.get(task_id)
+                if record is not None and record["running"]:
+                    record["partial_answer"] = item["partial_answer"]
+        elif kind == "thread.started":
             self._finish_phase(task_id, "launch")
         elif kind == "turn.started":
             self._finish_phase(task_id, "launch")
@@ -406,7 +415,6 @@ class ActivityEvents:
                 self._start_phase(task_id, "think", "Codex is thinking")
         elif kind in {"item.started", "item.updated", "item.completed"}:
             self._finish_phase(task_id, "launch", "think")
-            item = event.get("item")
             if isinstance(item, dict):
                 self._set_activity_base(task_id, "other_turn", after="session_setup")
                 step = self._activity_step_from_item(item)
@@ -483,7 +491,11 @@ class ActivityEvents:
         return timings
 
     def activity_payload_locked(self, record: dict[str, Any], after: int = 0) -> dict[str, Any]:
-        """The steps after a sequence number, with the running time while the exchange lasts."""
+        """The steps after a sequence number, with the running time while the exchange lasts.
+
+        "partial_answer" is the answer so far. It is there whole on each read, whatever `after` is, and only while
+        there is such a text, so a read without it means that there is none (any more).
+        """
         steps = [self._public_activity_step(step) for step in record["steps"] if step["seq"] > after]
         payload: dict[str, Any] = {
             "turn_id": record["turn_id"], "seq": record["seq"], "running": record["running"],
@@ -494,6 +506,8 @@ class ActivityEvents:
             payload["elapsed_ms"] = round((self._time().monotonic() - record["started"]) * 1000)
         elif record.get("timings") is not None:
             payload["timings"] = copy.deepcopy(record["timings"])
+        if record.get("partial_answer"):
+            payload["partial_answer"] = record["partial_answer"]
         return payload
 
     def activity_file(self, task_id: str, turn_id: str) -> Path:
@@ -511,6 +525,8 @@ class ActivityEvents:
             status = str(task.get("status") or "")
             summary = str(task.get("summary") or "").strip()
             end = self._time().monotonic()
+            if status in {"completed", "waiting_for_input"}:
+                record["partial_answer"] = ""  # The chat has the full answer; only a stop or a failure keeps the partial one.
 
             def close_running(next_status: str, *, phases_only: bool) -> None:
                 for step in record["steps"]:

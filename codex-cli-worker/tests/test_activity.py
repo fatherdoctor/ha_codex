@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import secrets
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -28,6 +29,7 @@ def command(item_id, cmd, output="", exit_code=0, status="completed"):
 
 
 FINAL_ANSWER = json.dumps({"status": "completed", "summary": "Done", "question": "", "details": ""})
+VALUE_LABEL = "passphrase"  # A label whose value the masking hides (worker_constants.PASSWORD_LABELS).
 
 
 class ActivityStepTests(unittest.TestCase):
@@ -395,6 +397,66 @@ class ActivityApiTests(unittest.TestCase):
         lines = reasoning_lines()
         self.assertEqual(len(lines), started + 1)
         self.assertEqual(sum(line.count("word") for line in lines), 100)
+
+    def test_the_read_carries_the_answer_so_far_and_never_a_masked_value(self):
+        """Each row is the pieces Codex sent, the parts no read may carry, how the turn ends, and the last text read."""
+        value = secrets.token_hex(16)
+        first, second = value[:9], value[9:]
+        rows = (
+            ("a stop keeps the words", ["The lamp ", "is on. "], (), "cancelled", "The lamp is on. "),
+            ("a failure keeps the words", ["The lamp ", "is on. "], (), "failed", "The lamp is on. "),
+            ("the full answer replaces them", ["The lamp ", "is on. "], (), "completed", None),
+            ("no piece", [], (), "cancelled", None),
+            ("a labelled value", [f"The {VALUE_LABEL}: {first}", f"{second} is set. "], (first, second), "cancelled",
+             f"The {VALUE_LABEL}: [redacted] is set. "),
+            ("a quoted value with a space", [f'The {VALUE_LABEL}: "{first} ', f'{second}" is set. '], (first, second), "cancelled",
+             f"The {VALUE_LABEL}: [redacted] is set. "),
+            ("a value that the stop cuts", [f"The {VALUE_LABEL}: ", first], (first,), "cancelled", f"The {VALUE_LABEL}: "),
+            ("a credential of the app with no label", ["Use test-", "token now. "], ("test-",), "cancelled", "Use [redacted] now. "),
+        )
+        for name, pieces, hidden, status, expected in rows:
+            with self.subTest(name):
+                task_id = self.create()
+                turn_id = server.state.tasks[task_id]["current_turn_id"]
+                server.update_task(task_id, status="running")
+                server.start_activity(task_id, turn_id)
+                stdin = type("Transport", (io.StringIO,), {"close": lambda self: None})()
+                proc = type("Process", (), {"stdin": stdin, "poll": lambda _: None})()
+                session = server.create_approval_session(
+                    task_id, proc, "Review", self.root / "final.json", None, {}, server.state.default_options)
+                session.thread_id, session.turn_id = "thread", "turn"
+
+                def receive(method, **fields):
+                    session.receive({"method": method, "params": {"threadId": "thread", "turnId": "turn", **fields}})
+
+                def read():
+                    seq = self.get(task_id).json["seq"]
+                    response = self.get(task_id, after=seq)
+                    for part in hidden:
+                        self.assertNotIn(part, response.get_data(as_text=True))
+                    self.assertEqual(response.json["turn_id"], turn_id)
+                    return response.json.get("partial_answer")
+
+                receive("item/started", item={"id": "answer", "type": "agentMessage", "phase": "final_answer", "text": ""})
+                for delta in pieces:
+                    receive("item/agentMessage/delta", itemId="answer", delta=delta)
+                    read()
+                if pieces:
+                    self.assertTrue(read())
+                if status == "completed":
+                    receive("item/completed", item={"id": "answer", "type": "agentMessage", "phase": "final_answer", "text": "".join(pieces)})
+                    receive("turn/completed", turn={"id": "turn", "status": "completed"})
+                    self.assertEqual((self.root / "final.json").read_text(encoding="utf-8"), "".join(pieces))
+                session.close()
+                self.assertEqual(read(), expected)
+                server.update_task(task_id, status=status, summary="Ended", session_id=self.session_id, completed_at=server.utc_now())
+                server.finish_activity(task_id)
+                server.state.active_task_runners.discard(task_id)
+                self.assertNotIn(task_id, server.state.task_activity)
+                self.assertEqual(read(), expected)
+                log = server.get_task_dir(task_id) / "codex.log"
+                for part in hidden:
+                    self.assertNotIn(part, log.read_text(encoding="utf-8") if log.exists() else "")
 
     def test_deleting_a_chat_forgets_its_steps(self):
         """Deleting a chat also drops the steps held in memory for it."""

@@ -35,6 +35,14 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 from helper_activity import HelperTracker
+from turn_answer import ANSWER_MAX_LENGTH
+from worker_constants import PASSWORD_LABELS
+
+# The characters of a credential. A word of them at the end of a text can go on in the next piece.
+_WORD_CHARACTERS = "".join(map(chr, range(0x21, 0x7f)))
+# A quoted value after a password label (worker_constants.TEXT_PASSWORD_RE) whose closing quote has not arrived.
+_OPEN_VALUE = re.compile(
+    rf'''\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+(?![:=]))("[^"\r\n]*|'[^'\r\n]*)\Z''', re.IGNORECASE)
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 # A plan update with more entries than this is ignored: nobody reads a plan that long.
@@ -57,6 +65,17 @@ STEER_REQUEST = "turn/steer"
 STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
 STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as lost.
 STEER_LOST = "The chat stopped before the added text got an answer."
+
+
+def _settled_text(text: str) -> str:
+    """Return an unfinished text without the end that the next piece could turn into a masked value.
+
+    That is the last word, until a space or a line break ends it, and a quoted password whose quote is still open.
+    """
+    text = text.rstrip(_WORD_CHARACTERS)
+    opened = _OPEN_VALUE.search(text)
+    return text[:opened.start(1)] if opened else text
+
 
 class AppServerSession(SessionCards):
     """Run one app-server turn and correlate each user decision with its request.
@@ -139,6 +158,10 @@ class AppServerSession(SessionCards):
         # Only requested summary text is retained, and only while its item is live.
         self._reasoning_summaries: dict[str, list[str]] = {}
         self._final_text = ""
+        # The answer messages of the running turn, by item id in the order they started: the text so far, and whether
+        # it is complete. Then the masked text last sent to the activity, and the characters that came after it.
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._answer_shown, self._answer_unsent = "", 0
         # The different pictures that the turn reported, and how many of them had arrived when _final_text was last set.
         self.image_count = self.images_before_answer = 0
         self._image_ids: dict[str, None] = {}  # In the order of arrival.
@@ -270,7 +293,9 @@ class AppServerSession(SessionCards):
             try:
                 if self._records:
                     self.on_approvals(copy.deepcopy(self._records))
+                self._show_answer()  # A stop keeps the words that arrived; a finished answer has already dropped them.
             finally:
+                self._answers.clear()
                 self.finished.set()
                 if self.owns_connection:
                     with suppress(OSError, ValueError):
@@ -474,12 +499,16 @@ class AppServerSession(SessionCards):
                     self.on_approvals(copy.deepcopy(self._records))
             elif method == "turn/started":
                 if params.get("threadId") == self.thread_id:
+                    if params["turn"]["id"] != self.turn_id:
+                        self._drop_answer()
                     self.turn_id = params["turn"]["id"]
                     self.on_event({"type": "turn.started"})
             elif ours and method in {"item/started", "item/completed"}:
                 self._item(method, params["item"])
             elif ours and self.turn_id and method == "item/reasoning/summaryTextDelta":
                 self._reasoning_delta(params)
+            elif ours and self.turn_id and method == "item/agentMessage/delta":
+                self._answer_delta(params)
             elif ours and method in AUTO_REVIEW_EVENTS:
                 self.on_event(auto_review_event(method, params, self.redact))
             elif ours and self.turn_id and method == "turn/plan/updated":
@@ -495,6 +524,7 @@ class AppServerSession(SessionCards):
                 self._turn_ended = True
                 if turn.get("status") == "completed" and self._final_text:
                     self.on_final(self._final_text)
+                    self._drop_answer()
                     self.returncode = 0
                 else:
                     self.error = self.redact(str((turn.get("error") or {}).get("message") or "Codex finished without a final answer."))
@@ -628,6 +658,60 @@ class AppServerSession(SessionCards):
         parts[index] += delta[:remaining]
         self.on_event({"type": "item.updated", "item": {"id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
+    def _answer_delta(self, params: dict[str, Any]) -> None:
+        """Add one piece to the answer message it names; a commentary, finished or unknown item takes none."""
+        item_id, delta = params.get("itemId"), params.get("delta")
+        answer = self._answers.get(item_id) if isinstance(item_id, str) else None
+        if answer is None or answer["done"] or not isinstance(delta, str) or len(answer["text"]) > ANSWER_MAX_LENGTH:
+            return
+        # One character past the limit tells _show_answer that the text was cut.
+        answer["text"] = (answer["text"] + delta)[:ANSWER_MAX_LENGTH + 1]
+        self._answer_unsent += len(delta)
+        # Each send masks the whole text again, so a long answer is sent once for each hundredth part that it grows.
+        if (self._answer_unsent * 100 >= sum(len(entry["text"]) for entry in self._answers.values())
+                or len(answer["text"]) > ANSWER_MAX_LENGTH):
+            self._show_answer()
+
+    def _track_answer(self, method: str, item: dict[str, Any]) -> None:
+        """Open an answer message when it starts, and settle its text when it completes."""
+        item_id = item.get("id")
+        if not isinstance(item_id, str):
+            return
+        if method == "item/started":
+            if item.get("phase") != "commentary" and len(self._answers) < REQUEST_LIMIT:
+                self._answers.setdefault(item_id, {"text": "", "done": False})
+            return
+        answer = self._answers.get(item_id)
+        if answer is None:
+            return
+        if item.get("phase") == "final_answer" and answer["text"]:
+            # No step shows this message, so its words stay here until the turn hands over the answer.
+            answer.update(text=str(item.get("text") or "")[:ANSWER_MAX_LENGTH + 1], done=True)
+        else:
+            self._answers.pop(item_id)  # Its text is a step now, or no piece of it came.
+        self._show_answer()
+
+    def _show_answer(self) -> None:
+        """Send the masked answer so far to the activity, when it changed.
+
+        The event has the type of a live reasoning update, which the worker keeps out of codex.log: each one holds the
+        whole text so far. record_activity_event tells it from a reasoning step by its "partial_answer" field.
+        """
+        self._answer_unsent = 0
+        parts = [entry["text"] if entry["done"] else _settled_text(entry["text"]) for entry in self._answers.values()]
+        text = "\n\n".join(part for part in parts if part)
+        if len(text) > ANSWER_MAX_LENGTH:
+            text = _settled_text(text[:ANSWER_MAX_LENGTH])  # The cut can go through a value.
+        text = self.redact(text)[:ANSWER_MAX_LENGTH] if text else ""
+        if text != self._answer_shown:
+            self._answer_shown = text
+            self.on_event({"type": "item.updated", "item": {"id": "app-server:answer", "type": "reasoning", "partial_answer": text}})
+
+    def _drop_answer(self) -> None:
+        """Forget the answer so far, because the full answer is there or another turn began."""
+        self._answers.clear()
+        self._show_answer()
+
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""
         kind = item.get("type")
@@ -676,3 +760,5 @@ class AppServerSession(SessionCards):
             self._final_text = str(item.get("text") or "")
             self.images_before_answer = self.image_count
         self.on_event({"type": method.replace("/", "."), "item": event_item})
+        if kind == "agentMessage":
+            self._track_answer(method, item)
