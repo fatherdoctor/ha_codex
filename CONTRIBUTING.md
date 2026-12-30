@@ -225,9 +225,8 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
    [checks after the update](docs/updates-and-rollback.md#after-the-release-the-maintainers-update). Add the result to
    the record. If a check fails, fix it in a new release or [roll back](docs/updates-and-rollback.md).
 
-A rollback is the one exception to step 2: `python3 scripts/fork_release.py rollback` restores the app folder of the
-good version under a new version number but not `docs/`, so the links of the good version are then the right ones and
-must not be changed.
+When `python3 scripts/fork_release.py rollback` restores the good version's app folder and integration under a new
+version number, keep the restored links pointing to the good version's tag.
 
 ### A beta for the maintainer
 
