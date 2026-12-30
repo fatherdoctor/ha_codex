@@ -507,17 +507,19 @@ function returnMessage(id, text) {
 }
 /** Send one Stop. An answer that comes after the page gave the button back still counts. */
 async function sendStop(note) {
-  // The worker returns only the text; the files of the message are gone.
-  const hadFiles = [state.task?.queued_message, ...state.queue.filter((entry) => entry.task_id === note.id)]
-    .some((entry) => entry?.prompt_attachments?.length);
   const data = await api(`tasks/${encodeURIComponent(note.id)}/cancel`, {});
   note.text = STOPPED;
+  // The worker returns the text, and only the names of the files: the files of the message are gone.
+  const removed = data.removed_files || [];
   if (data.returned_message) {
     returnMessage(note.id, data.returned_message);
-    if (hadFiles && state.id === note.id)
+    if (removed.length && state.id === note.id)
       showError("Your waiting message is back in the message box, without its files. Add the files again.");
-    state.generation++; // A read already on its way still shows the message as waiting.
-  }
+  } else if (removed.length)
+    // Nothing goes back to the box, so this line is all that tells of the message, also when another chat is open now.
+    showError(`Your waiting message was removed. It had only files: ${removed.join(", ")}. Add them again to send them.`);
+  // A read already on its way still shows the message as waiting.
+  if (data.returned_message || removed.length) state.generation++;
   await fetchSelected();
   await loadList();
 }

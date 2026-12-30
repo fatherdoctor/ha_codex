@@ -90,8 +90,9 @@ class AttachmentTestBase:
         self.assertEqual(response.status_code, 200)
         return response.json["task_id"]
 
-    def run_codex(self, task_id, *, on_wait=None, session_id=None, reply=None, final=None, items=None):
-        """Run one exchange with a fake Codex process that writes the final response.
+    def run_codex(self, task_id, *, prompt="Draw a sheep", on_wait=None, session_id=None, reply=None, final=None,
+                  items=None):
+        """Run one exchange with a fake Codex process that writes the final response, and return that process.
 
         With items and no final, the last message in items is the answer.
         """
@@ -100,8 +101,9 @@ class AttachmentTestBase:
 
         process = StubAppServer(SESSION_ID, final, items=items or (), on_turn=on_wait)
         with patch.object(server.subprocess, "Popen", return_value=process):
-            server.run_task(task_id, "Draw a sheep", session_id, reply)
+            server.run_task(task_id, prompt, session_id, reply)
         server.state.active_task_runners.discard(task_id)
+        return process
 
 
 class AttachmentTests(AttachmentTestBase, unittest.TestCase):
@@ -495,6 +497,47 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                     stored, = server.prompt_attachment_paths(task_id, turn)
                     self.assertEqual((turn["message"], stored.read_bytes() == photo), ("", True))
                     self.run_codex(task_id)  # Ends the exchange, so the next route finds a free place.
+
+    def test_files_text_or_both_reach_codex_and_come_back_from_stop(self):
+        """Codex reads the typed text, or the file names when there is none; Stop returns the text and those names."""
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        typed = "Look at these invented files."
+        files = [{"name": "notes.txt", "kind": "file", "data": base64.b64encode(b"An invented note.").decode()},
+                 {"name": "photo.png", "data": base64.b64encode(png_bytes()).decode()}]
+        for case, text, attachments in (("files only", "", files), ("text only", typed, []), ("both", typed, files)):
+            with self.subTest(case=case):
+                def send(path, field, status, **extra):
+                    """Send the message of this case and return the worker's answer."""
+                    body = {field: text, "attachments": attachments, **extra}
+                    response = self.client.post(path, json=body, headers=self.headers)
+                    self.assertEqual(response.status_code, status, response.json)
+                    return response.json
+
+                names = [item["name"] for item in attachments]
+                chat = send("/tasks", "prompt", 200)["task_id"]
+                runs = [self.run_codex(chat, prompt=text)]
+                send(f"/tasks/{chat}/continue", "message", 200)
+                runs.append(self.run_codex(chat, prompt=text, session_id=SESSION_ID, reply=text))
+                for process in runs:
+                    # The page may put lines of its own in front; the last part is the message.
+                    said = process.params("turn/start")["input"][0]["text"].rpartition("\n\n")[2]
+                    if text:
+                        self.assertEqual(said, text)
+                        continue
+                    for name in names:
+                        self.assertIn(name, said)
+                    self.assertNotIn("/", said)  # The names only, never where the files are.
+
+                # The chat works again, and the message of this case waits for it until Stop.
+                send(f"/tasks/{chat}/continue", "message", 200)
+                send(f"/tasks/{chat}/continue", "message", 202, queue=True)
+                stopped = self.client.post(f"/tasks/{chat}/cancel", json={}, headers=self.headers)
+                self.assertEqual(stopped.status_code, 200)
+                self.assertEqual((stopped.json.get("returned_message", ""), stopped.json.get("removed_files", [])),
+                                 (text, names))
+                self.assertEqual(server.state.message_queue, [])
+                server.state.active_task_runners.discard(chat)  # The next case finds a free place.
 
     def test_a_waiting_message_with_only_a_file_survives_a_restart(self):
         """A new and a saved chat keep a waiting message without text and its file; malformed entries are left out."""

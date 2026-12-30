@@ -102,7 +102,7 @@ class ChatRoutes:
         sniff_image: Callable[[bytes], tuple[str, str] | None],
         file_hash: Callable[[Path], str],
         request_task_cancellation: Callable[[str], tuple[bool, Any, str]],
-        take_back_messages: Callable[[str], str],
+        take_back_messages: Callable[[str], tuple[str, list[str]]],
         drop_credential_backups: Callable[[Path], None],
         get_run_dir: Callable[[str], Path],
         write_task_log: Callable[[str, str, str], None],
@@ -731,13 +731,14 @@ class ChatRoutes:
     def cancel_task(self, task_id: str) -> Response:
         """Cancel a queued or running task, stop its Codex process, and publish the cancelled result.
 
-        A message that waited for this chat goes back to the person as `returned_message` instead of starting.
+        A message that waited for this chat goes back to the person as `returned_message` instead of starting. Its files
+        are deleted, and `removed_files` has their names.
         """
         with self._state.lock:
             # A repeated Stop on a chat that no longer works leaves a message sent after the first one alone.
             working = task_id in self._active_task_ids_locked()
             accepted, proc, error = self._request_task_cancellation(task_id)
-            returned_message = self._take_back_messages(task_id) if accepted and working else ""
+            returned_message, removed_files = self._take_back_messages(task_id) if accepted and working else ("", [])
         if not accepted:
             status_code = 404 if error == "task not found" else 409
             return jsonify({"ok": False, "error": error}), status_code
@@ -763,6 +764,8 @@ class ChatRoutes:
         result = {"ok": True, "task_id": task_id, "status": "cancelled"}
         if returned_message:
             result["returned_message"] = returned_message
+        if removed_files:
+            result["removed_files"] = removed_files
         return jsonify(result)
 
     def stop_helper(self, task_id: str, child_id: str) -> Response:

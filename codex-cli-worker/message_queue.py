@@ -241,20 +241,23 @@ class MessageQueue:
         """Whether a queued message waits only for a free place, so a new request belongs behind it."""
         return self._next_ready_locked() is not None
 
-    def take_back_messages(self, task_id: str) -> str:
-        """Remove a stopped chat's waiting message with its files and return its text, or "" when none waits.
+    def take_back_messages(self, task_id: str) -> tuple[str, list[str]]:
+        """Remove a stopped chat's waiting message with its files; return its text and the names of those files.
 
-        Call with the lock held, in the same step that stops the chat, so the message cannot start in between.
+        Both are empty when none waits. A message can hold only files, so the names tell that it was there. Call with
+        the lock held, in the same step that stops the chat, so the message cannot start in between.
         """
         queue = self._state.message_queue
         returned = [entry for entry in queue if entry["task_id"] == task_id]
         if not returned:
-            return ""
+            return "", []
         queue[:] = [entry for entry in queue if entry["task_id"] != task_id]
         self._sync_message_queue()
         for entry in returned:
             self._discard_queued_files(entry)
-        return "\n\n".join(entry["message"] for entry in returned)
+        files = [str(item.get("name") or "file") for entry in returned
+                 for item in entry.get("prompt_attachments") or [] if isinstance(item, dict)]
+        return "\n\n".join(entry["message"] for entry in returned if entry["message"]), files
 
     def queue_payload_locked(self, task_id: str | None = None) -> list[dict[str, Any]]:
         """Describe the queued messages with their place in line, optionally for one chat only."""

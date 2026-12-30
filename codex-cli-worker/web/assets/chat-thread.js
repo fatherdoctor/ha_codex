@@ -792,7 +792,8 @@ function renderQueued(area, taskId, entry) {
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
   } else {
-    exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
+    // A message with only files has no bubble: its pictures and file names above say what waits.
+    if (entry.message) exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
     const note = textNode("span", queueNote(), "queued-note");
     note.id = "queued-note";
     actions.append(note);

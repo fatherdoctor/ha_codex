@@ -201,6 +201,40 @@ function checkSent(sent, row, files, text, turns) {
   }
 }
 
+/** A message with only files waits for its chat: it has no empty bubble, and Stop names the files it removes. */
+async function checkWaiting(page, folder, output, size) {
+  const names = ["notes.txt", "small.jpg"];
+  await page.evaluate(() => selectChat(null));
+  await send(page, "Take your time with this invented request.");
+  await page.waitForFunction(() => taskActive());
+  await drop(page, folder, { drop: names });
+  await page.waitForFunction(() => !document.getElementById("send").disabled);
+  await page.locator("#send").click();
+  const waiting = page.locator("#messages .exchange.queued");
+  await waiting.waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector("#messages .exchange.queued img");
+    return !state.busy && img?.complete && img.naturalWidth > 0;
+  });
+  assert.equal(await waiting.locator(".message").count(), 0, `${size}: no empty bubble`);
+  const shown = await waiting.textContent();
+  for (const name of names) assert.ok(shown.includes(name), `${size}: ${name} waits, but "${shown}"`);
+  await page.screenshot({ path: path.join(output, `files-only-waiting-${size}.png`), animations: "disabled" });
+
+  await page.locator("#cancel").click();
+  await waiting.waitFor({ state: "detached" });
+  await page.waitForFunction(() => !state.busy && !taskActive());
+  assert.equal(await page.locator("#error").isVisible(), true, `${size}: Stop says what it removed`);
+  const said = await page.locator("#error").textContent();
+  for (const name of names) assert.ok(said.includes(name), `${size}: Stop removed ${name}, but "${said}"`);
+  assert.equal(await page.locator("#message").inputValue(), "", `${size}: no text comes back`);
+  await page.screenshot({ path: path.join(output, `files-only-stopped-${size}.png`), animations: "disabled" });
+  // The stand-in run ends only now; the next size needs its place.
+  await page.evaluate(() => fetch("fixture/release", { method: "POST" }));
+  await page.waitForFunction(async () =>
+    !(await (await fetch("tasks?summary=true&limit=1")).json()).active_task_id, null, { polling: 200 });
+}
+
 async function testDroppedFile(browser, output, errors) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "codex-dropped-"));
   let files = null;
@@ -249,11 +283,12 @@ async function testDroppedFile(browser, output, errors) {
         checkSent(await send(page, text), row, files, text, 2);
         assert.deepEqual(posted.map((url) => url.endsWith("/continue")), [false, true], `${row.name}: both routes`);
       }
+      await checkWaiting(page, folder, output, size);
       await context.close();
     }
     for (const [name, bytes] of Object.entries(files))
       assert.ok(fs.readFileSync(path.join(folder, name)).equals(bytes), `${name} changed on the disk`);
-    console.log("PASS: dropped files go in as files or pictures, with or without a text, and a line names what stays out");
+    console.log("PASS: dropped files go in as files or pictures, with or without a text, a line names what stays out, and a waiting message with only files shows them and Stop names them");
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
