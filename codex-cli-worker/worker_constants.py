@@ -280,7 +280,12 @@ RESTART_POLL_SECONDS = 2.0  # How often a due restart of the host looks whether 
 SHARED_JOIN_SECONDS = 60.0  # How long a message that has started waits for a broken shared line to come back.
 SHARED_NOT_READY = ("The shared connection is not ready, so the message was not sent. Try sending it again in a "
                     "moment.")
-SANDBOX_MISSING_SUMMARY = "Codex needs support: the sandbox it must run in is not available, so this task was not started."
+# The reason of this message stands in its details; the add-on's log gets the result of the check at each start only.
+SANDBOX_MISSING_SUMMARY = (
+    "Codex needs support: the sandbox it must run in is not available, so this task was not started. Send the message "
+    "again: a busy system can fail this check once. If it fails again, the reason is in the details below, and the app's "
+    "**Log** tab shows the result of the check from the app's last start. The guide on the app's **Documentation** tab "
+    "says how to report it.")
 # The phone holds the chat: the ChatGPT app works in this chat's thread, so the thread has an active writer and the
 # live process cannot load it. A process of its own cannot either, so run_task records the sentence below, not the
 # raw error; the page keeps the message and offers Take back, which stops the host, sends the message and, after the

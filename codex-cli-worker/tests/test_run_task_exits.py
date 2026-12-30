@@ -14,6 +14,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
+from worker_constants import SANDBOX_MISSING_SUMMARY
 
 SESSION = "019fc242-910a-7c92-a17d-54c014e19fc4"
 ANSWER = {"status": "completed", "summary": "Renamed", "question": "", "details": "Notes"}
@@ -328,8 +329,11 @@ class RunTaskExitTests(unittest.TestCase):
                           return_value={"required": True, "ready": False, "message": "invented: no namespaces"}):
             launch = self.run_exchange(StubAppServer(SESSION, ANSWER))
         launch.assert_not_called()
-        task = self.assert_finished_failed(
-            "Codex needs support: the sandbox it must run in is not available, so this task was not started.")
+        task = self.assert_finished_failed(SANDBOX_MISSING_SUMMARY)
+        # The answer says that nothing ran, and gives the next steps: a second try, then the Log tab.
+        for part in ("sandbox", "not started", "Send the message again", "**Log** tab"):
+            with self.subTest(part=part):
+                self.assertIn(part, task["summary"])
         self.assertIn("Codex sandbox preflight failed: invented: no namespaces", task["details"])
         self.assertIn("Codex sandbox preflight failed: invented: no namespaces", self.log())
         self.assertTrue(task["started_at"])

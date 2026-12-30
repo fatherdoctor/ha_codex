@@ -83,6 +83,18 @@ the box and **Send** stay above your keyboard, and the message list stays where 
 
 More on modes: [Permission modes](#permission-modes).
 
+#### If the answer says the sandbox is not available
+
+Before each message, the app checks that Codex's sandbox works on your system. If the check fails, the message is not
+started and the answer begins with **Codex needs support**.
+
+1. Send the message again. A busy system can fail the check once.
+2. If it fails again, read the reason in the details under the answer.
+3. Restart the app and open its **Log** tab. The line that starts with `Codex sandbox preflight:` shows the result of a
+   new check. If it passed, send your message once more.
+4. If it still fails, fill in the [bug report form](https://github.com/fatherdoctor/ha_codex/issues/new?template=bug_report.yml)
+   with the details, that log line, and your installation method and machine type. Remove anything private first.
+
 ### 5. Add the integration, when you want it
 
 The chat works without the integration. Install it if you want Codex device entities, `codex_cli.*` automation actions,
