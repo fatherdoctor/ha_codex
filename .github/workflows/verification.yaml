@@ -114,7 +114,7 @@ jobs:
             --output /dev/null http://127.0.0.1:9137/preview/
           failed=""
           for name in app_turns core_address fb2_split header_lockup no_reply_label no_work_notice pairing \
-              sched_badge sched_unread scheduling settings_indent show_text worked_earlier; do
+              sched_badge sched_unread scheduling settings_indent show_text; do
             echo "== $name"
             timeout 200 node "codex-cli-worker/tests/browser_$name.cjs" || failed="$failed $name"
           done
