@@ -157,6 +157,8 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
             for turn in expected[view]["turns"]:
                 if turn["status"] == "waiting_for_input" and turn["completed_at"] == "":
                     turn["completed_at"] = "<time>"
+                if name in {"completed", "question", "reply", "timeout"}:
+                    turn["codex_turn_id"] = StubAppServer.turn_id
         self.assertEqual(json.loads(json.dumps(record)), expected)
 
     def test_placeholders_keep_turns_apart(self):

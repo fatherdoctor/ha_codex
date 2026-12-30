@@ -544,14 +544,30 @@ class MessageRun:
             # The phone holds this chat's thread. The page keeps the message and offers Take back.
             self._fail_phone_holds_chat(task_id, held.cause)
             return
-        self._set_activity_base(task_id, "answer_processing")
         approval_session, returncode, timed_out, stalled, lifecycle_error = ended
+        if getattr(approval_session, "joined_remote_turn", False) is True:
+            self._update_task(task_id, status="completed", completed_at=self._utc_now())
+            return
+        self._set_activity_base(task_id, "answer_processing")
         task_dir, final_file = prepared.task_dir, prepared.final_file
         permissions = prepared.permissions
         # Record what Codex was told only once its turn started: after a failed start or a cancel before the turn,
         # Codex never read the message, so the next message must carry the rules pointer and the permissions line again.
         # A repeated line does no harm; a lost one leaves Codex on the old rules or naming the old mode. (update_task
         # changes nothing after a cancel.) A command sends Codex no message, so it tells nothing either.
+        if approval_session.turn_id:
+            with self._state.lock:
+                task = self._state.tasks.get(task_id) or {}
+                turns = self._task_turns(task)
+                current = next((turn for turn in turns if turn["turn_id"] == task.get("current_turn_id")), None)
+                if current is not None:
+                    identity = {"codex_turn_id": approval_session.turn_id}
+                    input_id = getattr(approval_session, "confirmed_input_id", None)
+                    if isinstance(input_id, str):
+                        identity["codex_input_id"] = input_id
+                    if any(current.get(key) != value for key, value in identity.items()):
+                        current.update(identity)
+                        self._update_task(task_id, turns=turns)
         if approval_session.turn_id and not self._turn_command(task_id):
             self._update_task(task_id, told_permissions=permissions, told_rules=prepared.rules)
         self._record_exchange_info_read(task_id, prepared.exchange_info_revision)

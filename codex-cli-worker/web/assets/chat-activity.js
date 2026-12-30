@@ -89,7 +89,7 @@ function textSelected(node = $("messages")) {
  */
 function holdDrawing() {
   if (textHold.over || !state.signature || !textSelected()) return false;
-  const requests = state.task?.status === "running" ? state.task.turns?.at(-1)?.approvals || [] : [];
+  const requests = state.task?.status === "running" ? currentPageTurn()?.approvals || [] : [];
   if (requests.some(item => item.status === "pending" && !state.approvalsShown.has(item.approval_id))) return false;
   textHold.waiting = true;
   return true;
@@ -280,7 +280,7 @@ function renderActivity() {
   if (!block || !activity || activity.id !== state.id) return;
   const all = [...activity.steps.values()].sort((a, b) => a.index - b.index);
   const running = activity.running || taskActive();
-  const turn = state.task?.turns?.at(-1);
+  const turn = currentPageTurn();
   // While Codex works, its text messages show outside the closed list, so the owner can follow along. Once the
   // exchange is over they move into the list, and the answer starts right under the "Worked for" line.
   const entries = running
@@ -521,10 +521,13 @@ function renderStep(step, open, redraw) {
  * redraws it even when nothing changed. A response that arrives after another
  * chat was opened is dropped.
  */
-async function fetchSelected(force = false) {
+let selectedRead = 0;
+let appliedSelectedRead = 0;
+async function fetchSelected(force = false, {shared = false} = {}) {
   const id = state.id;
   const generation = state.generation;
   if (!id) return;
+  const read = ++selectedRead;
   const helperRead = nextHelperRead();
   let data;
   try {
@@ -541,9 +544,12 @@ async function fetchSelected(force = false) {
       return selectChat(null);
     throw error;
   }
-  if (generation !== state.generation || id !== state.id) return;
+  if (generation !== state.generation || id !== state.id || read < appliedSelectedRead
+      || (shared && (state.busy || state.settingsBusy || taskActive()))) return;
+  appliedSelectedRead = read;
   const before = state.task?.status;
   state.task = data.task;
+  if (!shared) polls.sharedChat.after(sharedChatDelay());
   if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers, helperRead); // Seed the helper group from the task read.
   // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
@@ -697,7 +703,7 @@ function earlierStepRows(entry, redraw) {
  * chat) keeps the plain line, and with no times either it is left out.
  */
 function renderWorked(turn, taskId) {
-  const label = workedLabel(turn);
+  const label = workedLabel(turn) || (turn.shared_steps ? "Steps" : "");
   const saved = SAVED_TURN_ID.test(turn.turn_id || "");
   if (!(saved && label)) return label ? textNode("p", label, "worked-line") : null;
   const block = textNode("div", "", "activity worked");
@@ -705,7 +711,14 @@ function renderWorked(turn, taskId) {
   toggle.type = "button";
   toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label));
   const list = textNode("div", "", "activity-steps");
-  const entry = earlierSteps(taskId, turn.turn_id);
+  let entry = earlierSteps(taskId, turn.turn_id);
+  const revision = [turn.shared_steps, turn.shared_steps_version, turn.status].join("/");
+  if (turn.shared_source && entry.revision !== revision) {
+    state.earlierSteps.delete(`${taskId}/${turn.turn_id}`);
+    const open = entry.open;
+    entry = earlierSteps(taskId, turn.turn_id);
+    Object.assign(entry, {revision, open});
+  }
   const fill = () => list.replaceChildren(...groupWorkLog(earlierStepRows(entry, fill), entry.open, fill));
   const show = open => {
     state.workedOpen[open ? "add" : "delete"](turn.turn_id);

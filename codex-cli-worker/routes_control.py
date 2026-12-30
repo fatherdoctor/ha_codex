@@ -421,9 +421,11 @@ class ControlRoutes:
         with self._state.lock:
             task = self._state.tasks[task_id]
             turns = self._task_turns(task)
-            held = turns.pop()
+            current = task.get("current_turn_id") or turns[-1]["turn_id"]
+            index = next(index for index, turn in enumerate(turns) if turn["turn_id"] == current)
+            held = turns.pop(index)
             kept = {key: value for key, value in held.items()
-                    if key not in task_store.TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at")}
+                    if key not in task_store.TURN_RESULT_FIELDS and key not in ("turn_id", "created_at", "updated_at", "codex_turn_id", "codex_input_id")}
             # open_turn adds the exchange and its reply again, so both leave the record it starts from.
             before = {**task, "turns": turns, "reply_history": list(task.get("reply_history") or [])[:-1]}
             prompt, session_id = str(task.get("prompt") or ""), str(task.get("session_id") or "")

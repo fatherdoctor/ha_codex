@@ -22,6 +22,8 @@ import remote_host
 import scheduling
 import tool_threads
 import worker_constants
+from approvals import COMMAND_APPROVAL
+from safety_block import SafetyBlockSession
 from worker_constants import (
     BACKUP_DIR, COMMAND_PASSWORD_RE, DEFAULT_CHAT_SETTINGS, FAST_SERVICE_TIER,
     LIVE_REPLY_SECONDS, PHONE_THREAD_HELD, SHARED_NOT_READY, TEXT_PASSWORD_RE,
@@ -44,6 +46,47 @@ class ExchangeEnd(NamedTuple):
     error: Exception | None
 
 
+def input_signature(parts):
+    """Compare wire input with a host user item, ignoring display-only ranges."""
+    return [{"type": part.get("type"), "text": part.get("text"), "path": part.get("path"),
+             "url": part.get("url")} for part in parts if isinstance(part, dict)] if isinstance(parts, list) else None
+
+
+class AppServerSession(SafetyBlockSession):
+    """The worker's exchange: the command on a permission card is masked by command_redact, all other text by redact."""
+
+    def __init__(self, *args: Any, command_redact: Callable[[str], str] | None = None, **kwargs: Any) -> None:
+        """Keep the rule for commands; without one, redact masks them too."""
+        super().__init__(*args, **kwargs)
+        self.command_redact = command_redact or self.redact
+        self._input_item_ids: set[str] = set()
+
+    @property
+    def confirmed_input_id(self) -> str | None:
+        if self._turn_ended and len(self._input_item_ids) == 1:
+            return next(iter(self._input_item_ids))
+        return None
+
+    def _item(self, method: str, item: dict[str, Any]) -> None:
+        if item.get("type") == "userMessage" and isinstance(item.get("id"), str):
+            sent = input_signature(self.turn_params.get("input"))
+            if sent and sent == input_signature(item.get("content")):
+                self._input_item_ids.add(item["id"])
+        super()._item(method, item)
+
+    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Mask a new command by its own rule while its card is made; the caller holds the lock."""
+        if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
+            super()._publish_approval(request_id, method, params)
+            return
+        command, text_redact = str(params.get("command") or ""), self.redact
+        self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
+        try:
+            super()._publish_approval(request_id, method, params)
+        finally:
+            self.redact = text_redact
+
+
 class MessageSession:
     """Session builders, turn policy helpers, and live Codex exchange control."""
 
@@ -53,6 +96,7 @@ class MessageSession:
         paths: WorkerPaths,
         state: WorkerState,
         helper_tracker: Callable[[], Any],
+        shared_host_factory: Callable[..., remote_host.SharedHost],
         remote_control_supervisor: Callable[[], Any],
         codex_binary: Callable[[], str],
         app_server_session_cls: Callable[[], Any],
@@ -118,6 +162,7 @@ class MessageSession:
         self._paths = paths
         self._state = state
         self._helper_tracker = helper_tracker
+        self._shared_host_factory = shared_host_factory
         self._remote_control_supervisor = remote_control_supervisor
         self._codex_binary = codex_binary
         self._app_server_session_cls = app_server_session_cls
@@ -577,12 +622,21 @@ class MessageSession:
         wiring = self.live_host_wiring(**limits)
         socket_path = remote_host.host_socket_path(self._paths.codex_home)
         if not local_only and self._remote_control_allowed() and socket_path.exists():
-            return remote_host.SharedHost(socket_path, enabled=self._remote_control_allowed, **wiring)
+            return self._shared_host_factory(**limits)
         return codex_host.CodexHost(
             spawn=lambda args, env: self._spawn_live_process(args, env),
             reap=lambda process: self._terminate_and_reap_process(process),
             enabled=lambda: bool(self._read_options().get("warm_start")),
             **wiring)
+
+    def join_shared_host(self) -> remote_host.SharedHost | None:
+        """Join the host's socket for a handoff, retrying initialization once."""
+        for _ in range(2):
+            host = self._shared_host_factory()
+            if host.ready_for_message():
+                return host
+            host.close()
+        return None
 
     def live_host_for(self, task_id: str) -> codex_host.CodexHost | None:
         """Return the host that takes this message, or None when the message needs a process of its own.
@@ -641,7 +695,10 @@ class MessageSession:
         errors_mark = host.stderr_mark()
         try:
             try:
-                session.start()
+                if isinstance(host, SharedChatHost):
+                    host.start_page_exchange(session)
+                else:
+                    session.start()
             except (OSError, ValueError) as exc:
                 session.close()
                 if shared:
@@ -778,3 +835,60 @@ class MessageSession:
                 self._drop_credential_backups(self._get_run_dir(task_id))
             except OSError as exc:
                 self._write_task_log(task_id, "worker", f"Could not tidy the backup folder: {exc}")
+
+
+class SharedChatHost(remote_host.SharedHost):
+    """Forward chat notices alongside the existing exchange and permission routing."""
+
+    def __init__(self, *args: Any, observe: Callable[..., None], identify: Callable[..., None], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._active_thread_turns: dict[str, str] = {}
+        self._observe_chat = observe
+        self._identify_exchange = identify
+
+    def _route(self, message: dict[str, Any], generation: int) -> None:
+        method = message.get("method")
+        params = message.get("params")
+        if message.get("id") is None and isinstance(params, dict) and method in {
+            "turn/started", "turn/completed", "item/started", "item/completed",
+        }:
+            with self.lock:
+                task_id = self.chat_for_thread(params.get("threadId"))
+                if task_id and generation == self.generation:
+                    thread_id = params["threadId"]
+                    turn_id = self._notice_turn_id(params)
+                    if method == "turn/started" and turn_id:
+                        self._active_thread_turns[thread_id] = turn_id
+                    elif method == "turn/completed" and self._active_thread_turns.get(thread_id) == turn_id:
+                        self._active_thread_turns.pop(thread_id, None)
+                    try:
+                        self._observe_chat(self, task_id, method, params, self.chats[task_id].session)
+                    except (AttributeError, TypeError, ValueError):
+                        self.log("A shared chat notice could not be read.")
+        super()._route(message, generation)
+
+    def start_page_exchange(self, session: Any) -> None:
+        """Remember any turn already reported by the host before this send goes out."""
+        with self.lock:
+            session.preexisting_turn = self._active_thread_turns.get(session.thread_params["threadId"])
+            session.start()
+
+    def _deliver(self, session: Any, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        if not message.get("method") and request_id is not None:
+            result = message.get("result") or {}
+            turn = result.get("turn")
+            if isinstance(turn, dict) and getattr(session, "helper_chat", "") and (
+                session._requests.get(request_id) == session._turn_method
+            ):
+                joined = bool(turn.get("id") and turn["id"] == getattr(session, "preexisting_turn", None))
+                if self._identify_exchange(session.helper_chat, turn, session.turn_params.get("input"), joined):
+                    with self.lock:
+                        # The user's input was accepted. Leave control of the existing turn with its owner.
+                        session.joined_remote_turn = True
+                        session._turn_ended = True
+                        session._turn_requested = False
+                        session.close()
+                        self._early = [entry for entry in self._early if entry[0] is not session]
+                    return
+        super()._deliver(session, message)
