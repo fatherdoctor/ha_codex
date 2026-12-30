@@ -20,11 +20,13 @@ import json
 import os
 import re
 import signal
+import socket
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 from collections import deque
 from collections.abc import Callable
@@ -32,6 +34,10 @@ from contextlib import suppress
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+
+import approvals
+import codex_host
+import tool_threads
 
 # remote_host_parts holds the page's connection to the host's socket. This module keeps every name it had before the
 # split, whether its own code uses it or a caller imports it from here.
