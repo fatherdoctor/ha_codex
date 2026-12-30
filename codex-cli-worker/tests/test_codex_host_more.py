@@ -365,7 +365,10 @@ class FailurePathTests(HostTest):
 
         self.on_spawn = first_never_answers
         self.assertFalse(self.host.ready_for_message())
-        self.assertTrue(wait_until(lambda: len(self.processes) == 2 and self.host.running()))
+        self.assertTrue(self.processes[0].reaped)
+        self.clock.now += codex_host.START_PAUSE
+        self.assertTrue(self.host.ready_for_message())
+        self.assertEqual(len(self.processes), 2)
         time.sleep(0.05)
         self.assertTrue(self.host.running())
         self.assertFalse(self.processes[1].reaped)

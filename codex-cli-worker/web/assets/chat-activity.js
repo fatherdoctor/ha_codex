@@ -34,10 +34,14 @@ state.full = false;
 function chatWorks(id) {
   return state.activeIds.has(id);
 }
-/** Count a chat that has just started as working until the next read of the list. */
+/**
+ * Count a chat that has just started as working until the next read of the list. That read comes after a second, in
+ * place of the one an idle page had planned, so a question Codex asks at once shows at once.
+ */
 function noteStarted(id) {
   state.activeIds.add(id);
   state.active ||= id;
+  polls.refresh.after(1000);
 }
 /** Whether the open chat works, also in the moment between its end and the worker being free again. */
 function chatWorking() {
