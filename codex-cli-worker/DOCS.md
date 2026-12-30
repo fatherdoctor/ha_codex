@@ -104,9 +104,12 @@ On startup, the app copies the integration to `custom_components/codex_cli` and 
 Restart once, then go to **Settings** > **Devices & services** > **Discovered: Codex for Home Assistant** > **Add** >
 **Submit** (no address or token needed).
 
-If it doesn't show under Discovered, check that **Install the integration** is on in app options, read the **Log**
-tab, and look for **Codex for Home Assistant** among your existing integrations under **Devices & services** (its
-entry and device are named **Codex**).
+The **Discovered** card can take a minute to show after the restart. If it isn't there, choose **Add integration** >
+**Codex for Home Assistant** on the same page.
+
+If that doesn't work either, check that **Install the integration** is on in app options, read the **Log** tab, and
+look for **Codex for Home Assistant** among your existing integrations under **Devices & services** (its entry and
+device are named **Codex**).
 
 Installing from the Marketplace or HACS requires a GitHub release that includes `codex_cli.zip`; the app's bundled
 copy doesn't need GitHub. More:
