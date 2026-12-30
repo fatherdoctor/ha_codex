@@ -189,7 +189,7 @@ class HouseRulesTests(unittest.TestCase):
             instructions.write_text("Owner instructions, unchanged.")
             with patch.multiple(server.paths, codex_home=home, codex_config_path=home / "config.toml", data_root=root,
                                 old_auth_qr_dir=root / "qr"), \
-                 patch.object(server, "task_root", return_value=root / "tasks"), \
+                 patch.object(server.start_files_engine, "task_root", return_value=root / "tasks"), \
                  patch.object(server, "api_token", return_value="synthetic"):
                 server.ensure_runtime_files()
             self.assertEqual(instructions.read_text(), "Owner instructions, unchanged.")

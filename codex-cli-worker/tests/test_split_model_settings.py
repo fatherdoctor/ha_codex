@@ -114,7 +114,7 @@ class ReplacedNameTests(unittest.TestCase):
             self.assertIsNone(server.codex_binary_path())
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "codex_binary_path", lambda: None))
+            stack.enter_context(patch.object(server.codex_checks_engine, "codex_binary_path", lambda: None))
             self.assertEqual(server.codex_version_status(), {"version": "", "error": "Codex CLI executable is unavailable."})
 
         with ExitStack() as stack:
@@ -127,7 +127,7 @@ class ReplacedNameTests(unittest.TestCase):
             stack.enter_context(patch.object(server.shutil, "which", return_value="/usr/bin/bwrap"))
             stack.enter_context(
                 patch.object(
-                    server,
+                    server.codex_checks_engine,
                     "_bubblewrap_probe",
                     lambda binary, mount_proc=False, codex_mode=None: {
                         "ok": True,

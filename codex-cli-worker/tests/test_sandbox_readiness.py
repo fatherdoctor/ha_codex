@@ -23,7 +23,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
         for mode in ("read-only", "workspace-write"):
             with (
                 self.subTest(mode=mode),
-                patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+                patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
                 patch.object(server, "codex_workdir", return_value="/media/.agents/codex"),
                 patch.object(server, "codex_env", return_value={"CODEX_HOME": "/data/codex-home"}),
                 patch.object(server.subprocess, "run", return_value=completed()) as run,
@@ -56,7 +56,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
     def test_missing_cli_fails_closed(self) -> None:
         """Without the Codex executable the probe fails and runs nothing."""
         with (
-            patch.object(server, "codex_binary_path", return_value=None),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=None),
             patch.object(server.subprocess, "run") as run,
         ):
             result = server._codex_sandbox_probe("read-only")
@@ -67,7 +67,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
     def test_unsupported_mode_never_executes(self) -> None:
         """An unknown mode or danger-full-access fails the probe without running a command."""
         with (
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
             patch.object(server, "codex_env", return_value={}),
             patch.object(server.subprocess, "run") as run,
         ):
@@ -83,7 +83,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
         for error in (subprocess.TimeoutExpired("codex", 5), OSError("exec failed")):
             with (
                 self.subTest(error=error),
-                patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+                patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
                 patch.object(server, "codex_env", return_value={}),
                 patch.object(server.subprocess, "run", side_effect=error),
             ):
@@ -95,7 +95,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
         """A failed probe reports its error on one line with secrets redacted."""
         secret = "a" * 32
         with (
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
             patch.object(server, "codex_env", return_value={}),
             patch.object(server.subprocess, "run", return_value=completed(1, f"token={secret}\nfailed")),
         ):
@@ -109,7 +109,7 @@ class CodexSandboxReadinessTests(unittest.TestCase):
         with (
             patch.object(server, "read_options", return_value={"codex_sandbox": mode}),
             patch.object(server.shutil, "which", return_value="/opt/codex-sandbox/bwrap"),
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
             patch.object(server, "codex_env", return_value={}),
             patch.object(server.subprocess, "run", side_effect=results) as run,
         ):

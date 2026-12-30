@@ -1,8 +1,8 @@
 """The instructions, exchange details, and fixed texts the worker gives Codex and stores for each turn.
 
 This module never imports server: RunWords receives small reader functions that read the worker's names at the moment
-of the call, so a test that replaces a name on server reaches this code too. Built-in instructions stay in
-builtin_instructions.md and exchange_info_cache stays in server.py.
+of the call, so a test that replaces a name on server reaches this code too. The built-in instructions and the working
+folder come from the worker's StartFiles instance, and exchange_info_cache stays in the worker's state.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
 import scheduling
+from start_files import StartFiles, open_plain_file
 from worker_state import WorkerPaths, WorkerState
 
 SCHEDULING_PARAGRAPH = 'Use the codex_scheduling tools to propose a recurring or one-off run and to list the saved schedules. A one-off run (kind once) is on when you save it and runs in this chat at its time. A recurring proposal stays disabled until an administrator approves it on the Codex page; never claim it is scheduled until its approved and enabled state is read back. Give the owner every time in the Home Assistant time zone, as next_run shows, never in UTC. These tools cannot answer native approval requests.'
@@ -56,12 +57,10 @@ class RunWords:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        start_files: StartFiles,
         attachment_base: Callable[[str, dict[str, Any]], Path],
         old_config_root: Callable[[], Path],
         page_instructions_template: Callable[[], str],
-        builtin_instructions_text: Callable[[], str],
-        working_folder: Callable[[], Path],
-        open_plain_file: Callable[[Path], Any],
         chat_files_dir: Callable[[str], Path],
         private_writable_root: Callable[[Path], bool],
         ha_docs: Callable[[], Any],
@@ -76,12 +75,10 @@ class RunWords:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
         self._state = state
+        self._start_files = start_files
         self._attachment_base = attachment_base
         self._old_config_root = old_config_root
         self._page_instructions_template = page_instructions_template
-        self._builtin_instructions_const = builtin_instructions_text
-        self._working_folder = working_folder
-        self._open_plain_file = open_plain_file
         self._chat_files_dir = chat_files_dir
         self._private_writable_root = private_writable_root
         self._ha_docs = ha_docs
@@ -148,10 +145,6 @@ class RunWords:
             f"Inside Home Assistant's own YAML, {self._old_config_root()}/ is Home Assistant's own path and stays as it is."
         )
 
-    def builtin_instructions(self) -> str:
-        """The built-in layer as Codex and the Settings page get it, with the name of the working folder filled in."""
-        return self._builtin_instructions_const().replace("@@WORKDIR@@", str(self._working_folder()))
-
     def with_builtin_instructions(self, text: str) -> str:
         """Put builtin_instructions() at the end of a chat's developer instructions.
 
@@ -159,13 +152,13 @@ class RunWords:
         gives the owner's file priority in its first line, and coming last it sits directly before that file, so
         "anything here" means the built-in text only, not the page's tool rules above it.
         """
-        return text.rstrip("\n") + "\n\n" + self.builtin_instructions() + "\n"
+        return text.rstrip("\n") + "\n\n" + self._start_files.builtin_instructions() + "\n"
 
     def build_page_instructions(self):
         """The page rules and the built-in layer; the scheduling paragraph is in them only while scheduled runs are on."""
         paragraph = SCHEDULING_PARAGRAPH + "\n\n" if scheduling.SCHEDULED_RUNS else ""
         text = (self._page_instructions_template().replace("@@SCHEDULING_PARAGRAPH@@", paragraph)
-                .replace("@@WORKDIR@@", str(self._working_folder())))
+                .replace("@@WORKDIR@@", str(self._start_files.working_folder())))
         text = text.replace("@@OLD_CONFIG_NOTE@@", self.old_config_note()).replace("@@CONFIG_ROOT@@", self._paths.config_root.as_posix())
         return self.with_builtin_instructions(text)
 
@@ -180,7 +173,7 @@ class RunWords:
         new revision, and a restart of the worker computes the same revision for the same text.
         """
         try:
-            with self._open_plain_file(self._paths.agents_path) as stream:
+            with open_plain_file(self._paths.agents_path) as stream:
                 return hashlib.sha256(stream.read()).hexdigest()[:16]
         except OSError:
             return None

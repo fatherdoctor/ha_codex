@@ -278,7 +278,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             stderr="",
         )
         with (
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
             patch.object(server.subprocess, "run", return_value=completed),
         ):
             result = server.codex_version_status()
@@ -288,7 +288,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
     def test_codex_version_probe_handles_timeout(self) -> None:
         """A version probe that times out reports no version and a timeout error."""
         with (
-            patch.object(server, "codex_binary_path", return_value=server.CODEX_BINARY),
+            patch.object(server.codex_checks_engine, "codex_binary_path", return_value=server.CODEX_BINARY),
             patch.object(
                 server.subprocess,
                 "run",
@@ -306,7 +306,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             patch.object(server, "read_options", return_value={"codex_sandbox": "workspace-write"}),
             patch.object(server.shutil, "which", return_value="/usr/bin/bwrap"),
             patch.object(
-                server,
+                server.codex_checks_engine,
                 "_bubblewrap_probe",
                 side_effect=[
                     {"ok": True, "error": ""},

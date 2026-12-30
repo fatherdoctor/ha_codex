@@ -250,7 +250,7 @@ class ConfigTests(RemoteCase):
 
     def test_a_folder_with_any_letters_leaves_the_file_readable(self) -> None:
         folder = '/share/a "quoted" h\u00f4use \U0001f3e0'
-        with patch.object(server, "task_writable_roots", return_value=[folder]):
+        with patch.object(server.start_files_engine, "task_writable_roots", return_value=[folder]):
             _, config = self.written()
         self.assertEqual(config["sandbox_workspace_write"]["writable_roots"][0], folder)
 
