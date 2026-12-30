@@ -266,11 +266,16 @@ class ChatRoutes:
                 entry.pop("shared_turns", None)
                 entry.pop("shared_history_ids", None)
             working = self._working_chats_locked()
-            waiting = self._queue_payload_locked()
+            queue_error = {}
+            try:
+                waiting = self._queue_payload_locked()
+            except OSError as exc:
+                # The chats stay readable while the stored queue is not; the answer says why no message is listed.
+                waiting, queue_error = [], {"queue_error": str(exc)}
         next_offset = offset + len(page)
         return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                         "next_offset": next_offset if next_offset < len(ordered) else None,
-                        **working, "queue": waiting})
+                        **working, "queue": waiting, **queue_error})
 
     def chat_options(self) -> Response:
         """Return the models, defaults, and settings the web UI needs."""
@@ -823,9 +828,21 @@ class ChatRoutes:
         return self._continue_task_request(task_id, "message")
 
     def list_queue(self) -> Response:
-        """Return the waiting messages, the oldest first, and the chats that work."""
+        """Return the waiting messages, the oldest first, and the chats that work; an unread stored queue is an error."""
         with self._state.lock:
-            return jsonify({"ok": True, "queue": self._queue_payload_locked(), **self._working_chats_locked()})
+            try:
+                waiting = self._queue_payload_locked()
+            except OSError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 503
+            return jsonify({"ok": True, "queue": waiting, **self._working_chats_locked()})
+
+    def _queued_message_missing_locked(self) -> Response:
+        """Answer for a message that is not in the queue: it is gone, or the stored queue could not be read."""
+        try:
+            self._queue_payload_locked()
+        except OSError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 503
+        return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
 
     def edit_queued_message(self, queue_id: str) -> Response:
         """Replace the text of a message that is still waiting in the queue."""
@@ -836,7 +853,7 @@ class ChatRoutes:
         with self._state.lock:
             entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
             if entry is None:
-                return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
+                return self._queued_message_missing_locked()
             previous = dict(entry)
             # A new chat is named after its message unless the request set a title.
             if entry.get("new_chat") and entry.get("title") == entry["message"][:80]:
@@ -859,8 +876,8 @@ class ChatRoutes:
         with self._state.lock:
             index = next((index for index, item in enumerate(self._state.message_queue) if item["queue_id"] == queue_id), None)
             if index is None:
-                return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
-            entry = self._state.message_queue.pop(index)
+                return self._queued_message_missing_locked()
+            entry =self._state.message_queue.pop(index)
             try:
                 self._save_message_queue()
             except OSError:

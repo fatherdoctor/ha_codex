@@ -349,6 +349,83 @@ class QueueTests(unittest.TestCase):
         server.load_message_queue()
         self.assertEqual(server.state.message_queue, [])
 
+    def test_a_queue_that_could_not_be_read_is_never_replaced(self):
+        """A missing file is an empty queue; after a failed read the file stays, and its message runs once later."""
+        read_text = Path.read_text
+        queue_file = server.paths.message_queue_file
+
+        def failing_read(path, *args, **kwargs):
+            if path == queue_file:
+                raise OSError("read failed")
+            return read_text(path, *args, **kwargs)
+
+        for case, readable in (("missing file", True), ("temporary read failure", False), ("invalid JSON", False)):
+            with self.subTest(case):
+                server.state.tasks.clear()
+                server.state.active_task_runners.clear()
+                server.state.message_queue.clear()
+                queue_file.unlink(missing_ok=True)
+                self.create("Interrupted")
+                earlier = self.queue_chat("Earlier message")
+                original = queue_file.read_bytes()
+                if case == "missing file":
+                    queue_file.unlink()
+                elif case == "invalid JSON":
+                    queue_file.write_bytes(original[:-5])
+                on_disk = None if readable else queue_file.read_bytes()
+                if case == "temporary read failure":
+                    with patch.object(Path, "read_text", failing_read):
+                        self.restart()
+                else:
+                    self.restart()
+
+                # The read works again from here on, and the worker has not restarted yet.
+                self.create("Busy chat")
+                listed = self.client.get("/queue", headers=self.headers)
+                response = self.post("/tasks", {"prompt": "New message", "queue": True})
+                if readable:
+                    self.assertEqual((listed.status_code, listed.json["queue"]), (200, []))
+                    self.assertEqual(response.status_code, 202)
+                    self.assertEqual([entry["message"] for entry in json.loads(queue_file.read_text(encoding="utf-8"))],
+                                     ["New message"])
+                    continue
+                path = f"/queue/{earlier['queue_id']}"
+                for refused in (listed, response, self.post(path, {"message": "Edited"}),
+                                self.client.delete(path, headers=self.headers)):
+                    self.assertEqual(refused.status_code, 503)
+                    self.assertFalse(refused.json["ok"])
+                    self.assertIn("storage", refused.json["error"])
+                    self.assertIn("restart", refused.json["error"])
+                chats = self.get("/tasks")
+                self.assertTrue(chats["ok"])
+                self.assertEqual(chats["queue_error"], response.json["error"])
+                self.assertEqual(server.state.message_queue, [])
+                with self.assertRaises(OSError):
+                    server.save_message_queue()
+                # The chat of an unread message could be due, so the retention pass does not even look.
+                with patch.object(server, "scheduled_chat_activity") as activity:
+                    self.assertEqual(server.delete_expired_chats(), [])
+                activity.assert_not_called()
+                self.assertEqual(queue_file.read_bytes(), on_disk)
+
+                # Once the original can be read, a restart sends its message, and a second restart does not repeat it.
+                queue_file.write_bytes(original)
+                self.restart()
+                server.start_next_queued()
+                self.runner.assert_called_once_with(earlier["task_id"], "Earlier message")
+                self.restart()
+                server.start_next_queued()
+                self.runner.assert_not_called()
+                self.assertEqual(self.get("/queue")["queue"], [])
+                self.queue_after_recovery()
+
+    def queue_after_recovery(self):
+        """Queue behind a running chat again, which a loaded queue allows, and find the message on disk."""
+        self.create("Busy again")
+        self.queue_chat("After the recovery")
+        stored = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
+        self.assertEqual([entry["message"] for entry in stored], ["After the recovery"])
+
     def test_worker_stopping_during_the_handoff_does_not_lose_the_message(self):
         """A message stays stored until its exchange is saved, so a stop in between keeps or records it."""
         chat = self.create("Saved chat")
