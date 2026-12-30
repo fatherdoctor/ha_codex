@@ -2,9 +2,13 @@
 a user reads say what 0.7 does with Home Assistant access, the setup parts of the guide and of the pages that
 repeat it keep the one order: Open Web UI, then the restart, then Discovered:, and the root page's download
 note ends its step range at the step that adds the integration."""
+import json
 import re
 import unittest
 from pathlib import Path
+
+import pytest
+import yaml
 
 WORKER = Path(__file__).resolve().parent.parent
 
@@ -198,6 +202,80 @@ class StepRangeTests(unittest.TestCase):
             with self.subTest(step=number):
                 self.assertIn(number, steps)
         self.assertIn("Discovered:", steps[numbers[-1]])
+
+
+ROOT = WORKER.parent
+GUIDE = WORKER / "DOCS.md"
+APP_PAGE = WORKER / "README.md"
+PROJECT_LINK = re.compile(
+    r'https?://(?:(?:www\.)?github\.com/fatherdoctor/ha_codex/(?P<view>blob|tree|raw|edit|blame)/'
+    r'|raw\.githubusercontent\.com/fatherdoctor/ha_codex/)'
+    r'(?P<ref>[^/\s)"<>#]+)(?:/(?P<path>[^\s)"<>#?]+))?(?:#(?P<fragment>[^\s)"<>]+))?'
+)
+
+
+def expected_documentation_release(root):
+    config = root / "codex-cli-worker" / "config.yaml"
+    version = yaml.safe_load(config.read_text(encoding="utf-8"))["version"]
+    record = root / "release" / "lab-passes" / f"v{version}.json"
+    if record.is_file():
+        data = json.loads(record.read_text(encoding="utf-8"))
+        if data.get("kind") == "rollback":
+            return data["rollback_of"], False
+    return version, True
+
+
+def project_link_rows():
+    note = GUIDE.read_text(encoding="utf-8").split("\n\n", 3)[2]
+    note_link = PROJECT_LINK.search(note)
+    assert note_link and note_link["path"] == "codex-cli-worker/DOCS.md", (
+        "The paragraph below the introduction must link to the versioned guide"
+    )
+    for page, minimum in ((GUIDE, 19), (APP_PAGE, 3)):
+        links = list(PROJECT_LINK.finditer(page.read_text(encoding="utf-8")))
+        assert len(links) >= minimum, f"{page.name} has only {len(links)} project links"
+        for index, link in enumerate(links, start=1):
+            yield pytest.param(page, link, id=f"{page.name}-{index}")
+
+
+@pytest.mark.parametrize("page, link", list(project_link_rows()))
+def test_project_link_names_the_documentation_release(page, link):
+    version, check_tree = expected_documentation_release(ROOT)
+    url = link.group()
+    assert link["view"] in (None, "blob"), url
+    assert link["ref"] == f"v{version}", f"{page.name}: {url} must use v{version}"
+    if page == GUIDE and link["path"] == "codex-cli-worker/DOCS.md":
+        note = GUIDE.read_text(encoding="utf-8").split("\n\n", 3)[2]
+        assert url in note, "The guide must link to its version below the introduction"
+        prose = note.replace(url, "")
+        assert re.findall(r"\b\d+(?:\.\d+)+(?:-beta\.\d+)?\b", prose) == [version]
+    if check_tree:
+        assert link["path"], url
+        target = ROOT / link["path"]
+        assert target.is_file(), f"{url} points to a file missing from this tree"
+        if link["fragment"]:
+            headings = re.findall(r"^#{1,6} (.+)$", target.read_text(encoding="utf-8"), re.MULTILINE)
+            assert link["fragment"] in {anchor(heading) for heading in headings}, url
+
+
+@pytest.mark.parametrize(
+    "version, record, expected",
+    [
+        ("0.9.0", {"kind": "rollback", "rollback_of": "0.8.1"}, ("0.8.1", False)),
+        ("0.9.0", {"kind": "lab-pass", "rollback_of": "0.8.1"}, ("0.9.0", True)),
+        ("0.9.0-beta.1", None, ("0.9.0-beta.1", True)),
+    ],
+    ids=["rollback", "old-lab-record", "beta"],
+)
+def test_documentation_release_uses_the_rollback_record(tmp_path, version, record, expected):
+    worker = tmp_path / "codex-cli-worker"
+    worker.mkdir()
+    (worker / "config.yaml").write_text(f'version: "{version}"\n', encoding="utf-8")
+    if record:
+        lab = tmp_path / "release" / "lab-passes"
+        lab.mkdir(parents=True)
+        (lab / f"v{version}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert expected_documentation_release(tmp_path) == expected
 
 
 if __name__ == "__main__":
