@@ -170,17 +170,28 @@ function resizeInput() {
 /**
  * Move the text of a chat that is gone into the new-chat box, ahead of a draft that was already there so neither is
  * lost. Only when text was actually moved is the new chat marked so its first Send warns; an empty carry leaves the
- * new chat unmarked, so a brand-new message is not held back. The gone chat's own draft is dropped.
+ * new chat unmarked, so a brand-new message is not held back. The files picked for the gone chat move too. Does
+ * nothing while another chat is open: selectChat(null) opens no new chat while the page sends or saves.
  */
 function carryIntoBox(id, text) {
-  const existing = $("message").value;
-  const joined = text.trim() ? (existing.trim() ? `${text}\n\n${existing}` : text) : existing;
-  state.drafts.delete(id);
-  $("message").value = joined;
-  if (text.trim()) state.drafts.carried.add(null);
+  if (state.id !== null) return;
+  if (text.trim()) {
+    const existing = $("message").value;
+    $("message").value = existing.trim() ? `${text}\n\n${existing}` : text;
+    state.drafts.carried.add(null);
+  }
+  const files = state.draftFiles.get(id) || [];
+  state.draftFiles.delete(id);
+  if (files.length) {
+    state.files = [...files, ...state.files];
+    renderPending();
+  }
   resizeInput();
-  controls();
+  controls(); // Saves the text for the new chat before the gone chat's copy goes.
+  state.drafts.discardDraft(id);
 }
+// The chats this window is deleting now. Their text goes with them, also when a refresh finds them gone first.
+const deletingHere = new Set();
 /** Say when the open chat's waiting message will start. The list shows its place in the queue. */
 function queueNote() {
   return heldByQuestion(state.task)
@@ -485,11 +496,16 @@ async function loadList(older = false, closing = false) {
   if (!state.archived)
     noteAttention("approvals", state.chats.filter((chat) => chat.permission_required).map((chat) => chat.task_id));
   if (hadSelected && !merged.has(state.id)) {
-    // The open chat is gone from the list, deleted here or in another tab: carry its text into the new-chat box.
+    // The open chat left the list. It may only be archived or past the loaded page, and then its draft stays with
+    // it; only a deleted chat hands its text to the new-chat box.
     const gone = state.id;
-    const text = $("message").value;
-    await selectChat(null);
-    carryIntoBox(gone, text);
+    const deleted = await api(`tasks/${encodeURIComponent(gone)}`).then(() => false, (error) => error.status === 404);
+    if (mark !== chatBatch.mark) return null; // A batch began meanwhile; it settles its own chats.
+    if (state.id === gone) {
+      const text = $("message").value;
+      await selectChat(null);
+      if (deleted && !deletingHere.has(gone)) carryIntoBox(gone, text);
+    }
   }
   noteAnswers();
   seeChat();

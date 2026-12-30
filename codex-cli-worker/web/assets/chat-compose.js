@@ -550,7 +550,8 @@ $("composer").addEventListener("submit", async (event) => {
   const id = state.id;
   // The chat changed while this text waited in the box: the first press keeps the text and warns, and the next
   // explicit press sends it once.
-  if (state.drafts.isStale(id) && !state.drafts.warned.has(id)) {
+  if (state.drafts.warned.has(id)) state.drafts.confirm(id);
+  else if (state.drafts.isStale(id)) {
     state.drafts.warned.add(id);
     controls();
     return;
@@ -588,12 +589,12 @@ $("composer").addEventListener("submit", async (event) => {
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
     state.drafts.discardDraft(id);
+    $("message").value = ""; // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
     // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
     if (!id) state.permissionModes.delete(id);
     clearUploads();
-    $("message").value = "";
     setTallBox(false);
     renderSlash();
     if (result.status !== "in_queue") noteStarted(result.task_id);
@@ -612,11 +613,11 @@ $("composer").addEventListener("submit", async (event) => {
       // press is the warning; the next explicit Send starts a new chat.
       const text = $("message").value;
       state.busy = false;
-      rememberChat(null);
+      freed = true;
       await selectChat(null);
       state.drafts.warned.add(null);
       carryIntoBox(id, text);
-      freed = true;
+      await loadList().catch(() => {}); // Takes the chat out of the list; the next refresh reports worker problems.
     } else {
       showError(error);
       // Free the page at once, before the refresh below.
@@ -716,7 +717,8 @@ $("message").addEventListener("keydown", (event) => {
   if (!sendKey && slashKeydown(event)) return;
   if (enterSends(event)) {
     event.preventDefault();
-    $("composer").requestSubmit();
+    // A key held down is one press: its repeats must not confirm the warning that the press brought.
+    if (!event.repeat) $("composer").requestSubmit();
   }
 });
 $("messages").addEventListener("click", (event) => {

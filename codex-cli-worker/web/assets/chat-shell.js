@@ -34,8 +34,9 @@ function reopenLastChat() {
 }
 /**
  * Open a chat, or the welcome screen for null, keeping the draft of the one
- * left. When restoring a remembered chat, a 404 means it was deleted from
- * another tab or device: forget it and start fresh without an error.
+ * left. A 404 means the chat was deleted from another tab or device: a
+ * remembered chat is forgotten without an error, and an unsent text of the
+ * chat moves to the new chat.
  */
 async function selectChat(id, restoring = false, keepSidebar = false) {
   if (state.busy || state.settingsBusy) return;
@@ -76,11 +77,10 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
     await fetchSelected(true);
   } catch (error) {
     if (state.id !== id) return;
-    if (restoring && error.status === 404) {
-      // The remembered chat was deleted from another tab or device: carry its draft into the new-chat box.
-      const text = $("message").value;
-      rememberChat(null);
-      await selectChat(null);
+    const text = $("message").value;
+    if (error.status === 404 && (restoring || text.trim())) {
+      // The chat was deleted from another tab or device: carry its draft into the new-chat box.
+      await selectChat(null, false, keepSidebar);
       carryIntoBox(id, text);
     } else showError(error);
   }
@@ -456,9 +456,14 @@ $("delete-confirm").onclick = () => {
   if (chatBatch.plan) return deletePicked();
   const id = $("delete-dialog").dataset.chatId;
   return busyAction($("delete-confirm"), async () => {
-    await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
-    $("delete-dialog").close();
-    await forgetChat(id);
+    deletingHere.add(id);
+    try {
+      await api(`tasks/${encodeURIComponent(id)}`, undefined, "DELETE");
+      $("delete-dialog").close();
+      await forgetChat(id);
+    } finally {
+      deletingHere.delete(id);
+    }
     await loadList();
   }, (error) => dialogError("delete", error));
 };
@@ -629,6 +634,7 @@ async function refresh() {
 }
 poll("refresh", refresh, () => (state.activeIds.size || connectionLost() ? 3000 : 12000));
 sidebar(false);
+window.addEventListener("storage", (event) => state.drafts.keepOwn(event));
 // The new chat's draft from before a reload; selectChat() puts in that of a remembered chat.
 $("message").value = state.drafts.get(null);
 resizeInput();
