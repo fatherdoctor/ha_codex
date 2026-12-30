@@ -77,8 +77,11 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
   } catch (error) {
     if (state.id !== id) return;
     if (restoring && error.status === 404) {
+      // The remembered chat was deleted from another tab or device: carry its draft into the new-chat box.
+      const text = $("message").value;
       rememberChat(null);
       await selectChat(null);
+      carryIntoBox(id, text);
     } else showError(error);
   }
 }

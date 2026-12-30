@@ -13,3 +13,33 @@ beside it as katex.LICENSE.txt. The file is unchanged.
 Noto Sans Math (https://fonts.google.com/noto/specimen/Noto+Sans+Math, from the package
 @fontsource/noto-sans-math 5.3.0) is under the SIL Open Font License 1.1; the license is kept beside it as
 noto-sans-math.LICENSE.txt. Copyright 2022 Google LLC. The font file is unchanged; only its file name is shorter.
+
+Draft keeping in the chat page (web/assets/chat-core.js, web/assets/chat-shell.js, web/assets/chat-unread.js,
+web/assets/chat-compose.js and web/assets/chat-connections_parts.js) copies code from the Parlor Room repository
+(parlor-room), branch release/v0.5, at the commit pinned by the review compare recorded in
+docs/reviews/compare-1229/details.md. Taken from parlor_room/web/lib/device-prefs.js the three draft functions
+readDraft, saveDraft and clearDrafts; from parlor_room/web/ui-composer.js and parlor_room/web/composer/box.js the
+mark that the draft was restored once per window and the second press of Send when the text is older than the chat.
+Adapted code keeps the notice of the file it came from.
+
+MIT License
+
+Copyright (c) 2026 the Parlor Room contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

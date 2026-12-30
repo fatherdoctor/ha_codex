@@ -161,9 +161,21 @@ $("settings").addEventListener("close", () => {
   polls.remote.stop();
   $("github-result").textContent = "";
 });
+/**
+ * After a sign-out, drop every draft so the old session's text cannot come back or be saved again by this window:
+ * the shared drafts of all chats, this window's own drafts, and the visible box.
+ */
+function clearDraftsOnSignOut() {
+  state.drafts.clearDrafts();
+  state.drafts.clearWindow();
+  $("message").value = "";
+  resizeInput();
+  controls();
+}
 for (const [id, path] of [["login", "auth/start"], ["login-cancel", "auth/cancel"], ["logout", "auth/logout"]]) {
   $(id).onclick = () => busyAction($(id), async () => {
     await api(path, {});
+    if (path === "auth/logout") clearDraftsOnSignOut();
     await polls.login.run();
     $("settings-result").textContent = "";
   }, chatgptSignInError);

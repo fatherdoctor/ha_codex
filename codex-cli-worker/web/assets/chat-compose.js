@@ -547,9 +547,16 @@ $("composer").addEventListener("submit", async (event) => {
     return runSlash(typed.command);
   }
   if ($("send").disabled) return;
+  const id = state.id;
+  // The chat changed while this text waited in the box: the first press keeps the text and warns, and the next
+  // explicit press sends it once.
+  if (state.drafts.isStale(id) && !state.drafts.warned.has(id)) {
+    state.drafts.warned.add(id);
+    controls();
+    return;
+  }
   closeStatus();
   const message = typed ? typed.message : $("message").value.trim();
-  const id = state.id;
   state.busy = true;
   controls();
   showError(null);
@@ -580,7 +587,7 @@ $("composer").addEventListener("submit", async (event) => {
       undefined,
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
-    state.drafts.delete(id);
+    state.drafts.discardDraft(id);
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
     // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
@@ -600,14 +607,26 @@ $("composer").addEventListener("submit", async (event) => {
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    showError(error);
-    // Free the page at once, before the refresh below.
-    state.busy = false;
-    controls();
-    resizeInput();
-    freed = true;
-    // A failed request may have saved a terminal task; refresh status without retrying the message.
-    await Promise.allSettled([loadList(), fetchSelected()]);
+    if (id && error.status === 404) {
+      // The chat was deleted from another device while the text waited: carry it into the new-chat box. This first
+      // press is the warning; the next explicit Send starts a new chat.
+      const text = $("message").value;
+      state.busy = false;
+      rememberChat(null);
+      await selectChat(null);
+      state.drafts.warned.add(null);
+      carryIntoBox(id, text);
+      freed = true;
+    } else {
+      showError(error);
+      // Free the page at once, before the refresh below.
+      state.busy = false;
+      controls();
+      resizeInput();
+      freed = true;
+      // A failed request may have saved a terminal task; refresh status without retrying the message.
+      await Promise.allSettled([loadList(), fetchSelected()]);
+    }
   } finally {
     if (!freed) {
       state.busy = false;

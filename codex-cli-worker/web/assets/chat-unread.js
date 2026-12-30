@@ -167,6 +167,20 @@ function resizeInput() {
   $("message").style.height = "auto";
   $("message").style.height = Math.min(180, $("message").scrollHeight) + "px";
 }
+/**
+ * Move the text of a chat that is gone into the new-chat box, ahead of a draft that was already there so neither is
+ * lost. Only when text was actually moved is the new chat marked so its first Send warns; an empty carry leaves the
+ * new chat unmarked, so a brand-new message is not held back. The gone chat's own draft is dropped.
+ */
+function carryIntoBox(id, text) {
+  const existing = $("message").value;
+  const joined = text.trim() ? (existing.trim() ? `${text}\n\n${existing}` : text) : existing;
+  state.drafts.delete(id);
+  $("message").value = joined;
+  if (text.trim()) state.drafts.carried.add(null);
+  resizeInput();
+  controls();
+}
 /** Say when the open chat's waiting message will start. The list shows its place in the queue. */
 function queueNote() {
   return heldByQuestion(state.task)
@@ -235,7 +249,10 @@ function controls() {
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
   let notice = "";
-  if (task?.permission_required)
+  if (state.drafts.warned.has(state.id) && $("message").value.trim())
+    // The chat changed while this text waited in the box; the first Send kept it and warned, the next sends it.
+    notice = CHANGED_CHAT_NOTICE;
+  else if (task?.permission_required)
     notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
   else if (held)
     notice = "Answer the question above first. Your waiting message is sent after that.";
@@ -467,7 +484,13 @@ async function loadList(older = false, closing = false) {
   // The archived view lists other chats, so it leaves the approvals of the main list as they were.
   if (!state.archived)
     noteAttention("approvals", state.chats.filter((chat) => chat.permission_required).map((chat) => chat.task_id));
-  if (hadSelected && !merged.has(state.id)) await selectChat(null);
+  if (hadSelected && !merged.has(state.id)) {
+    // The open chat is gone from the list, deleted here or in another tab: carry its text into the new-chat box.
+    const gone = state.id;
+    const text = $("message").value;
+    await selectChat(null);
+    carryIntoBox(gone, text);
+  }
   noteAnswers();
   seeChat();
   renderList();
