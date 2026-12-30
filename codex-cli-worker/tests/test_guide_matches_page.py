@@ -37,6 +37,17 @@ class GuideTests(unittest.TestCase):
         headings = {anchor(text) for text in re.findall(r"^#+ (.+)$", self.guide, re.MULTILINE)}
         self.assertEqual(links - headings, set())
 
+    def test_the_integration_readme_lists_every_entity(self):
+        integration = WORKER.parent / "custom_components" / "codex_cli"
+        translations = json.loads((integration / "translations" / "en.json").read_text(encoding="utf-8"))
+        readme = (integration / "README.md").read_text(encoding="utf-8")
+        section = readme.split("\n## Entities\n", 1)[1].split("\n## ", 1)[0]
+        documented = set(re.findall(r"^- \*\*(.+?)\*\*", section, re.MULTILINE))
+        for platform, entities in translations["entity"].items():
+            for entity, translation in entities.items():
+                with self.subTest(platform=platform, entity=entity):
+                    self.assertIn(translation["name"], documented)
+
 
 class HomeAssistantAccessDocsTests(unittest.TestCase):
     """The docs a user reads say what 0.7 does with Home Assistant access: the key in the environment,

@@ -484,7 +484,7 @@ The app checks the GitHub sign-in at startup and every hour. Possible states: `o
 
 When the state changes:
 
-- The worker fires `codex_cli_github_access` with the current and previous state, reason, account login, missing/added repositories, permission problem, and expiry (never tokens or codes). The integration fires the same event with `source: integration` if it observes the change independently.
+- The worker fires `codex_cli_github_access` with the current and previous state, reason, account login, missing/added repositories, permission problem, and expiry (never tokens or codes). The integration fires the same event if it observes the change independently, so both senders can report the same change. Filter on `source: worker` to get one alert per reported change. A filter on `source: integration` misses short changes that happen between polls.
 - The worker sends one notification via `notify_service`, or a persistent notification (`codex_cli_github`) if `notify_service` is unset.
 - The integration raises one repair (`github_access_lost`): error severity for `expired`, `revoked`, and `failed`; warning severity for `near_expiry` and `access_changed`. Token connections point you to **Use a token instead** instead of **Sign in**. The repair clears when the check returns `ok` or you disconnect.
 - A banner above the chat offers **Open GitHub settings**.
