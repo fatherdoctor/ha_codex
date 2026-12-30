@@ -22,12 +22,14 @@ from worker_constants import RETENTION_TIMES_NAME
     ("failure", "available", "error"),
     [
         ("git", 0, subprocess.CalledProcessError(1, ["git", "config"])),
+        # The failed step removed its temporary folder, so one block is free again.
+        ("git", 1, subprocess.CalledProcessError(1, ["git", "config"])),
         ("config", 0, OSError(errno.ENOSPC, "write failed")),
         ("database", 0, sqlite3.OperationalError("database write failed")),
-        ("git", 1, subprocess.CalledProcessError(1, ["git", "config"])),
-        (None, 1, None),
+        ("git", 1_000_000, subprocess.CalledProcessError(1, ["git", "config"])),
+        (None, 1_000_000, None),
     ],
-    ids=["git-full", "config-full", "database-full", "git-error", "healthy"],
+    ids=["git-full", "git-one-block-left", "config-full", "database-full", "git-error", "healthy"],
 )
 def test_start_with_saved_chats(tmp_path, monkeypatch, capsys, failure, available, error):
     with isolated_app_folders(server, tmp_path), patch.dict(server.state.tasks, clear=True), \
@@ -74,13 +76,14 @@ def run_start(monkeypatch, capsys, failure, available, error):
     server.paths.data_root.mkdir(parents=True, exist_ok=True)
     (server.paths.data_root / RETENTION_TIMES_NAME).write_text(
         json.dumps({"last_pass": time.time()}), encoding="utf-8")
+    full = available <= 1
     page_server = Mock()
     monkeypatch.setattr(server.app, "run", page_server)
     statvfs = os.statvfs
 
     def disk_space(path):
         if path == server.paths.data_root:
-            return SimpleNamespace(f_bavail=available)
+            return SimpleNamespace(f_bavail=available, f_frsize=4096)
         return statvfs(path)
 
     monkeypatch.setattr(os, "statvfs", disk_space)
@@ -98,7 +101,7 @@ def run_start(monkeypatch, capsys, failure, available, error):
     elif failure == "database":
         monkeypatch.setattr(server.scheduling, "Store", Mock(side_effect=error))
 
-    if error and available:
+    if error and not full:
         with pytest.raises(type(error)):
             server.main()
         page_server.assert_not_called()
@@ -111,7 +114,7 @@ def run_start(monkeypatch, capsys, failure, available, error):
     page = client.get("/", **ingress)
     assert page.status_code == 200
     message = client.post("/tasks", json={"prompt": "Review this chat"}, **ingress)
-    if available:
+    if not full:
         assert message.json["ok"]
         for serve in sockets:
             serve.assert_called_once()
@@ -129,5 +132,13 @@ def run_start(monkeypatch, capsys, failure, available, error):
         serve.assert_not_called()
     chat = client.get("/tasks/saved-chat", **ingress)
     assert chat.json["task"]["turns"][0]["message"] == "Review this example"
+    # The chat can free less than the index needs; the deletion still has to finish.
+    partial = server.paths.task_state_file.with_suffix(".tmp")
+
+    def save_partly():
+        partial.touch()
+        raise OSError(errno.ENOSPC, "write failed")
+
+    monkeypatch.setattr(server.store, "save_index", save_partly)
     assert client.delete("/tasks/saved-chat", **ingress).json["deleted"]
-    assert not folder.exists()
+    assert not folder.exists() and not partial.exists()

@@ -41,14 +41,29 @@ OLD_CONTROL_FOLDER_NAME = "remote_control_control"
 
 
 DISK_FULL_NOTICE = "The disk is full. Free space, then restart the app."
+# A failed step gives back its partial files before the check, so a full disk can show a few free blocks again.
+DISK_FULL_BELOW_BYTES = 1024 * 1024
 
 
 def data_disk_full(data_root: Path) -> bool:
     """Check space available to the worker, including when a subprocess cannot report the cause."""
     try:
-        return os.statvfs(data_root).f_bavail == 0
+        disk = os.statvfs(data_root)
     except OSError:
         return False
+    return disk.f_bavail * disk.f_frsize < DISK_FULL_BELOW_BYTES
+
+
+def save_index_after_delete(save: Callable[[], None], index_file: Path, notice: str) -> None:
+    """Save the task index; in the recovery state a failed write must not stop the rest of a chat's deletion."""
+    try:
+        save()
+    except OSError as exc:
+        if not notice:
+            raise
+        # The partial copy would keep the space that the deleted chat has just freed.
+        index_file.with_suffix(".tmp").unlink(missing_ok=True)
+        print(f"Could not save the task index: {exc}", flush=True)
 
 
 def with_startup_notice(page: str, notice: str) -> str:
