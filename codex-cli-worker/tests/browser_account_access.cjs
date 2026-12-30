@@ -11,11 +11,10 @@ const assert = require('node:assert/strict');
       // With no saved chat, the sign-in page takes the place of the chat.
       await page.route(/\/tasks\?/, route => route.fulfill({json:{ok:true,tasks:[],total:0,next_offset:null,
         active_task_id:null,queue:[]}}));
-      await page.route('**/status', async route => {
-        if (new URL(route.request().url()).pathname.endsWith('/auth/status')) {
-          return route.fulfill({json:{ok:true,auth:{pending:true,status:'waiting_for_user',
-            login_id:'synthetic',user_code:'SYNTHETIC-CODE',codex_login:{status_ok:false}}}});
-        }
+      await page.route('**/preview/auth/status', route => route.fulfill({json:{ok:true,auth:{pending:true,
+        status:'waiting_for_user',login_id:'synthetic',user_code:'SYNTHETIC-CODE',codex_login:{status_ok:false}}}}));
+      // Only the worker's own status: the terminal has a status address too, and it answers with a page while it is off.
+      await page.route('**/preview/status', async route => {
         if (unavailable) return route.fulfill({status:503,json:{ok:false,error:'Synthetic unavailable'}});
         const response=await route.fetch();
         const data=await response.json();

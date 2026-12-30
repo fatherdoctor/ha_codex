@@ -18,30 +18,31 @@ async function checkPhoneHolds(browser) {
   let failure;
   fixture.on('error', error => { failure = error; });
   fixture.on('exit', code => { failure ||= new Error(`Phone-holds fixture exited with ${code}`); });
-  let ready = false;
-  for (let attempt = 0; attempt < 120; attempt++) {
-    if (failure) throw failure;
-    ready = await fetch(url).then(response => response.ok, () => false);
-    if (ready) break;
-    await new Promise(done => setTimeout(done, 250));
-  }
-  assert.ok(ready, 'Phone-holds fixture is ready');
-  const page = await browser.newPage({viewport:{width:390,height:844}});
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  // From here on the fixture is ended whatever happens: one that stays keeps this test, and its job, from ending.
   try {
+    let ready = false;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (failure) throw failure;
+      ready = await fetch(url).then(response => response.ok, () => false);
+      if (ready) break;
+      await new Promise(done => setTimeout(done, 250));
+    }
+    assert.ok(ready, 'Phone-holds fixture is ready');
+    const page = await browser.newPage({viewport:{width:390,height:844}});
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     // The worker's own route runs, against a stand-in host that notes its steps.
     const open = async slowStop => (await fetch(`${url}fixture/phone-holds`, {method:'POST',
       headers:{'Content-Type':'application/json'}, body:JSON.stringify({slow_stop:slowStop})})).json();
-    /** Wait until the host is back; return the steps that led there and whether the choice is still on. */
-    const hostIsBack = async () => {
+    /** Wait until the host has this state, with the saved choice still on; return the steps that led there. */
+    const stepsUntil = async state => {
       let found;
       for (let attempt = 0; attempt < 40; attempt++) {
         found = await (await fetch(`${url}fixture/phone-holds`)).json();
-        if (found.state === 'ready') break;
+        if (found.state === state) break;
         await new Promise(done => setTimeout(done, 250));
       }
-      assert.equal(found.state, 'ready', 'the host is back');
+      assert.equal(found.state, state, 'the state of the host');
       assert.equal(found.enabled, true, 'the saved choice is still on');
       return found.steps;
     };
@@ -62,24 +63,26 @@ async function checkPhoneHolds(browser) {
     await page.locator('#messages .answer').filter({hasText:`Preview response: ${opened.message}`}).waitFor();
     assert.equal(await note.count(), 0, 'the note is gone');
     assert.equal(await page.locator('#messages .message.user').count(), 1, 'the kept message stands in the chat once');
-    assert.deepEqual(await hostIsBack(), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
-    // 3. A host that does not stop in time: the page says so, keeps the message and starts the host again.
+    assert.deepEqual(await stepsUntil('ready'), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
+    // 3. A host that does not stop in time: the page says so and keeps the message. The worker sends nothing and does
+    // not start the host by itself, since that host may still run (test_remote_paused.py has the same rule).
     const second = await open(true);
     await page.evaluate(id => selectChat(id), second.task_id);
     const secondNote = page.locator('.phone-holds');
     await secondNote.waitFor({state:'visible'});
     await secondNote.getByRole('button', {name:'Take back', exact:true}).click();
     await page.locator('#error').filter({hasText:PHONE_NOT_STOPPED}).waitFor();
-    assert.deepEqual(await hostIsBack(), ['slow stop', 'stop', 'start'],
-      'no message is sent while Remote Control may still work');
+    await page.waitForTimeout(1000); // A step that came after the refusal would show by now.
+    assert.deepEqual(await stepsUntil('error'), ['slow stop'],
+      'no message is sent and no host is started while Remote Control may still work');
     assert.ok((await page.locator('#messages').textContent()).includes(second.message), 'the message is kept');
     assert.equal(await secondNote.isVisible(), true, 'the note stays while the message is kept');
     assert.deepEqual(errors, []);
+    await page.close();
     console.log('PASS: the phone-held sentence with the kept message, Take back in order with the choice still on, '
       + 'and a host that does not stop in time.');
   } finally {
     fixture.kill('SIGINT');
-    await page.close();
   }
 }
 (async () => {
