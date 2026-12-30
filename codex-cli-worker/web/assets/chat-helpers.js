@@ -221,7 +221,7 @@ function fillHelperMount(mount) {
   const fold = pushButton("", "helper-fold", () => {
     if (running) return;
     state.helperFolds.set(key, !open);
-    redrawHelpers();
+    redrawHelpers(false);
   });
   fold.dataset.control = "fold";
   fold.setAttribute("aria-disabled", String(running > 0));
@@ -250,14 +250,19 @@ function restoreHelperFocus(focus) {
   const control = mount?.querySelector(`[data-control="${CSS.escape(focus.control)}"]:not(:disabled)`);
   (control || mount?.querySelector(".helper-fold"))?.focus({preventScroll: true});
 }
-/** Update the mounted groups without redrawing the surrounding exchange. */
-function redrawHelpers() {
+/**
+ * Update the mounted groups without redrawing the surrounding exchange. A user near the end of the chat is kept at
+ * the end when the groups grow; any other redraw leaves the scroll alone, because one comes with every activity
+ * read. Pass follow = false for the user's own press on the fold, which must stay under the pointer.
+ */
+function redrawHelpers(follow = true) {
   const area = $("messages");
-  const scrollTop = area.scrollTop;
+  const {scrollTop, scrollHeight} = area;
+  const nearBottom = scrollHeight - scrollTop - area.clientHeight < 100;
   const focus = captureHelperFocus();
   for (const mount of area.querySelectorAll(".helper-mount")) fillHelperMount(mount);
   restoreHelperFocus(focus);
-  area.scrollTop = scrollTop;
+  area.scrollTop = follow && nearBottom && area.scrollHeight > scrollHeight ? area.scrollHeight : scrollTop;
 }
 /** Build the mount of one exchange's helper group, above its activity or "Worked for" line. */
 function helperMount(turnId) {
