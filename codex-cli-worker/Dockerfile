@@ -125,7 +125,7 @@ COPY turn_answer.py /
 # The masks of every text the worker writes (masking.py), the checks at its door (request_access.py), the
 # attachment storage (uploads.py), the account's model list with its usage read (model_usage.py) and the
 # Codex device sign-in (worker_signin.py), which server.py imports by name.
-COPY worker_constants.py worker_state.py masking.py secret_shapes.py request_access.py uploads.py model_usage.py worker_signin.py start_files.py notices.py codex_checks.py run_words.py model_settings.py task_records.py data_keeping.py activity_events.py routes_chats_parts.py routes_chats.py routes_control.py routes_worker.py message_session.py message_session_parts.py message_stop.py message_run.py message_queue.py /
+COPY worker_constants.py worker_state.py masking.py secret_shapes.py request_access.py uploads.py model_usage.py worker_signin.py start_files.py notices.py codex_checks.py run_words.py model_settings.py task_records.py data_keeping.py disk_use.py activity_events.py routes_chats_parts.py routes_chats.py routes_control.py routes_worker.py message_session.py message_session_parts.py message_stop.py message_run.py message_queue.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
@@ -151,7 +151,7 @@ COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py hass_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approvals_parts.py approval_words.py policy.py remote_host.py ha_data.py ha_data_mcp.py ha_docs.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
+COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py hass_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approvals_parts.py approval_words.py policy.py remote_host.py remote_host_parts.py ha_data.py ha_data_mcp.py ha_docs.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
 COPY web /web
 # The app's first skills, which app_paths.py copies to /addon_config/skills once.
 COPY starter_skills /usr/share/ha_codex/starter_skills
