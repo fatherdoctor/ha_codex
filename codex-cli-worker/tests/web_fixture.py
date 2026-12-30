@@ -138,7 +138,7 @@ def main():
         server.state.diagnostics.begin("synthetic", "addon_page", "gpt-6.1-sol")
         server.state.diagnostics.event("synthetic", {"kind": "tool", "name": "read", "result": "done"})
         server.state.diagnostics.finish("synthetic", "done")
-        server.task_root = lambda: root / "tasks"
+        server.task_root = server.start_files_engine.task_root = lambda: root / "tasks"
         server.paths.task_state_file = root / "index.json"
         server.paths.message_queue_file = root / "queue.json"
         server.paths.agents_path = root / "AGENTS.md"

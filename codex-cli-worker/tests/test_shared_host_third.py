@@ -225,6 +225,44 @@ class SharedHostRoutingTests(shared.SharedHostBase):
                 self.assertEqual(step in events, appears)
 
 
+class SharedHostHelperRowTests(shared.SharedHostBase):
+    """The rows of the helpers, also of those that start after the page's exchange ended."""
+
+    def spawn(self, sender: str, child: str, turn_id: str) -> None:
+        """Report a completed spawn and wait until the page has read it."""
+        self.peers[-1].notice("item/completed", {"threadId": sender, "turnId": turn_id, "item": {
+            "type": "collabAgentToolCall", "id": f"spawn-{child}", "tool": "spawnAgent",
+            "senderThreadId": sender, "receiverThreadIds": [child]}})
+        self.host.host_reports_work()  # Its replies follow the notice on the same socket.
+
+    def test_a_spawn_is_noted_once_and_makes_the_row_of_a_nested_helper(self) -> None:
+        nested = "nested-helper"
+        cases = (  # label, the chat was left, the sender, its turn, how often it is noted, the helpers with a row
+            ("a helper's spawn while the exchange runs", False, shared.CHILD, "turn-helper", 1, [shared.CHILD, nested]),
+            ("a helper's spawn after the chat was left", True, shared.CHILD, "turn-helper", 1, [shared.CHILD, nested]),
+            ("a spawn of a thread no chat holds", True, shared.FOREIGN, shared.OTHER_TURN, 1, [shared.CHILD]),
+            ("another client's spawn on the chat's own thread", True, shared.THREAD, shared.OTHER_TURN, 0,
+             [shared.CHILD]),
+        )
+        for label, left, sender, turn_id, noted, helpers in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                self.connect()
+                self.host.wake("task", {"cwd": "/share"}, [])
+                tracker = self.host.helpers
+                tracker.begin("task", "message-1", shared.THREAD, connection=self.host)
+                self.host.attach("task", shared.RecordingSession())
+                self.spawn(shared.THREAD, shared.CHILD, shared.PAGE_TURN)
+                if left:
+                    self.host.detach("task")
+                with shared.patch.object(tracker, "note", wraps=tracker.note) as note:
+                    self.spawn(sender, nested, turn_id)
+                self.assertEqual([call.args[0] for call in note.call_args_list], ["item/completed"] * noted)
+                rows = tracker.snapshot("task")["turns"]
+                self.assertEqual({message: [row["child_id"] for row in kept] for message, kept in rows.items()},
+                                 {"message-1": helpers})
+
+
 class SharedHostDisconnectTests(shared.SharedHostBase):
     """The disconnect and stop paths: a broken line fails the page's exchanges and joins again; a closed line stays closed."""
 

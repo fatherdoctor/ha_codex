@@ -144,7 +144,7 @@ class RuntimeConfigTests(unittest.TestCase):
                 patch.object(server.paths, "data_root", root),
                 patch.object(server.paths, "old_auth_qr_dir", root / "auth-qr"),
                 patch.object(server.paths, "codex_config_path", root / "codex-home" / "config.toml"),
-                patch.object(server, "task_root", return_value=root / "tasks"),
+                patch.object(server.start_files_engine, "task_root", return_value=root / "tasks"),
                 patch.object(server, "api_token", return_value="configured"),
             ):
                 server.ensure_runtime_files()

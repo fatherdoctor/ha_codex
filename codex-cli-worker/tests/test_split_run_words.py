@@ -85,7 +85,7 @@ class ReplacedNameTests(unittest.TestCase):
                 stack.enter_context(patch.object(server, "_PAGE_INSTRUCTIONS_TEMPLATE",
                                                  f"Page @@WORKDIR@@ @@SCHEDULING_PARAGRAPH@@{value}"))
                 stack.enter_context(patch.object(server, "BUILTIN_INSTRUCTIONS", f"Work in @@WORKDIR@@ {value}"))
-                stack.enter_context(patch.object(server, "working_folder", lambda: root / "work"))
+                stack.enter_context(patch.object(server.start_files_engine, "working_folder", lambda: root / "work"))
                 self.assertEqual(server.builtin_instructions(), f"Work in {root / 'work'} {value}")
                 self.assertIn(f"Page {root / 'work'}", server.build_page_instructions())
                 self.assertIn(value, server.build_page_instructions())

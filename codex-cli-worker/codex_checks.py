@@ -1,7 +1,8 @@
-"""Codex executable checks, sandbox readiness probes, and MCP server argument builders.
+"""Codex executable checks and sandbox readiness probes.
 
 This module never imports server: CodexChecks receives small reader functions that read the worker's names at the
-moment of the call, so a test that replaces a name on server reaches this code too.
+moment of the call, so a test that replaces a name on server reaches this code too. The checks call each other on the
+instance, so a test replaces a check there.
 """
 from __future__ import annotations
 
@@ -9,26 +10,17 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Callable
 
-import github_mcp
-import hass_mcp
 import policy as protected_policy
-import scheduling
 from worker_constants import (
     CODEX_SANDBOX_PROBE_TIMEOUT_SECONDS, DIAGNOSTIC_ERROR_MAX_CHARS, RUNTIME_PROBE_TIMEOUT_SECONDS,
 )
 
-# Each tool is bounded by its own rules (see docs/app-reference.md): a proposal stays disabled until the
-# owner approves it on the page, and the list leaves out each schedule's chat and model.
-# Without an approval mode, Codex asks for each call, and the chat page cannot show that request.
-SCHEDULING_TOOLS = ('propose_schedule', 'list_schedules')
-
 
 class CodexChecks:
-    """Codex binary checks, sandbox readiness probes, and MCP server launch arguments."""
+    """Codex binary checks and sandbox readiness probes."""
 
     def __init__(
         self,
@@ -39,8 +31,6 @@ class CodexChecks:
         codex_env: Callable[[], dict[str, str]],
         read_options: Callable[[], dict[str, Any]],
         utc_now: Callable[[], str],
-        codex_binary_path_fn: Callable[[], str | None],
-        bubblewrap_probe_fn: Callable[..., dict[str, Any]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._codex_binary = codex_binary
@@ -49,8 +39,6 @@ class CodexChecks:
         self._codex_env = codex_env
         self._read_options = read_options
         self._utc_now = utc_now
-        self._codex_binary_path_fn = codex_binary_path_fn
-        self._bubblewrap_probe_fn = bubblewrap_probe_fn
 
     def codex_binary_path(self) -> str | None:
         """Return the fixed Codex executable path when it is usable."""
@@ -69,7 +57,7 @@ class CodexChecks:
 
     def codex_version_status(self) -> dict[str, str]:
         """Return the pinned Codex version without using authentication or quota."""
-        codex = self._codex_binary_path_fn()
+        codex = self.codex_binary_path()
         if not codex:
             return {"version": "", "error": "Codex CLI executable is unavailable."}
         try:
@@ -95,7 +83,7 @@ class CodexChecks:
         """Execute a harmless command through the configured Codex sandbox."""
         if mode not in {"read-only", "workspace-write"}:
             return {"ok": False, "error": "Unsupported sandbox mode for the execution probe."}
-        codex = self._codex_binary_path_fn()
+        codex = self.codex_binary_path()
         if not codex:
             return {"ok": False, "error": "Codex CLI executable is unavailable."}
         try:
@@ -186,9 +174,9 @@ class CodexChecks:
             namespace_probe = {"ok": False, "error": "Bubblewrap is not installed."}
             proc_probe = {"ok": False, "skipped": True, "error": "Namespace probe was not run."}
         else:
-            namespace_probe = self._bubblewrap_probe_fn(binary, mount_proc=False, codex_mode=mode)
+            namespace_probe = self._bubblewrap_probe(binary, mount_proc=False, codex_mode=mode)
             if namespace_probe.get("namespace_ok", namespace_probe["ok"]):
-                proc_probe = self._bubblewrap_probe_fn(binary, mount_proc=True)
+                proc_probe = self._bubblewrap_probe(binary, mount_proc=True)
             else:
                 proc_probe = {"ok": False, "skipped": True, "error": "Namespace probe failed."}
 
@@ -219,60 +207,3 @@ class CodexChecks:
             "message": message,
             "checked_at": self._utc_now(),
         }
-
-    def data_mcp_args(self) -> list[str]:
-        """Register the page exchange tools used by chats, schedules and GitHub."""
-        settings = {
-            "command": sys.executable,
-            "args": [str(Path(__file__).with_name("ha_data_mcp.py"))],
-            "enabled": True,
-            "required": True,
-            "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
-            "tool_timeout_sec": 90,
-            "enabled_tools": ["exchange_info", "ask_owner", "report_failure"],
-            "tools.exchange_info.approval_mode": "approve",
-            "tools.ask_owner.approval_mode": "approve",
-            "tools.report_failure.approval_mode": "approve",
-        }
-        return [argument for name, value in settings.items()
-                for argument in ("--config", f"mcp_servers.home_assistant_data.{name}={json.dumps(value)}")]
-
-    def scheduling_mcp_args(self) -> list[str]:
-        """Expose owner-reviewed proposals and the schedule list, with no approval tool.
-
-        While scheduled runs are switched off (scheduling.SCHEDULED_RUNS), Codex is offered no scheduling tool.
-        """
-        if not scheduling.SCHEDULED_RUNS:
-            return []
-        settings = {
-            'command': sys.executable,
-            'args': [str(Path(__file__).with_name('scheduling_mcp.py'))],
-            'enabled': True, 'required': True,
-            'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 15,
-        }
-        for tool in SCHEDULING_TOOLS:
-            settings[f'tools.{tool}.approval_mode'] = 'approve'
-        return [argument for name, value in settings.items()
-                for argument in ('--config', f'mcp_servers.codex_scheduling.{name}={json.dumps(value)}')]
-
-    def github_mcp_args(self) -> list[str]:
-        """The GitHub tools: the worker does the git work with the add-on's sign-in, so Codex never holds it.
-
-        github_git is approved ahead. github_push and github_write are "auto" and marked as tools that change something,
-        so Codex asks before them according to the chat's mode: the person in Ask for approval, its
-        own reviewer in Approve for me, nobody in Full access. Unlike "prompt", "auto" also keeps the answer "Allow for
-        this chat" while the thread stays loaded (codex-rs/core/src/mcp_tool_call.rs, requires_mcp_tool_approval_for_mode
-        and session_mcp_tool_approval_key, at rust-v0.179.0).
-
-        Not required: a GitHub socket that fails to start must never stop a chat from starting.
-        """
-        settings = {
-            'command': sys.executable,
-            'args': [str(Path(__file__).with_name('github_mcp.py'))],
-            'enabled': True, 'required': False,
-            'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 700,
-            f'tools.{github_mcp.GIT_TOOL}.approval_mode': 'approve',
-            **{f'tools.{name}.approval_mode': 'auto' for name in github_mcp.ASKING_TOOLS},
-        }
-        return [argument for name, value in settings.items()
-                for argument in ('--config', f'mcp_servers.{github_mcp.SERVER_NAME}.{name}={json.dumps(value)}')]

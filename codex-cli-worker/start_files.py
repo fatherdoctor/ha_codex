@@ -1,8 +1,9 @@
 """The folders and start files the worker makes and refreshes at start-up.
 
-This module handles task folder migration, workspace instructions (AGENTS.md), Codex's working folder, Git identity
-defaults, and Codex's runtime configuration. It never imports server: StartFiles receives small reader functions that
-read the worker's names at the moment of the call, so a test that replaces a name on server reaches this code too.
+This module handles task folder migration, workspace instructions (AGENTS.md), the built-in instructions, Codex's working
+folder, Git identity defaults, the launch arguments of the worker's own MCP servers, and Codex's runtime configuration.
+It never imports server: StartFiles receives small reader functions that read the worker's names at the moment of the
+call. What this module defines itself, it calls directly: a test replaces it here or on the StartFiles instance.
 """
 from __future__ import annotations
 
@@ -21,9 +22,11 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 from app_paths import from_old_config_path
+import github_mcp
 import hass_mcp
 import memory_home
 import policy as protected_policy
+import scheduling
 import task_store
 import terminal_door
 from worker_constants import AGENTS_MAX_BYTES, LEGACY_STARTER_MARKER, OLD_AUTH_QR_GLOB
@@ -40,6 +43,10 @@ TASK_MOVE_STAGING_NAME = "codex_tasks.moving"
 # gone with the engine). Nothing uses it since, so the first start of this version removes it. A folder that is
 # not empty, or a link, may hold something of the owner's: it stays, and one line says so.
 OLD_CONTROL_FOLDER_NAME = "remote_control_control"
+# Each tool is bounded by its own rules (see docs/app-reference.md): a proposal stays disabled until the
+# owner approves it on the page, and the list leaves out each schedule's chat and model.
+# Without an approval mode, Codex asks for each call, and the chat page cannot show that request.
+SCHEDULING_TOOLS = ('propose_schedule', 'list_schedules')
 
 
 DISK_FULL_NOTICE = "The disk is full. Free space, then restart the app."
@@ -175,6 +182,87 @@ def prepare_local_docs(ha_docs: Any) -> None:
     ha_docs.prepare()
 
 
+def data_mcp_args() -> list[str]:
+    """Register the page exchange tools used by chats, schedules and GitHub."""
+    settings = {
+        "command": sys.executable,
+        "args": [str(Path(__file__).with_name("ha_data_mcp.py"))],
+        "enabled": True,
+        "required": True,
+        "startup_timeout_sec": hass_mcp.TOOL_START_SECONDS,
+        "tool_timeout_sec": 90,
+        "enabled_tools": ["exchange_info", "ask_owner", "report_failure"],
+        "tools.exchange_info.approval_mode": "approve",
+        "tools.ask_owner.approval_mode": "approve",
+        "tools.report_failure.approval_mode": "approve",
+    }
+    return [argument for name, value in settings.items()
+            for argument in ("--config", f"mcp_servers.home_assistant_data.{name}={json.dumps(value)}")]
+
+
+def scheduling_mcp_args() -> list[str]:
+    """Expose owner-reviewed proposals and the schedule list, with no approval tool.
+
+    While scheduled runs are switched off (scheduling.SCHEDULED_RUNS), Codex is offered no scheduling tool.
+    """
+    if not scheduling.SCHEDULED_RUNS:
+        return []
+    settings = {
+        'command': sys.executable,
+        'args': [str(Path(__file__).with_name('scheduling_mcp.py'))],
+        'enabled': True, 'required': True,
+        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 15,
+    }
+    for tool in SCHEDULING_TOOLS:
+        settings[f'tools.{tool}.approval_mode'] = 'approve'
+    return [argument for name, value in settings.items()
+            for argument in ('--config', f'mcp_servers.codex_scheduling.{name}={json.dumps(value)}')]
+
+
+def github_mcp_args() -> list[str]:
+    """The GitHub tools: the worker does the git work with the add-on's sign-in, so Codex never holds it.
+
+    github_git is approved ahead. github_push and github_write are "auto" and marked as tools that change something,
+    so Codex asks before them according to the chat's mode: the person in Ask for approval, its
+    own reviewer in Approve for me, nobody in Full access. Unlike "prompt", "auto" also keeps the answer "Allow for
+    this chat" while the thread stays loaded (codex-rs/core/src/mcp_tool_call.rs, requires_mcp_tool_approval_for_mode
+    and session_mcp_tool_approval_key, at rust-v0.179.0).
+
+    Not required: a GitHub socket that fails to start must never stop a chat from starting.
+    """
+    settings = {
+        'command': sys.executable,
+        'args': [str(Path(__file__).with_name('github_mcp.py'))],
+        'enabled': True, 'required': False,
+        'startup_timeout_sec': hass_mcp.TOOL_START_SECONDS, 'tool_timeout_sec': 700,
+        f'tools.{github_mcp.GIT_TOOL}.approval_mode': 'approve',
+        **{f'tools.{name}.approval_mode': 'auto' for name in github_mcp.ASKING_TOOLS},
+    }
+    return [argument for name, value in settings.items()
+            for argument in ('--config', f'mcp_servers.{github_mcp.SERVER_NAME}.{name}={json.dumps(value)}')]
+
+
+def open_plain_file(path: Path) -> BinaryIO:
+    """Open a regular file for reading; raises OSError for a link, a named pipe, a folder or a missing file.
+
+    Codex can write in the folder of the instructions file, so the type is checked on the opened file, not on the path.
+    """
+    try:
+        # O_NONBLOCK: a named pipe would otherwise block this thread until a writer appears; fstat refuses it below.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+        raise OSError(errno.ELOOP, "A link is not read here; put a regular file in its place", str(path)) from error
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", str(path))
+        return os.fdopen(descriptor, "rb")
+    except OSError:
+        os.close(descriptor)
+        raise
+
+
 class StartFiles:
     """The worker's start-up folders, instruction files, working folder, and runtime configuration."""
 
@@ -190,13 +278,7 @@ class StartFiles:
         set_api_token: Callable[[str], Any],
         make_remote_host: Callable[[], Any],
         github_service: Callable[[], Any],
-        builtin_instructions: Callable[[], str],
-        data_mcp_args: Callable[[], list[str]],
-        scheduling_mcp_args: Callable[[], list[str]],
-        github_mcp_args: Callable[[], list[str]],
-        relay_writable_roots: Callable[[], list[str]],
-        task_root_fn: Callable[[], Path],
-        codex_workdir_fn: Callable[[], str],
+        builtin_instructions_text: Callable[[], str],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -208,13 +290,7 @@ class StartFiles:
         self._set_api_token = set_api_token
         self._make_remote_host = make_remote_host
         self._github_service = github_service
-        self._builtin_instructions = builtin_instructions
-        self._data_mcp_args = data_mcp_args
-        self._scheduling_mcp_args = scheduling_mcp_args
-        self._github_mcp_args = github_mcp_args
-        self._relay_writable_roots = relay_writable_roots
-        self._task_root = task_root_fn
-        self._codex_workdir = codex_workdir_fn
+        self._builtin_instructions_text = builtin_instructions_text
 
     def task_root(self) -> Path:
         """Return the folder under which every task keeps its files: DATA_ROOT/codex_tasks."""
@@ -222,7 +298,7 @@ class StartFiles:
 
     def old_task_roots(self, options: dict[str, Any]) -> list[Path]:
         """The folders that versions before 0.4 kept task files in, which the first start of 0.4 empties."""
-        new_root = self._task_root()
+        new_root = self.task_root()
         roots = [self._paths.config_root / TASK_FOLDER_NAME]
         saved = str(options.get("task_root") or "").strip()
         if saved.startswith("/") and ".." not in Path(saved).parts:
@@ -286,7 +362,7 @@ class StartFiles:
         """
         options = self._read_options() if options is None else options
         result = {"moved": 0, "kept": 0, "removed_folders": 0, "failed": 0}
-        new_root = self._task_root()
+        new_root = self.task_root()
         new_root.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(new_root, 0o700)
@@ -370,33 +446,13 @@ class StartFiles:
         except OSError as exc:
             print(f"Left {folder}: it stays ({exc.strerror or exc}).", flush=True)
 
-    def open_plain_file(self, path: Path) -> BinaryIO:
-        """Open a regular file for reading; raises OSError for a link, a named pipe, a folder or a missing file.
-
-        Codex can write in the folder of the instructions file, so the type is checked on the opened file, not on the path.
-        """
-        try:
-            # O_NONBLOCK: a named pipe would otherwise block this thread until a writer appears; fstat refuses it below.
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno != errno.ELOOP:
-                raise
-            raise OSError(errno.ELOOP, "A link is not read here; put a regular file in its place", str(path)) from error
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise OSError(errno.EINVAL, "Not a regular file", str(path))
-            return os.fdopen(descriptor, "rb")
-        except OSError:
-            os.close(descriptor)
-            raise
-
     def read_agents_file(self) -> str:
         """Return the text of the workspace instructions file (AGENTS_PATH), empty when there is none.
 
         Raises ValueError when it is too large and OSError when it is not a regular file.
         """
         try:
-            with self.open_plain_file(self._paths.agents_path) as stream:
+            with open_plain_file(self._paths.agents_path) as stream:
                 data = stream.read(AGENTS_MAX_BYTES + 1)
         except FileNotFoundError:
             return ""
@@ -583,7 +639,7 @@ class StartFiles:
                 problem = str(err)
         self._ensure_default_workdir()
         if problem:
-            message = f"The working folder {text} is not used: {problem}. Codex works from {self._codex_workdir()}."
+            message = f"The working folder {text} is not used: {problem}. Codex works from {self.codex_workdir()}."
             print(message, flush=True)
             self._create_persistent_notification("Codex: the working folder is not used", message, "codex_cli_working_folder")
 
@@ -620,7 +676,7 @@ class StartFiles:
             try:
                 self._make_workdir_below_media()
             except OSError as err:
-                print(f"Cannot create {self._paths.codex_workdir}; Codex works from {self._codex_workdir()}: {err}", flush=True)
+                print(f"Cannot create {self._paths.codex_workdir}; Codex works from {self.codex_workdir()}: {err}", flush=True)
                 return
         if not self.is_plain_folder(self._paths.codex_workdir):
             print(self.workdir_fallback_line(), flush=True)
@@ -650,8 +706,8 @@ class StartFiles:
         """The start's log line when CODEX_WORKDIR cannot be used: the link in the path, or that the folder is missing."""
         link = self._first_link_below_media()
         if link is None:
-            return f"{self._paths.codex_workdir} is missing or is not a plain folder; Codex works from {self._codex_workdir()}."
-        line = f"{self._paths.codex_workdir} has a link in its path, at {link}; Codex works from {self._codex_workdir()}."
+            return f"{self._paths.codex_workdir} is missing or is not a plain folder; Codex works from {self.codex_workdir()}."
+        line = f"{self._paths.codex_workdir} has a link in its path, at {link}; Codex works from {self.codex_workdir()}."
         if link == self._paths.codex_workdir.parent:
             # Codex keeps a folder named .agents read-only inside a writable root. When that name is a link (to
             # anything, or to nothing) it refuses to build the workspace-write sandbox ("crosses writable symlink"), so
@@ -706,6 +762,18 @@ class StartFiles:
         known = folder in self._task_writable_roots_base() or folder == str(self._paths.codex_workdir)
         return [*self._task_writable_roots_base(), *([] if known else [folder])]
 
+    def relay_writable_roots(self) -> list[str]:
+        """Return the chat page's writable folders for a chat from the ChatGPT app, the memory folder last.
+
+        The page sends task_writable_roots() with each turn; a chat from the app has only the process's config. Without
+        these folders it may write only its start folder (codex_workdir) and asks before each change in CONFIG_ROOT.
+        """
+        return [*self.task_writable_roots(), *memory_home.root(self._paths.config_root)]
+
+    def builtin_instructions(self) -> str:
+        """The built-in layer as Codex and the Settings page get it, with the name of the working folder filled in."""
+        return self._builtin_instructions_text().replace("@@WORKDIR@@", str(self.working_folder()))
+
     def write_git_identity_defaults(self, options: dict[str, Any]) -> None:
         """Give Git a system-level fallback. Each checkout can still set its own name and email."""
         name = str(options.get("git_author_name") or "").strip() or "ChatGPT Codex"
@@ -725,7 +793,7 @@ class StartFiles:
         self.write_git_identity_defaults(self._read_options())
         # The folders of the Remote Control host's socket, before any chat can start: codex-bwrap hides only what exists.
         self._make_remote_host().prepare()
-        self._task_root().mkdir(parents=True, exist_ok=True)
+        self.task_root().mkdir(parents=True, exist_ok=True)
         self.ensure_codex_workdir()
         self.ensure_codex_memory()
         # The GitHub sign-in's private folder: 0700, masked in every sandbox (codex-bwrap).
@@ -751,7 +819,7 @@ class StartFiles:
                 # Enrollment is in Codex's SQLite state, not in the image or
                 # the transient local control socket. Pin it to durable data.
                 f'sqlite_home = {json.dumps(str(self._paths.codex_home))}',
-                f"developer_instructions = {json.dumps(self._builtin_instructions(), ensure_ascii=False)}",
+                f"developer_instructions = {json.dumps(self.builtin_instructions(), ensure_ascii=False)}",
                 # The Remote Control host unloads a chat once every client let go of it, as the page's own process does
                 # (codex_host.UNLOAD_ARGS). Codex waits 60 seconds otherwise, and a chat would keep its old folder.
                 "thread_unload_delay_secs = 0",
@@ -788,9 +856,9 @@ class StartFiles:
         if hass_mcp.enabled(self._read_options()):
             server_lines = [f"mcp_servers.{hass_mcp.SERVER_NAME}.{name} = {json.dumps(value)}"
                             for name, value in hass_mcp.settings(sys.executable).items()]
-        server_lines += [*self.mcp_config_lines(self._data_mcp_args(), optional=True),
-                         *self.mcp_config_lines(self._scheduling_mcp_args(), optional=True),
-                         *self.mcp_config_lines(self._github_mcp_args(), optional=True)]
+        server_lines += [*self.mcp_config_lines(data_mcp_args(), optional=True),
+                         *self.mcp_config_lines(scheduling_mcp_args(), optional=True),
+                         *self.mcp_config_lines(github_mcp_args(), optional=True)]
         # A TOML text refuses the surrogate pairs that json.dumps writes for some letters, so the letters stay as they are.
-        roots = json.dumps(self._relay_writable_roots(), ensure_ascii=False)
+        roots = json.dumps(self.relay_writable_roots(), ensure_ascii=False)
         return [*server_lines, "", "[sandbox_workspace_write]", f"writable_roots = {roots}"]
