@@ -251,14 +251,14 @@ function restoreHelperFocus(focus) {
   (control || mount?.querySelector(".helper-fold"))?.focus({preventScroll: true});
 }
 /**
- * Update the mounted groups without redrawing the surrounding exchange. A user near the end of the chat is kept at
+ * Update the mounted groups without redrawing the surrounding exchange. A user at the end of the chat is kept at
  * the end when the groups grow; any other redraw leaves the scroll alone, because one comes with every activity
  * read. Pass follow = false for the user's own press on the fold, which must stay under the pointer.
  */
 function redrawHelpers(follow = true) {
   const area = $("messages");
   const {scrollTop, scrollHeight} = area;
-  const nearBottom = scrollHeight - scrollTop - area.clientHeight < 100;
+  const nearBottom = scrollHeight - scrollTop - area.clientHeight <= 1;
   const focus = captureHelperFocus();
   for (const mount of area.querySelectorAll(".helper-mount")) fillHelperMount(mount);
   restoreHelperFocus(focus);

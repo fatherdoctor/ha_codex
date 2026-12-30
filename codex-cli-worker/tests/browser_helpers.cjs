@@ -532,6 +532,7 @@ async function checkHelpers(browser, errors, viewport) {
 const PLACES = [
   {name: "at the end, more helpers", above: 0, grows: true, atEnd: true},
   {name: "a little above the end, the same helpers", above: 60, grows: false, atEnd: false},
+  {name: "a little above the end, more helpers", above: 60, grows: true, atEnd: false},
   {name: "at the top, more helpers", above: Infinity, grows: true, atEnd: false},
 ];
 
