@@ -24,6 +24,19 @@ from worker_constants import (
 from worker_state import WorkerPaths, WorkerState
 
 
+QUEUE_UNREADABLE = (
+    "The saved message queue could not be read, so no message can wait in it now. "
+    "Check the storage of this device, then restart the app before you queue more messages."
+)
+
+
+class QueueUnreadable(OSError):
+    """The stored queue exists but was not loaded, so it must stay as it is; the text tells the person what to do."""
+
+    def __init__(self) -> None:
+        super().__init__(QUEUE_UNREADABLE)
+
+
 class MessageQueue:
     """Queued message handling and expired chat deletion loop."""
 
@@ -110,12 +123,24 @@ class MessageQueue:
         self._sync_message_queue = sync_message_queue_fn
         self._start_queued_message = start_queued_message_fn
         self._start_next_queued = start_next_queued_fn
+        # The stored queue that a load began on and did not finish. While it is set, nothing may replace that file.
+        self._unread_file: Path | None = None
+
+    def _require_loaded_queue(self) -> None:
+        """Raise QueueUnreadable while the stored queue still holds messages that this worker could not read."""
+        if self._unread_file is not None and self._unread_file == self._paths.message_queue_file:
+            raise QueueUnreadable
 
     def delete_expired_chats(self, now: float | None = None) -> list[str]:
         """Delete every chat that has had no message for the retention time; return the ids deleted.
 
         The first pass after a long stop starts a wait instead (retention.wait_after_stop); a pass after it ends it.
+        While the stored queue is unread, nobody knows which chats have a waiting message, so none is deleted.
         """
+        try:
+            self._require_loaded_queue()
+        except QueueUnreadable:
+            return []
         scheduled = self._scheduled_chat_activity()
         if scheduled is None:
             return []
@@ -170,24 +195,36 @@ class MessageQueue:
             self._time().sleep(CHAT_RETENTION_INTERVAL_SECONDS)
 
     def save_message_queue(self) -> None:
-        """Write the queue to disk so waiting messages survive a worker restart."""
+        """Write the queue to disk so waiting messages survive a worker restart.
+
+        Raises QueueUnreadable, and leaves the file alone, when the stored queue could not be loaded.
+        """
         with self._state.lock:
+            self._require_loaded_queue()
             task_store.atomic_json_write(self._paths.message_queue_file, self._state.message_queue)
 
     def load_message_queue(self) -> None:
-        """Restore the queue after a restart, skipping messages that already started or lost their chat."""
+        """Restore the queue after a restart, skipping messages that already started or lost their chat.
+
+        A missing file is an empty queue. Any other failed read, or a file that holds no list, leaves the file as it is
+        and refuses every save (save_message_queue) until a load succeeds.
+        """
         queue_file = self._paths.message_queue_file
-        if not queue_file.exists():
-            return
-        try:
-            loaded = json.loads(queue_file.read_text(encoding="utf-8"))
-        except Exception as exc:
-            print(f"Could not load the message queue: {exc}", flush=True)
-            return
         with self._state.lock:
+            self._unread_file = queue_file
+            try:
+                # Read without asking exists() first: that can call a file missing which only failed to answer.
+                loaded = json.loads(queue_file.read_text(encoding="utf-8"))
+                if not isinstance(loaded, list):
+                    raise ValueError("the file does not hold a list")
+            except FileNotFoundError:
+                loaded = []
+            except Exception as exc:
+                print(f"Could not load the message queue: {exc}. {QUEUE_UNREADABLE}", flush=True)
+                return
             tasks_map = self._state.tasks
             queue = self._state.message_queue
-            for entry in loaded if isinstance(loaded, list) else []:
+            for entry in loaded:
                 if not isinstance(entry, dict) or not all(
                     isinstance(entry.get(key), str) and entry[key]
                     for key in ("queue_id", "task_id", "turn_id")
@@ -213,6 +250,7 @@ class MessageQueue:
                     self._discard_queued_files(entry)
                     continue
                 queue.append(entry)
+            self._unread_file = None
 
     def held_by_question(self, entry: dict[str, Any]) -> bool:
         """Whether a queued message is older than the question its chat asks now; call with the lock held.
@@ -260,7 +298,12 @@ class MessageQueue:
         return "\n\n".join(entry["message"] for entry in returned if entry["message"]), files
 
     def queue_payload_locked(self, task_id: str | None = None) -> list[dict[str, Any]]:
-        """Describe the queued messages with their place in line, optionally for one chat only."""
+        """Describe the queued messages with their place in line, optionally for one chat only.
+
+        The whole queue raises QueueUnreadable while the stored one is unread, so it is never shown as empty.
+        """
+        if task_id is None:
+            self._require_loaded_queue()
         return [
             {**copy.deepcopy(entry), "position": index + 1}
             for index, entry in enumerate(self._state.message_queue)
@@ -305,8 +348,12 @@ class MessageQueue:
         A message sent while its own chat works keeps the turn that ran then, so it
         is never taken for the answer to a question asked later (held_by_question).
         """
+        try:
+            self._require_loaded_queue()
+        except QueueUnreadable as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 503
         queue = self._state.message_queue
-        max_messages = worker_constants.QUEUE_MAX_MESSAGES
+        max_messages =worker_constants.QUEUE_MAX_MESSAGES
         if len(queue) >= max_messages:
             return jsonify({"ok": False, "error": f"The queue is full ({max_messages} messages). Remove a queued message or wait for one to start."}), 409
         now = self._utc_now()
