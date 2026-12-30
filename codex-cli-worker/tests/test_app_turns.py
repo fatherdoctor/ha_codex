@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from test_shared_host import SOCKET, THREAD, SocketPeer, server
 
+from message_run import RETRY_WARNING, exchange_failure_summary
 from message_session import AppServerSession, SharedChatHost
 
 
@@ -213,6 +214,7 @@ class RemoteTurnTests(unittest.TestCase):
         self.until(lambda: "page" in (self.get() and server.state.tasks[CHAT].get("shared_turns") or {}))
         for summary, status, shown in (
             ("The Codex exchange could not finish.", "completed", "Finished on the host"),
+            (exchange_failure_summary(RuntimeError(RETRY_WARNING)), "completed", "Finished on the host"),
             ("Worker restarted while this task was active.", "completed", "Finished on the host"),
             ("Codex reported a failure.", "failed", "Codex reported a failure."),
         ):

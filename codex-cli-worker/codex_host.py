@@ -22,7 +22,7 @@ What the host does:
 - A stopped turn that does not end in time makes a restart due, and its chat keeps working (`wait_ended`) until its
   turn and the turns of its helpers complete, or the process is gone. A restart does not wait for such a turn, only
   for the other chats.
-- A crash (the end of the output, or no reply to a host request in time) fails every running exchange and starts a
+- A crash (the end of the output, or an unresponsive host) fails every running exchange and starts a
   new process. After `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
 - Before a turn, the host compares the chat's session file with what it recorded at the end of the last exchange.
   When another process (remote control) wrote to it, the host pauses and wakes the chat, so Codex reads it again.
@@ -52,6 +52,10 @@ from codex_host_parts import (AllChatsBusy, CRASH_LIMIT, CRASH_PAUSE, CRASH_WIND
                               STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
                               changed_rows, file_signature, fingerprint, spawned_threads)
 from helper_activity import STOP_REQUEST, HelperTracker
+
+
+class ThreadLoadTimeout(HostError):
+    """A thread request expired while the process still answers. Do not retry on a separate process."""
 
 
 class CodexHost(HostChats, HostReader):
@@ -115,6 +119,8 @@ class CodexHost(HostChats, HostReader):
             clock=self.clock, redact=self.redact, lock=self.lock)
         self._replies: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, threading.Event] = {}
+        self._reply_count = 0
+        self._chat_activity = 0
         self._next_id = 0
         self._generation = 0  # Counts processes, so a reader of an old process cannot touch a new one.
         self._crashes: list[float] = []
@@ -372,9 +378,38 @@ class CodexHost(HostChats, HostReader):
             return self._generation if self.process is not None else -1
 
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send a request of the host and wait for its reply. No reply in time is a crash."""
+        """Check for other replies before treating a slow thread load as a crash."""
         with self.lock:
             generation = self._generation
+            replies = self._reply_count
+        reply = self._request(method, params, generation, self.reply_timeout)
+        if reply is None:
+            if method in ("thread/start", "thread/resume") and self._responding(generation, replies):
+                raise ThreadLoadTimeout(f"{method}: no reply")
+            self._crash(generation, f"no reply to {method}")
+            raise HostError(f"{method}: no reply")
+        if reply.get("error"):
+            raise HostError(f"{method}: {self.redact(str(reply['error'].get('message') or 'failed'))}")
+        return reply.get("result") or {}
+
+    def _responding(self, generation: int, replies: int) -> bool:
+        """Any reply counts, including a refusal of the read-only probe. A process that is gone answers nothing."""
+        with self.lock:
+            answered = self._reply_count != replies
+        if not answered:
+            try:
+                self._request("thread/loaded/list", {"limit": 1}, generation, min(3.0, self.reply_timeout))
+            except HostError:
+                return False
+        with self.lock:  # The reply to the probe is in the count too.
+            return self._reply_count != replies and self._generation == generation and self.process is not None
+
+    def _request(self, method: str, params: dict[str, Any], generation: int,
+                 timeout: float) -> dict[str, Any] | None:
+        """Return the raw reply or None on timeout. Never send to a replacement process."""
+        with self.lock:
+            if self._generation != generation or self.process is None:
+                raise HostError(f"{method}: no Codex process")
             self._next_id += 1
             request_id = f"host-{self._next_id}"
             event = self._waiting[request_id] = threading.Event()
@@ -383,17 +418,10 @@ class CodexHost(HostChats, HostReader):
             except (OSError, ValueError) as exc:
                 self._waiting.pop(request_id, None)
                 raise HostError(f"{method}: {exc}") from None
-        answered = event.wait(self.reply_timeout)
+        event.wait(timeout)
         with self.lock:
             self._waiting.pop(request_id, None)
-            reply = self._replies.pop(request_id, None)
-        if reply is None:
-            if not answered:
-                self._crash(generation, f"no reply to {method}")
-            raise HostError(f"{method}: no reply")
-        if reply.get("error"):
-            raise HostError(f"{method}: {self.redact(str(reply['error'].get('message') or 'failed'))}")
-        return reply.get("result") or {}
+            return self._replies.pop(request_id, None)
 
     # Exchanges -------------------------------------------------------------------------------------------------
 
@@ -419,6 +447,7 @@ class CodexHost(HostChats, HostReader):
         with self.lock:
             if not chat.live or self.process is None:
                 raise HostError("the chat is not live")
+            self._chat_activity += 1
             chat.session = session
             session.child_threads = chat.child_threads  # A helper of an earlier message can still ask.
             session.child_turns = chat.child_turns  # The turns of those helpers: a stop ends them too.
@@ -521,16 +550,23 @@ class CodexHost(HostChats, HostReader):
                 with self.lock:
                     self._notice.wait(ENDED_POLL)
 
-    def stderr_mark(self) -> int:
-        """Return a mark of the error output read so far, for stderr_since."""
+    def stderr_mark(self) -> tuple[int, int]:
+        """Remember existing overlap as well as chats that wake or attach after this mark."""
         with self.lock:
-            return self._stderr_count
+            active = sum(1 for chat in self.chats.values() if chat.working or chat.child_turns)
+            shared = active > 1 or self._wake_lock.locked()
+            return self._stderr_count, -1 if shared else self._chat_activity
 
-    def stderr_since(self, mark: int) -> list[str]:
-        """Return the redacted error lines read after a mark, at most the last STDERR_LINES of them."""
+    def stderr_since(self, mark: tuple[int, int]) -> list[str]:
+        """Only an exchange that ran alone can claim the process's error output."""
         with self.lock:
-            new = self._stderr_count - mark
-            return list(self.stderr_tail)[-new:] if new > 0 else []
+            count, activity = mark
+            new = self._stderr_count - count
+            if new <= 0:
+                return []
+            if activity != self._chat_activity:
+                return ["The shared process wrote errors while several chats ran."]
+            return list(self.stderr_tail)[-new:]
 
     def request_restart(self, reason: str) -> None:
         """Mark a restart due, for example after a sign-in or an options save. It waits for running exchanges."""
@@ -545,6 +581,7 @@ class CodexHost(HostChats, HostReader):
     def _reply_owner(self, request_id: Any) -> Any:
         """Take a reply for the host or for the stop of one helper, or return the session that sent the request (None:
         drop it). Lock held."""
+        self._reply_count += 1
         if isinstance(request_id, str) and request_id in self._waiting:
             return _HostReply(self, request_id)
         if isinstance(request_id, str) and request_id.startswith(STOP_REQUEST):
@@ -597,10 +634,10 @@ class _HostReply:
 
     def receive(self, message: dict[str, Any]) -> None:
         with self.host.lock:
-            self.host._replies[self.request_id] = message
             event = self.host._waiting.get(self.request_id)
-        if event is not None:
-            event.set()
+            if event is not None:
+                self.host._replies[self.request_id] = message
+                event.set()
 
     def fail(self, _message: str) -> None:
         """A reply cannot fail; nothing to do."""

@@ -21,6 +21,7 @@ import policy as protected_policy
 import remote_host
 import task_store
 from approvals import COMPACT_REQUEST
+from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
 from worker_constants import (
     CHAT_MODELS, COMMAND_PASSWORD_RE, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
@@ -396,7 +397,7 @@ class ChatRoutesParts:
 
 SHARED_END_STATES = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}
 # The page's words for its own turn when it lost sight of it (message_run.py, task_records.py); the host can still finish it.
-LOST_TURN_SUMMARIES = ("The Codex exchange could not finish.", "Worker restarted while this task was active.")
+LOST_TURN_SUMMARIES = (EXCHANGE_FAILED, EXCHANGE_UNCERTAIN, "Worker restarted while this task was active.")
 SHARED_STEP_TYPES = {
     "agentMessage": "agent_message", "commandExecution": "command_execution", "fileChange": "file_change",
     "mcpToolCall": "mcp_tool_call", "webSearch": "web_search", "reasoning": "reasoning",
