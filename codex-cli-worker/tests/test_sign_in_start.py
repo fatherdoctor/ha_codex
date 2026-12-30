@@ -1,8 +1,11 @@
 """At start the app never makes a sign-in code by itself; it points to the sign-in steps, and the owner starts one."""
 from __future__ import annotations
 
+import io
+import subprocess
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -63,6 +66,61 @@ class StartSignInTests(unittest.TestCase):
         server.auto_start_login_if_needed()
         self.assertFalse(self.mark.exists())
         self.starts.assert_not_called()
+
+
+class UnfinishedCheckTests(unittest.TestCase):
+    """The real sign-in check, with only the `codex` programs and the notifications replaced."""
+
+    def test_only_a_known_answer_is_told_to_the_owner(self):
+        """Each row runs a start of the app and the end of a sign-in that Codex ended with success."""
+        def finished(returncode):
+            return subprocess.CompletedProcess(["codex"], returncode, stdout="", stderr="")
+
+        timeout = subprocess.TimeoutExpired("codex", 20)
+        cases = (
+            # label, what the check does, OpenAI refused this sign-in, a notice at the start, the sign-in counts
+            ("a timeout", timeout, False, False, True),
+            ("a check that cannot run", OSError("value"), False, False, True),
+            ("a check that a signal stopped", finished(-9), False, False, True),
+            ("a finished no", finished(1), False, True, False),
+            ("a finished yes", finished(0), False, False, True),
+            ("a timeout after a refusal by OpenAI", timeout, True, True, False),
+        )
+        for label, check, refused, notice_at_start, counts in cases:
+            with self.subTest(case=label), ExitStack() as stack:
+                home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                (home / "auth.json").write_text("{}", encoding="utf-8")
+                stack.enter_context(patch.object(server.paths, "codex_home", home))
+                stack.enter_context(patch.object(server.paths, "auto_sign_in_mark", home / "no-such-mark"))
+                stack.enter_context(patch.object(server.state, "auth_process", None))
+                stack.enter_context(patch.dict(server.state.auth_state, {"login_id": "L1"}, clear=True))
+                stack.enter_context(patch.dict(
+                    server.state.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}, clear=True))
+                for name, value in (("codex_binary_path", "codex"), ("codex_workdir", str(home)), ("codex_env", {})):
+                    stack.enter_context(patch.object(server, name, return_value=value))
+                for name in ("refresh_usage_status_async", "forget_default_model", "dismiss_persistent_notification"):
+                    stack.enter_context(patch.object(server, name))
+                at_start = stack.enter_context(patch.object(server, "create_persistent_notification"))
+                at_end = stack.enter_context(patch.object(server, "notify"))
+                printed = stack.enter_context(patch("builtins.print"))
+                stack.enter_context(patch.object(server.subprocess, "run", side_effect=[check, check]))
+                login = stack.enter_context(patch.object(server.subprocess, "Popen")).return_value
+                login.stdout = io.StringIO("")
+                login.wait.return_value = 0
+                if refused:
+                    server.record_sign_in_check("rejected")
+
+                server.auto_start_login_if_needed()
+                self.assertEqual(at_start.called, notice_at_start)
+                # A signed-in start is silent; every other start writes one line.
+                signed_in = server.state.auth_state.get("status") == "authenticated"
+                self.assertEqual(printed.call_count, 0 if signed_in else 1)
+
+                server.run_codex_device_login("L1")
+                self.assertEqual(server.state.auth_state["status"], "completed" if counts else "failed")
+                at_end.assert_called_once()
+                self.assertEqual(at_end.call_args.args[0],
+                                 "Codex sign-in complete" if counts else "Codex sign-in failed")
 
 
 if __name__ == "__main__":

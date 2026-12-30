@@ -75,9 +75,15 @@ class CodexSignedInBinarySensor(CoordinatorEntity[CodexCliCoordinator], BinarySe
         self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "entry_type": DeviceEntryType.SERVICE}
 
     @property
-    def is_on(self) -> bool:
-        """Return true when the worker reports a working Codex sign-in."""
-        return bool(((self.coordinator.data or {}).get("codex_login") or {}).get("status_ok"))
+    def is_on(self) -> bool | None:
+        """Return true when the worker reports a working Codex sign-in, unknown when its check did not finish.
+
+        An older worker sends no status_known; its answer is then read from status_ok alone.
+        """
+        login = (self.coordinator.data or {}).get("codex_login") or {}
+        if login.get("status_known") is False:
+            return None
+        return bool(login.get("status_ok"))
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:

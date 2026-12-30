@@ -87,6 +87,26 @@ async def test_last_task_is_unknown_with_no_task(hass):
     assert sensor.native_value is None
 
 
+@pytest.mark.parametrize(("login", "signed_in", "auth_status"), [
+    pytest.param({"status_ok": True, "status_known": True, "has_auth_file": True}, True, "logged_in", id="signed in"),
+    pytest.param({"status_ok": False, "status_known": True, "has_auth_file": False}, False, "not_logged_in",
+                 id="signed out"),
+    pytest.param({"status_ok": False, "status_known": True, "has_auth_file": True, "server_check": "rejected"},
+                 False, "auth_file_present", id="refused by OpenAI"),
+    pytest.param({"status_ok": False, "status_known": False, "has_auth_file": True}, None, None,
+                 id="did not finish"),
+    pytest.param({"status_ok": True, "has_auth_file": True}, True, "logged_in", id="no mark, signed in"),
+    pytest.param({"status_ok": False, "has_auth_file": True}, False, "auth_file_present", id="no mark, not working"),
+])
+async def test_the_sign_in_entities_tell_unknown_from_signed_out(hass, login, signed_in, auth_status):
+    """A check that did not finish is unknown on both entities; a worker without the mark is read as before."""
+    data = {"codex_login": login}
+    sensor = next(e for e in await entities_of(hass, "sensor", data) if e._key == "auth_status")
+    binary = next(e for e in await entities_of(hass, "binary_sensor", data) if e.translation_key == "signed_in")
+    assert binary.is_on is signed_in
+    assert sensor.native_value == auth_status
+
+
 def test_the_last_task_options_are_the_worker_task_states():
     """F3: the options are the worker's task states, which the list_tasks action already names."""
     sensor_module = sys.modules["attributes_ha_test.sensor"]
