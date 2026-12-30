@@ -48,6 +48,9 @@ class MessageSessionParts:
         schedule_shared_retry_fn: Callable[[], None],
         retry_shared_handoff_fn: Callable[[], None],
         close_shared_line_fn: Callable[[], None],
+        shared_blocked_locked: Callable[[str], bool],
+        revive_gone_host: Callable[[], str],
+        wait_for_remote_start: Callable[[], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -74,6 +77,10 @@ class MessageSessionParts:
         self._schedule_shared_retry = schedule_shared_retry_fn
         self._retry_shared_handoff = retry_shared_handoff_fn
         self._close_shared_line = close_shared_line_fn
+        self._shared_blocked_locked = shared_blocked_locked
+        self._revive_gone_host = revive_gone_host
+        self._wait_for_remote_start = wait_for_remote_start
+        self._recovering_host = False
 
     def sign_in_identity(self) -> Any:
         """Return whose sign-in auth.json holds, or None when there is none.
@@ -114,6 +121,39 @@ class MessageSessionParts:
         except OSError as exc:
             print(f"Could not write Codex's config before the Remote Control host starts: {exc}", flush=True)
         self._state.host_inputs = codex_host.fingerprint(rows)
+
+    def shared_blocked_locked(self, task_id: str) -> bool:
+        """Check the chat's shared turn before sending, and recover a missing connection off the queue lock."""
+        host = self._state.live_codex
+        if not isinstance(host, remote_host.SharedHost) or not self._remote_control_allowed():
+            return self._shared_blocked_locked(task_id)
+        supervisor = self._remote_control_supervisor()
+        gone = supervisor.gone()
+        if not gone or self._state.shared_handoff or self._state.taken_back:
+            return self._shared_blocked_locked(task_id)
+        if self._recovering_host:
+            return True
+        if supervisor.state == "error":
+            return False  # The runner can take the local path while the socket is absent.
+        if supervisor.state in ("ready", "starting"):
+            self._recovering_host = True
+            self._threading().Thread(target=self._recover_shared_connection, daemon=True,
+                                     name="shared-host-recovery").start()
+            return True
+        return self._shared_blocked_locked(task_id)
+
+    def _recover_shared_connection(self) -> None:
+        """Check queued chats again as soon as the Remote Control start finishes."""
+        state = ""
+        try:
+            state = self._revive_gone_host()
+            if state == "starting":
+                self._wait_for_remote_start()
+        finally:
+            with self._state.lock:
+                self._recovering_host = False
+        if state in ("starting", "error") or not self._remote_control_supervisor().gone():
+            self._start_next_queued()
 
     def check_host_restart(self) -> None:
         """Make a restart of the shared host due when what reaches it at its start has changed.

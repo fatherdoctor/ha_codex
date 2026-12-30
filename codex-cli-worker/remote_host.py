@@ -54,7 +54,6 @@ REFRESH = ("app-server", "daemon", "update", "--from-cli", "--yes")
 
 COMMAND_SECONDS = 90.0
 STOP_SECONDS = 30.0
-PROBE_SECONDS = 5.0
 RETRY_SECONDS = 15.0
 MINUTE = 60.0
 HOUR = 3600.0
@@ -137,7 +136,7 @@ def socket_gone(path: Path) -> bool:
     host that listens.
     """
     with socket.socket(socket.AF_UNIX) as probe:
-        probe.settimeout(PROBE_SECONDS)
+        probe.setblocking(False)
         try:
             probe.connect(str(path))
         except (FileNotFoundError, ConnectionRefusedError):
@@ -358,6 +357,11 @@ class RemoteHost:
         start is tried now. A host that does not start is started again an hour later at the earliest, so a caller
         never waits twice for the same failure. With `start` False it only looks. A signed-out Codex starts no host.
         """
+        with self.lock:
+            if not self.enabled() or self.state == "off":
+                return self.state
+            if self.state == "ready" and self.gone():
+                self._set_down("host_down")
         self.check()
         with self.lock:
             down = self.state == "error" and self.down_reason != "signed_out"

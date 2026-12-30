@@ -658,10 +658,7 @@ class MessageSession:
             if state == "error":
                 return None
             if state == "starting":
-                supervisor = self._remote_control_supervisor()
-                while supervisor.state == "starting":
-                    self._checkpoint(task_id)
-                    time_mod.sleep(0.2)
+                self.wait_for_remote_start(lambda: self._checkpoint(task_id))
                 # The start is over: the line gets its time again, on the new host.
                 deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
                 continue
@@ -669,6 +666,14 @@ class MessageSession:
                 raise self._launch_refused_exc()(ConnectionError("the shared line is down"), SHARED_NOT_READY)
             time_mod.sleep(0.2)
         return host if host.ready_for_message() else None
+
+    def wait_for_remote_start(self, checkpoint: Callable[[], None] | None = None) -> None:
+        """Wait for the current Remote Control start, checking for cancellation when called by a runner."""
+        supervisor = self._remote_control_supervisor()
+        while supervisor.state == "starting":
+            if checkpoint is not None:
+                checkpoint()
+            self._time().sleep(0.05)
 
     def revive_gone_host(self) -> str:
         """Look at a Remote Control host whose socket does not answer; return its state after it, or "" otherwise.
@@ -679,7 +684,11 @@ class MessageSession:
         supervisor = self._remote_control_supervisor()
         if supervisor is None or self._state.shared_handoff or self._state.taken_back:
             return ""
-        if not self._remote_control_allowed() or not supervisor.gone():
+        if not self._remote_control_allowed():
+            return ""
+        if supervisor.state == "starting":
+            return "starting"
+        if not supervisor.gone():
             return ""
         return supervisor.revive(start=not self._state.running_processes)
 

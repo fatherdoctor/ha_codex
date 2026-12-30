@@ -916,15 +916,10 @@ shared_chat_turns = SharedChatTurns(
 )
 
 
-def make_shared_chat_host(**limits):
-    return SharedChatHost(
-        remote_host.host_socket_path(paths.codex_home), enabled=lambda: remote_control_allowed(),
-        observe=shared_chat_turns.notice, identify=shared_chat_turns.identify, **live_host_wiring(**limits),
-    )
-
-
 message_session_engine = MessageSession(
-    shared_host_factory=make_shared_chat_host,
+    shared_host_factory=lambda **limits: SharedChatHost(
+        remote_host.host_socket_path(paths.codex_home), enabled=lambda: remote_control_allowed(),
+        observe=shared_chat_turns.notice, identify=shared_chat_turns.identify, **live_host_wiring(**limits)),
     paths=paths,
     state=state,
     helper_tracker=lambda: helper_tracker,
@@ -1045,6 +1040,9 @@ message_session_parts_engine = MessageSessionParts(
     schedule_shared_retry_fn=lambda: schedule_shared_retry(),
     retry_shared_handoff_fn=lambda: retry_shared_handoff(),
     close_shared_line_fn=lambda: close_shared_line(),
+    shared_blocked_locked=shared_chat_turns.blocked_locked,
+    revive_gone_host=message_session_engine.revive_gone_host,
+    wait_for_remote_start=message_session_engine.wait_for_remote_start,
 )
 sign_in_identity = message_session_parts_engine.sign_in_identity
 host_input_rows = message_session_parts_engine.host_input_rows
@@ -1255,7 +1253,7 @@ backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 
 # Message queue persistence, scheduling/dispatch, and chat-retention deletion loop (message_queue.py).
 message_queue_engine = MessageQueue(
-    shared_blocked_locked=shared_chat_turns.blocked_locked,
+    shared_blocked_locked=message_session_parts_engine.shared_blocked_locked,
     paths=paths,
     state=state,
     store=lambda: store,
@@ -1386,7 +1384,7 @@ worker_routes_engine.register(app)
 
 # Non-route helpers for chats, status cards, stored activity, helper stop, and continue/reply (routes_chats_parts.py).
 chat_routes_parts_engine = ChatRoutesParts(
-    shared_blocked_locked=shared_chat_turns.blocked_locked,
+    shared_blocked_locked=message_session_parts_engine.shared_blocked_locked,
     paths=paths,
     state=state,
     helper_tracker=lambda: helper_tracker,

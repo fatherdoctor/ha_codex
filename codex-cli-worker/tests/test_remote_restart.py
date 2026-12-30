@@ -1,92 +1,78 @@
-"""A message of the page while the Remote Control host's socket does not answer: the host is looked at at once and
-started again, the message waits for that start only, and it runs on a process of its own when the host stays down.
-No Codex runs.
-"""
+"""A saved chat can send while the Remote Control socket is being restored."""
 from __future__ import annotations
 
+import socket
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from test_server import server  # First: it puts the worker's folder on sys.path.
+import test_app_turns
+from test_remote_host import DOWN, RUNS, House
 
-# isort: split
+from test_shared_host import server
 import remote_host
-import worker_constants
-
-START_SECONDS = 0.3
 
 
-class Service:
-    """The Remote Control host as a message sees it: the saved choice, the socket, the state, and the look at once."""
-
-    def __init__(self, listens: bool, after: str) -> None:
-        self.listens, self.after = listens, after
-        self.state = "ready"  # What the page shows before anybody looked.
-        self.back = False  # Whether a new host took the page's connection.
-        self.looks: list[bool] = []
-        self.timer: threading.Timer | None = None
-
-    def enabled(self) -> bool:
-        return True
-
-    def gone(self) -> bool:
-        return not self.listens
-
-    def revive(self, start: bool = True) -> str:
-        self.looks.append(start)
-        if self.state == "ready" and start:
-            self.state = "starting"
-            self.timer = threading.Timer(START_SECONDS, self.end_start)
-            self.timer.start()
-        elif self.state == "ready":
-            self.state = "error"
-        return self.state
-
-    def end_start(self) -> None:
-        self.back = self.listens = self.after == "ready"
-        self.state = self.after
-
-
-class MessageWhileTheHostIsGoneTests(unittest.TestCase):
-    """The join limit is zero in every case: a message that gets the host's connection waited for the start alone."""
-
-    def test_a_message_waits_for_the_new_host_or_runs_without_it(self) -> None:
-        cases = (  # label, a host listens, the state after the start, the handoff, an own process runs, outcome, looks
-            ("the host starts again", False, "ready", "", False, "the shared host", [True]),
-            ("the host does not start", False, "error", "", False, "a process of its own", [True, True]),
-            ("an exchange runs on a process of its own", False, "", "", True, "a process of its own", [False]),
-            ("a restart is under way", False, "", "restarting", False, "refused", []),
-            ("a host listens and the connection stays down", True, "", "", False, "refused", []),
+class RemoteRestartTests(unittest.TestCase):
+    def test_a_saved_chat_sends_after_remote_control_recovers_or_stays_down(self):
+        cases = (
+            ("missing socket, starts again", False, True),
+            ("refused connection, starts again", True, True),
+            ("missing socket, cannot start", False, False),
+            ("refused connection, cannot start", True, False),
         )
-        for label, listens, after, handoff, own_process, outcome, looks in cases:
+        for label, refused, restarts in cases:
             with self.subTest(label=label):
-                service = Service(listens, after)
-                host = Mock(spec=remote_host.SharedHost)
-                host.join.side_effect = lambda service=service: service.back
-                with patch.object(server.state, "live_codex", host), \
-                        patch.object(server.state, "shared_handoff", handoff), \
-                        patch.object(server.state, "taken_back", set()), \
-                        patch.object(server.state, "running_processes", {"other": object()} if own_process else {}), \
-                        patch.object(server, "remote_control_supervisor", service), \
-                        patch.object(server, "remote_control_refusal", return_value=""), \
-                        patch.object(worker_constants, "SHARED_JOIN_SECONDS", 0), \
-                        patch.object(server, "checkpoint"):
-                    try:
-                        if outcome == "refused":
-                            with self.assertRaises(server.LaunchRefused) as caught:
-                                server.live_host_for("task")
-                            self.assertEqual(caught.exception.summary, server.SHARED_NOT_READY)
-                        else:
-                            taken = server.live_host_for("task")
-                            self.assertIs(taken, host if outcome == "the shared host" else None)
-                    finally:
-                        if service.timer is not None:
-                            service.timer.join()
-                self.assertEqual(service.looks, looks)
-                if outcome == "a process of its own":
-                    self.assertEqual(service.state, "error", "a host that is down is not shown as ready")
+                page = test_app_turns.RemoteTurnTests()
+                try:
+                    page.setUp()
+                    self.send_during_restart(page, refused, restarts)
+                finally:
+                    page.doCleanups()
 
+    def send_during_restart(self, page, refused, restarts):
+        house = House(page)
+        self.assertEqual(house.started()["state"], "ready")
+        path = house.root / "control.sock"
+        if refused:
+            with socket.socket(socket.AF_UNIX) as dead:
+                dead.bind(str(path))
+        house.host.gone = lambda: remote_host.socket_gone(path)
+        house.answers["version"] = [DOWN, RUNS] if restarts else [DOWN]
+        if not restarts:
+            house.answers["start"] = [DOWN]
+        house.hold = "start"
+        page.addCleanup(house.release.set)
 
-if __name__ == "__main__":
-    unittest.main()
+        def connect(_path):
+            if house.host.gone():
+                return remote_host.HostLine.connect(path)
+            return page.peer.line
+
+        page.host.connector = connect
+        sent = threading.Event()
+        destinations = []
+
+        def send(task_id, *_args, **_kwargs):
+            destinations.append(server.live_host_for(task_id))
+            sent.set()
+
+        page.launch.side_effect = send
+        page.enterContext(patch.object(server, "remote_control_supervisor", house.host))
+        response = page.client.post(
+            f"/tasks/{test_app_turns.CHAT}/continue", json={"message": "Check the garage"}, **page.ingress
+        )
+        self.assertLess(response.status_code, 300)
+        self.assertTrue(house.entered.wait(2), "Remote Control should start again as soon as the chat sends")
+        self.assertNotEqual(house.host.snapshot()["state"], "ready")
+        self.assertFalse(sent.is_set())
+        with socket.socket(socket.AF_UNIX) as listener:
+            if restarts:
+                path.unlink(missing_ok=True)
+                listener.bind(str(path))
+                listener.listen()
+            house.release.set()
+            self.assertTrue(sent.wait(4), "The chat should send once Remote Control's start finishes")
+            self.assertEqual(destinations, [page.host if restarts else None])
+            self.assertEqual(house.host.snapshot()["state"], "ready" if restarts else "error")
+            self.assertIsNone(page.get()["queued_message"])
