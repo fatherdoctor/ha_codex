@@ -91,7 +91,7 @@ class ReplacedNameTests(unittest.TestCase):
                 self.assertIn(value, server.build_page_instructions())
 
             with ExitStack() as stack:
-                stack.enter_context(patch.object(server, "AGENTS_PATH", agents_file))
+                stack.enter_context(patch.object(server.paths, "agents_path", agents_file))
                 self.assertIsNotNone(server.owner_instructions_revision())
                 self.assertIn(str(agents_file), server.owner_instructions_note())
 
@@ -106,7 +106,7 @@ class ReplacedNameTests(unittest.TestCase):
 
             cache: dict = {}
             with ExitStack() as stack:
-                stack.enter_context(patch.object(server, "exchange_info_cache", cache))
+                stack.enter_context(patch.object(server.state, "exchange_info_cache", cache))
                 stack.enter_context(
                     patch.object(
                         server,

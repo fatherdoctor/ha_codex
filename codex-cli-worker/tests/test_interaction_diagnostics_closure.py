@@ -91,7 +91,7 @@ class DiagnosticsClosureTests(unittest.TestCase):
 
     def test_ingress_administrator_can_export(self):
         store = RollingDiagnostics(self.path)
-        with (patch.object(server, 'interaction_logs', store),
+        with (patch.object(server.state, 'interaction_logs', store),
               patch.object(server, 'is_ingress_request', return_value=True),
               patch.object(server, 'ingress_admin', return_value=({'id': 'synthetic-admin'}, ''))):
             response = server.app.test_client().get('/diagnostics/export')

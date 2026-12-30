@@ -46,17 +46,17 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         # The worker's state is emptied in place, so the code under test and this test see the same objects.
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        saved_runners = set(server.active_task_runners)
-        server.active_task_runners.clear()
-        self.addCleanup(lambda: (server.active_task_runners.clear(), server.active_task_runners.update(saved_runners)))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
-        self.stack.enter_context(patch.object(server, "message_queue", []))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        saved_runners = set(server.state.active_task_runners)
+        server.state.active_task_runners.clear()
+        self.addCleanup(lambda: (server.state.active_task_runners.clear(), server.state.active_task_runners.update(saved_runners)))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.root / "config"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.root / "config"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -93,7 +93,7 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
             patch.object(server.subprocess, "Popen", return_value=process or StubAppServer(SESSION_ID, final)),
         ):
             server.run_task(task_id, "Tidy up my automations", SESSION_ID if reply else None, reply)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
 
     def wait_for(self, condition, what: str) -> None:
         """Wait up to ten seconds for a condition on the running chat."""
@@ -111,7 +111,7 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
 
     def record(self, task_id: str) -> dict:
         """Return the event, the payloads and the saved files of a chat, with placeholders for what varies."""
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         index = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
         saved = json.loads((self.root / "tasks" / task_id / "task.json").read_text(encoding="utf-8"))
         with patch.object(server, "retention_context", return_value=None):
@@ -229,7 +229,7 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         runner = threading.Thread(target=self.run_codex, args=(task_id, None), kwargs={"process": process})
         runner.start()
         try:
-            self.wait_for(lambda: server.task_payload(server.tasks[task_id])["permission_required"],
+            self.wait_for(lambda: server.task_payload(server.state.tasks[task_id])["permission_required"],
                           "the permission request")
             # The request reaches memory before task.json and index.json; a slow runner can read the files between.
             self.wait_for(lambda: self.saved_approvals(task_id), "the saved permission request")

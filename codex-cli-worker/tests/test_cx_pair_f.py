@@ -81,7 +81,8 @@ class PrivateControlTests(unittest.TestCase):
 
 class AdministratorPairingTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
         self.server = server
         self.client = self.server.app.test_client()
         self.state = {"state": "ready", "pairing_code": FIXTURE_CODE, "pairing_qr": "data:image/svg+xml;base64,fixture"}
@@ -96,8 +97,8 @@ class AdministratorPairingTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
-        with self.server.admin_cache_lock:
-            self.server.admin_cache.clear()
+        with self.server.state.admin_cache_lock:
+            self.server.state.admin_cache.clear()
 
     def ingress(self, user=""):
         headers = {"X-Ingress-Path": "/api/hassio_ingress/fixture"}
@@ -155,7 +156,8 @@ class RouteTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.enterContext(patch.multiple(server, shared_handoff="", shared_handoff_error=""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
         self.client = server.app.test_client()
         self.ingress = {"headers": {"X-Ingress-Path": "/api/hassio_ingress/test"},
                         "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP}}
@@ -208,7 +210,7 @@ class OldControlFolderTests(unittest.TestCase):
         """Run the start's cleanup on the temporary DATA_ROOT; return (folder, the lines the start printed)."""
         folder = self.root / server.OLD_CONTROL_FOLDER_NAME
         printed = io.StringIO()
-        with patch.object(server, "DATA_ROOT", self.root), redirect_stdout(printed):
+        with patch.object(server.paths, "data_root", self.root), redirect_stdout(printed):
             server.retire_old_control_folder()
         return folder, printed.getvalue()
 

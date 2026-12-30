@@ -17,6 +17,13 @@ from flask import Response, jsonify, request, send_file
 import policy as protected_policy
 import remote_host
 import task_store
+import worker_constants
+from worker_constants import (
+    ATTACHMENT_ID_RE, ATTACHMENT_REMOVED_MESSAGE, DEFAULT_CHAT_SETTINGS, DELETE_STATUS_CODES,
+    IN_QUEUE_STATUS, LOG_TAIL_BYTES, MODE_NOT_APPLIED, MODE_WAITS_FOR_HOST, NOTHING_TO_SHORTEN,
+    QUEUED_MESSAGE_GONE, TASK_ID_RE, TASK_ORDERS, TASK_STATUSES,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class ChatRoutes:
@@ -25,36 +32,13 @@ class ChatRoutes:
     def __init__(
         self,
         *,
+        paths: WorkerPaths,
+        state: WorkerState,
         require_auth: Callable[[], Callable[..., Any]],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        active_task_runners: Callable[[], set[str]],
-        approval_sessions: Callable[[], dict[str, Any]],
-        message_queue: Callable[[], list[dict[str, Any]]],
-        task_activity: Callable[[], dict[str, dict[str, Any]]],
         helper_tracker: Callable[[], Any],
-        live_codex: Callable[[], Any],
-        shared_handoff: Callable[[], str],
-        attachments_root: Callable[[], Path],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        task_statuses: Callable[[], frozenset[str]],
-        task_orders: Callable[[], frozenset[str]],
-        in_queue_status: Callable[[], str],
-        queued_message_gone: Callable[[], str],
-        mode_waits_for_host: Callable[[], str],
-        mode_not_applied: Callable[[], str],
-        nothing_to_shorten: Callable[[], str],
-        delete_status_codes: Callable[[], dict[str, int]],
-        task_id_re: Callable[[], Any],
-        turn_id_re: Callable[[], Any],
-        attachment_id_re: Callable[[], Any],
-        log_tail_bytes: Callable[[], int],
         share_max_lines: Callable[[], int],
-        attachment_max_bytes: Callable[[], int],
-        attachment_removed_message: Callable[[], str],
         decisions: Callable[[], Any],
         approval_gone: Callable[[], str],
-        model_list_as_is: Callable[[], Any],
         os_module: Callable[[], Any],
         shutil_module: Callable[[], Any],
         time_module: Callable[[], Any],
@@ -130,36 +114,13 @@ class ChatRoutes:
         discard_queued_files: Callable[[dict[str, Any]], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
+        self._paths = paths
+        self._state = state
         self._require_auth = require_auth
-        self._tasks = tasks
-        self._lock = lock
-        self._active_task_runners = active_task_runners
-        self._approval_sessions = approval_sessions
-        self._message_queue = message_queue
-        self._task_activity = task_activity
         self._helper_tracker = helper_tracker
-        self._live_codex = live_codex
-        self._shared_handoff = shared_handoff
-        self._attachments_root = attachments_root
-        self._default_chat_settings = default_chat_settings
-        self._task_statuses = task_statuses
-        self._task_orders = task_orders
-        self._in_queue_status = in_queue_status
-        self._queued_message_gone = queued_message_gone
-        self._mode_waits_for_host = mode_waits_for_host
-        self._mode_not_applied = mode_not_applied
-        self._nothing_to_shorten = nothing_to_shorten
-        self._delete_status_codes = delete_status_codes
-        self._task_id_re = task_id_re
-        self._turn_id_re = turn_id_re
-        self._attachment_id_re = attachment_id_re
-        self._log_tail_bytes = log_tail_bytes
         self._share_max_lines = share_max_lines
-        self._attachment_max_bytes = attachment_max_bytes
-        self._attachment_removed_message = attachment_removed_message
         self._decisions = decisions
         self._approval_gone = approval_gone
-        self._model_list_as_is = model_list_as_is
         self._os = os_module
         self._shutil = shutil_module
         self._time = time_module
@@ -278,13 +239,13 @@ class ChatRoutes:
             return jsonify({"ok": False, "error": "limit must be 1-500 and offset must be non-negative"}), 400
         status = request.args.get("status")
         order = request.args.get("order", "created_asc")
-        if status and status not in self._task_statuses():
+        if status and status not in TASK_STATUSES:
             return jsonify({"ok": False, "error": "invalid task status"}), 400
-        if order not in self._task_orders():
+        if order not in TASK_ORDERS:
             return jsonify({"ok": False, "error": "invalid task order"}), 400
         deletion = self._retention_context()
-        with self._lock():
-            filtered = [task for task in self._tasks().values() if not status or task.get("status") == status]
+        with self._state.lock:
+            filtered = [task for task in self._state.tasks.values() if not status or task.get("status") == status]
             if request.args.get('archived') in {'true', 'false'}:
                 show_archived = request.args['archived'] == 'true'
                 filtered = [task for task in filtered if bool(task.get('archived')) == show_archived]
@@ -310,7 +271,7 @@ class ChatRoutes:
         """Return the models, defaults, and settings the web UI needs."""
         options = self._read_options()
         pin = self._model_pin(options)
-        default = self._resolve_chat_settings(self._default_chat_settings(), options)
+        default = self._resolve_chat_settings(DEFAULT_CHAT_SETTINGS, options)
         default_id = self._default_model(options)
         # default_effort is the level a chat on that model runs at while it chose none (resolve_chat_settings).
         models = [{"id": model.id, "label": model.label, "efforts": model.efforts, "fast": model.fast,
@@ -365,10 +326,10 @@ class ChatRoutes:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not ({"chat_settings", "permission_mode"} & payload.keys()):
             return jsonify({"ok": False, "error": "chat_settings is required"}), 400
-        host = self._live_codex()
+        host = self._state.live_codex
         thread_id = ""
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             if task.get("status") in {"queued", "running"} or task_id in self._active_task_ids_locked():
@@ -382,9 +343,9 @@ class ChatRoutes:
             except ValueError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 400
             if "permission_mode" in payload and task.get("session_id"):
-                if self._shared_handoff():
+                if self._state.shared_handoff:
                     # The page is between two hosts: a choice saved now would not reach the phone's next turn.
-                    return jsonify({"ok": False, "error": self._mode_waits_for_host()}), 409
+                    return jsonify({"ok": False, "error": MODE_WAITS_FOR_HOST}), 409
                 if isinstance(host, remote_host.SharedHost):
                     # The chat's thread: the host carries the choice to the chat's next turn.
                     thread_id = str(task["session_id"])
@@ -393,11 +354,11 @@ class ChatRoutes:
                 permission_mode, str(self._read_options().get("codex_sandbox") or "workspace-write"))
             if not host.apply_settings(thread_id, self._turn_policy(task_id, mode), self._thread_load_params(mode)):
                 # The host did not acknowledge the update: nothing is saved, and the last saved mode stays the chat's.
-                return jsonify({"ok": False, "error": self._mode_not_applied()}), 502
-        with self._lock():
+                return jsonify({"ok": False, "error": MODE_NOT_APPLIED}), 502
+        with self._state.lock:
             # Changing the next run's settings must not rewrite the previous turn or
             # move a conversation to the top of the recently active list.
-            task = self._tasks().get(task_id)
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             if task.get("status") in {"queued", "running"} or task_id in self._active_task_ids_locked():
@@ -413,7 +374,7 @@ class ChatRoutes:
                 task_store.atomic_json_write(task_dir / "task.json", updated)
             except OSError:
                 return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
-            self._tasks()[task_id] = updated
+            self._state.tasks[task_id] = updated
             self._save_task_index()
         try:
             self._remember_chat_settings(settings if "chat_settings" in payload else None,
@@ -428,8 +389,8 @@ class ChatRoutes:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or type(payload.get('archived')) is not bool:
             return jsonify({'ok': False, 'error': 'archived must be true or false'}), 400
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({'ok': False, 'error': 'task not found'}), 404
             if task.get('status') in {'queued', 'running'} or task_id in self._active_task_ids_locked() or self._queue_payload_locked(task_id):
@@ -441,7 +402,7 @@ class ChatRoutes:
                 task_store.atomic_json_write(task_dir / 'task.json', updated)
             except OSError:
                 return jsonify({'ok': False, 'error': 'Could not save the archive choice.'}), 500
-            self._tasks()[task_id] = updated
+            self._state.tasks[task_id] = updated
             self._save_task_index()
         return jsonify({'ok': True, 'archived': updated['archived']})
 
@@ -480,7 +441,7 @@ class ChatRoutes:
         """Delete a finished chat with its files, Codex session, and index entry."""
         outcome, error = self._delete_chat(task_id)
         if outcome != "deleted":
-            return jsonify({"ok": False, "error": error}), self._delete_status_codes()[outcome]
+            return jsonify({"ok": False, "error": error}), DELETE_STATUS_CODES[outcome]
         return jsonify({"ok": True, "task_id": task_id, "deleted": True})
 
     def create_task(self) -> Response:
@@ -496,7 +457,7 @@ class ChatRoutes:
             return jsonify({"ok": False, "error": "prompt is required"}), 400
         try:
             if self._parse_command(payload):
-                raise ValueError(self._nothing_to_shorten())
+                raise ValueError(NOTHING_TO_SHORTEN)
             settings = self._parse_chat_settings(payload)
             permission_mode = self._parse_permission_mode(payload)
             execution = self._resolve_chat_settings(settings, self._read_options())
@@ -509,26 +470,26 @@ class ChatRoutes:
         turn["permission_mode"] = permission_mode
         turn["execution_settings"] = execution
         self._check_host_restart()
-        with self._lock():
+        with self._state.lock:
             full = self._full_locked(task_id)
             # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
             # from the shared host holds the new chat's first message in the queue too.
-            if self._shared_handoff() or (payload.get("queue") is True and (full or self._message_ready_locked())):
+            if self._state.shared_handoff or (payload.get("queue") is True and (full or self._message_ready_locked())):
                 return self._enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
             if full:
                 return jsonify({"ok": False, "error": "another task is already running", **self._working_chats_locked()}), 409
-            self._active_task_runners().add(task_id)
+            self._state.active_task_runners.add(task_id)
         try:
             turn["prompt_attachments"] = self._store_uploads(task_id, turn["turn_id"], uploads)
         except Exception as exc:
             print(f"Could not save the files attached to a message for {task_id}: {self._redact(str(exc))}", flush=True)
             self._shutil().rmtree(self._upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
             try:
-                (self._attachments_root() / task_id).rmdir()
+                (self._paths.attachments_root / task_id).rmdir()
             except OSError:
                 pass
-            with self._lock():
-                self._active_task_runners().discard(task_id)
+            with self._state.lock:
+                self._state.active_task_runners.discard(task_id)
             self._start_next_queued()
             return jsonify(
                 {
@@ -555,8 +516,8 @@ class ChatRoutes:
     def get_task(self, task_id: str) -> Response:
         """Return one task in full, with its turns."""
         deletion = self._retention_context()
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             queued = next(iter(self._queue_payload_locked(task_id)), None)
             result = self._task_payload(task, private=self._is_ingress_request(), deletion=deletion) if task else None
             helpers = self._helper_tracker().snapshot(task_id)
@@ -566,7 +527,7 @@ class ChatRoutes:
             elif queued and queued.get("new_chat"):
                 # A chat that is still waiting for its first message to start.
                 result = {
-                    "task_id": task_id, "title": queued["title"], "status": self._in_queue_status(),
+                    "task_id": task_id, "title": queued["title"], "status": IN_QUEUE_STATUS,
                     "created_at": queued["created_at"], "updated_at": queued["updated_at"],
                     "chat_settings": queued["chat_settings"], "turns": [],
                     "history_incomplete": False, "can_continue": False, "queued_message": queued,
@@ -581,22 +542,22 @@ class ChatRoutes:
 
     def get_status_card(self, task_id: str) -> Response:
         """Return what a chat runs on and how full it is, from what the worker already knows: Codex is asked nothing."""
-        with self._lock():
-            task = copy.deepcopy(self._tasks().get(task_id))
+        with self._state.lock:
+            task = copy.deepcopy(self._state.tasks.get(task_id))
         if task is None:
             return jsonify({"ok": False, "error": "task not found"}), 404
-        as_is = self._model_list_as_is().set(True)
+        as_is = self._state.model_list_as_is.set(True)
         try:
             rows = self._status_card_rows(task)
         finally:
-            self._model_list_as_is().reset(as_is)
+            self._state.model_list_as_is.reset(as_is)
         return jsonify({"ok": True, "task_id": task_id,
                         "rows": [{"label": label, "value": self._redact(value)} for label, value in rows]})
 
     def get_chat_file(self, task_id: str, relative: str) -> Response:
         """Download a file Codex made for the person in this chat's files folder; no other file is served here."""
-        with self._lock():
-            known = self._task_id_re().fullmatch(task_id) is not None and task_id in self._tasks()
+        with self._state.lock:
+            known = TASK_ID_RE.fullmatch(task_id) is not None and task_id in self._state.tasks
         opened = self._open_chat_file(task_id, relative) if known else None
         if opened is None:
             return jsonify({"ok": False, "error": "file not found"}), 404
@@ -612,10 +573,10 @@ class ChatRoutes:
         """Return the end of a task's codex.log as plain text."""
         # Only a saved task has a log to give out: the sign-in log and any other
         # folder that holds a codex.log are not tasks.
-        if self._task_id_re().fullmatch(task_id) is None:
+        if TASK_ID_RE.fullmatch(task_id) is None:
             return jsonify({"ok": False, "error": "task not found"}), 404
-        with self._lock():
-            if task_id not in self._tasks():
+        with self._state.lock:
+            if task_id not in self._state.tasks:
                 return jsonify({"ok": False, "error": "task not found"}), 404
         path = self._get_task_dir(task_id) / "codex.log"
         if not path.exists():
@@ -624,7 +585,7 @@ class ChatRoutes:
         with path.open("rb") as handle:
             handle.seek(0, os_mod.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - self._log_tail_bytes()), os_mod.SEEK_SET)
+            handle.seek(max(0, size - LOG_TAIL_BYTES), os_mod.SEEK_SET)
             data = handle.read().decode("utf-8", errors="replace")
         return Response(data, mimetype="text/plain")
 
@@ -635,23 +596,23 @@ class ChatRoutes:
         "Worked for" line asks for that exchange's saved steps; the id must have
         the turn id form and belong to this chat, so it never names another path.
         """
-        if self._task_id_re().fullmatch(task_id) is None:
+        if TASK_ID_RE.fullmatch(task_id) is None:
             return jsonify({"ok": False, "error": "task not found"}), 404
         try:
             after = int(request.args.get("after", "0"))
         except ValueError:
             return jsonify({"ok": False, "error": "after must be a number"}), 400
         wanted = request.args.get("turn")
-        if wanted is not None and self._turn_id_re().fullmatch(wanted) is None:
+        if wanted is not None and task_store.TURN_ID_RE.fullmatch(wanted) is None:
             return jsonify({"ok": False, "error": "turn not found"}), 404
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             known = {turn.get("turn_id") for turn in task.get("turns") or []} | {task.get("current_turn_id")}
             if wanted is not None and wanted not in known:
                 return jsonify({"ok": False, "error": "turn not found"}), 404
-            record = self._task_activity().get(task_id)
+            record = self._state.task_activity.get(task_id)
             # The helper rows are the runtime's full snapshot for this chat, at response time: saved turns hold none.
             helpers = self._helper_tracker().snapshot(task_id)
             if record is not None and wanted in (None, record["turn_id"]):
@@ -661,7 +622,7 @@ class ChatRoutes:
 
     def share_task(self, task_id: str) -> Response:
         """Download a chat as Markdown, whole or its last `lines` lines, with the steps of every exchange."""
-        if self._task_id_re().fullmatch(task_id) is None:
+        if TASK_ID_RE.fullmatch(task_id) is None:
             return jsonify({"ok": False, "error": "task not found"}), 404
         raw_lines = request.args.get("lines")
         try:
@@ -670,12 +631,12 @@ class ChatRoutes:
             lines = -1
         if raw_lines is not None and not 1 <= lines <= self._share_max_lines():
             return jsonify({"ok": False, "error": f"lines must be a whole number from 1 to {self._share_max_lines()}"}), 400
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             payload = self._task_payload(task, private=self._is_ingress_request())
-            record = self._task_activity().get(task_id)
+            record = self._state.task_activity.get(task_id)
             live = {record["turn_id"]: [self._public_activity_step(step) for step in record["steps"]]} if record else {}
         steps_by_turn = {}
         for turn in payload["turns"]:
@@ -697,10 +658,10 @@ class ChatRoutes:
 
     def get_attachment(self, task_id: str, attachment_id: str) -> Response:
         """Serve an image recorded for this conversation, generated by Codex or attached by the user."""
-        if self._task_id_re().fullmatch(task_id) is None or self._attachment_id_re().fullmatch(attachment_id) is None:
+        if TASK_ID_RE.fullmatch(task_id) is None or ATTACHMENT_ID_RE.fullmatch(attachment_id) is None:
             return jsonify({"ok": False, "error": "attachment not found"}), 404
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             attachment = self._find_attachment(task, attachment_id) if task else None
             if attachment is None:
                 attachment = self._find_queued_attachment(task_id, attachment_id)
@@ -716,14 +677,14 @@ class ChatRoutes:
             if not inside or not path.is_file():
                 if attachment.get("store") == "data":
                     # The daily cleanup removes uploads after ATTACHMENT_KEEP_DAYS.
-                    return jsonify({"ok": False, "error": self._attachment_removed_message()}), 410
+                    return jsonify({"ok": False, "error": ATTACHMENT_REMOVED_MESSAGE}), 410
                 return jsonify({"ok": False, "error": "attachment file is missing"}), 404
             size = path.stat().st_size
             with path.open("rb") as handle:
                 sniffed = self._sniff_image(handle.read(16))
             # Serve only the bytes that were recorded when the image was captured.
             intact = (
-                0 < size <= self._attachment_max_bytes()
+                0 < size <= worker_constants.ATTACHMENT_MAX_BYTES
                 and size == attachment.get("size")
                 and self._file_hash(path) == str(attachment.get("sha256") or "")
             )
@@ -753,7 +714,7 @@ class ChatRoutes:
 
         A message that waited for this chat goes back to the person as `returned_message` instead of starting.
         """
-        with self._lock():
+        with self._state.lock:
             # A repeated Stop on a chat that no longer works leaves a message sent after the first one alone.
             working = task_id in self._active_task_ids_locked()
             accepted, proc, error = self._request_task_cancellation(task_id)
@@ -761,8 +722,8 @@ class ChatRoutes:
         if not accepted:
             status_code = 404 if error == "task not found" else 409
             return jsonify({"ok": False, "error": error}), status_code
-        with self._lock():
-            session = self._approval_sessions().get(task_id)
+        with self._state.lock:
+            session = self._state.approval_sessions.get(task_id)
         on_live_process = session is not None and not session.owns_connection
         if proc is not None:
             if session is not None:
@@ -796,8 +757,8 @@ class ChatRoutes:
         revision = payload.get("revision") if isinstance(payload, dict) else None
         if type(revision) is not int or revision < 0:
             return jsonify({"ok": False, "error": "revision is required"}), 400
-        with self._lock():
-            if self._tasks().get(task_id) is None:
+        with self._state.lock:
+            if self._state.tasks.get(task_id) is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             status, body = self._stop_one_helper(task_id, child_id, revision)
         return jsonify(body), status
@@ -814,11 +775,11 @@ class ChatRoutes:
         admin, refusal = self._ingress_admin()
         if admin is None:
             return jsonify({"ok": False, "error": refusal}), 403
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
-            session = self._approval_sessions().get(task_id)
+            session = self._state.approval_sessions.get(task_id)
             if not session or payload.get("turn_id") != task.get("current_turn_id"):
                 return jsonify({"ok": False, "error": self._approval_gone()}), 409
             try:
@@ -841,7 +802,7 @@ class ChatRoutes:
 
     def list_queue(self) -> Response:
         """Return the waiting messages, the oldest first, and the chats that work."""
-        with self._lock():
+        with self._state.lock:
             return jsonify({"ok": True, "queue": self._queue_payload_locked(), **self._working_chats_locked()})
 
     def edit_queued_message(self, queue_id: str) -> Response:
@@ -850,10 +811,10 @@ class ChatRoutes:
         if not isinstance(payload, dict) or not isinstance(payload.get("message"), str) or not payload["message"].strip():
             return jsonify({"ok": False, "error": "message must be non-empty text"}), 400
         message = payload["message"].strip()
-        with self._lock():
-            entry = next((item for item in self._message_queue() if item["queue_id"] == queue_id), None)
+        with self._state.lock:
+            entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
             if entry is None:
-                return jsonify({"ok": False, "error": self._queued_message_gone()}), 404
+                return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
             previous = dict(entry)
             # A new chat is named after its message unless the request set a title.
             if entry.get("new_chat") and entry.get("title") == entry["message"][:80]:
@@ -873,15 +834,15 @@ class ChatRoutes:
 
     def delete_queued_message(self, queue_id: str) -> Response:
         """Take a waiting message out of the queue and remove its attached images."""
-        with self._lock():
-            index = next((index for index, item in enumerate(self._message_queue()) if item["queue_id"] == queue_id), None)
+        with self._state.lock:
+            index = next((index for index, item in enumerate(self._state.message_queue) if item["queue_id"] == queue_id), None)
             if index is None:
-                return jsonify({"ok": False, "error": self._queued_message_gone()}), 404
-            entry = self._message_queue().pop(index)
+                return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
+            entry = self._state.message_queue.pop(index)
             try:
                 self._save_message_queue()
             except OSError:
-                self._message_queue().insert(index, entry)
+                self._state.message_queue.insert(index, entry)
                 return jsonify({"ok": False, "error": "Could not update the queue. Try again."}), 500
             self._discard_queued_files(entry)
         return jsonify({"ok": True, "queue_id": queue_id, "task_id": entry["task_id"], "deleted": True})

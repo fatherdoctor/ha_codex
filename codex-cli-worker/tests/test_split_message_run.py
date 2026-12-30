@@ -184,14 +184,14 @@ class ReplacedSessionTests(unittest.TestCase):
             patch.object(server, "data_mcp_args", return_value=["--data", value]),
             patch.object(server, "scheduling_mcp_args", return_value=[]),
             patch.object(server, "github_mcp_args", return_value=[]),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, "ha_mcp_enabled": False}),
+            patch.object(server, "read_options", return_value={**server.state.default_options, "ha_mcp_enabled": False}),
         ):
             args = server.build_app_server_args()
             self.assertEqual(args[0], f"codex-{value[:6]}")
             self.assertIn(value, args)
 
         # 3. exchange_unattended reads replaced tasks
-        with patch.dict(server.tasks, {task_id: {"task_source": "schedule"}}, clear=True):
+        with patch.dict(server.state.tasks, {task_id: {"task_source": "schedule"}}, clear=True):
             self.assertTrue(server.exchange_unattended(task_id))
 
         # 4. turn_model reads replaced codex_default_model and model_efforts
@@ -201,9 +201,9 @@ class ReplacedSessionTests(unittest.TestCase):
         ):
             self.assertEqual(server.turn_model("default"), {"model": f"model-{value[:6]}"})
 
-        # 5. run_live_exchange reads replaced live_codex
+        # 5. run_live_exchange reads replaced live_codex on state
         fake_host = types.SimpleNamespace(ready_for_message=lambda: False)
-        with patch.object(server, "live_codex", fake_host):
+        with patch.object(server.state, "live_codex", fake_host):
             self.assertIsNone(server.run_live_exchange(task_id, "hi", Path("/tmp/final.json"), None, {}, {}, [], 10, 0))
 
         # 6. end_live_turn calls replaced drop_credential_backups, get_run_dir, write_task_log
@@ -226,19 +226,19 @@ class ReplacedSessionTests(unittest.TestCase):
         ):
             self.assertTrue(server.remote_control_allowed())
 
-        # 8. write_host_inputs in message_session_parts reads replaced CODEX_CONFIG_PATH, runtime_config_text, and updates server.host_inputs
+        # 8. write_host_inputs in message_session_parts reads replaced CODEX_CONFIG_PATH, runtime_config_text, and updates server.state.host_inputs
         with tempfile.TemporaryDirectory() as temporary:
             cfg = Path(temporary) / "config.toml"
             with (
-                patch.object(server, "CODEX_HOME", Path(temporary)),
-                patch.object(server, "CODEX_CONFIG_PATH", cfg),
+                patch.object(server.paths, "codex_home", Path(temporary)),
+                patch.object(server.paths, "codex_config_path", cfg),
                 patch.object(server, "remote_host_env", return_value={"K": value}),
                 patch.object(server, "runtime_config_text", return_value=f"cfg = '{value}'\n"),
-                patch.object(server, "host_inputs", {}),
+                patch.object(server.state, "host_inputs", {}),
             ):
                 server.write_host_inputs()
                 self.assertEqual(cfg.read_text(encoding="utf-8"), f"cfg = '{value}'\n")
-                self.assertIn("config", server.host_inputs)
+                self.assertIn("config", server.state.host_inputs)
 
 
 class ReplacedStopTests(unittest.TestCase):
@@ -258,9 +258,9 @@ class ReplacedStopTests(unittest.TestCase):
             "approvals": [{"status": "pending"}],
         }
         with (
-            patch.dict(server.tasks, {task_id: task_record}, clear=True),
-            patch.object(server, "approval_sessions", {}),
-            patch.object(server, "running_processes", {}),
+            patch.dict(server.state.tasks, {task_id: task_record}, clear=True),
+            patch.object(server.state, "approval_sessions", {}),
+            patch.object(server.state, "running_processes", {}),
             patch.object(server, "store", fake_store),
             patch.object(server, "save_task_index"),
             patch.object(server, "dismiss_wait_notice_async", side_effect=dismissed.append),
@@ -276,7 +276,7 @@ class ReplacedStopTests(unittest.TestCase):
         events: list[tuple[str, dict]] = []
         refreshed: list[bool] = []
         with (
-            patch.dict(server.tasks, {task_id: {"task_id": task_id, "cancellation_requested": True}}, clear=True),
+            patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "cancellation_requested": True}}, clear=True),
             patch.object(server, "store", fake_store),
             patch.object(server, "save_task_index"),
             patch.object(server, "fire_ha_event", side_effect=lambda name, data: events.append((name, data)) or (True, "")),
@@ -287,7 +287,7 @@ class ReplacedStopTests(unittest.TestCase):
             self.assertEqual(events[0][0], "codex_cli_task_result")
             self.assertEqual(refreshed, [True])
 
-        # 3. note_task_sign_in and take_task_sign_in use server.task_sign_in_signatures and server.task_log_starts
+        # 3. note_task_sign_in and take_task_sign_in use server.state.task_sign_in_signatures and server.state.task_log_starts
         with tempfile.TemporaryDirectory() as temporary:
             task_dir = Path(temporary) / task_id
             task_dir.mkdir(parents=True)
@@ -295,8 +295,8 @@ class ReplacedStopTests(unittest.TestCase):
             sigs: dict[str, object] = {}
             starts: dict[str, int] = {}
             with (
-                patch.object(server, "task_sign_in_signatures", sigs),
-                patch.object(server, "task_log_starts", starts),
+                patch.object(server.state, "task_sign_in_signatures", sigs),
+                patch.object(server.state, "task_log_starts", starts),
                 patch.object(server, "get_task_dir", return_value=task_dir),
                 patch.object(server, "_auth_signature", return_value=(10, 20)),
             ):
@@ -372,8 +372,8 @@ class ReplacedRunTests(unittest.TestCase):
             patch.object(server, "ExchangeEnd", CustomEnd),
             patch.object(server, "wait_for_exchange", return_value="finished"),
             patch.object(server, "reap_approval_process", return_value=True),
-            patch.object(server, "approval_sessions", {}),
-            patch.object(server, "running_processes", {}),
+            patch.object(server.state, "approval_sessions", {}),
+            patch.object(server.state, "running_processes", {}),
         ):
             ended = server.run_process_exchange(task_id, fake_proc, fake_session, 10, 0)
             self.assertIsInstance(ended, CustomEnd)
@@ -393,7 +393,7 @@ class ReplacedRunTests(unittest.TestCase):
         # 4. _run_background_task calls replaced run_task, finish_activity, start_next_queued, start_host_after_take_back
         order: list[str] = []
         with (
-            patch.dict(server.tasks, {task_id: {"task_id": task_id, "status": "completed"}}, clear=True),
+            patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "status": "completed"}}, clear=True),
             patch.object(server, "run_task", side_effect=lambda *_a: order.append("run_task")),
             patch.object(server, "take_task_sign_in"),
             patch.object(server, "finish_activity", side_effect=lambda _tid: order.append("finish_activity")),

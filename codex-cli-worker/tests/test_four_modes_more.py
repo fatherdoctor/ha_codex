@@ -40,12 +40,12 @@ class SwitchTests(unittest.TestCase):
     ingress = admin.AdministratorPairingTests.ingress
 
     def setUp(self):
-        self.enterContext(patch.object(server, "shared_handoff", ""))
-        self.enterContext(patch.object(server, "shared_handoff_error", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff", ""))
+        self.enterContext(patch.object(server.state, "shared_handoff_error", ""))
         self.setUp_launch()
         self.queue = []
-        self.stack.enter_context(patch.object(server, "message_queue", self.queue))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "message_queue.json"))
+        self.stack.enter_context(patch.object(server.state, "message_queue", self.queue))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "message_queue.json"))
         self.requirements = self.root / "etc" / "requirements.toml"
 
     def allows_full_access(self):

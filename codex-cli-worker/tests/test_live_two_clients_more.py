@@ -114,7 +114,7 @@ class GapsForTheLaterCards(TwoClientsShared, unittest.TestCase):
             probes["codex_scheduling"] = ("list_schedules", {}, schedules.dispatch)
         steps = [{"tool": (name, tool), "arguments": args} for name, (tool, args, _) in probes.items()]
 
-        with patch.dict(server.tasks, {task_id: {"status": "completed", "current_turn_id": "page-turn"}}), \
+        with patch.dict(server.state.tasks, {task_id: {"status": "completed", "current_turn_id": "page-turn"}}), \
              patch.object(github, "can_work", return_value=True), \
              patch.object(github, "status", return_value={"account": None, "repositories": []}), \
              patch.object(github, "connected_repositories", return_value=[]):
@@ -129,7 +129,7 @@ class GapsForTheLaterCards(TwoClientsShared, unittest.TestCase):
                 with self.subTest(case=case):
                     if bound:
                         self.assertTrue(tool_threads.CHATS.bind(task_id, page))
-                    task = server.tasks[task_id]
+                    task = server.state.tasks[task_id]
                     if active and task["status"] != "running":
                         task["status"] = "running"
                         data.begin(task_id)

@@ -18,7 +18,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.store = RollingDiagnostics(Path(temp.name) / 'interactions.json')
         self.recorder = InteractionRecorder(self.store, '0.1.81.2', '0.166.0')
-        p = patch.object(server, 'diagnostics', self.recorder)
+        p = patch.object(server.state, 'diagnostics', self.recorder)
         p.start()
         self.addCleanup(p.stop)
 
@@ -46,7 +46,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
                 task['status'] = 'completed'
             with ExitStack() as stack:
                 for name, value in {'tasks': {'sample': task}, 'running_processes': {}, 'approval_sessions': {}}.items():
-                    stack.enter_context(patch.object(server, name, value))
+                    stack.enter_context(patch.object(server.state, name, value))
                 for name in ('append_activity_step', 'finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
                     stack.enter_context(patch.object(server, name))
                 stack.enter_context(patch.object(server.ha_data, 'end'))
@@ -76,8 +76,8 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             task.update(fields)
             return True
         with (
-            patch.object(server, 'tasks', {'sample': task}),
-            patch.object(server, 'running_processes', {'sample': proc}),
+            patch.object(server.state, 'tasks', {'sample': task}),
+            patch.object(server.state, 'running_processes', {'sample': proc}),
             # This fake worker credential is never real authentication material.
             patch.object(server, 'api_token', return_value='SYNTHETIC_TOKEN_CANARY'),
             patch.object(server, 'update_task', side_effect=update),
@@ -92,7 +92,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
                 Path('/synthetic/final'),
                 None,
                 {},
-                dict(server.DEFAULT_OPTIONS),
+                dict(server.state.default_options),
             )
             session.thread_id = 'synthetic-thread'
             session.turn_id = 'synthetic-turn'
@@ -122,7 +122,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.recorder.begin('sample', 'addon_page')
         self.recorder.finish('sample', 'done')
         with (
-            patch.object(server, 'interaction_logs', self.store),
+            patch.object(server.state, 'interaction_logs', self.store),
             patch.object(server, 'api_token', return_value='fixture-only'),
             patch.object(server, 'is_ingress_request', return_value=False),
         ):

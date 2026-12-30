@@ -25,8 +25,8 @@ class StarterAgentsWrite(unittest.TestCase):
         self.agents.parent.mkdir()
         self.codex_config = self.root / "codex-home" / "config.toml"
         self.codex_config.parent.mkdir()
-        patches = patch.multiple(server, AGENTS_PATH=self.agents, CODEX_CONFIG_PATH=self.codex_config,
-                                 LEGACY_AGENTS_PATH=self.root / "config-none" / "AGENTS.md")
+        patches = patch.multiple(server.paths, agents_path=self.agents, codex_config_path=self.codex_config,
+                                 legacy_agents_path=self.root / "config-none" / "AGENTS.md")
         patches.start()
         self.addCleanup(patches.stop)
 
@@ -101,12 +101,12 @@ class StarterAgentsWrite(unittest.TestCase):
     def test_a_config_folder_that_cannot_be_written_does_not_stop_the_start(self):
         blocker = self.root / "not-a-folder"
         blocker.write_text("a file where the folder should be", encoding="utf-8")
-        with patch.object(server, "AGENTS_PATH", blocker / "sub" / "AGENTS.md"):
+        with patch.object(server.paths, "agents_path", blocker / "sub" / "AGENTS.md"):
             self.assertFalse(self.write())
         self.assertIn("Could not write the starter", self.log.getvalue())
 
     def test_a_missing_starter_text_does_not_stop_the_start(self):
-        with patch.object(server, "STARTER_AGENTS_PATH", self.root / "no-starter.md"):
+        with patch.object(server.paths, "starter_agents_path", self.root / "no-starter.md"):
             self.assertFalse(self.write())
         self.assertFalse(self.agents.exists())
 
@@ -145,7 +145,7 @@ class StarterAgentsAtStartup(unittest.TestCase):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         # The worker's first COPY line; other files may share it.
         self.assertRegex(dockerfile, r"(?m)^COPY server\.py account_access\.py (\S+ )*starter_agents\.md( \S+)* /$")
-        self.assertEqual(server.STARTER_AGENTS_PATH, Path(server.__file__).resolve().parent / "starter_agents.md")
+        self.assertEqual(server.paths.starter_agents_path, Path(server.__file__).resolve().parent / "starter_agents.md")
 
 
 class StarterAgentsText(unittest.TestCase):

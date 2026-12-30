@@ -33,20 +33,23 @@ def isolated_app_folders(module, base: Path) -> contextlib.ExitStack:
     worker = Path(module.__file__).resolve().parent
     for root in REAL_ROOTS:
         (base / root.name).mkdir(parents=True, exist_ok=True)
-    for name, value in sorted(vars(module).items()):
-        moved = _moved(value, base)
-        if moved is not None:
-            stack.enter_context(patch.object(module, name, moved))
-            continue
-        # Objects made at import keep their own copy of a path (the interaction log keeps /data/...json). Only
-        # objects of the worker's own classes are read: a library object such as Flask's request proxy is left alone.
-        if not _worker_object(value, worker):
-            continue
-        attributes = vars(value)
-        for attribute, inner in sorted(attributes.items()):
-            moved = _moved(inner, base)
+    seen: set[int] = set()
+
+    def isolate(target) -> None:
+        if id(target) in seen:
+            return
+        seen.add(id(target))
+        for name, value in sorted(vars(target).items()):
+            moved = _moved(value, base)
             if moved is not None:
-                stack.enter_context(patch.object(value, attribute, moved))
+                stack.enter_context(patch.object(target, name, moved))
+                continue
+            # Objects made at import keep their own copy of a path (the interaction log keeps /data/...json). Only
+            # objects of the worker's own classes are read: a library object such as Flask's request proxy is left alone.
+            if _worker_object(value, worker):
+                isolate(value)
+
+    isolate(module)
     return stack
 
 

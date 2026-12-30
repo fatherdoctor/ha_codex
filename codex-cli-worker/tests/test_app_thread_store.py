@@ -37,11 +37,11 @@ class ProtocolTests(unittest.TestCase):
         """A running task and a fake app-server transport that keeps what the worker writes."""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        patcher = patch.dict(server.tasks, clear=True)
+        patcher = patch.dict(server.state.tasks, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("running_processes", {}),):
-            patcher = patch.object(server, name, value)
+            patcher = patch.object(server.state, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(server, "write_task_log")
@@ -49,14 +49,14 @@ class ProtocolTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.writer = approvals.Transport()
         self.proc = type("Process", (), {"stdin": self.writer, "poll": lambda _: None})()
-        server.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
+        server.state.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
                                 "turns": [{"turn_id": "worker-turn", "status": "running"}]}
-        server.running_processes["task"] = self.proc
+        server.state.running_processes["task"] = self.proc
 
     def requests(self, session_id):
         """Run initialize and the thread request, and return the thread and turn requests the worker sent."""
         session = server.create_approval_session("task", self.proc, OWNER_TEXT, Path(self.temp.name) / "final",
-                                                 session_id, {}, server.DEFAULT_OPTIONS)
+                                                 session_id, {}, server.state.default_options)
         session.start()
         initialize = self.writer.messages()[-1]
         session.receive({"id": initialize["id"], "result": {}})
@@ -176,8 +176,8 @@ class ExchangeRecordTests(unittest.TestCase):
         task_id = self.create(OWNER_TEXT)
         info, message = self.run_and_record_plain(task_id)
         self.assertEqual(message, "Draw a sheep")
-        self.assertEqual(server.tasks[task_id]["told_rules"], server.rules_stamp(server.build_page_instructions()))
-        self.assertTrue(server.tasks[task_id]["page_instructions"])  # still written, for 0.5 after a rollback
+        self.assertEqual(server.state.tasks[task_id]["told_rules"], server.rules_stamp(server.build_page_instructions()))
+        self.assertTrue(server.state.tasks[task_id]["page_instructions"])  # still written, for 0.5 after a rollback
         self.assertNotIn("rules", info)
         self.assertEqual(info["task_id"], task_id)
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="And now the porch")
@@ -191,7 +191,7 @@ class ExchangeRecordTests(unittest.TestCase):
         """
         task_id = self.create(OWNER_TEXT)
         server.update_task(task_id, session_id=attachments.SESSION_ID)
-        self.assertNotIn("told_rules", server.tasks[task_id])
+        self.assertNotIn("told_rules", server.state.tasks[task_id])
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Check the porch light")
         # Its permissions are told once too: what the app set for the thread is not known here.
         changed = server.PERMISSIONS_CHANGED.format(note=info["permissions"])
@@ -266,8 +266,8 @@ class ExchangeRecordTests(unittest.TestCase):
         with patch.object(server.full_access, "is_on", return_value=True):
             with patch.object(server.subprocess, "Popen", side_effect=OSError("no such file")):
                 server.run_task(task_id, "Draw a sheep", attachments.SESSION_ID, "Fix the porch")
-            server.active_task_runners.discard(task_id)
-            self.assertEqual(server.tasks[task_id]["status"], "failed")
+            server.state.active_task_runners.discard(task_id)
+            self.assertEqual(server.state.tasks[task_id]["status"], "failed")
             info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Fix it now")
         self.assertEqual(message, server.PERMISSIONS_CHANGED.format(note=info["permissions"]) + "\n\nFix it now")
         self.assertIn("sandbox danger-full-access", info["permissions"])
@@ -298,7 +298,7 @@ class ExchangeRecordTests(unittest.TestCase):
         task_id = self.create(OWNER_TEXT)
         workdir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "codex"
         workdir.mkdir()
-        with patch.object(server, "CODEX_WORKDIR", workdir):
+        with patch.object(server.paths, "codex_workdir", workdir):
             session = server.create_approval_session(
                 task_id, attachments.StubAppServer(attachments.SESSION_ID), "Prompt", Path("final"), None, {},
                 {"codex_sandbox": "workspace-write"})

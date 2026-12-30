@@ -19,11 +19,12 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server
 from chat_stores import own_runners
+import worker_constants
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
 # The real names of these folders, read before any test patches them to a temporary folder.
-UPLOAD_FOLDER_NAME = server.ATTACHMENTS_ROOT.name
-CODEX_HOME_NAME = server.CODEX_HOME.name
+UPLOAD_FOLDER_NAME = server.paths.attachments_root.name
+CODEX_HOME_NAME = server.paths.codex_home.name
 
 
 def png_bytes(width=4, height=3, shade=200):
@@ -55,16 +56,16 @@ class AttachmentTestBase:
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.root / "config"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "attachments_root", self.root / "chat_uploads"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.root / "config"))
         # Listing chats reads the schedule store under DATA_ROOT; keep it off the real /data.
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "start_background_task"))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
@@ -74,7 +75,7 @@ class AttachmentTestBase:
         self.events = []
         self.stack.enter_context(patch.object(server, "fire_ha_event", side_effect=lambda _event, data: (self.events.append(data) or True, "")))
         (self.root / "config").mkdir()
-        self.rollout = server.CODEX_HOME / "sessions" / "2026" / "09" / "22" / f"rollout-2026-09-22T12-20-55-{SESSION_ID}.jsonl"
+        self.rollout = server.paths.codex_home / "sessions" / "2026" / "09" / "22" / f"rollout-2026-09-22T12-20-55-{SESSION_ID}.jsonl"
         self.rollout.parent.mkdir(parents=True)
         self.rollout.write_text("", encoding="utf-8")
         self.client = server.app.test_client()
@@ -97,7 +98,7 @@ class AttachmentTestBase:
         process = StubAppServer(SESSION_ID, final, items=items or (), on_turn=on_wait)
         with patch.object(server.subprocess, "Popen", return_value=process):
             server.run_task(task_id, "Draw a sheep", session_id, reply)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
 
 
 class AttachmentTests(AttachmentTestBase, unittest.TestCase):
@@ -132,7 +133,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         """Capture, serve, download, authorize and persist a generated image."""
         task_id = self.create()
         png = self.generate_first_image(task_id)
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual(task["status"], "completed")
         attachments = task["attachments"]
         self.assertEqual(len(attachments), 1)
@@ -167,7 +168,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         self.assertEqual(self.client.get(f"/tasks/{task_id}/attachments/not-an-id", headers=self.headers).status_code, 404)
         self.assertEqual(self.client.get(f"/tasks/missing/attachments/{attachment['attachment_id']}", headers=self.headers).status_code, 404)
 
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
         loaded = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(loaded["turns"][0]["attachments"], attachments)
@@ -224,10 +225,10 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                         self.append_rollout(rollout_line(path.stem, saved_path=str(path), status=status))
 
                 self.run_codex(task_id, on_wait=on_wait, items=items)
-                self.assertEqual(server.tasks[task_id]["status"], "completed")
+                self.assertEqual(server.state.tasks[task_id]["status"], "completed")
                 sent = self.events[-1]["attachments"]
                 log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
-                server.tasks.clear()
+                server.state.tasks.clear()
                 server.load_task_index()
                 loaded = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
                 wanted = [(f"exec-{number}-{index}", {"place": value} if value else {}) for index, value in expected]
@@ -241,7 +242,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         """Let Codex work from a new, real temporary folder and return it."""
         workdir = self.root.resolve() / "media" / name
         workdir.mkdir(parents=True)
-        self.stack.enter_context(patch.object(server, "CODEX_WORKDIR", workdir))
+        self.stack.enter_context(patch.object(server.paths, "codex_workdir", workdir))
         return workdir
 
     def test_a_picture_is_stored_in_media_or_with_the_chat_when_that_fails(self):
@@ -285,7 +286,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                      patch.object(server.media_files, "datetime") as clock:
                     clock.now.return_value = datetime(2026, 12, 23, 23, 30)
                     png = self.generate_first_image(task_id, name=f"exec-{name}.png", data=png_bytes(shade=index + 1))
-                attachment, = server.tasks[task_id]["attachments"]
+                attachment, = server.state.tasks[task_id]["attachments"]
                 file_name = f"{attachment['attachment_id']}.png"
                 task_dir = server.get_task_dir(task_id)
                 in_chat = list(task_dir.rglob("*.png"))
@@ -302,7 +303,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                 self.assertEqual(len(noted), 0 if in_media else 1)
                 for reload_index in (False, True):
                     if reload_index:
-                        server.tasks.clear()
+                        server.state.tasks.clear()
                         server.load_task_index()
                     served = self.client.get(attachment["url"], headers=self.headers)
                     self.assertEqual((served.status_code, served.data), (200, png))
@@ -316,7 +317,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
                 self.rollout.write_text("", encoding="utf-8")
                 task_id = self.create()
                 png = self.generate_first_image(task_id, name=f"exec-{removed}.png")
-                attachment, = server.tasks[task_id]["attachments"]
+                attachment, = server.state.tasks[task_id]["attachments"]
                 stored = workdir / "files" / attachment["path"]
                 self.assertEqual(stored.read_bytes(), png)
                 if removed == "chat":
@@ -331,7 +332,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
     def test_oversized_stored_file_is_not_served(self):
         """A stored file above the size limit is refused even when its hash matches."""
         task_id = self.create()
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         png = png_bytes(width=64, height=64)
         run_dir = server.get_run_dir(task_id) / "attachments"
         run_dir.mkdir(parents=True)
@@ -342,7 +343,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
             "attachment_id": attachment_id, "kind": "image", "mime_type": "image/png", "name": "big.png",
             "size": len(png), "sha256": server.file_hash(stored), "path": stored.relative_to(server.get_task_dir(task_id)).as_posix(),
         }])
-        with patch.object(server, "ATTACHMENT_MAX_BYTES", len(png) - 1):
+        with patch.object(worker_constants, "ATTACHMENT_MAX_BYTES", len(png) - 1):
             self.assertEqual(self.client.get(f"/tasks/{task_id}/attachments/{attachment_id}", headers=self.headers).status_code, 404)
         self.assertEqual(self.client.get(f"/tasks/{task_id}/attachments/{attachment_id}", headers=self.headers).status_code, 200)
 
@@ -350,11 +351,11 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         """A continued conversation attaches only images from its own exchange."""
         task_id = self.create()
         self.generate_first_image(task_id)
-        first = server.tasks[task_id]["turns"][0]["attachments"]
+        first = server.state.tasks[task_id]["turns"][0]["attachments"]
         response = self.client.post(f"/tasks/{task_id}/continue", json={"message": "Make it blue"}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["attachments"], [])
-        self.assertEqual(server.tasks[task_id]["turns"][0]["attachments"], first)
+        self.assertEqual(server.state.tasks[task_id]["attachments"], [])
+        self.assertEqual(server.state.tasks[task_id]["turns"][0]["attachments"], first)
         blue = png_bytes(shade=20)
 
         def on_wait():
@@ -363,7 +364,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
             self.append_rollout(rollout_line("exec-2", saved_path=str(path), revised="A blue sheep"))
 
         self.run_codex(task_id, on_wait=on_wait, session_id=SESSION_ID, reply="Make it blue")
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual([item["generation_id"] for item in task["turns"][1]["attachments"]], ["exec-2"])
         self.assertEqual(task["turns"][0]["attachments"], first)
         self.assertEqual(task["attachments"], task["turns"][1]["attachments"])
@@ -394,7 +395,7 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
             )
 
         self.run_codex(task_id, on_wait=on_wait)
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual([item["generation_id"] for item in task["attachments"]], ["exec-inline"])
         self.assertEqual(self.client.get(task["attachments"][0]["url"], headers=self.headers).data, png)
         self.assertEqual(task["status"], "completed")
@@ -413,16 +414,18 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
             paths = [self.save_generated(name, data) for name, data in (("a.png", small), ("b.png", large), ("c.png", small))]
             self.append_rollout(*(rollout_line(path.stem, saved_path=str(path)) for path in paths))
 
-        with patch.object(server, "ATTACHMENT_MAX_BYTES", len(large) - 1), patch.object(server, "ATTACHMENTS_PER_TURN_MAX", 1):
+        with patch.object(worker_constants, "ATTACHMENT_MAX_BYTES", len(large) - 1), patch.object(
+            worker_constants, "ATTACHMENTS_PER_TURN_MAX", 1
+        ):
             self.run_codex(task_id, on_wait=on_wait)
-        self.assertEqual([item["generation_id"] for item in server.tasks[task_id]["attachments"]], ["a"])
+        self.assertEqual([item["generation_id"] for item in server.state.tasks[task_id]["attachments"]], ["a"])
         log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
         self.assertIn("Skipped image generation b: attachment limit reached", log)
 
     def test_attachment_paths_outside_the_task_directory_are_rejected(self):
         """Recorded paths that escape the task directory are never served."""
         task_id = self.create()
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         png = png_bytes()
         (self.root / "outside.png").write_bytes(png)
         attempts = ["../../outside.png", str(self.root / "outside.png"), ""]
@@ -451,13 +454,13 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         """Cancelling a continued exchange clears only that exchange's attachments."""
         task_id = self.create()
         self.generate_first_image(task_id)
-        self.assertEqual(len(server.tasks[task_id]["attachments"]), 1)
+        self.assertEqual(len(server.state.tasks[task_id]["attachments"]), 1)
         self.client.post(f"/tasks/{task_id}/continue", json={"message": "Again"}, headers=self.headers)
         accepted, _, _ = server.request_task_cancellation(task_id)
         self.assertTrue(accepted)
-        self.assertEqual(server.tasks[task_id]["attachments"], [])
-        self.assertEqual(len(server.tasks[task_id]["turns"][0]["attachments"]), 1)
-        self.assertEqual(server.tasks[task_id]["turns"][1]["attachments"], [])
+        self.assertEqual(server.state.tasks[task_id]["attachments"], [])
+        self.assertEqual(len(server.state.tasks[task_id]["turns"][0]["attachments"]), 1)
+        self.assertEqual(server.state.tasks[task_id]["turns"][1]["attachments"], [])
 
 
 if __name__ == "__main__":

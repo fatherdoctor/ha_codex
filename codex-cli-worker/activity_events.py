@@ -13,6 +13,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 import task_store
+import worker_constants
+from worker_constants import (
+    ACTIVITY_FILE, ACTIVITY_LIMIT_NOTE, ACTIVITY_OUTPUT_MAX, ACTIVITY_TEXT_MAX, AUTO_REVIEW_ACTIONS,
+    COMMAND_STEPS, DECLINED_FILE_CHANGE_VERBS, FILE_CHANGE_VERBS, MARKDOWN_BOLD_RE,
+    PENDING_FILE_CHANGE_VERBS, SHELL_WRAPPER_RE, TURN_TIMING_TOOLS,
+)
+from worker_state import WorkerPaths, WorkerState
 
 # A worker step changes the base phase. Permission and open calls can mask it.
 ACTIVITY_PHASE_TRANSITIONS = {
@@ -79,23 +86,8 @@ class ActivityEvents:
     def __init__(
         self,
         *,
-        task_activity: Callable[[], dict[str, dict[str, Any]]],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        config_root: Callable[[], Path],
-        activity_max_steps: Callable[[], int],
-        activity_text_max: Callable[[], int],
-        activity_output_max: Callable[[], int],
-        activity_file_name: Callable[[], str],
-        activity_limit_note: Callable[[], str],
-        shell_wrapper_re: Callable[[], Any],
-        markdown_bold_re: Callable[[], Any],
-        file_change_verbs: Callable[[], dict[str, str]],
-        pending_file_change_verbs: Callable[[], dict[str, str]],
-        declined_file_change_verbs: Callable[[], dict[str, str]],
-        auto_review_actions: Callable[[], dict[str, str]],
-        command_steps: Callable[[], dict[str, str]],
-        turn_timing_tools: Callable[[], dict[str, str]],
+        paths: WorkerPaths,
+        state: WorkerState,
         activity_phase_clock: Callable[[], type[ActivityPhaseClock]],
         time_module: Callable[[], Any],
         utc_now: Callable[[], str],
@@ -122,23 +114,8 @@ class ActivityEvents:
         activity_file_fn: Callable[[str, str], Path],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._task_activity = task_activity
-        self._tasks = tasks
-        self._lock = lock
-        self._config_root = config_root
-        self._activity_max_steps = activity_max_steps
-        self._activity_text_max = activity_text_max
-        self._activity_output_max = activity_output_max
-        self._activity_file_name = activity_file_name
-        self._activity_limit_note = activity_limit_note
-        self._shell_wrapper_re = shell_wrapper_re
-        self._markdown_bold_re = markdown_bold_re
-        self._file_change_verbs = file_change_verbs
-        self._pending_file_change_verbs = pending_file_change_verbs
-        self._declined_file_change_verbs = declined_file_change_verbs
-        self._auto_review_actions = auto_review_actions
-        self._command_steps = command_steps
-        self._turn_timing_tools = turn_timing_tools
+        self._paths = paths
+        self._state = state
         self._activity_phase_clock = activity_phase_clock
         self._time = time_module
         self._utc_now = utc_now
@@ -165,8 +142,8 @@ class ActivityEvents:
         self._activity_file = activity_file_fn
 
     def set_activity_base(self, task_id: str, phase: str, *, after: str | None = None) -> None:
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if record is None or not record["running"] or record["timings"] is not None:
                 return
             clock = record["phase_clock"]
@@ -176,9 +153,9 @@ class ActivityEvents:
 
     def start_activity(self, task_id: str, turn_id: str) -> None:
         """Begin collecting steps for the exchange that is about to run."""
-        with self._lock():
+        with self._state.lock:
             started = self._time().monotonic()
-            self._task_activity()[task_id] = {
+            self._state.task_activity[task_id] = {
                 "turn_id": turn_id, "seq": 0, "running": True, "capped": False,
                 "steps": [], "by_id": {}, "clock": {},
                 "started": started,
@@ -189,8 +166,8 @@ class ActivityEvents:
 
     def note_activity_approvals(self, task_id: str, turn_id: str, records: list[dict[str, Any]], approved: bool) -> None:
         """Use the session's full request list to time the union of pending requests."""
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if (record is None or not record["running"] or record["turn_id"] != turn_id
                     or record["timings"] is not None):
                 return
@@ -208,8 +185,8 @@ class ActivityEvents:
     def finish_phase(self, task_id: str, *phases: str, failed: bool = False) -> None:
         """Close the named worker steps as done or failed; steps that never started are left alone."""
         for phase in phases:
-            with self._lock():
-                record = self._task_activity().get(task_id)
+            with self._state.lock:
+                record = self._state.task_activity.get(task_id)
                 step = record["by_id"].get(f"worker:{phase}") if record else None
                 if step is None or step["status"] != "running":
                     continue
@@ -226,13 +203,13 @@ class ActivityEvents:
 
     def display_command(self, command: str) -> str:
         """Show the command Codex ran without the shell wrapper it is launched through."""
-        match = self._shell_wrapper_re().match(command.strip())
+        match = SHELL_WRAPPER_RE.match(command.strip())
         return match.group(2).strip() if match else command.strip()
 
     def display_config_path(self, path: Any) -> str:
         """Show a path under CONFIG_ROOT relative to it; any other path is returned unchanged."""
         text = str(path or "")
-        prefix = self._config_root().as_posix() + "/"
+        prefix = self._paths.config_root.as_posix() + "/"
         return text[len(prefix):] if text.startswith(prefix) else text
 
     def is_final_answer(self, text: str) -> bool:
@@ -263,18 +240,18 @@ class ActivityEvents:
             if not text.strip() or phase == "final_answer" or self._is_final_answer(text):
                 return None
             step["kind"] = "message"
-            step["text"], _ = self._clip_activity_text(text.strip(), self._activity_text_max())
+            step["text"], _ = self._clip_activity_text(text.strip(), ACTIVITY_TEXT_MAX)
             if phase == "commentary":
                 step["phase"] = phase
         elif kind == "reasoning":
-            text = self._markdown_bold_re().sub(r"\1", str(item.get("text") or "")).strip()
+            text = MARKDOWN_BOLD_RE.sub(r"\1", str(item.get("text") or "")).strip()
             if not text:
                 return None
-            step["text"], _ = self._clip_activity_text(text, self._activity_text_max())
+            step["text"], _ = self._clip_activity_text(text, ACTIVITY_TEXT_MAX)
         elif kind == "command_execution":
             step["kind"] = "command"
-            step["text"], _ = self._clip_activity_text(self._display_command(str(item.get("command") or "")), self._activity_text_max())
-            step["output"], step["output_truncated"] = self._clip_activity_text(item.get("aggregated_output"), self._activity_output_max())
+            step["text"], _ = self._clip_activity_text(self._display_command(str(item.get("command") or "")), ACTIVITY_TEXT_MAX)
+            step["output"], step["output_truncated"] = self._clip_activity_text(item.get("aggregated_output"), ACTIVITY_OUTPUT_MAX)
             exit_code = item.get("exit_code")
             step["exit_code"] = exit_code if isinstance(exit_code, int) else None
             if step["status"] == "done" and step["exit_code"] not in (None, 0):
@@ -286,11 +263,11 @@ class ActivityEvents:
                 if isinstance(change, dict)
             ][:50]
             step["files"] = changes
-            verbs, other = self._file_change_verbs(), "Changed"
+            verbs, other = FILE_CHANGE_VERBS, "Changed"
             if raw_status == "in_progress":
-                verbs, other = self._pending_file_change_verbs(), "Changing"
+                verbs, other = PENDING_FILE_CHANGE_VERBS, "Changing"
             elif raw_status == "declined":
-                verbs, other = self._declined_file_change_verbs(), "Did not change"
+                verbs, other = DECLINED_FILE_CHANGE_VERBS, "Did not change"
             labels = [f"{verbs.get(change['kind'], other)} {change['path']}" for change in changes[:5]]
             if len(changes) > 5:
                 labels.append(f"and {len(changes) - 5} more")
@@ -301,16 +278,16 @@ class ActivityEvents:
         elif kind == "mcp_tool_call":
             step["kind"] = "tool_call"
             name = " · ".join(part for part in (str(item.get("server") or ""), str(item.get("tool") or "")) if part)
-            step["text"], _ = self._clip_activity_text(name or "Tool call", self._activity_text_max())
+            step["text"], _ = self._clip_activity_text(name or "Tool call", ACTIVITY_TEXT_MAX)
             error = item.get("error")
             if error:
                 step["status"] = "failed"
                 step["output"], step["output_truncated"] = self._clip_activity_text(
-                    error if isinstance(error, str) else json.dumps(error), self._activity_output_max()
+                    error if isinstance(error, str) else json.dumps(error), ACTIVITY_OUTPUT_MAX
                 )
         elif kind == "error":
             step["status"] = "failed"
-            step["text"], _ = self._clip_activity_text(item.get("message") or "Codex reported an error.", self._activity_text_max())
+            step["text"], _ = self._clip_activity_text(item.get("message") or "Codex reported an error.", ACTIVITY_TEXT_MAX)
         elif kind == "todo_list":
             lines = []
             for entry in item.get("items") or []:
@@ -320,7 +297,7 @@ class ActivityEvents:
             if not lines:
                 return None
             step["kind"] = "plan"
-            step["text"], _ = self._clip_activity_text("\n".join(lines), self._activity_text_max())
+            step["text"], _ = self._clip_activity_text("\n".join(lines), ACTIVITY_TEXT_MAX)
         elif kind == "context_compaction":
             step["kind"] = "notice"
             step["text"] = (
@@ -334,19 +311,19 @@ class ActivityEvents:
 
     def append_activity_step(self, task_id: str, step: dict[str, Any], *, force: bool = False) -> None:
         """Add a step to the running exchange, or update the step with the same item id."""
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if record is None or not record["running"]:
                 return
             steps: list[dict[str, Any]] = record["steps"]
             clock: dict[str, float] = record["clock"]
             existing = record["by_id"].get(step["id"]) if step["id"] else None
             if existing is None:
-                if len(steps) >= self._activity_max_steps() and not force:
+                if len(steps) >= worker_constants.ACTIVITY_MAX_STEPS and not force:
                     if record["capped"]:
                         return
                     record["capped"] = True
-                    step = {"id": "", "kind": "notice", "status": "done", "text": self._activity_limit_note()}
+                    step = {"id": "", "kind": "notice", "status": "done", "text": ACTIVITY_LIMIT_NOTE}
                 record["seq"] += 1
                 existing = {**step, "seq": record["seq"], "index": len(steps), "started_at": self._utc_now(), "duration_ms": None}
                 steps.append(existing)
@@ -368,9 +345,9 @@ class ActivityEvents:
 
     def append_activity_error(self, task_id: str, message: Any) -> None:
         """Record a turn-level error unless the same message was just recorded as an item."""
-        text, _ = self._clip_activity_text(message or "Codex reported an error.", self._activity_text_max())
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        text, _ = self._clip_activity_text(message or "Codex reported an error.", ACTIVITY_TEXT_MAX)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if record is None:
                 return
             last = record["steps"][-1] if record["steps"] else None
@@ -389,7 +366,7 @@ class ActivityEvents:
         review_id = str(event.get("review_id") or "")
         if not review_id:
             return None
-        what = self._auto_review_actions().get(str(event.get("action") or ""), "a request")
+        what = AUTO_REVIEW_ACTIONS.get(str(event.get("action") or ""), "a request")
         status = event.get("status")
         risk = f" ({event['risk_level']} risk)" if event.get("risk_level") else ""
         if status == "inProgress":
@@ -403,7 +380,7 @@ class ActivityEvents:
         rationale = str(event.get("rationale") or "").strip()
         if rationale and state != "running":
             text = f"{text} {rationale}"
-        step_text, _ = self._clip_activity_text(text, self._activity_text_max())
+        step_text, _ = self._clip_activity_text(text, ACTIVITY_TEXT_MAX)
         return {"id": f"auto-review:{review_id}", "kind": "notice", "status": state, "text": step_text}
 
     def record_activity_event(self, task_id: str, event: Any) -> None:
@@ -424,7 +401,7 @@ class ActivityEvents:
             command = self._turn_command(task_id)
             if command:
                 # A phase of its own: it stays open while the command works, and ends with the exchange.
-                self._start_phase(task_id, "command", self._command_steps()[command])
+                self._start_phase(task_id, "command", COMMAND_STEPS[command])
             else:
                 self._start_phase(task_id, "think", "Codex is thinking")
         elif kind in {"item.started", "item.updated", "item.completed"}:
@@ -460,7 +437,7 @@ class ActivityEvents:
         for step in record.get("steps") or []:
             bucket = None
             if step.get("kind") == "tool_call":
-                bucket = self._turn_timing_tools().get(str(step.get("text") or ""))
+                bucket = TURN_TIMING_TOOLS.get(str(step.get("text") or ""))
             elif step.get("id") == "worker:review":
                 bucket = "checking_changes"
             if bucket is not None:
@@ -496,8 +473,8 @@ class ActivityEvents:
 
     def record_turn_timings(self, task_id: str) -> dict[str, Any] | None:
         """Snapshot and log the running exchange's per-step timings right when the answer is saved."""
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if record is None or not record["running"] or record["timings"] is not None:
                 return None
             timings = self._summarize_turn_timings(record)
@@ -522,15 +499,15 @@ class ActivityEvents:
     def activity_file(self, task_id: str, turn_id: str) -> Path:
         """Return where an exchange's steps are saved: its turn folder, or the task folder when it has no turn id."""
         root = self._get_task_dir(task_id)
-        return (root / "turns" / turn_id / self._activity_file_name()) if turn_id else (root / self._activity_file_name())
+        return (root / "turns" / turn_id / ACTIVITY_FILE) if turn_id else (root / ACTIVITY_FILE)
 
     def finish_activity(self, task_id: str) -> None:
         """Close the running exchange's steps, note how it ended, and save them once."""
-        with self._lock():
-            record = self._task_activity().get(task_id)
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
             if record is None or not record["running"]:
                 return
-            task = self._tasks().get(task_id, {})
+            task = self._state.tasks.get(task_id, {})
             status = str(task.get("status") or "")
             summary = str(task.get("summary") or "").strip()
             end = self._time().monotonic()
@@ -572,9 +549,9 @@ class ActivityEvents:
             task_store.atomic_json_write(path, payload)
         except OSError as exc:
             print(f"Could not save task activity for {task_id}: {self._redact(str(exc))}", flush=True)
-        with self._lock():
-            if self._task_activity().get(task_id) is record:
-                self._task_activity().pop(task_id, None)
+        with self._state.lock:
+            if self._state.task_activity.get(task_id) is record:
+                self._state.task_activity.pop(task_id, None)
 
     def load_stored_activity(self, task_id: str, turn_id: str) -> dict[str, Any] | None:
         """Return the saved steps of a finished exchange, or None when there are none or the file cannot be read."""

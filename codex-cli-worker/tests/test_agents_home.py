@@ -35,9 +35,9 @@ class AgentsHome(unittest.TestCase):
         self.link = self.home / "AGENTS.md"
         self.backup = self.data / "agents_before_move.md"
         patches = patch.multiple(
-            server, AGENTS_PATH=self.agents, LEGACY_AGENTS_PATH=self.legacy, CODEX_HOME=self.home,
-            CODEX_AGENTS_LINK=self.link, AGENTS_MOVE_BACKUP=self.backup,
-            CODEX_CONFIG_PATH=self.home / "config.toml")
+            server.paths, agents_path=self.agents, legacy_agents_path=self.legacy, codex_home=self.home,
+            codex_agents_link=self.link, agents_move_backup=self.backup,
+            codex_config_path=self.home / "config.toml")
         patches.start()
         self.addCleanup(patches.stop)
 
@@ -165,7 +165,7 @@ class AgentsFileWritableWithoutCard(unittest.TestCase):
         final = Path(folder.name) / "tasks" / self.TASK_ID / "turns" / "t1" / "final.json"
         final.parent.mkdir(parents=True)
         proc = type("Process", (), {"stdin": io.StringIO(), "poll": lambda _: None})()
-        options = {**server.DEFAULT_OPTIONS, "codex_sandbox": sandbox}
+        options = {**server.state.default_options, "codex_sandbox": sandbox}
         with patch.object(server, "task_root", return_value=Path(folder.name) / "tasks"), \
                 patch.object(server, "task_mode_settings", return_value={
                     "sandbox": sandbox, "approval_policy": "on-request", "approvals_reviewer": "user"}):
@@ -177,8 +177,8 @@ class AgentsFileWritableWithoutCard(unittest.TestCase):
 
     def test_a_chat_on_the_page_writes_the_file_without_a_card(self):
         roots = self.turn_roots("workspace-write")["writableRoots"]
-        self.assertTrue(self.covered(server.AGENTS_PATH, roots))
-        self.assertIn(str(server.ADDON_CONFIG_ROOT), roots)
+        self.assertTrue(self.covered(server.paths.agents_path, roots))
+        self.assertIn(str(server.paths.addon_config_root), roots)
 
     def test_read_only_still_asks(self):
         self.assertNotIn("writableRoots", self.turn_roots("read-only"))
@@ -186,12 +186,12 @@ class AgentsFileWritableWithoutCard(unittest.TestCase):
     def test_a_remote_control_chat_writes_the_file_without_a_card(self):
         args = server.relay_writable_roots_args()
         roots = json.loads(args[1].split("=", 1)[1])
-        self.assertTrue(self.covered(server.AGENTS_PATH, roots))
+        self.assertTrue(self.covered(server.paths.agents_path, roots))
 
     def test_the_root_is_the_app_folder_only_not_the_app_data(self):
         """The app's private files stay out: /addon_config is a separate mount from /data and /run."""
         roots = self.turn_roots("workspace-write")["writableRoots"]
-        for private in (server.WORKER_TOKEN_PATH, server.OPTIONS_PATH, Path("/run/s6/container_environment")):
+        for private in (server.paths.worker_token_path, server.paths.options_path, Path("/run/s6/container_environment")):
             self.assertFalse(self.covered(private, roots), private)
 
 
@@ -199,9 +199,9 @@ class AgentsHomeDefaults(unittest.TestCase):
     """The real constants and the app's mounts, so the paths do not collide."""
 
     def test_the_paths_are_the_app_folder_and_codex_home(self):
-        self.assertEqual(server.AGENTS_PATH, Path("/addon_config/AGENTS.md"))
-        self.assertEqual(server.LEGACY_AGENTS_PATH, Path("/homeassistant/AGENTS.md"))
-        self.assertEqual(server.CODEX_AGENTS_LINK, server.CODEX_HOME / "AGENTS.md")
+        self.assertEqual(server.paths.agents_path, Path("/addon_config/AGENTS.md"))
+        self.assertEqual(server.paths.legacy_agents_path, Path("/homeassistant/AGENTS.md"))
+        self.assertEqual(server.paths.codex_agents_link, server.paths.codex_home / "AGENTS.md")
 
     def test_config_yaml_maps_addon_config_apart_from_the_home_assistant_config(self):
         mounts = {m["type"]: m for m in yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))["map"]}

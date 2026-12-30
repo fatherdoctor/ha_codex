@@ -54,7 +54,7 @@ REQUIREMENTS = Path("/etc/codex/requirements.toml")
 def worker_socket_names() -> list[str]:
     """Return the file name of every socket the worker serves, read from server.py's start-up lines."""
     source = (WORKER / "server.py").read_text(encoding="utf-8")
-    names = re.findall(r'\.serve\(DATA_ROOT / "([^"]+\.sock)"\)', source)
+    names = re.findall(r'\.serve\((?:paths\.data_root|DATA_ROOT) / "([^"]+\.sock)"\)', source)
     # The count drops as cards remove sockets; the three tools that stay are named instead.
     assert {"ha-data.sock", "schedules.sock", "github.sock"} <= set(names), names
     return names

@@ -24,6 +24,14 @@ from typing import Any, Callable, NamedTuple, TextIO
 
 from account_access import rejected_sign_in_error
 from exchange_wait import terminate_and_reap_process
+import worker_constants
+from worker_constants import (
+    CHAT_MODELS, CHAT_MODEL_EFFORTS, CHAT_MODEL_FAST, ChatModel, EFFORT_RE, FAST_SERVICE_TIER,
+    MODEL_ID_RE, MODEL_LIST_MAX_MODELS, MODEL_LIST_MAX_PAGES, MODEL_LIST_RETRY_SECONDS,
+    MODEL_LIST_TIMEOUT_SECONDS, MODEL_LIST_TTL_SECONDS, RETIRED_CHAT_MODELS, RETIRED_MODELS,
+    USAGE_REFRESH_INTERVAL_SECONDS,
+)
+from worker_state import WorkerState
 
 
 class WorkerNames:
@@ -35,10 +43,7 @@ class WorkerNames:
     built-in model list with the rules that parse Codex's answer, and the log's clock with its diagnostic line.
     """
 
-    def __init__(self, usage_state: Callable[[], dict[str, Any]], usage_lock: Callable[[], Any],
-                 model_list_state: Callable[[], dict[str, Any]], model_list_lock: Callable[[], Any],
-                 usage_refresh_interval_seconds: Callable[[], int],
-                 rate_limits_timeout_seconds: Callable[[], int],
+    def __init__(self, state: WorkerState,
                  codex_binary_path: Callable[[], str | None], codex_env: Callable[[], dict[str, str]],
                  codex_workdir: Callable[[], str], codex_login_status: Callable[[], dict[str, Any]],
                  auth_signature: Callable[[], Any], record_sign_in_check: Callable[[str, Any], bool],
@@ -46,22 +51,9 @@ class WorkerNames:
                  read_codex_models: Callable[[str], list[dict[str, Any]]],
                  read_codex_rate_limits: Callable[[str], dict[str, Any]], refresh_models: Callable[[], None],
                  live_models: Callable[..., tuple[Any, ...] | None],
-                 chat_model: Callable[..., Any], builtin_models: Callable[[], tuple[Any, ...]],
-                 chat_model_efforts: Callable[[], dict[str, tuple[str, ...]]],
-                 chat_model_fast: Callable[[], dict[str, bool | None]],
-                 retired_chat_models: Callable[[], dict[str, Any]], retired_models: Callable[[], dict[str, str]],
-                 model_id_re: Callable[[], Any], effort_re: Callable[[], Any], fast_service_tier: Callable[[], str],
-                 model_list_as_is: Callable[[], Any], model_list_max_models: Callable[[], int],
-                 model_list_timeout_seconds: Callable[[], int], model_list_max_pages: Callable[[], int],
-                 model_list_ttl_seconds: Callable[[], int], model_list_retry_seconds: Callable[[], int],
                  utc_now: Callable[[], str], diagnostic_error: Callable[[Any], str]) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self.usage_state = usage_state
-        self.usage_lock = usage_lock
-        self.model_list_state = model_list_state
-        self.model_list_lock = model_list_lock
-        self.usage_refresh_interval_seconds = usage_refresh_interval_seconds
-        self.rate_limits_timeout_seconds = rate_limits_timeout_seconds
+        self.state = state
         self.codex_binary_path = codex_binary_path
         self.codex_env = codex_env
         self.codex_workdir = codex_workdir
@@ -74,29 +66,14 @@ class WorkerNames:
         self.read_codex_rate_limits = read_codex_rate_limits
         self.refresh_models = refresh_models
         self.live_models = live_models
-        self.chat_model = chat_model
-        self.builtin_models = builtin_models
-        self.chat_model_efforts = chat_model_efforts
-        self.chat_model_fast = chat_model_fast
-        self.retired_chat_models = retired_chat_models
-        self.retired_models = retired_models
-        self.model_id_re = model_id_re
-        self.effort_re = effort_re
-        self.fast_service_tier = fast_service_tier
-        self.model_list_as_is = model_list_as_is
-        self.model_list_max_models = model_list_max_models
-        self.model_list_timeout_seconds = model_list_timeout_seconds
-        self.model_list_max_pages = model_list_max_pages
-        self.model_list_ttl_seconds = model_list_ttl_seconds
-        self.model_list_retry_seconds = model_list_retry_seconds
         self.utc_now = utc_now
         self.diagnostic_error = diagnostic_error
 
 
 def usage_status_payload(worker: WorkerNames) -> dict[str, Any]:
     """Return a copy of the Codex usage state without the worker's internal fields."""
-    with worker.usage_lock():
-        payload = {k: v for k, v in worker.usage_state().items() if not k.startswith("_")}
+    with worker.state.usage_lock:
+        payload = {k: v for k, v in worker.state.usage_state.items() if not k.startswith("_")}
     # Only the fixed texts of USAGE_FAILURE_MESSAGES leave the worker, even from an older cached failure.
     if payload.get("rate_limits_error"):
         category = payload.get("rate_limits_error_category")
@@ -112,8 +89,8 @@ def usage_status_payload(worker: WorkerNames) -> dict[str, Any]:
 
 def _update_usage_state(worker: WorkerNames, **updates: Any) -> None:
     """Store new values in the usage state and note when it was updated."""
-    with worker.usage_lock():
-        usage_state = worker.usage_state()
+    with worker.state.usage_lock:
+        usage_state = worker.state.usage_state
         usage_state.update(updates)
         usage_state["updated_at"] = worker.utc_now()
         usage_state["_updated_monotonic"] = time.monotonic()
@@ -121,8 +98,8 @@ def _update_usage_state(worker: WorkerNames, **updates: Any) -> None:
 
 def forget_default_model(worker: WorkerNames) -> None:
     """Forget the model the live list named, as the account may have changed."""
-    with worker.model_list_lock():
-        worker.model_list_state()["default"] = None
+    with worker.state.model_list_lock:
+        worker.state.model_list_state["default"] = None
 
 
 # A window this long or shorter is the 5-hour one; one of a week or longer is the weekly one.
@@ -225,7 +202,7 @@ def read_codex_rate_limits(worker: WorkerNames, codex: str) -> dict[str, Any]:
         send({"id": 2, "method": "account/rateLimits/read", "params": {}})
         return _read_app_server_reply(lines, 2, deadline)
 
-    return _with_app_server(worker, codex, worker.rate_limits_timeout_seconds(), request)
+    return _with_app_server(worker, codex, worker_constants.RATE_LIMITS_TIMEOUT_SECONDS, request)
 
 
 def read_codex_models(worker: WorkerNames, codex: str) -> list[dict[str, Any]]:
@@ -234,7 +211,7 @@ def read_codex_models(worker: WorkerNames, codex: str) -> list[dict[str, Any]]:
                 deadline: float) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         cursor = None
-        for page in range(worker.model_list_max_pages()):
+        for page in range(MODEL_LIST_MAX_PAGES):
             send({"id": 2 + page, "method": "model/list", "params": {"cursor": cursor} if cursor else {}})
             result = _read_app_server_reply(lines, 2 + page, deadline)
             data = result.get("data")
@@ -246,17 +223,16 @@ def read_codex_models(worker: WorkerNames, codex: str) -> list[dict[str, Any]]:
                 break
         return entries
 
-    return _with_app_server(worker, codex, worker.model_list_timeout_seconds(), request)
+    return _with_app_server(worker, codex, MODEL_LIST_TIMEOUT_SECONDS, request)
 
 
 def parse_fast_tier(worker: WorkerNames, entry: dict[str, Any]) -> bool | None:
     """Return a `model/list` entry's Fast state as ChatModel.fast: None without the Fast tier, else its default."""
     tiers = entry.get("serviceTiers")
-    tier_id = worker.fast_service_tier()
     if not isinstance(tiers, list) or not any(
-            isinstance(tier, dict) and tier.get("id") == tier_id for tier in tiers):
+            isinstance(tier, dict) and tier.get("id") == FAST_SERVICE_TIER for tier in tiers):
         return None
-    return entry.get("defaultServiceTier") == tier_id
+    return entry.get("defaultServiceTier") == FAST_SERVICE_TIER
 
 
 def parse_codex_models(worker: WorkerNames, entries: list[dict[str, Any]]) -> tuple[Any, ...]:
@@ -265,25 +241,23 @@ def parse_codex_models(worker: WorkerNames, entries: list[dict[str, Any]]) -> tu
     An entry with a field of the wrong type is left out, not guessed at; so is a model with no level.
     The account's default model comes first, as Codex orders its own picker.
     """
-    model_id_re, effort_re = worker.model_id_re(), worker.effort_re()
-    retired, limit = worker.retired_models(), worker.model_list_max_models()
     models: list[Any] = []
     seen: set[str] = set()
     for entry in sorted(entries, key=lambda item: item.get("isDefault") is not True):
         model, label, levels = entry.get("id"), entry.get("displayName"), entry.get("supportedReasoningEfforts")
-        if entry.get("hidden") is not False or not isinstance(model, str) or not model_id_re.fullmatch(model):
+        if entry.get("hidden") is not False or not isinstance(model, str) or not MODEL_ID_RE.fullmatch(model):
             continue
-        if model in seen or model in retired or not isinstance(levels, list):
+        if model in seen or model in RETIRED_MODELS or not isinstance(levels, list):
             continue
         efforts = tuple(dict.fromkeys(
             level.get("reasoningEffort") for level in levels if isinstance(level, dict)
-            and isinstance(level.get("reasoningEffort"), str) and effort_re.fullmatch(level["reasoningEffort"])))
+            and isinstance(level.get("reasoningEffort"), str) and EFFORT_RE.fullmatch(level["reasoningEffort"])))
         if not efforts:
             continue
         label = label.strip() if isinstance(label, str) and label.strip() and label.isprintable() else model
-        models.append(worker.chat_model(model, label[:100], efforts, parse_fast_tier(worker, entry)))
+        models.append(ChatModel(model, label[:100], efforts, parse_fast_tier(worker, entry)))
         seen.add(model)
-        if len(models) >= limit:
+        if len(models) >= MODEL_LIST_MAX_MODELS:
             break
     return tuple(models)
 
@@ -324,8 +298,8 @@ def refresh_models(worker: WorkerNames) -> None:
             default = parse_codex_default(entries, models or ())
     except Exception as exc:  # noqa: BLE001 - any failure leaves the built-in or last good list in use
         print(f"Could not read the model list from Codex: {worker.diagnostic_error(exc)}", flush=True)
-    with worker.model_list_lock():
-        model_list_state = worker.model_list_state()
+    with worker.state.model_list_lock:
+        model_list_state = worker.state.model_list_state
         model_list_state["reading"] = False
         model_list_state["tried_at"] = time.monotonic()
         if models:
@@ -340,18 +314,18 @@ def live_models(worker: WorkerNames, wait: bool = False) -> tuple[Any, ...] | No
     (bounded by the worker's read limit), as a check that refuses a model needs it.
     """
     now = time.monotonic()
-    with worker.model_list_lock():
-        state = worker.model_list_state()
-        fresh = state["read_at"] is not None and now - state["read_at"] < worker.model_list_ttl_seconds()
-        due = not worker.model_list_as_is().get() and not fresh and not state["reading"] and (
-            state["tried_at"] is None or now - state["tried_at"] >= worker.model_list_retry_seconds())
+    with worker.state.model_list_lock:
+        state = worker.state.model_list_state
+        fresh = state["read_at"] is not None and now - state["read_at"] < MODEL_LIST_TTL_SECONDS
+        due = not worker.state.model_list_as_is.get() and not fresh and not state["reading"] and (
+            state["tried_at"] is None or now - state["tried_at"] >= MODEL_LIST_RETRY_SECONDS)
         if due:
             state["reading"] = True
         models = state["models"]
     if due and wait and models is None:
         worker.refresh_models()
-        with worker.model_list_lock():
-            return worker.model_list_state()["models"]
+        with worker.state.model_list_lock:
+            return worker.state.model_list_state["models"]
     if due:
         threading.Thread(target=worker.refresh_models, name="model-list", daemon=True).start()
     return models
@@ -360,13 +334,13 @@ def live_models(worker: WorkerNames, wait: bool = False) -> tuple[Any, ...] | No
 def live_default(worker: WorkerNames) -> CodexDefault | None:
     """Return the account's default model and level from the live list, or None before a read or when none is marked."""
     worker.live_models()
-    with worker.model_list_lock():
-        return worker.model_list_state()["default"]
+    with worker.state.model_list_lock:
+        return worker.state.model_list_state["default"]
 
 
 def chat_models(worker: WorkerNames) -> tuple[Any, ...]:
     """Return the models the chat page offers: the live list when Codex gave one, else the built-in list."""
-    return worker.live_models() or worker.builtin_models()
+    return worker.live_models() or CHAT_MODELS
 
 
 def model_efforts(worker: WorkerNames, model: Any, wait: bool = False) -> tuple[str, ...] | None:
@@ -377,28 +351,25 @@ def model_efforts(worker: WorkerNames, model: Any, wait: bool = False) -> tuple[
     """
     if not isinstance(model, str):
         return None
-    retired = worker.retired_chat_models()
-    if model in retired:
-        return retired[model].efforts
-    built_in = worker.chat_model_efforts()
-    live = {entry.id: entry.efforts for entry in worker.live_models(wait=wait and model not in built_in) or ()}
-    return live.get(model) or built_in.get(model)
+    if model in RETIRED_CHAT_MODELS:
+        return RETIRED_CHAT_MODELS[model].efforts
+    live = {entry.id: entry.efforts for entry in worker.live_models(wait=wait and model not in CHAT_MODEL_EFFORTS) or ()}
+    return live.get(model) or CHAT_MODEL_EFFORTS.get(model)
 
 
 def model_fast(worker: WorkerNames, model: Any) -> bool | None:
     """Return a model's ChatModel.fast: from the live list when it has the model, else from the built-in list."""
     if not isinstance(model, str):
         return None
-    retired = worker.retired_chat_models()
-    if model in retired:
-        return retired[model].fast
+    if model in RETIRED_CHAT_MODELS:
+        return RETIRED_CHAT_MODELS[model].fast
     live = {entry.id: entry.fast for entry in worker.live_models() or ()}
-    return live[model] if model in live else worker.chat_model_fast().get(model)
+    return live[model] if model in live else CHAT_MODEL_FAST.get(model)
 
 
 def known_efforts(worker: WorkerNames) -> set[str]:
     """Return every level that some offered model supports."""
-    return {effort for model in (*worker.builtin_models(), *(worker.live_models() or ()))
+    return {effort for model in (*CHAT_MODELS, *(worker.live_models() or ()))
             for effort in model.efforts}
 
 
@@ -507,13 +478,13 @@ def fetch_codex_usage(worker: WorkerNames) -> dict[str, Any]:
 
 def _refresh_usage_worker(worker: WorkerNames, force: bool = False) -> None:
     """Fetch and store the usage status, unless a refresh is running or, when not forced, the last one is recent."""
-    with worker.usage_lock():
-        usage_state = worker.usage_state()
+    with worker.state.usage_lock:
+        usage_state = worker.state.usage_state
         if usage_state.get("_refreshing"):
             return
         if not force:
             last = float(usage_state.get("_updated_monotonic") or 0.0)
-            if last and (time.monotonic() - last) < worker.usage_refresh_interval_seconds():
+            if last and (time.monotonic() - last) < USAGE_REFRESH_INTERVAL_SECONDS:
                 return
         usage_state["_refreshing"] = True
 
@@ -521,7 +492,7 @@ def _refresh_usage_worker(worker: WorkerNames, force: bool = False) -> None:
         result = fetch_codex_usage(worker)
         _update_usage_state(worker, **result)
     finally:
-        with worker.usage_lock():
+        with worker.state.usage_lock:
             usage_state["_refreshing"] = False
 
 

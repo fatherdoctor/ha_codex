@@ -27,8 +27,8 @@ class StudioTests(unittest.TestCase):
 
     def test_permission_choice_narrows_and_never_expands_configured_mode(self):
         task_id = self.create()
-        server.tasks[task_id]['status'] = 'completed'
-        server.active_task_runners.clear()
+        server.state.tasks[task_id]['status'] = 'completed'
+        server.state.active_task_runners.clear()
         # Full access is refused while the owner's switch is off (the default); never is no mode name.
         for invalid in ['full-access', 'never', 'danger-full-access', True, {}, None]:
             response = self.client.post(f'/tasks/{task_id}/settings',
@@ -40,13 +40,13 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
         self.assertEqual(json.loads((server.get_task_dir(task_id)/'task.json').read_text())['permission_mode'], 'read-only')
         with patch.object(server, 'read_options', return_value={'codex_sandbox': 'read-only'}):
-            server.tasks[task_id]['permission_mode'] = 'default'
+            server.state.tasks[task_id]['permission_mode'] = 'default'
             self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
 
     def test_mode_is_recorded_on_submitted_turn_and_active_changes_refuse(self):
         response = self.client.post('/tasks', json={'prompt': 'Explain', 'permission_mode': 'read-only'}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        task = server.tasks[response.json['task_id']]
+        task = server.state.tasks[response.json['task_id']]
         self.assertEqual(task['permission_mode'], 'read-only')
         self.assertEqual(task['turns'][-1]['permission_mode'], 'read-only')
         response = self.client.post(f"/tasks/{task['task_id']}/settings", json={'permission_mode': 'default'}, headers=self.headers)
@@ -69,9 +69,9 @@ class StudioTests(unittest.TestCase):
             {'kind': 'file', 'name': '../sample.html', 'data': base64.b64encode(source).decode()}]}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         task_id = response.json['task_id']
-        turn = server.tasks[task_id]['turns'][-1]
+        turn = server.state.tasks[task_id]['turns'][-1]
         attachment = turn['prompt_attachments'][0]
-        path = server.ATTACHMENTS_ROOT / task_id / attachment['path']
+        path = server.paths.attachments_root / task_id / attachment['path']
         self.assertEqual(attachment['kind'], 'file')
         self.assertEqual(attachment['name'], 'sample.html')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -89,7 +89,7 @@ class StudioTests(unittest.TestCase):
 
     def test_document_writer_stores_private_file_and_rejects_bad_pdf(self):
         task_id = self.create()
-        turn_id = server.tasks[task_id]['turns'][-1]['turn_id']
+        turn_id = server.state.tasks[task_id]['turns'][-1]['turn_id']
         attachment_id, path, mime = server._write_uploaded_document(task_id, turn_id, 'notes.txt', b'synthetic')
         self.assertEqual(path.read_bytes(), b'synthetic')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -137,8 +137,8 @@ class StudioTests(unittest.TestCase):
 
     def test_archive_preserves_record_and_restores_without_deletion(self):
         task_id = self.create()
-        server.tasks[task_id]['status'] = 'completed'
-        server.active_task_runners.clear()
+        server.state.tasks[task_id]['status'] = 'completed'
+        server.state.active_task_runners.clear()
         path = server.get_task_dir(task_id)/'user-prompt.txt'
         original = path.read_bytes()
         response = self.client.post(f'/tasks/{task_id}/archive', json={'archived': True}, headers=self.headers)
@@ -369,17 +369,17 @@ class QueuedPermissionTests(unittest.TestCase):
     def test_read_only_survives_saved_queue_and_resumed_turn(self):
         running = self.create()
         queued = self.queue_chat('Read this later', permission_mode='read-only')
-        saved = json.loads(server.MESSAGE_QUEUE_FILE.read_text())
+        saved = json.loads(server.paths.message_queue_file.read_text())
         self.assertEqual(saved[0]['permission_mode'], 'read-only')
-        server.message_queue.clear()
+        server.state.message_queue.clear()
         server.load_message_queue()
-        self.assertEqual(server.message_queue[0]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.message_queue[0]['permission_mode'], 'read-only')
         self.finish(running)
         task_id = queued['task_id']
-        self.assertEqual(server.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
         self.finish(task_id)
         response = self.post(f'/tasks/{task_id}/continue', {'message': 'Keep reading'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')

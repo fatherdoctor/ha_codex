@@ -15,6 +15,9 @@ from typing import Any, Callable
 
 import retention
 import task_store
+import worker_constants
+from worker_constants import BACKUP_ARTIFACTS, RETENTION_TIMES_NAME, TASK_ID_RE, WORKING_FILES
+from worker_state import WorkerPaths, WorkerState
 
 
 class DataKeeping:
@@ -23,18 +26,9 @@ class DataKeeping:
     def __init__(
         self,
         *,
-        data_root: Callable[[], Path],
+        paths: WorkerPaths,
+        state: WorkerState,
         task_root: Callable[[], Path],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        backup_cleanup_lock: Callable[[], Any],
-        task_id_re: Callable[[], Any],
-        turn_id_re: Callable[[], Any],
-        working_files: Callable[[], tuple[str, ...]],
-        backup_artifacts: Callable[[], tuple[str, ...]],
-        retention_times_name: Callable[[], str],
-        backup_cleanup_interval_seconds: Callable[[], int],
-        attachment_cleanup_interval_seconds: Callable[[], int],
         time_module: Callable[[], Any],
         read_options: Callable[[], dict[str, Any]],
         redact: Callable[[str], str],
@@ -50,18 +44,9 @@ class DataKeeping:
         cleanup_backups_fn: Callable[[], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._data_root = data_root
+        self._paths = paths
+        self._state = state
         self._task_root = task_root
-        self._tasks = tasks
-        self._lock = lock
-        self._backup_cleanup_lock = backup_cleanup_lock
-        self._task_id_re = task_id_re
-        self._turn_id_re = turn_id_re
-        self._working_files = working_files
-        self._backup_artifacts = backup_artifacts
-        self._retention_times_name = retention_times_name
-        self._backup_cleanup_interval_seconds = backup_cleanup_interval_seconds
-        self._attachment_cleanup_interval_seconds = attachment_cleanup_interval_seconds
         self._time = time_module
         self._read_options = read_options
         self._redact = redact
@@ -106,16 +91,16 @@ class DataKeeping:
         The age counts from the end of the exchange, not from file dates, which a
         copy can inherit from its original. The exchange that is running is skipped.
         """
-        if not self._backup_cleanup_lock().acquire(blocking=False):
+        if not self._state.backup_cleanup_lock.acquire(blocking=False):
             return
         try:
             cutoff = self._time().time() - self._backup_retention_days() * 86400
             root = self._task_root()
             finished: list[tuple[str, str, bool]] = []
-            with self._lock():
+            with self._state.lock:
                 active = self._active_task_ids_locked()
-                for task_id, task in self._tasks().items():
-                    if self._task_id_re().fullmatch(task_id) is None:
+                for task_id, task in self._state.tasks.items():
+                    if TASK_ID_RE.fullmatch(task_id) is None:
                         continue
                     running = task_id in active or task.get("status") in {"queued", "running"}
                     turns = task["turns"] if "turns" in task else []
@@ -126,7 +111,7 @@ class DataKeeping:
                         finished.append((task_id, "", self._ended_before(early[-1], cutoff)))
                     for turn in turns:
                         turn_id = str(turn.get("turn_id") or "")
-                        if turn.get("backups_removed") or self._turn_id_re().fullmatch(turn_id) is None:
+                        if turn.get("backups_removed") or task_store.TURN_ID_RE.fullmatch(turn_id) is None:
                             continue
                         if running and turn_id == task.get("current_turn_id"):
                             continue
@@ -134,15 +119,15 @@ class DataKeeping:
             expired: dict[str, set[str]] = {}
             for task_id, turn_id, old in finished:
                 run_dir = root / task_id / "turns" / turn_id if turn_id else root / task_id
-                self._remove_run_artifacts(run_dir, self._working_files())
+                self._remove_run_artifacts(run_dir, WORKING_FILES)
                 # A stopped exchange, or one a restart cut off, never reached the deletion in run_task.
                 self._drop_credential_backups(run_dir)
                 if old:
-                    self._remove_run_artifacts(run_dir, self._backup_artifacts())
+                    self._remove_run_artifacts(run_dir, BACKUP_ARTIFACTS)
                     expired.setdefault(task_id, set()).add(turn_id)
             for task_id, turn_ids in expired.items():
-                with self._lock():
-                    task = self._tasks().get(task_id)
+                with self._state.lock:
+                    task = self._state.tasks.get(task_id)
                     if task is None:
                         continue
                     # Saved in place: this must not move the chat in the recent list.
@@ -156,7 +141,7 @@ class DataKeeping:
                     except OSError as exc:
                         print(f"Could not record the backup cleanup for {task_id}: {self._redact(str(exc))}", flush=True)
         finally:
-            self._backup_cleanup_lock().release()
+            self._state.backup_cleanup_lock.release()
 
     def chat_retention_days(self, options: dict[str, Any] | None = None) -> int:
         """Return after how many days without a message a chat is deleted (the chat_retention_days option)."""
@@ -177,7 +162,7 @@ class DataKeeping:
     def retention_times(self) -> tuple[float, float]:
         """Return the saved (last_pass, not_before); 0 for a time that is not there, both 0 when the file is damaged."""
         try:
-            stored = json.loads((self._data_root() / self._retention_times_name()).read_text(encoding="utf-8"))
+            stored = json.loads((self._paths.data_root / RETENTION_TIMES_NAME).read_text(encoding="utf-8"))
             times = float(stored["last_pass"]), float(stored.get("not_before", 0))
             return times if all(math.isfinite(value) for value in times) else (0.0, 0.0)
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -190,7 +175,7 @@ class DataKeeping:
                 self._cleanup_attachments()
             except Exception as exc:
                 print(f"Attachment cleanup failed: {self._redact(str(exc))}", flush=True)
-            self._time().sleep(self._attachment_cleanup_interval_seconds())
+            self._time().sleep(worker_constants.ATTACHMENT_CLEANUP_INTERVAL_SECONDS)
 
     def backup_cleanup_loop(self) -> None:
         """Clean up when the worker starts, and keep doing so while it sits idle."""
@@ -199,4 +184,4 @@ class DataKeeping:
                 self._cleanup_backups()
             except Exception as exc:
                 print(f"Backup cleanup failed: {self._redact(str(exc))}", flush=True)
-            self._time().sleep(self._backup_cleanup_interval_seconds())
+            self._time().sleep(worker_constants.BACKUP_CLEANUP_INTERVAL_SECONDS)

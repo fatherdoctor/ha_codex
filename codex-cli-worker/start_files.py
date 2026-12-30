@@ -23,6 +23,8 @@ import hass_mcp
 import memory_home
 import policy as protected_policy
 import terminal_door
+from worker_constants import AGENTS_MAX_BYTES, LEGACY_STARTER_MARKER, OLD_AUTH_QR_GLOB
+from worker_state import WorkerPaths, WorkerState
 
 # Every chat's files: prompts, logs, per-turn backups, attachments. They live in the app's private /data, out of
 # Home Assistant's configuration folder (not in the file editor, Samba or a backup of that folder). The app's own
@@ -43,27 +45,9 @@ class StartFiles:
     def __init__(
         self,
         *,
-        data_root: Callable[[], Path],
-        config_root: Callable[[], Path],
-        media_root: Callable[[], Path],
-        share_root: Callable[[], Path],
-        addon_config_root: Callable[[], Path],
-        codex_home: Callable[[], Path],
-        codex_workdir_const: Callable[[], Path],
-        codex_config_path: Callable[[], Path],
-        options_path: Callable[[], Path],
-        agents_path: Callable[[], Path],
-        legacy_agents_path: Callable[[], Path],
-        codex_agents_link: Callable[[], Path],
-        agents_move_backup: Callable[[], Path],
-        starter_agents_path: Callable[[], Path],
-        legacy_starter_marker: Callable[[], bytes],
-        agents_max_bytes: Callable[[], int],
-        old_auth_qr_dir: Callable[[], Path],
-        old_auth_qr_glob: Callable[[], str],
+        paths: WorkerPaths,
+        state: WorkerState,
         task_writable_roots_base: Callable[[], tuple[str, ...]],
-        terminal_folder: Callable[[], Path],
-        working_folder_choice: Callable[[], dict[str, Path | None]],
         read_options: Callable[[], dict[str, Any]],
         create_persistent_notification: Callable[..., Any],
         api_token: Callable[[], str],
@@ -79,27 +63,9 @@ class StartFiles:
         codex_workdir_fn: Callable[[], str],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._data_root = data_root
-        self._config_root = config_root
-        self._media_root = media_root
-        self._share_root = share_root
-        self._addon_config_root = addon_config_root
-        self._codex_home = codex_home
-        self._codex_workdir_const = codex_workdir_const
-        self._codex_config_path = codex_config_path
-        self._options_path = options_path
-        self._agents_path = agents_path
-        self._legacy_agents_path = legacy_agents_path
-        self._codex_agents_link = codex_agents_link
-        self._agents_move_backup = agents_move_backup
-        self._starter_agents_path = starter_agents_path
-        self._legacy_starter_marker = legacy_starter_marker
-        self._agents_max_bytes = agents_max_bytes
-        self._old_auth_qr_dir = old_auth_qr_dir
-        self._old_auth_qr_glob = old_auth_qr_glob
+        self._paths = paths
+        self._state = state
         self._task_writable_roots_base = task_writable_roots_base
-        self._terminal_folder = terminal_folder
-        self._working_folder_choice = working_folder_choice
         self._read_options = read_options
         self._create_persistent_notification = create_persistent_notification
         self._api_token = api_token
@@ -116,16 +82,16 @@ class StartFiles:
 
     def task_root(self) -> Path:
         """Return the folder under which every task keeps its files: DATA_ROOT/codex_tasks."""
-        return self._data_root() / TASK_FOLDER_NAME
+        return self._paths.data_root / TASK_FOLDER_NAME
 
     def old_task_roots(self, options: dict[str, Any]) -> list[Path]:
         """The folders that versions before 0.4 kept task files in, which the first start of 0.4 empties."""
         new_root = self._task_root()
-        roots = [self._config_root() / TASK_FOLDER_NAME]
+        roots = [self._paths.config_root / TASK_FOLDER_NAME]
         saved = str(options.get("task_root") or "").strip()
         if saved.startswith("/") and ".." not in Path(saved).parts:
             # Saved by a version that mapped the configuration folder at OLD_CONFIG_ROOT: it is CONFIG_ROOT now.
-            roots.append(Path(from_old_config_path(saved, self._config_root())))
+            roots.append(Path(from_old_config_path(saved, self._paths.config_root)))
         found: list[Path] = []
         for root in roots:
             # Never the new root, a folder that holds it (such as /data), or one inside it.
@@ -147,7 +113,7 @@ class StartFiles:
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
-        staging = self._data_root() / TASK_MOVE_STAGING_NAME
+        staging = self._paths.data_root / TASK_MOVE_STAGING_NAME
         staging.mkdir(parents=True, exist_ok=True)
         staged = staging / target.name
         if staged.is_dir() and not staged.is_symlink():
@@ -190,7 +156,7 @@ class StartFiles:
             os.chmod(new_root, 0o700)
         except OSError:
             pass
-        default_root = self._config_root() / TASK_FOLDER_NAME
+        default_root = self._paths.config_root / TASK_FOLDER_NAME
         for root in self.old_task_roots(options):
             if root.is_symlink() or not root.is_dir():
                 continue
@@ -224,7 +190,7 @@ class StartFiles:
                 result["removed_folders"] += 1
             except OSError as exc:
                 print(f"Could not remove {root} after moving the chats out of it: {exc.strerror or exc}", flush=True)
-        shutil.rmtree(self._data_root() / TASK_MOVE_STAGING_NAME, ignore_errors=True)
+        shutil.rmtree(self._paths.data_root / TASK_MOVE_STAGING_NAME, ignore_errors=True)
         if result["moved"] or result["kept"] or result["removed_folders"]:
             print(f"Moved {result['moved']} chat folders to {new_root}; removed {result['removed_folders']} old folders.",
                   flush=True)
@@ -237,11 +203,11 @@ class StartFiles:
         codex_login_*.svg are deleted; a file someone else put in the folder stays, and so does the folder then.
         Returns how many images were deleted.
         """
-        folder = self._old_auth_qr_dir()
+        folder = self._paths.old_auth_qr_dir
         if folder.is_symlink() or not folder.is_dir():
             return 0
         deleted = 0
-        for path in folder.glob(self._old_auth_qr_glob()):
+        for path in folder.glob(OLD_AUTH_QR_GLOB):
             try:
                 if path.is_file() or path.is_symlink():
                     path.unlink()
@@ -257,7 +223,7 @@ class StartFiles:
     def retire_old_control_folder(self) -> None:
         """Remove the old engine's empty control folder at the start; only an empty plain folder goes, and one line
         says why anything else stayed."""
-        folder = self._data_root() / OLD_CONTROL_FOLDER_NAME
+        folder = self._paths.data_root / OLD_CONTROL_FOLDER_NAME
         if folder.is_symlink():
             print(f"Left {folder}: it is a link, not the old Remote Control's folder.", flush=True)
             return
@@ -294,12 +260,12 @@ class StartFiles:
         Raises ValueError when it is too large and OSError when it is not a regular file.
         """
         try:
-            with self.open_plain_file(self._agents_path()) as stream:
-                data = stream.read(self._agents_max_bytes() + 1)
+            with self.open_plain_file(self._paths.agents_path) as stream:
+                data = stream.read(AGENTS_MAX_BYTES + 1)
         except FileNotFoundError:
             return ""
-        if len(data) > self._agents_max_bytes():
-            raise ValueError(f"{self._agents_path()} is larger than {self._agents_max_bytes()} bytes")
+        if len(data) > AGENTS_MAX_BYTES:
+            raise ValueError(f"{self._paths.agents_path} is larger than {AGENTS_MAX_BYTES} bytes")
         return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     def write_agents_file(self, content: str) -> int:
@@ -308,22 +274,22 @@ class StartFiles:
         The text goes to a new file in the same folder, which then takes the name in one step. So a link with that name is
         replaced, never followed. Raises ValueError when the content is too large.
         """
-        if len(content.encode("utf-8")) > self._agents_max_bytes():
-            raise ValueError(f"{self._agents_path()} is larger than {self._agents_max_bytes()} bytes")
+        if len(content.encode("utf-8")) > AGENTS_MAX_BYTES:
+            raise ValueError(f"{self._paths.agents_path} is larger than {AGENTS_MAX_BYTES} bytes")
         encoded = (content.rstrip() + "\n").encode("utf-8")
         mode = 0o644
         try:
-            current = self._agents_path().lstat()
+            current = self._paths.agents_path.lstat()
             if stat.S_ISREG(current.st_mode):
                 mode = current.st_mode & 0o777
         except FileNotFoundError:
             pass
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{self._agents_path().name}-", dir=self._agents_path().parent)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{self._paths.agents_path.name}-", dir=self._paths.agents_path.parent)
         try:
             with os.fdopen(descriptor, "wb") as stream:
                 os.fchmod(stream.fileno(), mode)
                 stream.write(encoded)
-            os.replace(temporary, self._agents_path())
+            os.replace(temporary, self._paths.agents_path)
         except OSError:
             Path(temporary).unlink(missing_ok=True)
             raise
@@ -338,34 +304,34 @@ class StartFiles:
         never stops the start.
         """
         # ensure_runtime_files() writes Codex's config on every start, so the app has started before when it exists.
-        if self._codex_config_path().exists():
+        if self._paths.codex_config_path.exists():
             return False
         try:
             # The app's own older file in CONFIG_ROOT is moved by migrate_agents_file() first; when that move failed, the
             # owner's rules are still there, so no starter is added beside them. Another tool's file does not count.
             if self.legacy_agents_file_is_ours():
                 return False
-            self._agents_path().parent.mkdir(parents=True, exist_ok=True)
-            starter = self._starter_agents_path().read_bytes()
+            self._paths.agents_path.parent.mkdir(parents=True, exist_ok=True)
+            starter = self._paths.starter_agents_path.read_bytes()
             # O_EXCL refuses any existing name, a dangling link included, in the same step that creates the file.
-            descriptor = os.open(self._agents_path(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            descriptor = os.open(self._paths.agents_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
             return False
         except OSError as error:
-            print(f"Could not write the starter {self._agents_path()}: {error}", flush=True)
+            print(f"Could not write the starter {self._paths.agents_path}: {error}", flush=True)
             return False
         try:
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(starter)
         except OSError as error:
-            print(f"Could not write the starter {self._agents_path()}: {error}", flush=True)
+            print(f"Could not write the starter {self._paths.agents_path}: {error}", flush=True)
             # O_EXCL above means this call created the file. An empty or cut-off file would block the next try.
             try:
-                self._agents_path().unlink()
+                self._paths.agents_path.unlink()
             except OSError as unlink_error:
-                print(f"Could not remove the unfinished {self._agents_path()}: {unlink_error}", flush=True)
+                print(f"Could not remove the unfinished {self._paths.agents_path}: {unlink_error}", flush=True)
             return False
-        print(f"Wrote the starter workspace instructions to {self._agents_path()}.", flush=True)
+        print(f"Wrote the starter workspace instructions to {self._paths.agents_path}.", flush=True)
         return True
 
     def legacy_agents_file_is_ours(self) -> bool:
@@ -376,10 +342,10 @@ class StartFiles:
         app's, so it stays where it is.
         """
         try:
-            info = self._legacy_agents_path().lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > self._agents_max_bytes():
+            info = self._paths.legacy_agents_path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > AGENTS_MAX_BYTES:
                 return False
-            return self._legacy_starter_marker() in self._legacy_agents_path().read_bytes()
+            return LEGACY_STARTER_MARKER in self._paths.legacy_agents_path.read_bytes()
         except OSError:
             return False
 
@@ -392,33 +358,33 @@ class StartFiles:
         place already has a file, so neither is overwritten; that case is logged. A failure is logged and never stops
         the start.
         """
-        if not os.path.lexists(self._legacy_agents_path()):
+        if not os.path.lexists(self._paths.legacy_agents_path):
             return False
         if not self.legacy_agents_file_is_ours():
-            print(f"Left {self._legacy_agents_path()} in place: this app did not write it. "
-                  f"The app's own instructions are {self._agents_path()}.", flush=True)
+            print(f"Left {self._paths.legacy_agents_path} in place: this app did not write it. "
+                  f"The app's own instructions are {self._paths.agents_path}.", flush=True)
             return False
-        if os.path.lexists(self._agents_path()):
-            print(f"Both {self._legacy_agents_path()} and {self._agents_path()} exist; left {self._legacy_agents_path()} alone. "
-                  f"Merge it into {self._agents_path()} by hand, then delete it.", flush=True)
+        if os.path.lexists(self._paths.agents_path):
+            print(f"Both {self._paths.legacy_agents_path} and {self._paths.agents_path} exist; left {self._paths.legacy_agents_path} alone. "
+                  f"Merge it into {self._paths.agents_path} by hand, then delete it.", flush=True)
             return False
         try:
-            self._agents_path().parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self._legacy_agents_path(), self._agents_move_backup())
+            self._paths.agents_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self._paths.legacy_agents_path, self._paths.agents_move_backup)
             # O_EXCL: the new place is created only when nothing took the name since the check above.
-            descriptor = os.open(self._agents_path(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            descriptor = os.open(self._paths.agents_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             try:
                 with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(self._agents_move_backup().read_bytes())
+                    stream.write(self._paths.agents_move_backup.read_bytes())
             except OSError:
-                self._agents_path().unlink(missing_ok=True)
+                self._paths.agents_path.unlink(missing_ok=True)
                 raise
-            self._legacy_agents_path().unlink()
+            self._paths.legacy_agents_path.unlink()
         except OSError as error:
-            print(f"Could not move {self._legacy_agents_path()} to {self._agents_path()}: {error}", flush=True)
+            print(f"Could not move {self._paths.legacy_agents_path} to {self._paths.agents_path}: {error}", flush=True)
             return False
-        print(f"Moved the workspace instructions from {self._legacy_agents_path()} to {self._agents_path()} "
-              f"(a backup copy is at {self._agents_move_backup()}).", flush=True)
+        print(f"Moved the workspace instructions from {self._paths.legacy_agents_path} to {self._paths.agents_path} "
+              f"(a backup copy is at {self._paths.agents_move_backup}).", flush=True)
         return True
 
     def legacy_agents_notice(self) -> str:
@@ -428,18 +394,18 @@ class StartFiles:
         moved another tool's file where that text went.
         """
         parts = []
-        if os.path.lexists(self._legacy_agents_path()):
+        if os.path.lexists(self._paths.legacy_agents_path):
             if self.legacy_agents_file_is_ours():
-                parts.append(f"An older copy of this app's instructions is still at {self._legacy_agents_path()}, because "
-                             f"{self._agents_path()} also exists. Merge the two in Workspace instructions, then delete the "
+                parts.append(f"An older copy of this app's instructions is still at {self._paths.legacy_agents_path}, because "
+                             f"{self._paths.agents_path} also exists. Merge the two in Workspace instructions, then delete the "
                              f"one in /homeassistant.")
             else:
-                parts.append(f"This app did not write {self._legacy_agents_path()}, so it stays there. It is not this app's "
+                parts.append(f"This app did not write {self._paths.legacy_agents_path}, so it stays there. It is not this app's "
                              "workspace instructions. To use its rules here, copy them into Workspace instructions.")
-        if self._agents_move_backup().is_file():
-            parts.append(f"An earlier start moved {self._legacy_agents_path()} into this app's folder, and its text went to "
-                         f"Workspace instructions (a backup copy is at {self._agents_move_backup()}). If another tool used that "
-                         f"file, copy the text back to {self._legacy_agents_path()}.")
+        if self._paths.agents_move_backup.is_file():
+            parts.append(f"An earlier start moved {self._paths.legacy_agents_path} into this app's folder, and its text went to "
+                         f"Workspace instructions (a backup copy is at {self._paths.agents_move_backup}). If another tool used that "
+                         f"file, copy the text back to {self._paths.legacy_agents_path}.")
         return " ".join(parts)
 
     def link_agents_file(self) -> bool:
@@ -450,18 +416,18 @@ class StartFiles:
         is never replaced; a link to somewhere else is repointed.
         """
         try:
-            self._codex_home().mkdir(parents=True, exist_ok=True)
-            if self._codex_agents_link().is_symlink():
-                if os.readlink(self._codex_agents_link()) == str(self._agents_path()):
+            self._paths.codex_home.mkdir(parents=True, exist_ok=True)
+            if self._paths.codex_agents_link.is_symlink():
+                if os.readlink(self._paths.codex_agents_link) == str(self._paths.agents_path):
                     return False
-                self._codex_agents_link().unlink()
-            elif os.path.lexists(self._codex_agents_link()):
-                print(f"{self._codex_agents_link()} is not a link; left alone, so Codex does not load {self._agents_path()}.",
+                self._paths.codex_agents_link.unlink()
+            elif os.path.lexists(self._paths.codex_agents_link):
+                print(f"{self._paths.codex_agents_link} is not a link; left alone, so Codex does not load {self._paths.agents_path}.",
                       flush=True)
                 return False
-            self._codex_agents_link().symlink_to(self._agents_path())
+            self._paths.codex_agents_link.symlink_to(self._paths.agents_path)
         except OSError as error:
-            print(f"Could not link {self._codex_agents_link()} to {self._agents_path()}: {error}", flush=True)
+            print(f"Could not link {self._paths.codex_agents_link} to {self._paths.agents_path}: {error}", flush=True)
             return False
         return True
 
@@ -471,12 +437,12 @@ class StartFiles:
         The default folder holds the generated pictures, and Codex works there when the chosen folder cannot be used. The
         owner then gets one log line and one notice with the reason.
         """
-        self._working_folder_choice()["folder"] = None
+        self._state.working_folder_choice["folder"] = None
         problem = ""
         text = str(self._read_options().get("working_folder") or "").strip()
         if text:
             try:
-                self._working_folder_choice()["folder"] = self.make_chosen_folder(text)
+                self._state.working_folder_choice["folder"] = self.make_chosen_folder(text)
             except (OSError, ValueError) as err:
                 problem = str(err)
         self._ensure_default_workdir()
@@ -494,7 +460,7 @@ class StartFiles:
         folder = Path(text)
         if not folder.is_absolute() or ".." in folder.parts:
             raise ValueError("it must be a full path without '..'")
-        roots = (self._config_root(), self._share_root(), self._media_root(), self._addon_config_root())
+        roots = (self._paths.config_root, self._paths.share_root, self._paths.media_root, self._paths.addon_config_root)
         root = next((root for root in roots if folder.is_relative_to(root)), None)
         if root is None:
             raise ValueError(f"it must be one of {', '.join(map(str, roots))}, or a folder inside one")
@@ -514,25 +480,25 @@ class StartFiles:
         mapped folder: config.yaml maps it (tests/test_codex_workdir.py checks the map). Below /media the folders are
         made one at a time and a link stops the walk, so the start never creates a folder through a link below /media.
         """
-        if self._media_root().is_dir():
+        if self._paths.media_root.is_dir():
             try:
                 self._make_workdir_below_media()
             except OSError as err:
-                print(f"Cannot create {self._codex_workdir_const()}; Codex works from {self._codex_workdir()}: {err}", flush=True)
+                print(f"Cannot create {self._paths.codex_workdir}; Codex works from {self._codex_workdir()}: {err}", flush=True)
                 return
-        if not self.is_plain_folder(self._codex_workdir_const()):
+        if not self.is_plain_folder(self._paths.codex_workdir):
             print(self.workdir_fallback_line(), flush=True)
 
     def ensure_codex_memory(self) -> None:
         """Make Codex's memory folder and move the notes of versions before 0.6 into it (memory_home); never stop the start."""
         try:
-            if not memory_home.prepare(self._config_root()):
+            if not memory_home.prepare(self._paths.config_root):
                 return
-            workdir = self._codex_workdir_const() if self.is_plain_folder(self._codex_workdir_const()) else None
-            moves = memory_home.move_old(self._config_root(), workdir)
+            workdir = self._paths.codex_workdir if self.is_plain_folder(self._paths.codex_workdir) else None
+            moves = memory_home.move_old(self._paths.config_root, workdir)
             if moves:
                 self._create_persistent_notification("Codex: the memory has moved",
-                                                     memory_home.notice(moves, self._config_root()),
+                                                     memory_home.notice(moves, self._paths.config_root),
                                                      "codex_cli_memory_moved")
         except Exception as error:  # noqa: BLE001 - the app works without the folder; Codex then asks before each note.
             print(f"Codex's memory folder could not be prepared: {error}", flush=True)
@@ -540,7 +506,7 @@ class StartFiles:
     def ensure_terminal_folder(self) -> None:
         """Make the folder of the terminal's sockets before any sandbox starts: codex-bwrap hides only a folder that exists."""
         try:
-            terminal_door.prepare_folder(self._terminal_folder())
+            terminal_door.prepare_folder(self._paths.terminal_folder)
         except (OSError, terminal_door.FolderError) as error:
             print(f"The terminal's folder cannot be used: {error}", flush=True)
 
@@ -548,9 +514,9 @@ class StartFiles:
         """The start's log line when CODEX_WORKDIR cannot be used: the link in the path, or that the folder is missing."""
         link = self._first_link_below_media()
         if link is None:
-            return f"{self._codex_workdir_const()} is missing or is not a plain folder; Codex works from {self._codex_workdir()}."
-        line = f"{self._codex_workdir_const()} has a link in its path, at {link}; Codex works from {self._codex_workdir()}."
-        if link == self._codex_workdir_const().parent:
+            return f"{self._paths.codex_workdir} is missing or is not a plain folder; Codex works from {self._codex_workdir()}."
+        line = f"{self._paths.codex_workdir} has a link in its path, at {link}; Codex works from {self._codex_workdir()}."
+        if link == self._paths.codex_workdir.parent:
             # Codex keeps a folder named .agents read-only inside a writable root. When that name is a link (to
             # anything, or to nothing) it refuses to build the workspace-write sandbox ("crosses writable symlink"), so
             # every command in Ask for approval and Approve for me fails. Read only still runs. Only the owner can remove
@@ -561,12 +527,12 @@ class StartFiles:
 
     def _first_link_below_media(self) -> Path | None:
         """The first part of the path from /media down to CODEX_WORKDIR that is a link, or None."""
-        return next((folder for folder in self._folders_below(self._media_root(), self._codex_workdir_const())
+        return next((folder for folder in self._folders_below(self._paths.media_root, self._paths.codex_workdir)
                      if folder.is_symlink()), None)
 
     def _make_workdir_below_media(self) -> None:
         """Make each missing folder from /media down to CODEX_WORKDIR; stop at the first link."""
-        for folder in self._folders_below(self._media_root(), self._codex_workdir_const()):
+        for folder in self._folders_below(self._paths.media_root, self._paths.codex_workdir):
             if folder.is_symlink():
                 return
             folder.mkdir(exist_ok=True)
@@ -586,13 +552,13 @@ class StartFiles:
 
     def working_folder(self) -> Path:
         """The folder that Codex's texts name: the chosen one while it is a real folder, else the default CODEX_WORKDIR."""
-        chosen = self._working_folder_choice()["folder"]
-        return chosen if chosen is not None and self.is_plain_folder(chosen) else self._codex_workdir_const()
+        chosen = self._state.working_folder_choice["folder"]
+        return chosen if chosen is not None and self.is_plain_folder(chosen) else self._paths.codex_workdir
 
     def codex_workdir(self) -> str:
         """The folder each Codex process starts in: working_folder(), or CONFIG_ROOT when the default is not a real folder."""
         folder = self.working_folder()
-        return str(folder if self.is_plain_folder(folder) else self._config_root())
+        return str(folder if self.is_plain_folder(folder) else self._paths.config_root)
 
     def task_writable_roots(self) -> list[str]:
         """TASK_WRITABLE_ROOTS, and the chosen working folder at the end while it is a real folder.
@@ -601,16 +567,16 @@ class StartFiles:
         every command fail, so each turn calls this again.
         """
         folder = str(self.working_folder())
-        known = folder in self._task_writable_roots_base() or folder == str(self._codex_workdir_const())
+        known = folder in self._task_writable_roots_base() or folder == str(self._paths.codex_workdir)
         return [*self._task_writable_roots_base(), *([] if known else [folder])]
 
     def write_git_identity_defaults(self, options: dict[str, Any]) -> None:
         """Give Git a system-level fallback. Each checkout can still set its own name and email."""
         name = str(options.get("git_author_name") or "").strip() or "ChatGPT Codex"
         email = str(options.get("git_author_email") or "").strip() or "noreply@openai.com"
-        destination = self._data_root() / "codex-git-defaults"
+        destination = self._paths.data_root / "codex-git-defaults"
         # Let Git quote option values. Replace the complete file so a restart cannot leave half an identity.
-        with tempfile.TemporaryDirectory(dir=self._data_root()) as folder:
+        with tempfile.TemporaryDirectory(dir=self._paths.data_root) as folder:
             config = Path(folder) / "gitconfig"
             for key, value in (("include.path", "/etc/gitconfig"), ("user.name", name), ("user.email", email)):
                 subprocess.run(["git", "config", "--file", str(config), "--", key, value], check=True)
@@ -618,8 +584,8 @@ class StartFiles:
 
     def ensure_runtime_files(self) -> None:
         """Create the worker's folders, make an API token if there is none, and write Codex's config."""
-        self._codex_home().mkdir(parents=True, exist_ok=True)
-        self._data_root().mkdir(parents=True, exist_ok=True)
+        self._paths.codex_home.mkdir(parents=True, exist_ok=True)
+        self._paths.data_root.mkdir(parents=True, exist_ok=True)
         self.write_git_identity_defaults(self._read_options())
         # The folders of the Remote Control host's socket, before any chat can start: codex-bwrap hides only what exists.
         self._make_remote_host().prepare()
@@ -629,10 +595,10 @@ class StartFiles:
         # The GitHub sign-in's private folder: 0700, masked in every sandbox (codex-bwrap).
         self._github_service().store.ensure()
         # Earlier versions wrote new options to this name first; write_local_option now uses the private folder above.
-        self._options_path().with_suffix(".tmp").unlink(missing_ok=True)
+        self._paths.options_path.with_suffix(".tmp").unlink(missing_ok=True)
         if not self._api_token():
             self._set_api_token(secrets.token_urlsafe(32))
-        self._codex_config_path().write_text(self.runtime_config_text(), encoding="utf-8")
+        self._paths.codex_config_path.write_text(self.runtime_config_text(), encoding="utf-8")
 
     def runtime_config_text(self) -> str:
         """Return the config.toml of Codex for the options and the working folder of now."""
@@ -648,7 +614,7 @@ class StartFiles:
                 'web_search = "cached"',
                 # Enrollment is in Codex's SQLite state, not in the image or
                 # the transient local control socket. Pin it to durable data.
-                f'sqlite_home = {json.dumps(str(self._codex_home()))}',
+                f'sqlite_home = {json.dumps(str(self._paths.codex_home))}',
                 f"developer_instructions = {json.dumps(self._builtin_instructions(), ensure_ascii=False)}",
                 # The Remote Control host unloads a chat once every client let go of it, as the page's own process does
                 # (codex_host.UNLOAD_ARGS). Codex waits 60 seconds otherwise, and a chat would keep its old folder.

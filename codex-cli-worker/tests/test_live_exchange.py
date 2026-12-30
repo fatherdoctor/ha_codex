@@ -216,18 +216,18 @@ class LiveExchangeTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name in ["running_processes", "approval_sessions", "task_activity", "admin_cache"]:
-            self.stack.enter_context(patch.object(server, name, {}))
-        self.options = {**server.DEFAULT_OPTIONS, "local_docs": False, "task_timeout_seconds": 30,
+            self.stack.enter_context(patch.object(server.state, name, {}))
+        self.options = {**server.state.default_options, "local_docs": False, "task_timeout_seconds": 30,
                         "config_check": False, "auto_save_lovelace": False}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.stack.enter_context(patch.object(server.store, "task_dir", return_value=self.root / "tasks" / "task"))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.agents = self.root / "AGENTS.md"
         self.agents.write_text("House rules, version 1.\n", encoding="utf-8")
-        self.stack.enter_context(patch.object(server, "LEGACY_AGENTS_PATH", self.agents))
+        self.stack.enter_context(patch.object(server.paths, "legacy_agents_path", self.agents))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server.store, "save_index"))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
@@ -241,7 +241,7 @@ class LiveExchangeTests(unittest.TestCase):
         (self.root / "codex" / "auth.json").write_text("{}", encoding="utf-8")  # Signed in: invented content.
         self.host = server.make_live_codex(**LIMITS)
         self.addCleanup(self.host.close)
-        self.stack.enter_context(patch.object(server, "live_codex", self.host))
+        self.stack.enter_context(patch.object(server.state, "live_codex", self.host))
         self.spawned: list[LiveCodex] = []
         self.next_live = LiveCodex
         self.stack.enter_context(patch.object(server, "spawn_live_process", side_effect=self.spawn))
@@ -268,7 +268,7 @@ class LiveExchangeTests(unittest.TestCase):
         task_id for a chat other than the first one this class runs."""
         self.turn += 1
         turn_id = f"worker-turn-{self.turn}"
-        task = server.tasks.setdefault(task_id, {"task_id": task_id, "turns": []})
+        task = server.state.tasks.setdefault(task_id, {"task_id": task_id, "turns": []})
         task.update(status="queued", current_turn_id=turn_id, cancellation_requested=False)
         turn = {"turn_id": turn_id, "message": f"Message {self.turn}"}
         if model:
@@ -277,7 +277,7 @@ class LiveExchangeTests(unittest.TestCase):
                 turn["execution_settings"]["fast"] = fast
         task["turns"].append(turn)
         server.run_task(task_id, f"Message {self.turn}", session_id)
-        return dict(server.tasks[task_id])
+        return dict(server.state.tasks[task_id])
 
     def get(self, path: str) -> dict:
         """One authenticated GET of the page, as its json."""
@@ -308,7 +308,7 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(self.started_alone, [])
         self.assertIsNone(live.returncode, "the live process stays up after the exchange")
         self.assertEqual(self.host.live_chats(), ["task"])
-        self.assertNotIn("task", server.running_processes)
+        self.assertNotIn("task", server.state.running_processes)
 
     def test_remote_control_releases_threads(self):
         cases = (
@@ -321,12 +321,12 @@ class LiveExchangeTests(unittest.TestCase):
             remote = server.make_remote_host()
             remote.state_path = self.root / "remote_control.json"
             remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
-            with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
+            with self.subTest(label=label), patch.dict(server.state.tasks, clear=True), \
                     patch.object(server, "remote_control_supervisor", remote), \
                     patch.object(server, "begin_shared_handoff"):  # No host listens here; the page stays as it is.
                 self.host.close()
                 self.host = server.make_live_codex(**LIMITS)
-                server.live_codex = self.host
+                server.state.live_codex = self.host
                 self.addCleanup(self.host.close)
                 self.spawned.clear()
                 self.next_live = lambda: LiveCodex(refuse_unload=refuse_unload)
@@ -337,7 +337,7 @@ class LiveExchangeTests(unittest.TestCase):
                 if turn_on:
                     working_id = self.host.wake("working", {}, server.live_tool_programs())
                     try:
-                        with server.lock:
+                        with server.state.lock:
                             self.host.chat("working").turn_running = True
 
                         def start():
@@ -356,7 +356,7 @@ class LiveExchangeTests(unittest.TestCase):
                         self.assertEqual(self.host.live_chats(), ["working"])
                         self.assertNotEqual(working_id, session_id)
                     finally:
-                        with server.lock:
+                        with server.state.lock:
                             self.host.chat("working").turn_running = False
                 self.assertEqual(
                     [call["params"]["threadId"] for call in live.methods("thread/unsubscribe")],
@@ -393,7 +393,7 @@ class LiveExchangeTests(unittest.TestCase):
             def request_restart(self, reason):
                 pass
 
-        with patch.object(server, "helper_tracker", tracker), patch.object(server, "live_codex", FakeHost()):
+        with patch.object(server, "helper_tracker", tracker), patch.object(server.state, "live_codex", FakeHost()):
             server.release_live_chat("task")
             self.assertEqual(paused, [])  # The helper is still running: the chat stays loaded.
             tracker.settle("task")
@@ -495,7 +495,7 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual([call["params"]["threadId"] for call in live.methods("turn/interrupt")],
                          [live.methods("turn/start")[0]["params"]["threadId"]])
         self.assertEqual(tidied, [False], "one tidy, after the turn ended")
-        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertEqual(server.state.tasks["task"]["status"], "cancelled")
         self.assertIsNone(live.returncode, "the process stays up for the other chats")
         self.assertFalse(self.host.restart_due)
         self.assertEqual(self.host.live_chats(), ["task"])
@@ -525,7 +525,7 @@ class LiveExchangeTests(unittest.TestCase):
         runner.join(10)
         self.assertFalse(runner.is_alive())
         self.assertEqual([call["params"]["turnId"] for call in live.methods("turn/interrupt")], ["live-turn-1"])
-        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertEqual(server.state.tasks["task"]["status"], "cancelled")
         self.assertFalse(self.host.restart_due)
         self.assertEqual(len(self.spawned), 1, "the process stays up for the other chats")
 
@@ -541,8 +541,8 @@ class LiveExchangeTests(unittest.TestCase):
                 runner = threading.Thread(target=self.message, daemon=True)
                 runner.start()
                 self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
-                with server.lock:
-                    server.tasks["task"]["cancellation_requested"] = stopped_before
+                with server.state.lock:
+                    server.state.tasks["task"]["cancellation_requested"] = stopped_before
                 with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
                     response = self.stop()
                     runner.join(10)
@@ -561,7 +561,7 @@ class LiveExchangeTests(unittest.TestCase):
                 live = self.spawned[-1]
                 [(stopped_turn, stopped_thread)] = live.open_turns.items()
                 other_id = f"other-turn-{number}"
-                server.tasks["other"] = {"task_id": "other", "status": "queued", "current_turn_id": other_id,
+                server.state.tasks["other"] = {"task_id": "other", "status": "queued", "current_turn_id": other_id,
                                          "turns": [{"turn_id": other_id, "message": "Check the porch light"}]}
                 other = threading.Thread(target=server.run_task, args=("other", "Check the porch light"), daemon=True)
                 other.start()
@@ -589,12 +589,12 @@ class LiveExchangeTests(unittest.TestCase):
                 self.assertFalse(runner.is_alive() or other.is_alive())
                 self.assertIsNotNone(live.returncode, "the process was replaced once no other chat worked")
                 self.assertFalse(copy.exists(), "the secret copy is removed after the turn")
-                self.assertEqual(server.tasks["task"]["status"], "cancelled")
-                self.assertEqual(server.tasks["other"]["status"], "completed", server.tasks["other"].get("error"))
+                self.assertEqual(server.state.tasks["task"]["status"], "cancelled")
+                self.assertEqual(server.state.tasks["other"]["status"], "completed", server.state.tasks["other"].get("error"))
 
     def test_an_old_sign_in_refusal_in_the_log_is_not_about_a_new_sign_in(self):
         self.stack.enter_context(patch.dict(
-            server.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
+            server.state.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
         refusal = "workspace routing discovery unauthorized (401)"
         self.next_live = lambda: LiveCodex(
             crash_on_turn=True, error_lines=("invented failure: model gone" if self.spawned else refusal,))
@@ -798,7 +798,7 @@ class LiveExchangeTests(unittest.TestCase):
             self.spawned.clear()
             self.next_live = lambda: LiveCodex(hold=True, spawn_on_turn=True, refuse_interrupt=refuse_interrupt,
                                                interrupt_ends=False)
-            server.live_codex = self.host = server.make_live_codex(**LIMITS)
+            server.state.live_codex = self.host = server.make_live_codex(**LIMITS)
             self.addCleanup(self.host.close)
         runner = threading.Thread(target=self.message, kwargs={"task_id": task_id}, daemon=True)
         self.runners.append(runner)
@@ -849,15 +849,15 @@ class LiveExchangeTests(unittest.TestCase):
         status, body = self.press("running", child, self.helper_row("running")["revision"])
         self.assertEqual([row["status"] for rows in body["helpers"]["turns"].values() for row in rows], [STOPPING])
         self.assertEqual(self.helper_row("running")["status"], STOPPING)
-        self.assertEqual(server.tasks["running"]["status"], "running", "the chat's own run goes on")
-        self.assertFalse(server.approval_sessions["running"].finished.is_set(), "its permission requests stay open")
+        self.assertEqual(server.state.tasks["running"]["status"], "running", "the chat's own run goes on")
+        self.assertFalse(server.state.approval_sessions["running"].finished.is_set(), "its permission requests stay open")
         self.assertEqual(sorted(live.open_turns), ["live-child-turn-2", "live-turn-1", "live-turn-2"], "the others run")
         # The dispatch is not a result: the helper stays Stopping until Codex ends that turn as interrupted.
         live.open_turns.pop(turn, None)
         live.emit(method="turn/completed", params={"threadId": child, "turn": {"id": turn, "status": "interrupted"}})
         self.wait_for(lambda: self.helper_row("running")["status"] == STOPPED)
-        self.assertEqual(server.tasks["running"]["status"], "running")
-        self.assertEqual((server.tasks["beside"]["status"], self.helper_row("beside")["status"]), ("running", RUNNING))
+        self.assertEqual(server.state.tasks["running"]["status"], "running")
+        self.assertEqual((server.state.tasks["beside"]["status"], self.helper_row("beside")["status"]), ("running", RUNNING))
         return (status,), live.interrupts()
     def start_detached_helper(self, task_id: str) -> LiveCodex:
         """As start_one_helper, and then the message ends: its helper still runs, with no session on the chat."""
@@ -908,7 +908,7 @@ class LiveExchangeTests(unittest.TestCase):
     def stop_a_helper_absent_from_the_current_map(self) -> tuple[tuple, tuple]:
         live = self.start_one_helper("unmapped")
         child = live.children[0][0]
-        with server.lock:
+        with server.state.lock:
             self.host.chat("unmapped").child_turns.pop(child)
         status, _ = self.press("unmapped", child, self.helper_row("unmapped")["revision"])
         return (status,), live.interrupts()
@@ -975,12 +975,12 @@ class LiveExchangeTests(unittest.TestCase):
             (row,) = helpers["turns"]["worker-turn-1"]
             self.assertEqual((row["child_id"], row["status"], row["addressable"]), ("ded-child", ENDED, False))
         # Cancellation reap path settles remaining running rows once process exit is confirmed.
-        server.tasks["ded-cancel"] = {"task_id": "ded-cancel", "status": "running", "current_turn_id": "w-cancel"}
+        server.state.tasks["ded-cancel"] = {"task_id": "ded-cancel", "status": "running", "current_turn_id": "w-cancel"}
         server.helper_tracker.begin("ded-cancel", "w-cancel", sid)
         server.helper_tracker.note("item/completed", {"threadId": sid, "turnId": "p-c", "item": {
             "id": "s-c", "type": "collabAgentToolCall", "tool": "spawnAgent",
             "senderThreadId": sid, "receiverThreadIds": ["cancel-child"]}})
-        server.running_processes["ded-cancel"] = LiveCodex(hold=True)
+        server.state.running_processes["ded-cancel"] = LiveCodex(hold=True)
         resp = server.app.test_client().post("/tasks/ded-cancel/cancel",
                                              headers={"Authorization": f"Bearer {server.api_token()}"})
         self.assertEqual(resp.status_code, 200)

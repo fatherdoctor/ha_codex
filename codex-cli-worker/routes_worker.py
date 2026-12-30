@@ -17,6 +17,11 @@ from flask import Response, jsonify, request
 
 import scheduling
 import update_status
+import worker_constants
+from worker_constants import (
+    ADDON_SLUG_RE, INTEGRATION_CONTACT_SECONDS, SCHEDULING_MARKUP, SUPERVISOR_SELF_URL,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class WorkerRoutes:
@@ -25,29 +30,13 @@ class WorkerRoutes:
     def __init__(
         self,
         *,
+        paths: WorkerPaths,
+        state: WorkerState,
         require_auth: Callable[[], Callable[..., Any]],
-        web_root: Callable[[], Path],
-        scheduling_markup: Callable[[], Any],
-        integration_manifest_path: Callable[[], Path],
-        min_integration_version: Callable[[], str],
-        integration_contact_seconds: Callable[[], int],
-        integration_state: Callable[[], dict[str, float | None]],
         mailbox_gone: Callable[[], dict[str, Any]],
-        agents_path: Callable[[], Path],
-        starter_agents_path: Callable[[], Path],
-        supervisor_self_url: Callable[[], str],
-        addon_slug_re: Callable[[], Any],
-        get_addon_slug: Callable[[], str | None],
-        set_addon_slug: Callable[[str | None], None],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        message_queue: Callable[[], list[dict[str, Any]]],
-        auth_state: Callable[[], dict[str, Any]],
-        auth_lock: Callable[[], Any],
         account_access: Callable[[], Any],
         ha_docs: Callable[[], Any],
         github_service: Callable[[], Any],
-        interaction_logs: Callable[[], Any],
         time_module: Callable[[], Any],
         requests_module: Callable[[], Any],
         api_token: Callable[[], str],
@@ -85,29 +74,13 @@ class WorkerRoutes:
         addon_slug_fn: Callable[[], str | None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
+        self._paths = paths
+        self._state = state
         self._require_auth = require_auth
-        self._web_root = web_root
-        self._scheduling_markup = scheduling_markup
-        self._integration_manifest_path = integration_manifest_path
-        self._min_integration_version = min_integration_version
-        self._integration_contact_seconds = integration_contact_seconds
-        self._integration_state = integration_state
         self._mailbox_gone = mailbox_gone
-        self._agents_path = agents_path
-        self._starter_agents_path = starter_agents_path
-        self._supervisor_self_url = supervisor_self_url
-        self._addon_slug_re = addon_slug_re
-        self._get_addon_slug = get_addon_slug
-        self._set_addon_slug = set_addon_slug
-        self._tasks = tasks
-        self._lock = lock
-        self._message_queue = message_queue
-        self._auth_state = auth_state
-        self._auth_lock = auth_lock
         self._account_access = account_access
         self._ha_docs = ha_docs
         self._github_service = github_service
-        self._interaction_logs = interaction_logs
         self._time = time_module
         self._requests = requests_module
         self._api_token = api_token
@@ -180,7 +153,7 @@ class WorkerRoutes:
         A manifest that cannot be read, or that names no version, gives an empty string.
         """
         try:
-            manifest = json.loads(self._integration_manifest_path().read_text(encoding="utf-8"))
+            manifest = json.loads(self._paths.integration_manifest_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, NotADirectoryError):
             return None
         except (OSError, ValueError):
@@ -203,23 +176,23 @@ class WorkerRoutes:
         else:
             installed = self._version_tuple(version)
             now = self._time().monotonic()
-            seen = self._integration_state()["seen"]
-            if installed is not None and installed < self._version_tuple(self._min_integration_version()):
+            seen = self._state.integration_state["seen"]
+            if installed is not None and installed < self._version_tuple(worker_constants.MIN_INTEGRATION_VERSION):
                 state = "outdated"
-            elif seen is not None and now - seen < self._integration_contact_seconds():
+            elif seen is not None and now - seen < INTEGRATION_CONTACT_SECONDS:
                 state = "ok"
-            elif now - self._integration_state()["started"] < self._integration_contact_seconds():
+            elif now - self._state.integration_state["started"] < INTEGRATION_CONTACT_SECONDS:
                 state = "starting"
             else:
                 state = "not_connected"
-        return {"state": state, "version": version or "", "minimum_version": self._min_integration_version()}
+        return {"state": state, "version": version or "", "minimum_version": worker_constants.MIN_INTEGRATION_VERSION}
 
     def render_index(self) -> str:
         """Render the chat page."""
-        page = (self._web_root() / "index.html").read_text(encoding="utf-8")
+        page = (self._paths.web_root / "index.html").read_text(encoding="utf-8")
         if scheduling.SCHEDULED_RUNS:
             return page.replace("<!-- scheduling:begin -->", "").replace("<!-- scheduling:end -->", "")
-        return self._scheduling_markup().sub("", page)
+        return SCHEDULING_MARKUP.sub("", page)
 
     def index(self) -> Response:
         """Serve the page of the chat web UI."""
@@ -251,13 +224,13 @@ class WorkerRoutes:
         """
         self._refresh_usage_status_async(force=False)
         login = self._codex_login_status()
-        with self._lock():
-            task_values = sorted(self._tasks().values(), key=lambda task: task.get("updated_at") or task.get("created_at", ""))
+        with self._state.lock:
+            task_values = sorted(self._state.tasks.values(), key=lambda task: task.get("updated_at") or task.get("created_at", ""))
             latest = {key: copy.deepcopy(value) for key, value in task_values[-1].items()
                       if key not in ("turns", "token_usage")} if task_values else None
             if latest is not None and not self._is_ingress_request() and isinstance(latest.get("verification"), list):
                 latest["verification"] = [self._public_check(check) for check in latest["verification"]]
-            queued = len(self._message_queue())
+            queued = len(self._state.message_queue)
             working = self._working_chats_locked()
             active_count = len(working["active_task_ids"])
         return jsonify(
@@ -292,7 +265,7 @@ class WorkerRoutes:
         if limit is None:
             return
         try:
-            self._interaction_logs().configure(limit, persist=False)
+            self._state.interaction_logs.configure(limit, persist=False)
         except ValueError as exc:
             print(f"Ignoring interactions_to_keep: {exc}", flush=True)
 
@@ -301,7 +274,7 @@ class WorkerRoutes:
             admin, refusal = self._ingress_admin()
             if admin is None:
                 return jsonify({"ok": False, "error": refusal}), 403
-        return jsonify({"ok": True, "capacity": self._interaction_logs().capacity})
+        return jsonify({"ok": True, "capacity": self._state.interaction_logs.capacity})
 
     def export_interaction_logs(self) -> Response:
         """Download metadata only; no task histories, accounts or configuration are exported."""
@@ -310,7 +283,7 @@ class WorkerRoutes:
             if admin is None:
                 return jsonify({"ok": False, "error": refusal}), 403
         self._record_diagnostic("flush")
-        response = jsonify(self._interaction_logs().export())
+        response = jsonify(self._state.interaction_logs.export())
         response.headers["Content-Disposition"] = 'attachment; filename="codex-interactions.json"'
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -320,12 +293,12 @@ class WorkerRoutes:
         try:
             content = self._read_agents_file()
         except Exception as exc:
-            return jsonify({"ok": False, "error": str(exc), "path": str(self._agents_path())}), 500
+            return jsonify({"ok": False, "error": str(exc), "path": str(self._paths.agents_path)}), 500
         return jsonify(
             {
                 "ok": True,
-                "path": str(self._agents_path()),
-                "exists": self._agents_path().exists(),
+                "path": str(self._paths.agents_path),
+                "exists": self._paths.agents_path.exists(),
                 "content": content,
                 # Shown read-only above the editor; the editor never saves it into AGENTS.md.
                 "builtin": self._builtin_instructions(),
@@ -336,7 +309,7 @@ class WorkerRoutes:
     def get_starter_agents(self) -> Response:
         """Return the shipped starter text for the editor; this writes nothing."""
         try:
-            content = self._starter_agents_path().read_text(encoding="utf-8")
+            content = self._paths.starter_agents_path.read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
             return jsonify({"ok": False, "error": f"The starter text could not be read: {exc}"}), 500
         return jsonify({"ok": True, "content": content})
@@ -349,10 +322,10 @@ class WorkerRoutes:
         try:
             size = self._write_agents_file(str(payload.get("content") or ""))
         except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc), "path": str(self._agents_path())}), 400
+            return jsonify({"ok": False, "error": str(exc), "path": str(self._paths.agents_path)}), 400
         except Exception as exc:
-            return jsonify({"ok": False, "error": str(exc), "path": str(self._agents_path())}), 500
-        return jsonify({"ok": True, "path": str(self._agents_path()), "bytes": size})
+            return jsonify({"ok": False, "error": str(exc), "path": str(self._paths.agents_path)}), 500
+        return jsonify({"ok": True, "path": str(self._paths.agents_path), "bytes": size})
 
     def start_auth(self) -> Response:
         """Start the Codex sign-in flow and return its state; with "force" also when Codex is already logged in."""
@@ -372,8 +345,8 @@ class WorkerRoutes:
 
     def auth_qr(self) -> Response:
         """Return the QR code of the current sign-in link, or 404 when no sign-in is waiting."""
-        with self._auth_lock():
-            url = str(self._auth_state().get("verification_url") or "")
+        with self._state.auth_lock:
+            url = str(self._state.auth_state.get("verification_url") or "")
         if not url.startswith("https://"):
             return jsonify({"ok": False, "error": "no sign-in is waiting"}), 404
         response = Response(self._login_qr_svg(url), mimetype="image/svg+xml")
@@ -392,10 +365,10 @@ class WorkerRoutes:
         The page links to the app's Configuration tab at /config/app/<slug>/config, and the prefix differs from one
         install to the next. Only a successful answer is kept, so a later call tries Supervisor again.
         """
-        if self._get_addon_slug() is None:
+        if self._state.addon_slug is None:
             try:
                 info = self._requests().get(
-                    f"{self._supervisor_self_url()}/info",
+                    f"{SUPERVISOR_SELF_URL}/info",
                     headers={"Authorization": f"Bearer {self._ha_token()}"},
                     timeout=15,
                 )
@@ -403,9 +376,9 @@ class WorkerRoutes:
                 slug = info.json()["data"]["slug"]
             except (requests.RequestException, ValueError, KeyError, TypeError):
                 return None
-            if isinstance(slug, str) and self._addon_slug_re().fullmatch(slug):
-                self._set_addon_slug(slug)
-        return self._get_addon_slug()
+            if isinstance(slug, str) and ADDON_SLUG_RE.fullmatch(slug):
+                self._state.addon_slug = slug
+        return self._state.addon_slug
 
     def addon_configuration(self) -> Response:
         """Return the Home Assistant path of this app's Configuration tab, or null when Supervisor cannot say."""

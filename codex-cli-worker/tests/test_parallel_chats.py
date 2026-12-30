@@ -48,7 +48,7 @@ class ParallelChatTests(unittest.TestCase):
     join = commands.ChatCommandTests.join
 
     def setUp(self):
-        shipped = patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": SHIPPED_SIMULTANEOUS_CHATS})
+        shipped = patch.dict(server.state.default_options, {"simultaneous_chats": SHIPPED_SIMULTANEOUS_CHATS})
         shipped.start()  # Before the options are copied from the defaults.
         self.addCleanup(shipped.stop)
         commands.ChatCommandTests.setUp(self)  # The same isolated worker, with another stand-in for Codex.
@@ -76,7 +76,7 @@ class ParallelChatTests(unittest.TestCase):
 
     def open_turns(self, task_id: str) -> list[tuple[HeldCodex, str]]:
         """The turns of this chat that Codex has open: (the process, the turn's id)."""
-        session_id = server.tasks[task_id]["session_id"]
+        session_id = server.state.tasks[task_id]["session_id"]
         return [(process, turn_id) for process in list(self.processes)
                 for turn_id, thread_id in list(process.open_turns.items()) if thread_id == session_id]
 
@@ -93,7 +93,7 @@ class ParallelChatTests(unittest.TestCase):
         [(process, turn_id)] = self.open_turns(task_id)
         request = {"id": fields.pop("request_id")} if "request_id" in fields else {}
         process.emit(**request, method=method, params={
-            "threadId": server.tasks[task_id]["session_id"], "turnId": turn_id, **fields})
+            "threadId": server.state.tasks[task_id]["session_id"], "turnId": turn_id, **fields})
         return process
 
     def finish(self, task_id: str) -> None:
@@ -105,13 +105,13 @@ class ParallelChatTests(unittest.TestCase):
         [(process, turn_id)] = self.open_turns(task_id)
         del process.open_turns[turn_id]
         process.emit(method="turn/completed", params={
-            "threadId": server.tasks[task_id]["session_id"], "turn": {"id": turn_id, "status": "completed"}})
+            "threadId": server.state.tasks[task_id]["session_id"], "turn": {"id": turn_id, "status": "completed"}})
 
     def end(self, task_id: str) -> None:
         """End the open turn of this chat and wait until the chat no longer works."""
         self.finish(task_id)
         self.wait_for(lambda: task_id not in self.working(), f"the end of {task_id}")
-        self.assertEqual(server.tasks[task_id]["status"], "completed", server.tasks[task_id].get("error"))
+        self.assertEqual(server.state.tasks[task_id]["status"], "completed", server.state.tasks[task_id].get("error"))
 
     def drain(self) -> None:
         """End every turn, also of the messages that still wait."""
@@ -123,7 +123,7 @@ class ParallelChatTests(unittest.TestCase):
 
     def running(self) -> set[str]:
         """The messages that the working chats answer now."""
-        return {server.tasks[task_id]["turns"][-1]["message"] for task_id in self.working()}
+        return {server.state.tasks[task_id]["turns"][-1]["message"] for task_id in self.working()}
 
     def test_a_message_starts_when_its_chat_is_free_and_a_place_is_free(self):
         cases = (
@@ -179,7 +179,7 @@ class ParallelChatTests(unittest.TestCase):
         codex = self.emit(first, "item/commandExecution/requestApproval", request_id=PERMISSION_REQUEST,
                           itemId="command", command="curl https://example.test", cwd="/homeassistant",
                           availableDecisions=["accept", "cancel"])
-        self.wait_for(lambda: server.tasks[first].get("approvals"), "the permission card")
+        self.wait_for(lambda: server.state.tasks[first].get("approvals"), "the permission card")
         for task_id, other in ((first, second), (second, first)):
             self.wait_for(lambda: f"Reading for {task_id}." in json.dumps(self.get(f"/tasks/{task_id}/activity")["steps"]),
                           f"the step of {task_id}")
@@ -189,23 +189,23 @@ class ParallelChatTests(unittest.TestCase):
         other_codex = self.emit(second, "item/commandExecution/requestApproval", request_id=other_request,
                                 itemId="other-command", command="curl https://example.test", cwd="/homeassistant",
                                 availableDecisions=["accept", "cancel"])
-        self.wait_for(lambda: server.tasks[second].get("approvals"), "the other permission card")
-        [other_card] = server.tasks[second]["approvals"]
+        self.wait_for(lambda: server.state.tasks[second].get("approvals"), "the other permission card")
+        [other_card] = server.state.tasks[second]["approvals"]
         self.assertEqual(other_card["status"], "pending")
         answer = self.client.post(f"/tasks/{second}/approvals/{other_card['approval_id']}", json={
-            "decision": "allow", "turn_id": server.tasks[second]["current_turn_id"]}, **ingress_as())
+            "decision": "allow", "turn_id": server.state.tasks[second]["current_turn_id"]}, **ingress_as())
         self.assertEqual(answer.status_code, 200, answer.json)
         self.wait_for(lambda: other_request in other_codex.answers, "Codex gets the other decision")
         self.assertNotIn(PERMISSION_REQUEST, codex.answers)
         self.end(second)
         self.assertEqual(self.working(), [first])
-        [card] = server.tasks[first]["approvals"]
+        [card] = server.state.tasks[first]["approvals"]
         self.assertEqual(card["status"], "pending")
         for task_id in (first, second):
             self.assertEqual(list(server.copied_files(server.get_run_dir(task_id))), [f"{task_id}.yaml"])
 
         answer = self.client.post(f"/tasks/{first}/approvals/{card['approval_id']}", json={
-            "decision": "allow", "turn_id": server.tasks[first]["current_turn_id"]}, **ingress_as())
+            "decision": "allow", "turn_id": server.state.tasks[first]["current_turn_id"]}, **ingress_as())
         self.assertEqual(answer.status_code, 200, answer.json)
         self.wait_for(lambda: PERMISSION_REQUEST in codex.answers, "Codex gets the decision")
         self.end(first)
@@ -219,7 +219,7 @@ class ParallelChatTests(unittest.TestCase):
                 self.send(other)
                 self.assertEqual(self.post(f"/tasks/{stopped}/cancel", {}).status_code, 200)
                 self.wait_for(lambda: self.working() == [other], "only the other chat works")
-                self.assertEqual(server.tasks[stopped]["status"], "cancelled")
+                self.assertEqual(server.state.tasks[stopped]["status"], "cancelled")
                 self.assertEqual(len(self.open_turns(other)), 1)
                 self.end(other)
 

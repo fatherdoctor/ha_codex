@@ -14,7 +14,7 @@ class FollowupTests(unittest.TestCase):
 
     def exchange(self, operation='list_schedules', arguments=None):
         task='timezone-fixture'
-        server.tasks[task]={'status':'running','current_turn_id':'synthetic-turn'}
+        server.state.tasks[task]={'status':'running','current_turn_id':'synthetic-turn'}
         thread=fixtures.open_exchange(self, task)
         return task, {'operation':operation,'arguments':arguments or {},'thread_id':thread}
 
@@ -31,7 +31,7 @@ class FollowupTests(unittest.TestCase):
             try:outcomes.append(self.service.dispatch(payload))
             except Exception as exc:outcomes.append(exc)
         with patch.object(server.schedule_service.worker,'schedule_timezone',side_effect=REAL_TIMEZONE), \
-             patch.dict(server._schedule_timezone_cache,{'name':None,'until':0}), \
+             patch.dict(server.state.schedule_timezone_cache,{'name':None,'until':0}), \
              patch.object(server,'ha_token',return_value='synthetic-supervisor'), \
              patch.object(server.requests,'Session') as session:
             session.return_value.__enter__.return_value=client
@@ -39,8 +39,8 @@ class FollowupTests(unittest.TestCase):
             thread.start()
             try:
                 self.assertTrue(entered.wait(1),'Timezone refresh never started')
-                available=server.lock.acquire(timeout=.2)
-                if available:server.lock.release()
+                available=server.state.lock.acquire(timeout=.2)
+                if available:server.state.lock.release()
             finally:
                 release.set();thread.join(3)
             self.assertFalse(thread.is_alive())

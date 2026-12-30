@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -85,8 +86,8 @@ class ReplacedNameTests(unittest.TestCase):
         # Replaced QUEUE_MAX_MESSAGES refuses when queue reaches the replaced cap.
         with (
             server.app.app_context(),
-            patch.object(server, "QUEUE_MAX_MESSAGES", 1),
-            patch.object(server, "message_queue", full_queue),
+            patch.object(worker_constants, "QUEUE_MAX_MESSAGES", 1),
+            patch.object(server.state, "message_queue", full_queue),
         ):
             resp, code = server.enqueue_message(task_id, "Title", value, {"model": "default"}, [], new_chat=False)
             self.assertEqual(code, 409)
@@ -97,8 +98,8 @@ class ReplacedNameTests(unittest.TestCase):
         calls: list[str] = []
         with (
             server.app.app_context(),
-            patch.object(server, "QUEUE_MAX_MESSAGES", 5),
-            patch.object(server, "message_queue", empty_queue),
+            patch.object(worker_constants, "QUEUE_MAX_MESSAGES", 5),
+            patch.object(server.state, "message_queue", empty_queue),
             patch.object(server, "store_uploads", side_effect=lambda *_a: calls.append("store_uploads") or []),
             patch.object(server, "save_message_queue", side_effect=lambda: calls.append("save_message_queue")),
             patch.object(server, "start_next_queued", side_effect=lambda: calls.append("start_next_queued")),
@@ -128,11 +129,11 @@ class ReplacedNameTests(unittest.TestCase):
         started: list[tuple[str, str]] = []
         opened: list[str] = []
         with (
-            patch.dict(server.tasks, clear=True),
-            patch.object(server, "active_task_runners", set()),
-            patch.object(server, "message_queue", queue_list),
+            patch.dict(server.state.tasks, clear=True),
+            patch.object(server.state, "active_task_runners", set()),
+            patch.object(server.state, "message_queue", queue_list),
             patch.object(server, "full_locked", return_value=False),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+            patch.object(server, "read_options", return_value={**server.state.default_options}),
             patch.object(server, "open_task", side_effect=lambda tid, *_a: opened.append(tid)),
             patch.object(server, "sync_message_queue"),
             patch.object(server, "start_background_task", side_effect=lambda tid, msg: started.append((tid, msg))),
@@ -157,15 +158,15 @@ class ReplacedNameTests(unittest.TestCase):
                 "message": f"saved-{value}",
             }
             with (
-                patch.object(server, "MESSAGE_QUEUE_FILE", queue_file),
-                patch.object(server, "message_queue", [entry]),
+                patch.object(server.paths, "message_queue_file", queue_file),
+                patch.object(server.state, "message_queue", [entry]),
             ):
                 server.save_message_queue()
             reloaded: list[dict] = []
             with (
-                patch.object(server, "MESSAGE_QUEUE_FILE", queue_file),
-                patch.object(server, "message_queue", reloaded),
-                patch.dict(server.tasks, clear=True),
+                patch.object(server.paths, "message_queue_file", queue_file),
+                patch.object(server.state, "message_queue", reloaded),
+                patch.dict(server.state.tasks, clear=True),
             ):
                 server.load_message_queue()
                 self.assertEqual([item["message"] for item in reloaded], [f"saved-{value}"])
@@ -173,9 +174,9 @@ class ReplacedNameTests(unittest.TestCase):
             # delete_expired_chats uses replaced scheduled_chat_activity, DATA_ROOT, and delete_chat
             deleted_calls: list[str] = []
             with (
-                patch.object(server, "DATA_ROOT", root),
-                patch.dict(server.tasks, {task_id: {"task_id": task_id, "updated_at": "2020-01-01T00:00:00+00:00"}}, clear=True),
-                patch.object(server, "message_queue", []),
+                patch.object(server.paths, "data_root", root),
+                patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "updated_at": "2020-01-01T00:00:00+00:00"}}, clear=True),
+                patch.object(server.state, "message_queue", []),
                 patch.object(server, "scheduled_chat_activity", return_value={}),
                 patch.object(server, "chat_retention_days", return_value=7),
                 patch.object(server, "delete_chat", side_effect=lambda tid, _due: deleted_calls.append(tid) or ("deleted", "")),

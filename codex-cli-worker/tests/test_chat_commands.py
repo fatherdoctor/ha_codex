@@ -102,18 +102,18 @@ class ChatCommandTests(unittest.TestCase):
         self.threads: list[threading.Thread] = []
         value = "x" * 40
         self.headers = {AUTH_HEADER: f"Bearer {value}"}
-        self.options = {**server.DEFAULT_OPTIONS, "local_docs": False, "task_timeout_seconds": 30,
+        self.options = {**server.state.default_options, "local_docs": False, "task_timeout_seconds": 30,
                         "config_check": False, "auto_save_lovelace": False}
         enter = self.stack.enter_context
         enter(isolated_app_folders(server, self.root / "app"))
-        enter(patch.dict(server.tasks, clear=True))
+        enter(patch.dict(server.state.tasks, clear=True))
         enter(own_runners(server))
         for name, empty in (("running_processes", {}), ("approval_sessions", {}), ("task_activity", {}),
                             ("admin_cache", {}), ("message_queue", [])):
-            enter(patch.object(server, name, empty))
-        for name, path in (("TASK_STATE_FILE", "index.json"), ("MESSAGE_QUEUE_FILE", "queue.json"),
-                           ("ATTACHMENTS_ROOT", "uploads"), ("CODEX_HOME", "codex")):
-            enter(patch.object(server, name, self.root / path))
+            enter(patch.object(server.state, name, empty))
+        for name, path in (("task_state_file", "index.json"), ("message_queue_file", "queue.json"),
+                           ("attachments_root", "uploads"), ("codex_home", "codex")):
+            enter(patch.object(server.paths, name, self.root / path))
         enter(patch.object(server, "task_root", return_value=self.root / "tasks"))
         enter(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         enter(patch.object(server, "api_token", return_value=value))
@@ -126,7 +126,7 @@ class ChatCommandTests(unittest.TestCase):
         (self.root / "codex" / "auth.json").write_text("{}", encoding="utf-8")  # Signed in: invented content.
         self.host = server.make_live_codex(**live.LIMITS)
         self.addCleanup(self.host.close)
-        enter(patch.object(server, "live_codex", self.host))
+        enter(patch.object(server.state, "live_codex", self.host))
         enter(patch.object(server, "spawn_live_process", side_effect=lambda args, env: CommandCodex(self)))
         enter(patch.object(server.subprocess, "Popen", side_effect=lambda *args, **kwargs: CommandCodex(self)))
         start = server.start_background_task
@@ -141,9 +141,9 @@ class ChatCommandTests(unittest.TestCase):
 
     def chat(self) -> str:
         """Save a chat with one finished conversation and return its id."""
-        task_id, session_id = f"chat-{len(server.tasks) + 1}", str(uuid.uuid4())
+        task_id, session_id = f"chat-{len(server.state.tasks) + 1}", str(uuid.uuid4())
         (self.sessions / f"rollout-{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
-        server.tasks[task_id] = {"task_id": task_id, "title": "Invented chat", "prompt": "Check the porch light",
+        server.state.tasks[task_id] = {"task_id": task_id, "title": "Invented chat", "prompt": "Check the porch light",
                                  "status": "completed", "session_id": session_id, "turns": [],
                                  "created_at": server.utc_now()}
         return task_id
@@ -163,7 +163,7 @@ class ChatCommandTests(unittest.TestCase):
         response = self.post(f"/tasks/{task_id}/continue", {"message": message, **fields})
         self.assertEqual(response.status_code, 200, response.json)
         self.join()
-        return server.tasks[task_id]["turns"][-1]
+        return server.state.tasks[task_id]["turns"][-1]
 
     def started(self, since: int = 0) -> list[tuple[str, dict]]:
         """The requests that start a turn, with their fields."""
@@ -185,9 +185,9 @@ class ChatCommandTests(unittest.TestCase):
                     turn = self.send(task_id, message, command=command)
                     self.assertEqual((turn["status"], turn["summary"]), ("completed", answer), turn.get("error"))
                     self.assertEqual((turn["message"], turn["command"]), (message, command))
-                    session_id = server.tasks[task_id]["session_id"]
+                    session_id = server.state.tasks[task_id]["session_id"]
                     self.assertEqual(self.started(since), [(method, {**fields, "threadId": session_id})])
-                    self.assertNotIn("told_rules", server.tasks[task_id], "Codex read no message in this turn")
+                    self.assertNotIn("told_rules", server.state.tasks[task_id], "Codex read no message in this turn")
                     steps = self.client.get(f"/tasks/{task_id}/activity", headers=self.headers).json["steps"]
                     self.assertIn((server.COMMAND_STEPS[command], "done"),
                                   [(step["text"], step["status"]) for step in steps])
@@ -224,14 +224,14 @@ class ChatCommandTests(unittest.TestCase):
                 task_id, since = self.chat(), len(self.sent)
                 self.post(f"/tasks/{task_id}/continue", {"message": "/compact", "command": "compact"})
                 deadline = time.monotonic() + 10
-                while not getattr(server.approval_sessions.get(task_id), "turn_id", ""):
+                while not getattr(server.state.approval_sessions.get(task_id), "turn_id", ""):
                     self.assertLess(time.monotonic(), deadline, "the turn did not start")
                     time.sleep(0.02)
                 self.assertEqual(self.post(f"/tasks/{task_id}/cancel", {}).status_code, 200)
                 self.join()
                 self.assertEqual([item["params"] for item in self.sent[since:] if item.get("method") == "turn/interrupt"],
-                                 [{"threadId": server.tasks[task_id]["session_id"], "turnId": "live-turn-1"}])
-                self.assertEqual(server.tasks[task_id]["status"], "cancelled")
+                                 [{"threadId": server.state.tasks[task_id]["session_id"], "turnId": "live-turn-1"}])
+                self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
 
     def test_a_request_that_names_no_usable_command_is_refused(self):
         task_id = self.chat()
@@ -244,7 +244,7 @@ class ChatCommandTests(unittest.TestCase):
         ):
             with self.subTest(path=path, body=body):
                 self.assertEqual(self.post(path, body).status_code, 400)
-        self.assertEqual(list(server.tasks), [task_id])
+        self.assertEqual(list(server.state.tasks), [task_id])
         self.assertEqual(self.sent, [])
 
     def test_a_review_loads_the_chat_with_the_settings_of_now(self):
@@ -287,7 +287,7 @@ class ChatCommandTests(unittest.TestCase):
             with self.subTest(command=command, edited=edited):
                 self.options["codex_sandbox"] = "workspace-write"
                 task_id, since = self.chat(), len(self.sent)
-                server.active_task_runners.add("another-chat")
+                server.state.active_task_runners.add("another-chat")
                 waiting = self.post(f"/tasks/{task_id}/continue",
                                     {"message": f"/{command}", "command": command, "queue": True})
                 self.assertEqual(waiting.status_code, 202, waiting.json)
@@ -297,7 +297,7 @@ class ChatCommandTests(unittest.TestCase):
                 server.start_next_queued(release="another-chat")
                 self.join()
                 self.assertEqual([method for method, _ in self.started(since)], methods)
-                self.assertEqual(server.tasks[task_id]["status"], status)
+                self.assertEqual(server.state.tasks[task_id]["status"], status)
 
     # The status card -------------------------------------------------------------------------------------------
 
@@ -331,12 +331,12 @@ class ChatCommandTests(unittest.TestCase):
 
     def test_the_card_shows_what_the_chat_runs_on_and_asks_codex_nothing(self):
         task_id = self.chat()
-        server.tasks[task_id].update(permission_mode="auto-review", chat_settings={
+        server.state.tasks[task_id].update(permission_mode="auto-review", chat_settings={
             "model": "gpt-6.2-sol", "reasoning_effort": "xhigh", "fast": True})
         self.assertNotIn("Instructions", self.card(task_id))
-        server.AGENTS_PATH.write_text("House rules.\n", encoding="utf-8")
+        server.paths.agents_path.write_text("House rules.\n", encoding="utf-8")
         stale = {"models": None, "default": None, "read_at": None, "tried_at": None, "reading": False}
-        with patch.dict(server.model_list_state, stale), patch.object(server, "refresh_models") as read:
+        with patch.dict(server.state.model_list_state, stale), patch.object(server, "refresh_models") as read:
             rows = self.card(task_id)
         read.assert_not_called()
         self.assertEqual(self.sent, [])
@@ -344,13 +344,13 @@ class ChatCommandTests(unittest.TestCase):
                          {"Model": "GPT-6.2 Sol", "Thinking time": "Extra High", "Fast": "On",
                           "Permissions": "Approve for me"})
         self.assertEqual((rows["Working folder"], rows["Instructions"]),
-                         (server.codex_workdir(), str(server.AGENTS_PATH)))
+                         (server.codex_workdir(), str(server.paths.agents_path)))
 
     def test_the_card_shows_the_plan_or_why_it_cannot(self):
         task_id = self.chat()
-        with patch.dict(server.usage_state, {**server.usage_unavailable("signed_out")}):
+        with patch.dict(server.state.usage_state, {**server.usage_unavailable("signed_out")}):
             self.assertIn(server.USAGE_FAILURE_MESSAGES["signed_out"], self.card(task_id)["Your plan"])
-        with patch.dict(server.usage_state, {"status": "ok", "five_hour_percent": "62", "five_hour_reset": "17:22"}):
+        with patch.dict(server.state.usage_state, {"status": "ok", "five_hour_percent": "62", "five_hour_reset": "17:22"}):
             plan = self.card(task_id)["Your plan"]
         self.assertIn("62%", plan)
         self.assertIn("17:22", plan)

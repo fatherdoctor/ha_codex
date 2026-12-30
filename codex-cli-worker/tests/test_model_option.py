@@ -11,8 +11,8 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yaml"
 
 
 def server_levels() -> set[str]:
-    """The levels the worker knows, read from server.py's text so this test needs none of its imports."""
-    text = (CONFIG_PATH.parent / "server.py").read_text(encoding="utf-8")
+    """The levels the worker knows, read from worker_constants.py's text so this test needs none of its imports."""
+    text = (CONFIG_PATH.parent / "worker_constants.py").read_text(encoding="utf-8")
     return set(re.findall(r'"(\w+)"', re.search(r"^REASONING_EFFORTS = \{(.*)\}$", text, re.M).group(1)))
 
 

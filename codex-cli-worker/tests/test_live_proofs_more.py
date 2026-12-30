@@ -931,11 +931,11 @@ class RemoteControlCommands(RemoteControlFolder):
         media = self.root / "media"
         media.mkdir()
         # hass-mcp needs a Supervisor, so its option is off, as in worker_app_server_args.
-        options = {**server.DEFAULT_OPTIONS, "home_assistant_mcp": False}
+        options = {**server.state.default_options, "home_assistant_mcp": False}
         with (isolated_app_folders(server, self.root / "app"),
-              patch.multiple(server, CODEX_HOME=self.home, CODEX_CONFIG_PATH=self.home / "config.toml",
-                             MEDIA_ROOT=media, CODEX_WORKDIR=media / ".agents" / "codex",
-                             read_options=lambda: dict(options))):
+              patch.multiple(server.paths, codex_home=self.home, codex_config_path=self.home / "config.toml",
+                             media_root=media, codex_workdir=media / ".agents" / "codex"),
+              patch.object(server, "read_options", lambda: dict(options))):
             server.ensure_runtime_files()
             return server.terminal_launch()[2][1:]
 

@@ -24,12 +24,12 @@ class TerminalOutcomeResetTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "write_task_log"))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -41,14 +41,14 @@ class TerminalOutcomeResetTests(unittest.TestCase):
         self.client = server.app.test_client()
         self.headers = {"Authorization": "Bearer test-token"}
         self.session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        session_dir = server.CODEX_HOME / "sessions" / "2026" / "09" / "20"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
         session_dir.mkdir(parents=True)
         (session_dir / f"rollout-2026-09-20T01-00-00-{self.session_id}.jsonl").write_text("{}\n")
         response = self.client.post("/tasks", json={"prompt": "Edit the automation"}, headers=self.headers)
         self.task_id = response.json["task_id"]
         server.update_task(self.task_id, status="failed", session_id=self.session_id, summary="Bad edit",
                            completed_at=server.utc_now(), **self.STALE)
-        server.active_task_runners.discard(self.task_id)
+        server.state.active_task_runners.discard(self.task_id)
 
     def assert_reset(self, record):
         """The record carries an empty check and no recovery files."""
@@ -59,7 +59,7 @@ class TerminalOutcomeResetTests(unittest.TestCase):
         """A new turn starts with an empty check and no recovery files; the earlier turn keeps its own."""
         response = self.client.post(f"/tasks/{self.task_id}/continue", json={"message": "Try again"}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assert_reset(task)
         self.assert_reset(task["turns"][-1])
         self.assertEqual(task["turns"][0]["config_check"]["result"], "invalid")
@@ -67,20 +67,20 @@ class TerminalOutcomeResetTests(unittest.TestCase):
     def test_failed_launch_resets_and_reports_the_fields(self):
         """A failed launch clears the check and recovery files on the task, its turn, and the result event."""
         self.client.post(f"/tasks/{self.task_id}/continue", json={"message": "Try again"}, headers=self.headers)
-        server.tasks[self.task_id].update(self.STALE)
+        server.state.tasks[self.task_id].update(self.STALE)
         server.fail_task_launch(self.task_id, RuntimeError("no binary"))
-        self.assert_reset(server.tasks[self.task_id])
-        self.assert_reset(server.tasks[self.task_id]["turns"][-1])
+        self.assert_reset(server.state.tasks[self.task_id])
+        self.assert_reset(server.state.tasks[self.task_id]["turns"][-1])
         self.assert_reset(self.events[-1])
 
     def test_cancellation_resets_and_reports_the_fields(self):
         """A cancellation clears the check and recovery files on the task, its turn, and the result event."""
         self.client.post(f"/tasks/{self.task_id}/continue", json={"message": "Try again"}, headers=self.headers)
-        server.tasks[self.task_id].update(self.STALE)
+        server.state.tasks[self.task_id].update(self.STALE)
         ok, _proc, error = server.request_task_cancellation(self.task_id)
         self.assertTrue(ok, error)
-        self.assert_reset(server.tasks[self.task_id])
-        self.assert_reset(server.tasks[self.task_id]["turns"][-1])
+        self.assert_reset(server.state.tasks[self.task_id])
+        self.assert_reset(server.state.tasks[self.task_id]["turns"][-1])
         self.assertTrue(server.publish_cancelled_task_outcome(self.task_id))
         self.assert_reset(self.events[-1])
 

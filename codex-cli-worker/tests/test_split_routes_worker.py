@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -195,7 +196,7 @@ class ReplacedNameTests(unittest.TestCase):
                 patch.object(server, "remote_control_summary", return_value={"enabled": False, "state": value}),
                 patch.object(server, "usage_status_payload", return_value={"status": value}),
                 patch.object(server, "model_pin", return_value=value),
-                patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+                patch.object(server, "read_options", return_value={**server.state.default_options}),
             ):
                 body = client.get("/status", headers=headers).get_json()
                 self.assertEqual(body["integration"]["state"], value)
@@ -235,8 +236,8 @@ class ReplacedNameTests(unittest.TestCase):
             manifest = Path(temporary) / "manifest.json"
             manifest.write_text('{"version": "0.0.1"}', encoding="utf-8")
             with (
-                patch.object(server, "INTEGRATION_MANIFEST_PATH", manifest),
-                patch.object(server, "MIN_INTEGRATION_VERSION", "9.9.9"),
+                patch.object(server.paths, "integration_manifest_path", manifest),
+                patch.object(worker_constants, "MIN_INTEGRATION_VERSION", "9.9.9"),
             ):
                 self.assertEqual(server.integration_status()["state"], "outdated")
 

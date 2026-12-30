@@ -116,7 +116,7 @@ class RouteMapTests(unittest.TestCase):
         with (
             patch.object(server, "is_ingress_request", return_value=False),
             patch.object(server, "api_token", return_value=value),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+            patch.object(server, "read_options", return_value={**server.state.default_options}),
         ):
             # Token-allowed GET routes
             for path in ("/remote-control", "/full-access"):
@@ -156,7 +156,7 @@ class ReplacedNameTests(unittest.TestCase):
         )
         with (
             patch.object(server, "remote_control_supervisor", fake_supervisor),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+            patch.object(server, "read_options", return_value={**server.state.default_options}),
             patch.object(server, "is_ingress_request", return_value=True),
             patch.object(server, "ingress_admin", return_value=(None, "no")),
         ):
@@ -166,7 +166,7 @@ class ReplacedNameTests(unittest.TestCase):
 
         with (
             patch.object(server, "remote_control_supervisor", fake_supervisor),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS}),
+            patch.object(server, "read_options", return_value={**server.state.default_options}),
             patch.object(server, "is_ingress_request", return_value=True),
             patch.object(server, "ingress_admin", return_value=(admin, "")),
         ):
@@ -222,9 +222,9 @@ class ReplacedNameTests(unittest.TestCase):
         with (
             patch.object(server, "is_ingress_request", return_value=True),
             patch.object(server, "ingress_admin", return_value=(admin, "")),
-            patch.dict(server.tasks, {task_id: task_record}, clear=True),
-            patch.object(server, "active_task_runners", set()),
-            patch.object(server, "taken_back", set()),
+            patch.dict(server.state.tasks, {task_id: task_record}, clear=True),
+            patch.object(server.state, "active_task_runners", set()),
+            patch.object(server.state, "taken_back", set()),
             patch.object(server, "full_locked", return_value=False),
             patch.object(server, "remote_control_supervisor", rc_stop),
             patch.object(server, "hold_for_remote_stop"),
@@ -241,16 +241,16 @@ class ReplacedNameTests(unittest.TestCase):
             patch.object(server, "codex_workdir", return_value=f"/tmp/{value}"),
             patch.object(server, "CODEX_BINARY", f"codex-{value[:6]}"),
             patch.object(server, "relay_writable_roots_args", return_value=["--config", "ok"]),
-            patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS, "home_assistant_mcp": False}),
+            patch.object(server, "read_options", return_value={**server.state.default_options, "home_assistant_mcp": False}),
         ):
             env, workdir, cmd = server.terminal_launch()
             self.assertEqual(env, {"TEST_ENV": value})
             self.assertEqual(workdir, f"/tmp/{value}")
             self.assertEqual(cmd[0], f"codex-{value[:6]}")
 
-        # 6. Helper host_works reads replaced live_codex and host_listens
+        # 6. Helper host_works reads replaced live_codex on state and host_listens
         with (
-            patch.object(server, "live_codex", object()),
+            patch.object(server.state, "live_codex", object()),
             patch.object(server, "host_listens", return_value=False),
         ):
             self.assertFalse(server.host_works())

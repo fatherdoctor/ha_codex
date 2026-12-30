@@ -91,7 +91,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
     def test_replay_turn_records_timings_under_five_seconds_without_adding_readback(self):
         """Replay the two-turn light request with the page's own tools and a real approval."""
         task_id = self._create_chat("Turn on the office overhead light")
-        turn1_id = server.tasks[task_id]["current_turn_id"]
+        turn1_id = server.state.tasks[task_id]["current_turn_id"]
         exchange_info_results: list[dict] = []
         writes: list[tuple[str, dict]] = []
         ticks = itertools.count()
@@ -141,7 +141,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
                 server.run_task(task_id, "Turn on the office overhead light")
             self._finish_exchange(task_id)
 
-            self.assertEqual(server.tasks[task_id]["status"], "waiting_for_input")
+            self.assertEqual(server.state.tasks[task_id]["status"], "waiting_for_input")
             self.assertEqual(len(exchange_info_results), 1)
             self.assertEqual(exchange_info_results[0]["status"], "observed")
             turn1_activity = server.load_stored_activity(task_id, turn1_id)
@@ -153,7 +153,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
 
             # Turn 2: confirm and approve the write tool without calling exchange_info again.
             self._queue_reply(task_id, "Yes", route="reply")
-            turn2_id = server.tasks[task_id]["current_turn_id"]
+            turn2_id = server.state.tasks[task_id]["current_turn_id"]
             admin_id = "a" * 32
             ha_users = [{"id": admin_id, "name": "Test Admin", "is_active": True,
                          "system_generated": False, "group_ids": ["system-admin"]}]
@@ -163,7 +163,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
             }
             with (
                 patch.object(server, "lookup_ha_users", return_value=ha_users),
-                patch.object(server, "admin_cache", {}),
+                patch.object(server.state, "admin_cache", {}),
                 patch.object(server.subprocess, "Popen", return_value=turn2_stub),
             ):
                 runner = threading.Thread(
@@ -175,7 +175,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
                     deadline = time.monotonic() + 5
                     approval_id = ""
                     while time.monotonic() < deadline:
-                        approvals = server.tasks[task_id].get("approvals") or []
+                        approvals = server.state.tasks[task_id].get("approvals") or []
                         pending = [item for item in approvals if item.get("status") == "pending"]
                         if pending:
                             approval_id = pending[0]["approval_id"]
@@ -201,8 +201,8 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
         # exchange_info was built once and invoked once for the entire session.
         self.assertEqual(info_spy.call_count, 1)
         self.assertEqual(writes, [("/api/services/light/turn_on", {"entity_id": "light.office_overhead"})])
-        self.assertEqual(server.tasks[task_id]["status"], "completed")
-        self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
+        self.assertEqual(server.state.tasks[task_id]["status"], "completed")
+        self.assertEqual(server.state.tasks[task_id]["summary"], "**The office overhead light is on.**")
 
         turn2_activity = server.load_stored_activity(task_id, turn2_id)
         self.assertIsNotNone(turn2_activity)

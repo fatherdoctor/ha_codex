@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import worker_constants
 
 
 LONG_AGO = 10 * server.INTEGRATION_CONTACT_SECONDS
@@ -24,17 +25,17 @@ class IntegrationStatusTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.manifest = root / "custom_components" / "codex_cli" / "manifest.json"
-        self.stack.enter_context(patch.object(server, "INTEGRATION_MANIFEST_PATH", self.manifest))
+        self.stack.enter_context(patch.object(server.paths, "integration_manifest_path", self.manifest))
         # The chat page reads the schedule store under DATA_ROOT; keep it off the real /data.
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", root / "data"))
         self.stack.enter_context(
-            patch.dict(server.integration_state, {"started": time.monotonic() - LONG_AGO, "seen": None})
+            patch.dict(server.state.integration_state, {"started": time.monotonic() - LONG_AGO, "seen": None})
         )
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
         self.client = server.app.test_client()
 
-    def install(self, version=server.MIN_INTEGRATION_VERSION, text=None):
+    def install(self, version=worker_constants.MIN_INTEGRATION_VERSION, text=None):
         """Write the integration's manifest with the given version, or with the given text as it is."""
         self.manifest.parent.mkdir(parents=True, exist_ok=True)
         self.manifest.write_text(
@@ -43,7 +44,7 @@ class IntegrationStatusTests(unittest.TestCase):
 
     def called(self, seconds_ago=0.0):
         """Record a call from the integration the given number of seconds ago."""
-        server.integration_state["seen"] = time.monotonic() - seconds_ago
+        server.state.integration_state["seen"] = time.monotonic() - seconds_ago
 
     def state(self):
         """Return the state the worker reports for the integration."""
@@ -51,10 +52,10 @@ class IntegrationStatusTests(unittest.TestCase):
 
     def test_without_the_files_the_integration_is_not_installed(self):
         """No manifest in /homeassistant means not installed, right away, even while the worker is still starting."""
-        server.integration_state["started"] = time.monotonic()
+        server.state.integration_state["started"] = time.monotonic()
         self.assertEqual(
             server.integration_status(),
-            {"state": "not_installed", "version": "", "minimum_version": server.MIN_INTEGRATION_VERSION},
+            {"state": "not_installed", "version": "", "minimum_version": worker_constants.MIN_INTEGRATION_VERSION},
         )
         # A folder without a manifest is not an installed integration either.
         self.manifest.parent.mkdir(parents=True)
@@ -68,8 +69,8 @@ class IntegrationStatusTests(unittest.TestCase):
             server.integration_status(),
             {
                 "state": "ok",
-                "version": server.MIN_INTEGRATION_VERSION,
-                "minimum_version": server.MIN_INTEGRATION_VERSION,
+                "version": worker_constants.MIN_INTEGRATION_VERSION,
+                "minimum_version": worker_constants.MIN_INTEGRATION_VERSION,
             },
         )
 
@@ -85,15 +86,15 @@ class IntegrationStatusTests(unittest.TestCase):
     def test_a_worker_that_just_started_waits_for_the_integration(self):
         """Right after the worker starts, a missing call is not reported yet: the integration may still be finding it."""
         self.install()
-        server.integration_state["started"] = time.monotonic() - (server.INTEGRATION_CONTACT_SECONDS - 5)
+        server.state.integration_state["started"] = time.monotonic() - (server.INTEGRATION_CONTACT_SECONDS - 5)
         self.assertEqual(self.state(), "starting")
-        server.integration_state["started"] = time.monotonic() - (server.INTEGRATION_CONTACT_SECONDS + 5)
+        server.state.integration_state["started"] = time.monotonic() - (server.INTEGRATION_CONTACT_SECONDS + 5)
         self.assertEqual(self.state(), "not_connected")
 
     def test_an_integration_older_than_the_minimum_is_outdated(self):
         """A version below the minimum is outdated even while the integration calls; versions compare as numbers."""
         self.called()
-        with patch.object(server, "MIN_INTEGRATION_VERSION", "0.1.69"):
+        with patch.object(worker_constants, "MIN_INTEGRATION_VERSION", "0.1.69"):
             for version, expected in (
                 ("0.1.68", "outdated"),
                 ("0.0.99", "outdated"),
@@ -116,7 +117,7 @@ class IntegrationStatusTests(unittest.TestCase):
         """An old integration that does not call is outdated: updating it comes first."""
         self.install("0.0.1")
         self.assertEqual(self.state(), "outdated")
-        server.integration_state["started"] = time.monotonic()
+        server.state.integration_state["started"] = time.monotonic()
         self.assertEqual(self.state(), "outdated")
 
     def test_a_version_that_cannot_be_read_is_not_outdated(self):
@@ -132,7 +133,7 @@ class IntegrationStatusTests(unittest.TestCase):
         ):
             with self.subTest(manifest=text):
                 self.install(text=text)
-                server.integration_state["seen"] = None
+                server.state.integration_state["seen"] = None
                 self.assertEqual(self.state(), "not_connected")
                 self.called()
                 self.assertEqual(self.state(), "ok")
@@ -143,7 +144,7 @@ class IntegrationStatusTests(unittest.TestCase):
         self.assertEqual(server.version_tuple(" 2026.10.1\n"), (2026, 10, 1))
         self.assertEqual(server.version_tuple("7"), (7,))
         # The comparison relies on the worker's own minimum being one.
-        self.assertIsNotNone(server.version_tuple(server.MIN_INTEGRATION_VERSION))
+        self.assertIsNotNone(server.version_tuple(worker_constants.MIN_INTEGRATION_VERSION))
         # The last text value is made of digits from another script.
         for value in ("", "0.1.", ".1", "0..1", "0.1.70b1", "v0.1.70", "0.1.70-dev", "٠.١", None, 70, ["0.1.70"]):
             with self.subTest(value=value):
@@ -159,11 +160,11 @@ class IntegrationStatusTests(unittest.TestCase):
         response = self.client.get("/status", **ingress)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["integration"]["state"], "not_connected")
-        self.assertIsNone(server.integration_state["seen"])
+        self.assertIsNone(server.state.integration_state["seen"])
 
         # A wrong token is refused and does not count either.
         self.assertEqual(self.client.get("/status", headers={"Authorization": "Bearer wrong"}).status_code, 401)
-        self.assertIsNone(server.integration_state["seen"])
+        self.assertIsNone(server.state.integration_state["seen"])
 
         # The integration's own call counts, and the web UI sees it on its next read.
         response = self.client.get("/status", headers={"Authorization": "Bearer test-token"})
@@ -173,7 +174,7 @@ class IntegrationStatusTests(unittest.TestCase):
     def test_any_authenticated_route_counts_as_a_call(self):
         """The integration is in touch whichever route it calls, such as listing tasks for an action."""
         self.install()
-        with patch.dict(server.tasks, {}, clear=True):
+        with patch.dict(server.state.tasks, {}, clear=True):
             self.assertEqual(self.client.get("/tasks", headers={"Authorization": "Bearer test-token"}).status_code, 200)
         self.assertEqual(self.state(), "ok")
 

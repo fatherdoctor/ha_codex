@@ -142,7 +142,7 @@ class ReplacedNameTests(unittest.TestCase):
 
         No background read starts: the list is read here, in this test.
         """
-        with (patch.dict(server.model_list_state, EMPTY_LIST, clear=True),
+        with (patch.dict(server.state.model_list_state, EMPTY_LIST, clear=True),
               patch.object(server.threading, "Thread")):
             server.refresh_models()
             return server.chat_models()
@@ -182,7 +182,7 @@ class UsageStateTests(unittest.TestCase):
     """The usage state stays in server.py, and what the moved status shows is what it holds at the moment of the call."""
 
     def test_a_change_of_the_usage_state_shows_in_the_status(self):
-        """Each row changes server.usage_state and expects the status of the moved code to show it, and to leave
+        """Each row changes server.state.usage_state and expects the status of the moved code to show it, and to leave
         out what it must not.
         """
         cases = (
@@ -194,7 +194,7 @@ class UsageStateTests(unittest.TestCase):
             ("a field of the worker's own", {"_refreshing": True}, {}, ("_refreshing",)),
         )
         for label, changes, expected, absent in cases:
-            with self.subTest(case=label), patch.dict(server.usage_state, changes, clear=True):
+            with self.subTest(case=label), patch.dict(server.state.usage_state, changes, clear=True):
                 payload = server.usage_status_payload()
                 for key, value in expected.items():
                     self.assertEqual(payload.get(key), value, key)
@@ -217,7 +217,7 @@ class RetiredModelTests(unittest.TestCase):
         )
         for label, model, efforts, fast in cases:
             with (self.subTest(case=label),
-                  patch.dict(server.model_list_state, dict(EMPTY_LIST, tried_at=time.monotonic()), clear=True),
+                  patch.dict(server.state.model_list_state, dict(EMPTY_LIST, tried_at=time.monotonic()), clear=True),
                   patch.object(server.threading, "Thread") as thread):
                 self.assertEqual(server.model_efforts(model), efforts)
                 self.assertIs(server.model_fast(model), fast)
@@ -301,19 +301,19 @@ class LiveListTests(unittest.TestCase):
         )
         for label, state, wait, as_is, reading_after, what, expected in cases:
             with self.subTest(case=label), ExitStack() as stack:
-                stack.enter_context(patch.dict(server.model_list_state, state, clear=True))
+                stack.enter_context(patch.dict(server.state.model_list_state, state, clear=True))
                 thread = stack.enter_context(patch.object(server.threading, "Thread"))
                 stack.enter_context(patch.object(server, "codex_binary_path", return_value="synthetic-codex"))
                 reads: list[str] = []
                 stack.enter_context(patch.object(server, "read_codex_models",
                                                  lambda codex: reads.append(codex) or [entry()]))
-                token = server.model_list_as_is.set(as_is)
+                token = server.state.model_list_as_is.set(as_is)
                 try:
                     answer = server.live_models(wait)
                 finally:
-                    server.model_list_as_is.reset(token)
+                    server.state.model_list_as_is.reset(token)
                 self.assertEqual(answer, expected)
-                self.assertIs(server.model_list_state["reading"], reading_after)
+                self.assertIs(server.state.model_list_state["reading"], reading_after)
                 if what == "starts one read":
                     thread.assert_called_once()
                 else:

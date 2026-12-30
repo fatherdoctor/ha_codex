@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -77,7 +78,7 @@ class ReplacedNameTests(unittest.TestCase):
 
             cases = (
                 # label, the replacements, the call, the expected answer
-                ("the uploads folder", (("ATTACHMENTS_ROOT", root / "elsewhere"),),
+                ("the uploads folder", (("attachments_root", root / "elsewhere"),),
                  lambda: server.upload_dir("chat", "turn"),
                  root / "elsewhere" / "chat" / "turn"),
                 ("the image size limit, a picture over it", (("ATTACHMENT_MAX_BYTES", len(PICTURE) - 1),),
@@ -86,7 +87,7 @@ class ReplacedNameTests(unittest.TestCase):
                 ("the image size limit, a picture under it", (("ATTACHMENT_MAX_BYTES", len(PICTURE) * 4),),
                  lambda: stored_as_bytes(server._write_attachment_file("chat", PICTURE, folder=root / "under")),
                  ("image/png", PICTURE)),
-                ("the document writer", (("ATTACHMENTS_ROOT", root / "uploads"),
+                ("the document writer", (("attachments_root", root / "uploads"),
                                          ("_write_uploaded_document", fake_document)),
                  lambda: [{key: record[key] for key in ("attachment_id", "kind", "name", "mime_type", "store", "path")}
                           for record in server.store_uploads("chat", "turn", [("notes.txt", b"hello")])],
@@ -96,7 +97,13 @@ class ReplacedNameTests(unittest.TestCase):
             for label, replacements, call, expected in cases:
                 with self.subTest(case=label), ExitStack() as stack:
                     for name, replacement in replacements:
-                        stack.enter_context(patch.object(server, name, replacement))
+                        if name == "ATTACHMENT_MAX_BYTES":
+                            target = worker_constants
+                        elif name == "attachments_root":
+                            target = server.paths
+                        else:
+                            target = server
+                        stack.enter_context(patch.object(target, name, replacement))
                     self.assertEqual(call(), expected)
 
 
@@ -109,12 +116,12 @@ class MovedCodeTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.root / "config"))
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", self.root / "data"))
-        self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
-        self.stack.enter_context(patch.object(server, "CODEX_WORKDIR", self.root / "workdir"))
-        self.rollout = (server.CODEX_HOME / "sessions" / "2026" / "09" / "22"
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.root / "config"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "attachments_root", self.root / "chat_uploads"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "codex_workdir", self.root / "workdir"))
+        self.rollout = (server.paths.codex_home / "sessions" / "2026" / "09" / "22"
                         / f"rollout-2026-09-22T12-20-55-{SESSION_ID}.jsonl")
         self.rollout.parent.mkdir(parents=True)
         self.rollout.write_text("", encoding="utf-8")
@@ -167,7 +174,7 @@ class MovedCodeTests(unittest.TestCase):
 
     def test_cleanup_removes_only_the_older_files(self):
         """Cleanup removes the files older than the keep days and leaves the newer ones and the folders."""
-        folder = server.ATTACHMENTS_ROOT / "chat" / "turn"
+        folder = server.paths.attachments_root / "chat" / "turn"
         folder.mkdir(parents=True)
         old = folder / "old.png"
         new = folder / "new.png"
@@ -176,7 +183,7 @@ class MovedCodeTests(unittest.TestCase):
         now = 1_000_000_000.0
         os.utime(old, (now - 8 * 86400, now - 8 * 86400))
         os.utime(new, (now - 3600, now - 3600))
-        with patch.object(server, "ATTACHMENT_KEEP_DAYS", 7):
+        with patch.object(worker_constants, "ATTACHMENT_KEEP_DAYS", 7):
             removed = server.cleanup_attachments(now=now)
         self.assertEqual(removed, 1)
         self.assertFalse(old.exists())
@@ -195,7 +202,7 @@ class MovedCodeTests(unittest.TestCase):
         """With one picture allowed per turn, two generated pictures store only the first."""
         with self.rollout.open("a", encoding="utf-8") as handle:
             handle.write(self.rollout_line("exec-1", PICTURE) + self.rollout_line("exec-2", PICTURE))
-        with patch.object(server, "ATTACHMENTS_PER_TURN_MAX", 1):
+        with patch.object(worker_constants, "ATTACHMENTS_PER_TURN_MAX", 1):
             attachments = server.collect_generated_images("chat", SESSION_ID, set(), (2, 0))
         self.assertEqual(len(attachments), 1)
         self.assertEqual(attachments[0]["generation_id"], "exec-1")

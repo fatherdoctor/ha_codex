@@ -153,7 +153,7 @@ class ReplacedNameTests(unittest.TestCase):
 
         with ExitStack() as stack:
             stack.enter_context(patch.object(server, "task_options", lambda _tid: {"codex_sandbox": "read-only"}))
-            stack.enter_context(patch.object(server, "tasks", {f"t-{value}": {"permission_mode": "auto-review"}}))
+            stack.enter_context(patch.object(server.state, "tasks", {f"t-{value}": {"permission_mode": "auto-review"}}))
             settings = server.task_mode_settings(f"t-{value}")
         self.assertEqual(settings["sandbox"], "read-only")
         self.assertEqual(settings["approvals_reviewer"], "auto_review")
@@ -161,7 +161,7 @@ class ReplacedNameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             data_dir = Path(temporary)
             with ExitStack() as stack:
-                stack.enter_context(patch.object(server, "DATA_ROOT", data_dir))
+                stack.enter_context(patch.object(server.paths, "data_root", data_dir))
                 server.remember_chat_settings({"model": None, "reasoning_effort": "high", "fast": True}, "auto-review")
             self.assertEqual(
                 (data_dir / server.LAST_CHAT_SETTINGS_NAME).is_file(),

@@ -88,7 +88,7 @@ class LaunchParityTests(unittest.TestCase):
             stack.enter_context(isolated_app_folders(server, temp))
             for name, value in replaced.items():
                 if name == "tasks":
-                    stack.enter_context(patch.dict(server.tasks, value, clear=True))
+                    stack.enter_context(patch.dict(server.state.tasks, value, clear=True))
                 else:
                     stack.enter_context(patch.object(server, name, return_value=value))
             for name in quiet:
@@ -119,7 +119,7 @@ class WorkerGateTests(unittest.TestCase):
     """The data socket serves a scheduled run's exchange_info under the same conditions as a page chat's."""
 
     def setUp(self):
-        patcher = patch.dict(server.tasks, {"run": scheduled_task(task_id="run", current_turn_id="turn")}, clear=True)
+        patcher = patch.dict(server.state.tasks, {"run": scheduled_task(task_id="run", current_turn_id="turn")}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         server.ha_data.begin("run")
@@ -147,7 +147,7 @@ class WorkerGateTests(unittest.TestCase):
         self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
     def test_a_cancelled_scheduled_run_reads_nothing(self):
-        server.tasks["run"]["cancellation_requested"] = True
+        server.state.tasks["run"]["cancellation_requested"] = True
         self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
 
@@ -161,7 +161,7 @@ class ModeTestCase(unittest.TestCase):
     def session_arguments(self, task, app_options=None):
         """Return the named arguments create_approval_session gives the session of this task."""
         process = type("Process", (), {"stdin": Mock(), "poll": lambda _: None})()
-        with patch.dict(server.tasks, {"t": task}, clear=True), \
+        with patch.dict(server.state.tasks, {"t": task}, clear=True), \
                 patch.object(server, "read_options", return_value=app_options or {}), \
                 patch.object(server, "AppServerSession") as session:
             server.create_approval_session("t", process, "Turn off the kitchen light", self.root / "final", None, {},
@@ -439,7 +439,7 @@ class StoppedEarlyTests(unittest.TestCase):
 
     def setUp(self):
         whole_runs.RunTests.setUp(self)
-        server.tasks.clear()
+        server.state.tasks.clear()
         worker = server.schedule_service.worker
         for target, name, value in (
                 (scheduling, "SCHEDULED_RUNS", True), (worker, "schedule_timezone", lambda: "UTC"),
@@ -450,16 +450,16 @@ class StoppedEarlyTests(unittest.TestCase):
         engine = server.schedule_service.engine()
         engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
         engine.tick(NOW + 3601)
-        (task_id, task), = server.tasks.items()
+        (task_id, task), = server.state.tasks.items()
         # Codex ends with a question; with a refused step that must not leave the run waiting either.
         codex = AskingAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
             "status": "needs_input", "summary": "Three steps are left.", "question": "Shall I do them?", "details": ""})
         with patch.object(server.subprocess, "Popen", return_value=codex):
             server.run_task(task_id, task["prompt"])
-        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        server.state.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
         engine.tick(NOW + 7300)
 
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual(task["status"], "completed")
         steps = task["turns"][0]["needs_yes"]
         self.assertEqual([step["approval_id"] for step in steps], [item["approval_id"] for item in task["approvals"]])
@@ -478,7 +478,7 @@ class StoppedEarlyTests(unittest.TestCase):
         engine = server.schedule_service.engine()
         engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
         engine.tick(NOW + 3601)
-        (task_id, task), = server.tasks.items()
+        (task_id, task), = server.state.tasks.items()
         question = "Which door shall I check?"
         codex = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
             "status": "completed", "summary": "Two doors are open.", "question": "", "details": ""}, items=[{
@@ -486,10 +486,10 @@ class StoppedEarlyTests(unittest.TestCase):
                 "status": "completed", "arguments": {"question": question, "choices": ["Front", "Back"]}}])
         with patch.object(server.subprocess, "Popen", return_value=codex):
             server.run_task(task_id, task["prompt"])
-        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        server.state.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
         engine.tick(NOW + 7300)
 
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual((task["status"], task["question"], task["choices"]), ("completed", "", []))
         self.assertIn(question, task["details"])  # The chat shows it as text.
         runs = {run["task_id"]: run["status"] for run in engine.store.runs()}
@@ -507,11 +507,11 @@ class StoppedEarlyTests(unittest.TestCase):
         for now, switch, expected in ((NOW + 3601, False, "default"), (NOW + 7300, True, "full-access")):
             with self.subTest(switch=switch), patch.object(server.full_access, "is_on", return_value=switch):
                 engine.tick(now)
-                (task_id,) = [key for key, task in server.tasks.items() if task["status"] == "queued"]
+                (task_id,) = [key for key, task in server.state.tasks.items() if task["status"] == "queued"]
                 self.assertEqual(server.task_mode_settings(task_id), policy.MODES[expected])
                 self.assertEqual(engine.store.schedules()[0]["mode"], "full-access")
                 server.update_task(task_id, status="completed")
-                server.active_task_runners.discard(task_id)
+                server.state.active_task_runners.discard(task_id)
 
 
 class KeptDifferenceTests(ModeTestCase):
@@ -543,7 +543,7 @@ class KeptDifferenceTests(ModeTestCase):
     def test_a_scheduled_runs_question_sends_a_notice_that_waits_for_no_answer(self):
         """A page chat's question waits, with its choices (notify_question). A run has ended: one plain notice."""
         for name, task, waits in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
-            with self.subTest(task=name), patch.dict(server.tasks, {"t": task}, clear=True), \
+            with self.subTest(task=name), patch.dict(server.state.tasks, {"t": task}, clear=True), \
                     patch.object(server, "schedule_name", return_value="Evening check"), \
                     patch.object(server, "notify") as notice, patch.object(server, "notify_question") as question:
                 server.notify_task_outcome("t", "needs_input", "", question="Which door?", choices=["Front", "Back"])

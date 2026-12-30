@@ -25,7 +25,7 @@ class AddonConfigurationLink(unittest.TestCase):
     """GET /addon-configuration gives the path of this app's Configuration tab, built from Supervisor's slug."""
 
     def setUp(self):
-        patcher = patch.object(server, "_addon_slug", None)
+        patcher = patch.object(server.state, "addon_slug", None)
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("api_token", "tok"), ("ha_token", "synthetic-supervisor")):

@@ -123,30 +123,30 @@ def main():
         root = Path(temp)
         # Scheduled runs are on; a test of the pages without them starts the fixture with CODEX_FIXTURE_SCHEDULED_RUNS=0.
         server.scheduling.SCHEDULED_RUNS = os.environ.get("CODEX_FIXTURE_SCHEDULED_RUNS") != "0"
-        server.DATA_ROOT = root
+        server.paths.data_root = root
         # Never start a Codex program that this computer has.
         server.CODEX_BINARY = str(root / "no-codex")
-        server.CONFIG_ROOT = root
+        server.paths.config_root = root
         # These were fixed from /data when the module loaded, so point them at the temporary folder too.
-        server.ATTACHMENTS_ROOT = root / "chat_uploads"
+        server.paths.attachments_root = root / "chat_uploads"
         # Full access keeps its setting and writes the requirements in the temporary folder, never in /data or /etc.
         server.full_access.SETTING_PATH = root / "full_access.json"
         server.full_access.REQUIREMENTS_PATH = root / "codex-etc" / "requirements.toml"
         from interaction_diagnostics import RollingDiagnostics, InteractionRecorder
-        server.interaction_logs = RollingDiagnostics(root / "interaction-diagnostics.json")
-        server.diagnostics = InteractionRecorder(server.interaction_logs, "0.1.81.2", "0.166.0")
-        server.diagnostics.begin("synthetic", "addon_page", "gpt-6.1-sol")
-        server.diagnostics.event("synthetic", {"kind": "tool", "name": "read", "result": "done"})
-        server.diagnostics.finish("synthetic", "done")
+        server.state.interaction_logs = RollingDiagnostics(root / "interaction-diagnostics.json")
+        server.state.diagnostics = InteractionRecorder(server.state.interaction_logs, "0.1.81.2", "0.166.0")
+        server.state.diagnostics.begin("synthetic", "addon_page", "gpt-6.1-sol")
+        server.state.diagnostics.event("synthetic", {"kind": "tool", "name": "read", "result": "done"})
+        server.state.diagnostics.finish("synthetic", "done")
         server.task_root = lambda: root / "tasks"
-        server.TASK_STATE_FILE = root / "index.json"
-        server.MESSAGE_QUEUE_FILE = root / "queue.json"
-        server.AGENTS_PATH = root / "AGENTS.md"
+        server.paths.task_state_file = root / "index.json"
+        server.paths.message_queue_file = root / "queue.json"
+        server.paths.agents_path = root / "AGENTS.md"
         # The add-on options live in the temporary folder too; a browser check sets them with POST fixture/options.
-        server.OPTIONS_PATH = root / "options.json"
+        server.paths.options_path = root / "options.json"
         # The browser checks of the queue need one chat at a time; a check of two sets simultaneous_chats there.
-        server.DEFAULT_OPTIONS["simultaneous_chats"] = 1
-        server.CODEX_HOME = root / "codex-home"
+        server.state.default_options["simultaneous_chats"] = 1
+        server.paths.codex_home = root / "codex-home"
         server.api_token = lambda: "preview-only"
         signed_in = {"status_ok": True, "message": "Signed in (local preview)"}
         server.auth_status_payload = lambda: {
@@ -154,7 +154,7 @@ def main():
         }
         if os.environ.get("CODEX_FIXTURE_SIGN_IN") == "pending":
             # Show the page as it looks while a sign-in waits for its code to be entered.
-            server.auth_state.update({"login_id": "preview", "verification_url": "https://auth.openai.com/codex/device"})
+            server.state.auth_state.update({"login_id": "preview", "verification_url": "https://auth.openai.com/codex/device"})
             server.auth_status_payload = lambda: {
                 "status": "waiting_for_user", "pending": True, "login_id": "preview", "user_code": "ABCD-EFGH2",
                 "verification_url": "https://auth.openai.com/codex/device", "qr_path": "auth/qr.svg?login=preview",
@@ -169,14 +169,15 @@ def main():
                                            "system_generated": False, "group_ids": ["system-admin"]}]
         # Connected unless POST fixture/integration says otherwise, so the line about
         # the integration stays out of the other checks.
-        integration = {"state": "ok", "version": server.MIN_INTEGRATION_VERSION,
-                       "minimum_version": server.MIN_INTEGRATION_VERSION}
+        import worker_constants
+        integration = {"state": "ok", "version": worker_constants.MIN_INTEGRATION_VERSION,
+                       "minimum_version": worker_constants.MIN_INTEGRATION_VERSION}
         server.integration_status = lambda: dict(integration)
         # Plenty left of the 5-hour quota and almost none of the weekly one, so both bar colors show.
-        server.usage_state.update(status="ok", five_hour_percent="64", five_hour_reset="19:20",
-                                  weekly_percent="3", weekly_reset="12:00 on 8 Oct")
+        server.state.usage_state.update(status="ok", five_hour_percent="64", five_hour_reset="19:20",
+                                        weekly_percent="3", weekly_reset="12:00 on 8 Oct")
         session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        sessions = server.CODEX_HOME / "sessions"
+        sessions = server.paths.codex_home / "sessions"
         sessions.mkdir(parents=True)
         (sessions / f"rollout-preview-{session_id}.jsonl").write_text("{}\n")
 
@@ -239,7 +240,7 @@ def main():
             def run():
                 """Play the worker's and Codex's steps for one exchange, then finish it."""
                 server.update_task(task_id, status="running", started_at=server.utc_now())
-                server.start_activity(task_id, server.tasks[task_id].get("current_turn_id") or "")
+                server.start_activity(task_id, server.state.tasks[task_id].get("current_turn_id") or "")
                 # The worker's own step comes first, as in a real run.
                 server.start_phase(task_id, "launch", "Starting Codex")
                 if live:
@@ -290,10 +291,10 @@ def main():
                             return self.returncode
 
                     proc = PermissionProcess()
-                    server.running_processes[task_id] = proc
+                    server.state.running_processes[task_id] = proc
                     session = server.create_approval_session(task_id, proc, reply or prompt,
                                                             server.get_run_dir(task_id) / "final.json", None, {}, server.read_options())
-                    server.approval_sessions[task_id] = session
+                    server.state.approval_sessions[task_id] = session
                     session.thread_id, session.turn_id = session_id, "preview-native"
                     file_permission = (reply or prompt).startswith("Request permission to rename")
                     save_call = preview_save(reply or prompt)
@@ -358,7 +359,7 @@ def main():
                         }})
                     answered.wait(120)
                     if save_call:
-                        allowed = server.tasks[task_id]["approvals"][-1]["status"] == "allowed"
+                        allowed = server.state.tasks[task_id]["approvals"][-1]["status"] == "allowed"
                         if allowed:
                             release.wait(120)
                             release.clear()
@@ -369,9 +370,9 @@ def main():
                                 "tool": "call_service_tool", "arguments": save_call,
                                 "status": "completed" if done else "failed", "error": None}}})
                     session.close()
-                    with server.lock:
-                        server.approval_sessions.pop(task_id, None)
-                        server.running_processes.pop(task_id, None)
+                    with server.state.lock:
+                        server.state.approval_sessions.pop(task_id, None)
+                        server.state.running_processes.pop(task_id, None)
                 if held:
                     release.wait(120)
                     release.clear()
@@ -392,7 +393,7 @@ def main():
                                        summary=spreadsheet_answer(task_id) if spreadsheet else summary,
                                        details="", question="", completed_at=server.utc_now())
                 server.finish_activity(task_id)
-                server.active_task_runners.discard(task_id)
+                server.state.active_task_runners.discard(task_id)
                 take_back_steps.append("answer")
                 # The real runner starts the next queued message when it ends, and the host after a Take back.
                 server.start_next_queued()
@@ -419,7 +420,7 @@ def main():
         def remove_uploads():
             """Delete the stored uploads, as the daily cleanup does after 7 days."""
             removed = 0
-            for path in server.ATTACHMENTS_ROOT.rglob("*"):
+            for path in server.paths.attachments_root.rglob("*"):
                 if path.is_file():
                     path.unlink()
                     removed += 1
@@ -476,8 +477,8 @@ def main():
             child_id, an originating turn_id, a label, a status, an elapsed_ms and, while it runs, its turn."""
             payload = server.request.get_json(silent=True) or {}
             task_id = str(payload.get("task_id") or "")
-            with server.lock:
-                if server.tasks.get(task_id) is None:
+            with server.state.lock:
+                if server.state.tasks.get(task_id) is None:
                     return server.jsonify({"ok": False, "error": "task not found"}), 404
                 helpers = seed_helpers(task_id, payload.get("children") or [])
             return server.jsonify({"ok": True, "helpers": helpers})
@@ -491,7 +492,7 @@ def main():
             task_id = str(payload.get("task_id") or "")
             child_id = str(payload.get("child_id") or "")
             status = str(payload.get("status") or server.helper_activity.STOPPED)
-            with server.lock:
+            with server.state.lock:
                 row = server.helper_tracker.run(task_id, child_id)
                 if row is None:
                     return server.jsonify({"ok": False, "error": "no such helper"}), 404
@@ -512,7 +513,7 @@ def main():
             task_id = str(payload.get("task_id") or "")
             child_id = str(payload.get("child_id") or "")
             turn = str(payload.get("turn") or "")
-            with server.lock:
+            with server.state.lock:
                 row = server.helper_tracker.run(task_id, child_id)
                 if row is None:
                     return server.jsonify({"ok": False, "error": "no such helper"}), 404
@@ -629,7 +630,7 @@ def main():
                                session_id=task_session, summary=summary, question="",
                                details="Validation errors: Home Assistant configuration check failed. Pre-change copies of the affected files are kept for 7 days at: `/homeassistant/codex_tasks/preview-03/turns/x/backups/automations.yaml`" if index == 3 else details,
                                attachments=attachments, **extra)
-            server.tasks[f"preview-{index:02}"]["updated_at"] = f"2026-09-{20 - index % 19:02}T10:00:00+00:00"
+            server.state.tasks[f"preview-{index:02}"]["updated_at"] = f"2026-09-{20 - index % 19:02}T10:00:00+00:00"
             if index == 0:
                 # The first chat keeps the steps of its last exchange, as a finished run would.
                 server.start_activity("preview-00", turn["turn_id"])
@@ -648,7 +649,7 @@ def main():
             payload = server.request.get_json(silent=True)
             if not isinstance(payload, dict):
                 return server.jsonify({"ok": False, "error": "an object of options is required"}), 400
-            server.OPTIONS_PATH.write_text(json.dumps(payload), encoding="utf-8")
+            server.paths.options_path.write_text(json.dumps(payload), encoding="utf-8")
             return server.jsonify({"ok": True})
 
         # A chat whose thread the phone holds, opened one by one by a browser check of Take back.

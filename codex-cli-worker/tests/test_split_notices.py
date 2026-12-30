@@ -86,7 +86,7 @@ class NoticeBehaviorAndPatchTests(unittest.TestCase):
             return True, ""
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "tasks", {task_id: invented_task}))
+            stack.enter_context(patch.object(server.state, "tasks", {task_id: invented_task}))
             stack.enter_context(patch.object(server, "read_options", lambda: {"notify_service": "notify.mobile_app_phone"}))
             stack.enter_context(patch.object(server, "call_ha_service", fake_ha_service))
             stack.enter_context(patch.object(server, "redact", lambda text: text))
@@ -133,7 +133,7 @@ class NoticeBehaviorAndPatchTests(unittest.TestCase):
         completed_task = {"task_id": task_id, "status": "completed", "turns": [], "approvals": []}
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "tasks", {task_id: waiting_task}))
+            stack.enter_context(patch.object(server.state, "tasks", {task_id: waiting_task}))
             stack.enter_context(patch.object(server, "notify", capture_notify))
             stack.enter_context(patch.object(server, "schedule_name", lambda _tid, _turn: f"Sched-{value}"))
             server.notify_stopped_early(task_id)
@@ -145,7 +145,7 @@ class NoticeBehaviorAndPatchTests(unittest.TestCase):
         self.assertEqual(sent[0][2]["push_tag"], f"codex_cli_wait_{task_id}")
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "tasks", {task_id: completed_task}))
+            stack.enter_context(patch.object(server.state, "tasks", {task_id: completed_task}))
             stack.enter_context(patch.object(server, "read_options", lambda: {"notify_service": ""}))
             stack.enter_context(patch.object(server, "dismiss_persistent_notification", lambda nid: dismissed.append(nid)))
             server.dismiss_wait_notice(task_id)

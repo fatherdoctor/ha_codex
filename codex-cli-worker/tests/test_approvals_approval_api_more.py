@@ -31,7 +31,7 @@ class SavedValueTests(unittest.TestCase):
         self.options = self.data / "options.json"
         self.value = "x" * 40
         self.options.write_text(json.dumps({OPTION: self.value}), encoding="utf-8")
-        saved = patch.object(server, "OPTIONS_PATH", self.options)
+        saved = patch.object(server.paths, "options_path", self.options)
         saved.start()
         self.addCleanup(saved.stop)
 
@@ -117,7 +117,7 @@ class PermissionNotificationTests(unittest.TestCase):
 
         record, withdrawn = {"kind": "command", "reason": "Read history"}, threading.Event()
         with patch.object(server, "notify_permission", side_effect=slow) as notice:
-            with server.lock:
+            with server.state.lock:
                 server.notify_permission_async("task-1", record, withdrawn)
             self.assertFalse(sent.is_set())
             release.set()

@@ -171,7 +171,7 @@ class StartTests(unittest.TestCase):
 
     def test_the_start_scans_the_working_folder(self):
         source = (Path(old_path_scan.__file__).parent / "server.py").read_text(encoding="utf-8")
-        self.assertIn("old_path_scan.scan_once(DATA_ROOT, AGENTS_PATH, CODEX_WORKDIR,", source)
+        self.assertIn("old_path_scan.scan_once(paths.data_root, paths.agents_path, paths.codex_workdir,", source)
 
 
 if __name__ == "__main__":

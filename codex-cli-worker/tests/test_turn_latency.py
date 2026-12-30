@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 from app_server_fixture import StubAppServer
 from test_server import server
 import tool_threads
+import worker_constants
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1aaaa"
 OTHER_SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1bbbb"
@@ -41,25 +42,25 @@ class TurnLatencyCase:
         self.agents_path.parent.mkdir(parents=True)
         self.agents_path.write_text("# Workspace notes\n", encoding="utf-8")
 
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.dict(server.exchange_info_cache, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.exchange_info_cache, clear=True))
         self.stack.enter_context(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
-        self.stack.enter_context(patch.object(server, "task_activity", {}))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
-        self.stack.enter_context(patch.object(server, "approval_sessions", {}))
-        self.stack.enter_context(patch.object(server, "message_queue", []))
-        saved_runners = set(server.active_task_runners)
-        server.active_task_runners.clear()
-        self.addCleanup(lambda: (server.active_task_runners.clear(), server.active_task_runners.update(saved_runners)))
+        self.stack.enter_context(patch.object(server.state, "task_activity", {}))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
+        self.stack.enter_context(patch.object(server.state, "approval_sessions", {}))
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
+        saved_runners = set(server.state.active_task_runners)
+        server.state.active_task_runners.clear()
+        self.addCleanup(lambda: (server.state.active_task_runners.clear(), server.state.active_task_runners.update(saved_runners)))
 
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", self.root / "data"))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config_root))
-        self.stack.enter_context(patch.object(server, "AGENTS_PATH", self.agents_path))
-        self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.config_root))
+        self.stack.enter_context(patch.object(server.paths, "agents_path", self.agents_path))
+        self.stack.enter_context(patch.object(server.paths, "attachments_root", self.root / "chat_uploads"))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="ha-test-token"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
@@ -99,7 +100,7 @@ class TurnLatencyCase:
         server.ha_data.end(task_id)
         tool_threads.CHATS.release(task_id)
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
 
 
 class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
@@ -195,7 +196,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
     def test_a_restart_keeps_what_the_chat_was_told(self):
         """After a restart the worker compares with the saved record, not with its empty memory."""
         task_id = self._first_turn(self._reading_stub("Turn 1"))
-        self.assertTrue(server.tasks[task_id].get("told_exchange_info"))
+        self.assertTrue(server.state.tasks[task_id].get("told_exchange_info"))
 
         server.clear_exchange_info_cache()  # a restart: the in-memory cache is gone, task.json stays
         self.assertEqual(self._resume(task_id, "Nothing changed", self._reading_stub("Turn 2")), "Nothing changed")
@@ -208,27 +209,27 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
     def test_a_turn_that_fails_before_reading_the_details_tells_the_next_message_again(self):
         """A failed turn is not a delivery: the notice repeats until Codex calls exchange_info."""
         task_id = self._first_turn(self._reading_stub("Turn 1"))
-        told = server.tasks[task_id]["told_exchange_info"]
+        told = server.state.tasks[task_id]["told_exchange_info"]
         self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
 
         failed_prompt = self._resume(task_id, "Turn it off", self._silent_stub("Turn 2", turn_error="model failed"))
         self.assertTrue(failed_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
-        self.assertEqual(server.tasks[task_id]["told_exchange_info"], told)
+        self.assertEqual(server.state.tasks[task_id]["told_exchange_info"], told)
 
         retry_prompt = self._resume(task_id, "Turn it off", self._reading_stub("Turn 3"))
         self.assertTrue(retry_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
-        self.assertNotEqual(server.tasks[task_id]["told_exchange_info"], told)
+        self.assertNotEqual(server.state.tasks[task_id]["told_exchange_info"], told)
         self.assertEqual(self._resume(task_id, "Thanks", self._silent_stub("Turn 4")), "Thanks")
 
     def test_a_thread_that_never_read_the_details_gets_no_notice(self):
         """Direct answers add no notice: a thread with no record calls exchange_info before it acts, by the rules."""
         task_id = self._first_turn(self._silent_stub("Hello"))
-        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self.assertNotIn("told_exchange_info", server.state.tasks[task_id])
         self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
         self.assertEqual(self._resume(task_id, "Hi again", self._silent_stub("Hi")), "Hi again")
-        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self.assertNotIn("told_exchange_info", server.state.tasks[task_id])
         self.assertEqual(self._resume(task_id, "Turn it on", self._reading_stub("Turn 3")), "Turn it on")
-        self.assertTrue(server.tasks[task_id]["told_exchange_info"])
+        self.assertTrue(server.state.tasks[task_id]["told_exchange_info"])
 
     def test_exchange_info_cache_cleared_on_delete_chat(self):
         """Deleting a chat removes its cache entry."""
@@ -237,14 +238,14 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
                           return_value=StubAppServer(SESSION_ID, {"status": "completed", "summary": "Done"})):
             server.run_task(task_id, "Turn on the office overhead light")
             self._finish_exchange(task_id)
-        self.assertIn(task_id, server.exchange_info_cache)
+        self.assertIn(task_id, server.state.exchange_info_cache)
         outcome, _ = server.delete_chat(task_id)
         self.assertEqual(outcome, "deleted")
-        self.assertNotIn(task_id, server.exchange_info_cache)
+        self.assertNotIn(task_id, server.state.exchange_info_cache)
 
     def test_phase_boundaries(self):
         task_id = self._create_chat("Check the worker clock")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
 
         def item(item_id, status, kind="tool_call"):
             server.append_activity_step(task_id, {"id": item_id, "kind": kind, "status": status, "text": ""})
@@ -302,7 +303,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
                     actions[action]()
                 clock.return_value = end
                 status = {"open launch at failure": "failed", "open command at cancellation": "cancelled"}
-                server.tasks[task_id]["status"] = status.get(name, "completed")
+                server.state.tasks[task_id]["status"] = status.get(name, "completed")
                 server.finish_activity(task_id)
                 timings = server.load_stored_activity(task_id, turn_id)["timings"]
                 self.assertEqual(timings["phases_ms"], phases)
@@ -310,7 +311,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
 
     def test_a_repeated_completion_keeps_the_first_duration(self):
         task_id = self._create_chat("Check the duration of one step")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         item = {"id": "info", "type": "mcp_tool_call", "server": "home_assistant_data", "tool": "exchange_info"}
         with patch.object(server.time, "monotonic", return_value=0) as clock:
             server.start_activity(task_id, turn_id)
@@ -331,9 +332,9 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
 
     def test_capped_activity_flags_partial_phase_coverage(self):
         task_id = self._create_chat("Check the activity limit")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.start_activity(task_id, turn_id)
-        with patch.object(server, "ACTIVITY_MAX_STEPS", 1):
+        with patch.object(worker_constants, "ACTIVITY_MAX_STEPS", 1):
             server.start_phase(task_id, "launch", "")
             server.record_activity_event(task_id, {"type": "turn.started"})
         server.finish_activity(task_id)
@@ -343,7 +344,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
 
     def test_activity_saved_before_phase_timing_still_opens(self):
         task_id = self._create_chat("Open an earlier turn")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         path = server.activity_file(task_id, turn_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         old_timings = {"total_ms": 250, "approval_to_answer_ms": None, "steps": {}}

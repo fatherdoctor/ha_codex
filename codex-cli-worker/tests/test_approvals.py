@@ -436,7 +436,7 @@ class ApprovalTests(unittest.TestCase):
                 self.assertFalse(self.session.waiting_for_user())
                 records = [{**record, "turn_id": "run"} for record in self.records]
                 task = {"task_source": "schedule", "current_turn_id": "run", "approvals": records, "turns": [{"turn_id": "run", "needs_yes": server.needs_yes_steps(records)}]}
-                with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "notify") as notify, \
+                with patch.dict(server.state.tasks, {"t": task}, clear=True), patch.object(server, "notify") as notify, \
                         patch.object(server, "schedule_name", return_value="Evening check"):
                     server.notify_task_outcome("t", "completed", "")
                 notify.assert_called_once()
@@ -606,7 +606,7 @@ class ApprovalTests(unittest.TestCase):
         for command in (None, "compact", "review"):
             self.start_session(command)
             server.start_activity(task_id, "turn")
-            self.addCleanup(server.task_activity.pop, task_id, None)
+            self.addCleanup(server.state.task_activity.pop, task_id, None)
 
             def record(event):
                 self.events.append(event)
@@ -621,8 +621,8 @@ class ApprovalTests(unittest.TestCase):
                         "id": item_id, "type": "contextCompaction", "status": "failed", "text": "Invented discarded context"}}})
                     if command == "compact" or (thread_id, turn_id) != ("thread", "turn"):
                         self.assertEqual(len(self.events), before)
-                    with server.lock:
-                        live = server.activity_payload_locked(server.task_activity[task_id])
+                    with server.state.lock:
+                        live = server.activity_payload_locked(server.state.task_activity[task_id])
                     self.assertEqual(
                         [(step["id"], step["kind"], step["status"]) for step in live["steps"]],
                         [(name, "notice", status) for name, status in zip(("first", "second", "third"), statuses)])
@@ -651,28 +651,28 @@ class ApprovalTests(unittest.TestCase):
         receive("item/reasoning/summaryTextDelta", itemId="thought", summaryIndex=0, delta="Checking ")
         receive("item/reasoning/summaryTextDelta", itemId="thought", summaryIndex=0, delta="settings")
         receive("item/reasoning/summaryTextDelta", itemId="thought", summaryIndex=1, delta="Next step")
-        with server.lock:
-            payload = server.activity_payload_locked(server.task_activity["stream-test"])
+        with server.state.lock:
+            payload = server.activity_payload_locked(server.state.task_activity["stream-test"])
         self.assertEqual(len(payload["steps"]), 1)
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "running")
         for thread, turn in [("other", "turn"), ("thread", "other")]:
             self.session.receive({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": thread, "turnId": turn, "itemId": "thought", "summaryIndex": 0, "delta": "wrong"}})
-        with server.lock:
-            payload = server.activity_payload_locked(server.task_activity["stream-test"])
+        with server.state.lock:
+            payload = server.activity_payload_locked(server.state.task_activity["stream-test"])
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         receive("item/completed", item={"id": "thought", "type": "reasoning", "summary": ["Checking settings", "Next step"], "content": ["private-content"]})
         receive("item/reasoning/summaryTextDelta", itemId="thought", summaryIndex=0, delta="late")
-        with server.lock:
-            payload = server.activity_payload_locked(server.task_activity["stream-test"])
+        with server.state.lock:
+            payload = server.activity_payload_locked(server.state.task_activity["stream-test"])
         self.assertEqual(len(payload["steps"]), 1)
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "done")
         self.assertNotIn("private-content", json.dumps(payload))
 
     def drop_stream_activity(self):
-        with server.lock:
-            server.task_activity.pop("stream-test", None)
+        with server.state.lock:
+            server.state.task_activity.pop("stream-test", None)
 
     def test_reasoning_summary_ignores_bad_and_unbounded_deltas(self):
         """Invalid or late updates cannot create a step or grow the session without bound."""

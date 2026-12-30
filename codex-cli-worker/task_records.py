@@ -19,6 +19,12 @@ from typing import Any, BinaryIO, Callable
 
 import retention
 import task_store
+from worker_constants import (
+    BACKUP_DIR, CHAT_FILES_DIR, CHAT_FILES_LIST_MAX, COMMAND_STEPS, CONTINUABLE_STATUSES,
+    DEFAULT_CHAT_SETTINGS, EMPTY_CONFIG_CHECK, EXCLUDED_PARTS, EXCLUDED_SUFFIXES, REVIEW_READ_ONLY,
+    SNAPSHOT_FILE, SNAPSHOT_MAX_BYTES, TITLE_MAX_LENGTH, UUID_RE,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class TaskRecords:
@@ -27,27 +33,9 @@ class TaskRecords:
     def __init__(
         self,
         *,
+        paths: WorkerPaths,
+        state: WorkerState,
         store: Callable[[], Any],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        active_task_runners: Callable[[], set[str]],
-        running_processes: Callable[[], dict[str, Any]],
-        codex_home: Callable[[], Path],
-        config_root: Callable[[], Path],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        snapshot_max_bytes: Callable[[], int],
-        uuid_re: Callable[[], Any],
-        excluded_parts: Callable[[], set[str]],
-        excluded_suffixes: Callable[[], set[str]],
-        empty_config_check: Callable[[], dict[str, str]],
-        continuable_statuses: Callable[[], frozenset[str]],
-        title_max_length: Callable[[], int],
-        command_steps: Callable[[], dict[str, str]],
-        review_read_only: Callable[[], str],
-        snapshot_file: Callable[[], str],
-        backup_dir: Callable[[], str],
-        chat_files_dir_name: Callable[[], str],
-        chat_files_list_max: Callable[[], int],
         launch_refused: Callable[[], type[Exception]],
         time_module: Callable[[], Any],
         utc_now: Callable[[], str],
@@ -90,27 +78,9 @@ class TaskRecords:
         forget_secret_diffs_fn: Callable[[list[dict[str, Any]]], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
+        self._paths = paths
+        self._state = state
         self._store = store
-        self._tasks = tasks
-        self._lock = lock
-        self._active_task_runners = active_task_runners
-        self._running_processes = running_processes
-        self._codex_home = codex_home
-        self._config_root = config_root
-        self._default_chat_settings = default_chat_settings
-        self._snapshot_max_bytes = snapshot_max_bytes
-        self._uuid_re = uuid_re
-        self._excluded_parts = excluded_parts
-        self._excluded_suffixes = excluded_suffixes
-        self._empty_config_check = empty_config_check
-        self._continuable_statuses = continuable_statuses
-        self._title_max_length = title_max_length
-        self._command_steps = command_steps
-        self._review_read_only = review_read_only
-        self._snapshot_file = snapshot_file
-        self._backup_dir = backup_dir
-        self._chat_files_dir_name = chat_files_dir_name
-        self._chat_files_list_max = chat_files_list_max
         self._launch_refused = launch_refused
         self._time = time_module
         self._utc_now = utc_now
@@ -220,7 +190,7 @@ class TaskRecords:
 
         The task API and the task result event keep these fields, so a reader of either finds them as before.
         """
-        return {"validation_errors": [], "config_check": dict(self._empty_config_check()), "recovery_files": [], "lovelace_results": []}
+        return {"validation_errors": [], "config_check": dict(EMPTY_CONFIG_CHECK), "recovery_files": [], "lovelace_results": []}
 
     def atomic_json_write(self, path: Path, value: Any) -> None:
         """Replace a JSON file in one step; the worker-owned tools write task.json through this name."""
@@ -235,7 +205,7 @@ class TaskRecords:
         command = payload.get("command")
         if command is None:
             return None
-        if not isinstance(command, str) or command not in self._command_steps():
+        if not isinstance(command, str) or command not in COMMAND_STEPS:
             raise ValueError("command must be compact or review")
         if payload.get("choice") is not None or payload.get("attachments"):
             raise ValueError("A command takes no choice and no attached files.")
@@ -243,8 +213,8 @@ class TaskRecords:
 
     def turn_command(self, task_id: str) -> str | None:
         """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
-        with self._lock():
-            return self._current_turn(self._tasks().get(task_id, {})).get("command")
+        with self._state.lock:
+            return self._current_turn(self._state.tasks.get(task_id, {})).get("command")
 
     def command_fields(self, command: str, message: str) -> dict[str, Any]:
         """Return the fields of a command's request besides the thread: none for compact, the target for review."""
@@ -256,7 +226,7 @@ class TaskRecords:
     def check_command(self, task_id: str, options: dict[str, Any]) -> None:
         """Refuse a review that would run read-only now; a queued one may have been accepted under other settings."""
         if self._turn_command(task_id) == "review" and self._task_mode_settings(task_id, options)["sandbox"] == "read-only":
-            raise self._launch_refused()(ValueError(self._review_read_only()), self._review_read_only(), "Review")
+            raise self._launch_refused()(ValueError(REVIEW_READ_ONLY), REVIEW_READ_ONLY, "Review")
 
     def get_run_dir(self, task_id: str) -> Path:
         """Keep each exchange's prompts, output and snapshot in its own directory."""
@@ -264,8 +234,8 @@ class TaskRecords:
 
     def session_rollout_path(self, session_id: str) -> Path | None:
         """Locate the rollout file in which Codex records a session's items."""
-        sessions = self._codex_home() / "sessions"
-        if self._uuid_re().fullmatch(session_id) is None or not sessions.is_dir():
+        sessions = self._paths.codex_home / "sessions"
+        if UUID_RE.fullmatch(session_id) is None or not sessions.is_dir():
             return None
         return next(iter(sessions.rglob(f"*-{session_id}.jsonl")), None)
 
@@ -324,7 +294,7 @@ class TaskRecords:
         else:
             result = copy.deepcopy(task)
             result.pop("token_usage", None)  # Only the status card shows it.
-            result["chat_settings"] = self._current_chat_settings(task.get("chat_settings") or self._default_chat_settings())
+            result["chat_settings"] = self._current_chat_settings(task.get("chat_settings") or DEFAULT_CHAT_SETTINGS)
             result["turns"] = self._task_turns(task)
             result["history_incomplete"] = task.get("history_incomplete", "turns" not in task)
             if not private:
@@ -335,7 +305,7 @@ class TaskRecords:
         # A chat that waits on the owner is not deleted, so it has none.
         result["deletion_warning"] = (
             retention.deletion_warning(task, *deletion) if deletion and not self._task_waits_on_owner(task) else None)
-        result["can_continue"] = bool(task.get("session_id")) and task.get("status") in self._continuable_statuses()
+        result["can_continue"] = bool(task.get("session_id")) and task.get("status") in CONTINUABLE_STATUSES
         result["permission_required"] = task.get("status") == "running" and any(
             item.get("status") == "pending" for item in task.get("approvals") or []
         )
@@ -356,8 +326,8 @@ class TaskRecords:
         title = " ".join(value.split())
         if not title:
             raise ValueError("title is required")
-        if len(title) > self._title_max_length():
-            raise ValueError(f"title must be at most {self._title_max_length()} characters")
+        if len(title) > TITLE_MAX_LENGTH:
+            raise ValueError(f"title must be at most {TITLE_MAX_LENGTH} characters")
         return title
 
     def save_task_fields(self, task_id: str, **fields: Any) -> tuple[dict[str, Any] | None, str | None]:
@@ -369,8 +339,8 @@ class TaskRecords:
         the new values.
         """
         missing = object()
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return None, "task not found"
             previous = {key: task.get(key, missing) for key in fields}
@@ -396,7 +366,7 @@ class TaskRecords:
         rollout = self._session_rollout_path(session_id)
         targets = [rollout] if rollout else []
         images = self._generated_images_dir(session_id)
-        if self._uuid_re().fullmatch(session_id) and images.is_dir():
+        if UUID_RE.fullmatch(session_id) and images.is_dir():
             targets.append(images)
         for target in targets:
             try:
@@ -413,11 +383,11 @@ class TaskRecords:
 
     def _active_task_ids_locked(self) -> set[str]:
         """Return the ids of tasks that are queued or running or still hold a runner or process; call with the lock held."""
-        active = set(self._active_task_runners())
-        active.update(self._running_processes())
+        active = set(self._state.active_task_runners)
+        active.update(self._state.running_processes)
         active.update(
             task_id
-            for task_id, task in self._tasks().items()
+            for task_id, task in self._state.tasks.items()
             if task.get("status") in {"queued", "running"}
         )
         return active
@@ -425,7 +395,7 @@ class TaskRecords:
     def _ordered_active_ids_locked(self) -> list[str]:
         """Return the ids of the active tasks, the oldest chat first; call with the lock held."""
         active = self._active_task_ids_locked_fn()
-        known = [task_id for task_id in self._tasks() if task_id in active]
+        known = [task_id for task_id in self._state.tasks if task_id in active]
         return known + sorted(active.difference(known))
 
     def full_locked(self, task_id: str = "", *, reserved: bool = False) -> bool:
@@ -450,12 +420,12 @@ class TaskRecords:
 
     def active_task_id(self) -> str | None:
         """Return the id of the oldest chat that works, or None when no chat works."""
-        with self._lock():
+        with self._state.lock:
             return next(iter(self._ordered_active_ids_locked_fn()), None)
 
     def active_task_count(self) -> int:
         """Return how many tasks are active."""
-        with self._lock():
+        with self._state.lock:
             return len(self._active_task_ids_locked_fn())
 
     def file_hash(self, path: Path) -> str:
@@ -477,21 +447,21 @@ class TaskRecords:
                 continue
             dirs[:] = [
                 name for name in dirs
-                if name not in self._excluded_parts()
+                if name not in EXCLUDED_PARTS
                 and not os.path.islink(os.path.join(folder, name))
                 and os.path.join(folder, name) != own_dir
             ]
             rel_dir = "" if folder == root_str else os.path.relpath(folder, root_str).replace(os.sep, "/")
             for name in names:
                 lower = name.lower()
-                if lower.startswith("home-assistant_v2.db") or os.path.splitext(lower)[1] in self._excluded_suffixes():
+                if lower.startswith("home-assistant_v2.db") or os.path.splitext(lower)[1] in EXCLUDED_SUFFIXES:
                     continue
                 full = os.path.join(folder, name)
                 try:
                     st = os.lstat(full)
                 except OSError:
                     continue
-                if not stat.S_ISREG(st.st_mode) or st.st_size > self._snapshot_max_bytes():
+                if not stat.S_ISREG(st.st_mode) or st.st_size > SNAPSHOT_MAX_BYTES:
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 entries.append((rel, Path(full), st))
@@ -501,14 +471,14 @@ class TaskRecords:
         """Archive the configuration files before an exchange; only done when full snapshots are turned on."""
         task_dir = self._get_run_dir(task_id)
         task_dir.mkdir(parents=True, exist_ok=True)
-        snapshot_path = task_dir / self._snapshot_file()
+        snapshot_path = task_dir / SNAPSHOT_FILE
         file_count = 0
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{self._snapshot_file()}-", dir=task_dir)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{SNAPSHOT_FILE}-", dir=task_dir)
         try:
             with os.fdopen(descriptor, "wb") as raw:
                 os.fchmod(raw.fileno(), 0o600)
                 with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-                    for rel, path, _stat in sorted(self._config_entries(self._config_root(), str(self._task_root())), key=lambda entry: entry[0]):
+                    for rel, path, _stat in sorted(self._config_entries(self._paths.config_root, str(self._task_root())), key=lambda entry: entry[0]):
                         if not self._secret_file_path(rel) and path.exists():
                             tar.add(path, arcname=rel, recursive=False)
                             file_count += 1
@@ -536,7 +506,7 @@ class TaskRecords:
         """The folder Codex copies files into before changing them, or None when it cannot write there."""
         if sandbox == "read-only":
             return None
-        folder = run_dir / self._backup_dir()
+        folder = run_dir / BACKUP_DIR
         # In workspace-write, the exchange's own backup folder is added to the writable roots
         # (private_writable_root); a folder outside the task folder is never one.
         if sandbox != "danger-full-access" and not folder.resolve().is_relative_to(self._task_root().resolve()):
@@ -556,7 +526,7 @@ class TaskRecords:
 
     def chat_files_dir(self, task_id: str) -> Path:
         """Return the folder that holds the files Codex made for the person in this chat."""
-        return self._get_task_dir(task_id) / self._chat_files_dir_name()
+        return self._get_task_dir(task_id) / CHAT_FILES_DIR
 
     def prepare_chat_files_dir(self, task_id: str) -> bool:
         """Create the chat's files folder before a message runs; False when it cannot be used."""
@@ -585,7 +555,7 @@ class TaskRecords:
             folders[:] = sorted(name for name in folders if self._visible_part_fn(name))
             for name in sorted(filter(self._visible_part_fn, names)):
                 path = Path(current) / name
-                if len(found) >= self._chat_files_list_max():
+                if len(found) >= CHAT_FILES_LIST_MAX:
                     return {"folder": str(folder), "files": found}
                 try:
                     info = path.lstat()
@@ -629,7 +599,7 @@ class TaskRecords:
 
         Codex can write in this folder, so links to folders are not followed.
         """
-        root = run_dir / self._backup_dir()
+        root = run_dir / BACKUP_DIR
         if root.is_symlink() or not root.is_dir():
             return {}
         return {
@@ -655,8 +625,8 @@ class TaskRecords:
         text = str(path or "")
         if not text:
             return False
-        prefix = self._config_root().as_posix() + "/"
-        for base in (self._config_root().as_posix(), self._codex_workdir()):
+        prefix = self._paths.config_root.as_posix() + "/"
+        for base in (self._paths.config_root.as_posix(), self._codex_workdir()):
             full = os.path.normpath(os.path.join(base, text))
             if full.startswith(prefix) and self._secret_file_path(full[len(prefix):]):
                 return True

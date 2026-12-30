@@ -38,7 +38,7 @@ class RenameRoute(unittest.TestCase):
         self.options.write_text(json.dumps({"remote_control_name": "Home Assistant", "HA_TOKEN": "resolved-synthetic",
                                             "local_docs": True}))
         self.options.chmod(0o600)
-        self.stack.enter_context(patch.object(server, "OPTIONS_PATH", self.options))
+        self.stack.enter_context(patch.object(server.paths, "options_path", self.options))
         self.stack.enter_context(patch.object(server, "api_token", return_value="tok"))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="synthetic-supervisor"))
         self.admin = self.stack.enter_context(patch.object(server, "ingress_admin",

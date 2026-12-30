@@ -94,7 +94,7 @@ class OwnerFieldApiTests(unittest.TestCase):
     request_owner = fixtures.SchedulingApiTests.request_owner
 
     def add_chat(self):
-        server.tasks[CHAT] = {'task_id': CHAT, 'status': 'completed', 'title': 'Sample chat'}
+        server.state.tasks[CHAT] = {'task_id': CHAT, 'status': 'completed', 'title': 'Sample chat'}
 
     def test_a_schedule_names_only_a_chat_that_exists(self):
         refused = self.request_owner('POST', '/schedules', proposal(chat_id=CHAT))
@@ -108,7 +108,7 @@ class OwnerFieldApiTests(unittest.TestCase):
     def test_a_schedule_can_still_be_edited_after_its_chat_is_deleted(self):
         self.add_chat()
         saved = self.request_owner('POST', '/schedules', proposal(chat_id=CHAT)).json['schedule']
-        del server.tasks[CHAT]
+        del server.state.tasks[CHAT]
         edited = self.request_owner('PATCH', '/schedules/' + saved['id'], proposal(name='Renamed', chat_id=CHAT))
         self.assertEqual(edited.status_code, 200)
         self.assertEqual(edited.json['schedule']['chat_id'], CHAT)
@@ -127,7 +127,7 @@ class OwnerFieldApiTests(unittest.TestCase):
         self.request_owner('POST', '/schedules', proposal(model=MODEL))
         self.service.engine().tick(NOW + 10 ** 9)
         run = self.service.engine().store.runs()[0]
-        task = server.tasks[run['task_id']]
+        task = server.state.tasks[run['task_id']]
         self.assertEqual(task['chat_settings']['model'], MODEL)
         self.assertEqual(task['turns'][0]['execution_settings']['model'], MODEL)
         self.assertEqual(task['task_source'], 'schedule')
@@ -140,11 +140,11 @@ class OwnerFieldApiTests(unittest.TestCase):
         run = self.service.engine().store.runs()[0]
         self.assertEqual(run['status'], 'failed')
         self.assertEqual(run['error'], server.model_pin_message(MODEL, OTHER_MODEL) + ' Not retried.')
-        self.assertNotIn(run['task_id'], server.tasks)
+        self.assertNotIn(run['task_id'], server.state.tasks)
 
     def test_a_codex_proposal_keeps_the_chat_whose_exchange_sent_it(self):
         self.add_chat()
-        server.tasks[CHAT].update(status='running', current_turn_id='synthetic-turn')
+        server.state.tasks[CHAT].update(status='running', current_turn_id='synthetic-turn')
         thread = fixtures.open_exchange(self, CHAT)
         self.service.dispatch({'operation': 'propose_schedule', 'arguments': proposal(), 'thread_id': thread})
         self.assertEqual(self.service.engine().store.schedules()[0]['chat_id'], CHAT)
@@ -162,7 +162,7 @@ class OwnerFieldApiTests(unittest.TestCase):
             ('a scheduled run proposes a repeating one', [run], proposal(), True),
         ):
             with self.subTest(what):
-                server.tasks[CHAT].update(status='running', turns=turns, current_turn_id=turns[-1]['turn_id'])
+                server.state.tasks[CHAT].update(status='running', turns=turns, current_turn_id=turns[-1]['turn_id'])
                 thread = fixtures.open_exchange(self, CHAT)
                 store = self.service.engine().store
                 before = len(store.schedules())
@@ -178,7 +178,7 @@ class OwnerFieldApiTests(unittest.TestCase):
         self.add_chat()
         self.request_owner('POST', '/schedules', proposal(chat_id=CHAT, model=MODEL))
         task = 'listing-turn'
-        server.tasks[task] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        server.state.tasks[task] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         thread = fixtures.open_exchange(self, task)
         for field in ({'chat_id': CHAT}, {'model': MODEL}):
             with self.assertRaisesRegex(ValueError, 'accepts only name, prompt, mode and spec'):

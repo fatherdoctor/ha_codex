@@ -17,6 +17,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server
 from chat_stores import own_runners
+import worker_constants
 
 
 class ConversationTests(unittest.TestCase):
@@ -27,20 +28,20 @@ class ConversationTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         # Listing chats reads the schedule store under DATA_ROOT; keep it off the real /data.
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.runner = self.stack.enter_context(patch.object(server, "start_background_task"))
         self.client = server.app.test_client()
         self.headers = {"Authorization": "Bearer test-token"}
         self.session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        session_dir = server.CODEX_HOME / "sessions" / "2026" / "09" / "20"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
         session_dir.mkdir(parents=True)
         self.session_file = session_dir / f"rollout-2026-09-20T01-00-00-{self.session_id}.jsonl"
         self.session_file.write_text('{}\n')
@@ -58,20 +59,20 @@ class ConversationTests(unittest.TestCase):
     def finish(self, task_id, status="completed", summary="First answer"):
         """End the current exchange with the saved session and release the task runner."""
         server.update_task(task_id, status=status, session_id=self.session_id, summary=summary, completed_at=server.utc_now())
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
 
     def test_continue_preserves_exchanges_and_survives_restart(self):
         """Continuing a chat adds an exchange, leaves the earlier one unchanged, and the history survives a restart."""
         task_id = self.create()
         self.finish(task_id)
-        original = copy.deepcopy(server.tasks[task_id]["turns"][0])
+        original = copy.deepcopy(server.state.tasks[task_id]["turns"][0])
         response = self.post(f"/tasks/{task_id}/continue", {"message": "Apply that suggestion"})
         self.assertEqual(response.status_code, 200)
         self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id, reply="Apply that suggestion")
-        self.assertEqual(server.tasks[task_id]["turns"][0], original)
-        self.assertEqual(server.tasks[task_id]["summary"], "")
+        self.assertEqual(server.state.tasks[task_id]["turns"][0], original)
+        self.assertEqual(server.state.tasks[task_id]["summary"], "")
         self.finish(task_id, summary="Second answer")
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual([turn["summary"] for turn in task["turns"]], ["First answer", "Second answer"])
@@ -86,11 +87,11 @@ class ConversationTests(unittest.TestCase):
                 task_id = self.create()
                 self.finish(task_id, status=status)
                 if status == "cancelled":
-                    server.tasks[task_id]["cancellation_requested"] = True
+                    server.state.tasks[task_id]["cancellation_requested"] = True
                 response = self.post(f"/tasks/{task_id}/continue", {"message": "Continue"})
                 self.assertEqual(response.status_code, 200)
-                self.assertFalse(server.tasks[task_id]["cancellation_requested"])
-                self.assertEqual(server.tasks[task_id]["status"], "queued")
+                self.assertFalse(server.state.tasks[task_id]["cancellation_requested"])
+                self.assertEqual(server.state.tasks[task_id]["status"], "queued")
                 self.finish(task_id)
 
     def codex_session(self, task_id, session_id=None):
@@ -110,13 +111,13 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(session.thread_params["model"], "gpt-6.1-terra")
         self.assertEqual(session.turn_params["effort"], "ultra")
         self.finish(task_id)
-        first = copy.deepcopy(server.tasks[task_id]["turns"][0])
+        first = copy.deepcopy(server.state.tasks[task_id]["turns"][0])
         settings = {"model": "gpt-5.6-luna", "reasoning_effort": "max"}
         with patch.object(server, "utc_now", return_value="2027-01-01T00:00:00+00:00"):
             response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": settings})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][0], first)
-        server.tasks.clear()
+        self.assertEqual(server.state.tasks[task_id]["turns"][0], first)
+        server.state.tasks.clear()
         server.load_task_index()
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(task["chat_settings"], {**settings, "fast": None})
@@ -125,14 +126,14 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(session.thread_params["model"], "gpt-5.6-luna")
         self.assertEqual(session.turn_params["effort"], "max")
         self.assertEqual(session.thread_params["threadId"], self.session_id)
-        self.assertEqual(server.tasks[task_id]["turns"][0], first)
+        self.assertEqual(server.state.tasks[task_id]["turns"][0], first)
 
     def test_settings_inherit_defaults_without_leaking_between_chats(self):
         """A chat with no selection of its own follows the add-on options, and chats never share a selection."""
         options = {"codex_model": "gpt-6.2-sol", "model_reasoning_effort": "high"}
         with patch.object(server, "read_options", return_value=options):
             task_id = self.create()
-            self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"],
+            self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"],
                              {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             # An option edit after queuing must not change the queued run.
             options["codex_model"] = "gpt-6.1-terra"
@@ -141,12 +142,12 @@ class ConversationTests(unittest.TestCase):
             self.finish(task_id)
             self.post(f"/tasks/{task_id}/settings", {"chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "max"}})
             other = self.create("Separate chat")
-            self.assertEqual(server.tasks[other]["chat_settings"], server.DEFAULT_CHAT_SETTINGS)
-            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-6.1-terra")
+            self.assertEqual(server.state.tasks[other]["chat_settings"], server.DEFAULT_CHAT_SETTINGS)
+            self.assertEqual(server.state.tasks[other]["turns"][0]["execution_settings"]["model"], "gpt-6.1-terra")
             self.finish(other)
             response = self.post(f"/tasks/{task_id}/continue", {"message": "Reset", "chat_settings": {"model": None, "reasoning_effort": None}})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"],
+            self.assertEqual(server.state.tasks[task_id]["turns"][-1]["execution_settings"],
                              {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": False})
             self.assertEqual(options, {"codex_model": "gpt-6.1-terra", "model_reasoning_effort": "high"})
 
@@ -154,26 +155,26 @@ class ConversationTests(unittest.TestCase):
         """A chat or add-on option still set to a retired model runs on the next model up instead of failing."""
         task_id = self.create()
         self.finish(task_id)
-        server.tasks[task_id]["chat_settings"] = {"model": "gpt-5.5", "reasoning_effort": "xhigh"}
+        server.state.tasks[task_id]["chat_settings"] = {"model": "gpt-5.5", "reasoning_effort": "xhigh"}
         bumped = {"model": "gpt-6.2-sol", "reasoning_effort": "xhigh"}
         task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
         self.assertEqual(task["chat_settings"], bumped)
         # Home Assistant actions continue a chat without sending its settings.
         self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], {**bumped, "fast": False})
-        self.assertEqual(server.tasks[task_id]["chat_settings"], {**bumped, "fast": None})
+        self.assertEqual(server.state.tasks[task_id]["turns"][-1]["execution_settings"], {**bumped, "fast": False})
+        self.assertEqual(server.state.tasks[task_id]["chat_settings"], {**bumped, "fast": None})
         session = self.codex_session(task_id, self.session_id)
         self.assertEqual(session.thread_params["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # A page that was open during the update still sends the old model.
         response = self.post(f"/tasks/{task_id}/continue", {"message": "Again", "chat_settings": {"model": "gpt-5.5"}})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-6.2-sol")
+        self.assertEqual(server.state.tasks[task_id]["turns"][-1]["execution_settings"]["model"], "gpt-6.2-sol")
         self.finish(task_id)
         # The add-on option keeps accepting the old model, and new chats run on the next one up.
         with patch.object(server, "read_options", return_value={"codex_model": "gpt-5.5", "model_reasoning_effort": "high"}):
             other = self.create("Separate chat")
-            self.assertEqual(server.tasks[other]["turns"][0]["execution_settings"],
+            self.assertEqual(server.state.tasks[other]["turns"][0]["execution_settings"],
                              {"model": "gpt-6.2-sol", "reasoning_effort": "high", "fast": False})
             catalog = self.client.get("/chat-options", headers=self.headers).json
             self.assertEqual(catalog["defaults"]["model"], "gpt-6.2-sol")
@@ -190,27 +191,27 @@ class ConversationTests(unittest.TestCase):
                 with self.subTest(retired=retired, saved_as=option), \
                         patch.object(server, "read_options", return_value={option: retired}):
                     task_id = self.create()
-                    self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"], expected)
+                    self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"], expected)
                     self.finish(task_id)
             with self.subTest(retired=retired, saved_as="chat"):
-                server.tasks[task_id]["chat_settings"] = {"model": retired, "reasoning_effort": None}
+                server.state.tasks[task_id]["chat_settings"] = {"model": retired, "reasoning_effort": None}
                 self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
-                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], expected)
+                self.assertEqual(server.state.tasks[task_id]["turns"][-1]["execution_settings"], expected)
                 self.finish(task_id)
             with self.subTest(retired=retired, saved_as="remembered choice"):
                 remembered.write_text(json.dumps({"model": retired}), encoding="utf-8")
                 response = self.post("/tasks", {"prompt": "Review", "chat_settings": self.new_chat_settings()})
                 self.assertEqual(response.status_code, 200)
                 new_chat = response.json["task_id"]
-                self.assertEqual(server.tasks[new_chat]["turns"][0]["execution_settings"], expected)
+                self.assertEqual(server.state.tasks[new_chat]["turns"][0]["execution_settings"], expected)
                 self.finish(new_chat)
             worker = server.schedule_service.worker
             with (self.subTest(retired=retired, saved_as="schedule"),
-                  patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+                  patch.object(worker, "read_options", return_value=dict(server.state.default_options)),
                   patch.object(worker, "start_background_task")):
                 run_id = f"scheduled-{retired}"
                 server.schedule_service.runner.submit(run_id, "Check", "default", "Morning check", "c" * 32, model=retired)
-                self.assertEqual(server.tasks[run_id]["turns"][0]["execution_settings"], expected)
+                self.assertEqual(server.state.tasks[run_id]["turns"][0]["execution_settings"], expected)
                 self.finish(run_id)
 
     def test_a_retired_model_pin_still_runs_the_chats_saved_on_it(self):
@@ -219,11 +220,11 @@ class ConversationTests(unittest.TestCase):
             saved = {"model": pin, "reasoning_effort": "max", "fast": True}
             with self.subTest(pin=pin), patch.object(server, "read_options", return_value={"model_pin": pin}):
                 task_id = self.create()
-                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"]["model"], pin)
+                self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"]["model"], pin)
                 self.finish(task_id)
-                server.tasks[task_id]["chat_settings"] = saved
+                server.state.tasks[task_id]["chat_settings"] = saved
                 self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next"}).status_code, 200)
-                self.assertEqual(server.tasks[task_id]["turns"][-1]["execution_settings"], saved)
+                self.assertEqual(server.state.tasks[task_id]["turns"][-1]["execution_settings"], saved)
                 self.finish(task_id)
                 # Any other model is still refused.
                 refused = self.post(f"/tasks/{task_id}/continue",
@@ -232,7 +233,7 @@ class ConversationTests(unittest.TestCase):
 
     def test_retired_models_follow_the_chain_and_drop_an_unsupported_level(self):
         """A retired model resolves through the whole chain, and a reasoning level its replacement lacks is dropped."""
-        with patch.dict(server.RETIRED_MODELS, {"older": "old-sol", "old-sol": "gpt-6-luna"}):
+        with patch.dict(worker_constants.RETIRED_MODELS, {"older": "old-sol", "old-sol": "gpt-6-luna"}):
             self.assertEqual(server.current_model("older"), "gpt-6-luna")
             self.assertEqual(server.current_chat_settings({"model": "older", "reasoning_effort": "max"}),
                              {"model": "gpt-6-luna", "reasoning_effort": "max"})
@@ -249,7 +250,7 @@ class ConversationTests(unittest.TestCase):
             options = {"codex_model": model, "model_reasoning_effort": "minimal"}
             with self.subTest(model=model), patch.object(server, "read_options", return_value=options):
                 task_id = self.create()
-                self.assertEqual(server.tasks[task_id]["turns"][0]["execution_settings"]["reasoning_effort"], "medium")
+                self.assertEqual(server.state.tasks[task_id]["turns"][0]["execution_settings"]["reasoning_effort"], "medium")
                 session = self.codex_session(task_id)
                 self.assertEqual(session.turn_params["effort"], "medium")
                 self.finish(task_id)
@@ -265,16 +266,16 @@ class ConversationTests(unittest.TestCase):
         for settings in invalid:
             with self.subTest(settings=settings):
                 self.assertEqual(self.post("/tasks", {"prompt": "Review", "chat_settings": settings}).status_code, 400)
-        self.assertFalse(server.tasks)
+        self.assertFalse(server.state.tasks)
         self.runner.assert_not_called()
         task_id = self.create()
         self.finish(task_id)
-        before = copy.deepcopy(server.tasks[task_id])
+        before = copy.deepcopy(server.state.tasks[task_id])
         self.runner.reset_mock()
         for settings in invalid:
             self.assertEqual(self.post(f"/tasks/{task_id}/settings", {"chat_settings": settings}).status_code, 400)
             self.assertEqual(self.post(f"/tasks/{task_id}/continue", {"message": "Next", "chat_settings": settings}).status_code, 400)
-        self.assertEqual(server.tasks[task_id], before)
+        self.assertEqual(server.state.tasks[task_id], before)
         self.runner.assert_not_called()
 
     def test_settings_auth_active_task_guard_and_catalog(self):
@@ -313,7 +314,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((response.status_code, response.json["chat_settings"]), (200, luna))
         self.assertEqual(self.new_chat_settings(), luna)
         # Choosing for a chat that is not sent yet starts nothing.
-        self.assertFalse(server.tasks)
+        self.assertFalse(server.state.tasks)
         self.runner.assert_not_called()
         # A chat made by Home Assistant or the API with its own settings is not a picker choice.
         response = self.post("/tasks", {"prompt": "Review", "chat_settings": {"model": "gpt-6-astra", "reasoning_effort": "low"}})
@@ -404,10 +405,10 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(server.task_mode_settings(task_id), default)
         self.finish(task_id)
         worker = server.schedule_service.worker
-        with (patch.object(worker, "read_options", return_value=dict(server.DEFAULT_OPTIONS)),
+        with (patch.object(worker, "read_options", return_value=dict(server.state.default_options)),
               patch.object(worker, "start_background_task")):
             server.schedule_service.runner.submit("scheduled-mode", "Check", "default", "Morning check", "c" * 32)
-        self.assertEqual(server.tasks["scheduled-mode"]["permission_mode"], server.protected_policy.DEFAULT_MODE)
+        self.assertEqual(server.state.tasks["scheduled-mode"]["permission_mode"], server.protected_policy.DEFAULT_MODE)
         self.assertEqual(server.task_mode_settings("scheduled-mode"), default)
 
     def test_a_damaged_kept_mode_gives_ask_for_approval(self):
@@ -436,7 +437,7 @@ class ConversationTests(unittest.TestCase):
         self.finish(task_id)
         luna = {"model": "gpt-6-luna", "reasoning_effort": "max", "fast": None}
         response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna})
-        self.assertEqual((response.status_code, server.tasks[task_id]["chat_settings"]), (200, luna))
+        self.assertEqual((response.status_code, server.state.tasks[task_id]["chat_settings"]), (200, luna))
         self.assertEqual(self.new_chat_settings(), {"model": None, "reasoning_effort": None, "fast": None})
 
 

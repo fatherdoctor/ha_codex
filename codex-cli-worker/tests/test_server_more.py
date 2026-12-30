@@ -54,8 +54,8 @@ class SessionIdParsingTests(unittest.TestCase):
 
         proc = StubAppServer(returned_thread or self.THREAD_ID, final_payload, turn_error=turn_error)
 
-        saved_task = server.tasks.get(task_id)
-        server.tasks[task_id] = {
+        saved_task = server.state.tasks.get(task_id)
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "waiting_for_input",
             "session_id": self.THREAD_ID,
@@ -106,13 +106,13 @@ class SessionIdParsingTests(unittest.TestCase):
                         reply="more detail",
                     )
 
-            result = dict(server.tasks[task_id])
+            result = dict(server.state.tasks[task_id])
         finally:
-            server.running_processes.pop(task_id, None)
+            server.state.running_processes.pop(task_id, None)
             if saved_task is None:
-                server.tasks.pop(task_id, None)
+                server.state.tasks.pop(task_id, None)
             else:
-                server.tasks[task_id] = saved_task
+                server.state.tasks[task_id] = saved_task
 
         return result, events
 
@@ -337,7 +337,7 @@ class TaskLaunchFailureTests(unittest.TestCase):
             with (
                 # Beginning an exchange saves the chat through the store: its folders and chats are the test's own.
                 isolated_app_folders(server, Path(temp_dir)),
-                patch.dict(server.tasks, {}, clear=True),
+                patch.dict(server.state.tasks, {}, clear=True),
                 patch.object(server.store, "task_dir", return_value=task_dir),
                 patch.object(server, "update_task", side_effect=lambda _task_id, **values: updates.append(values)),
                 patch.object(server, "read_options", return_value={"task_timeout_seconds": 30}),
@@ -403,7 +403,7 @@ class TaskLaunchFailureTests(unittest.TestCase):
                 proc = FakeProcess(fail_at)
                 updates: list[dict[str, object]] = []
                 events: list[dict[str, object]] = []
-                server.running_processes.pop(task_id, None)
+                server.state.running_processes.pop(task_id, None)
                 task = {"task_id": task_id, "status": "queued"}
 
                 def record_update(_task_id, **values):
@@ -413,7 +413,7 @@ class TaskLaunchFailureTests(unittest.TestCase):
 
                 with (
                     isolated_app_folders(server, Path(temp_dir)),
-                    patch.dict(server.tasks, {task_id: task}, clear=True),
+                    patch.dict(server.state.tasks, {task_id: task}, clear=True),
                     patch.object(server.store, "task_dir", return_value=task_dir),
                     patch.object(
                         server,
@@ -447,7 +447,7 @@ class TaskLaunchFailureTests(unittest.TestCase):
 
                 self.assertTrue(proc.terminated)
                 self.assertGreaterEqual(proc.wait_calls, 1)
-                self.assertNotIn(task_id, server.running_processes)
+                self.assertNotIn(task_id, server.state.running_processes)
                 self.assertEqual(updates[-1]["status"], "failed")
                 self.assertEqual(updates[-1]["session_id"], session_id)
                 self.assertEqual(len(events), 1)

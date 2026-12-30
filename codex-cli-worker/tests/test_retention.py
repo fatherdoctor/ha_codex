@@ -155,24 +155,24 @@ class ServerTests(unittest.TestCase):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(isolated_app_folders(server, root / "app"))
         self.root = root / "tasks"
-        stack.enter_context(patch.dict(server.tasks, clear=True))
+        stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("task_activity", {}), ("message_queue", [])):
-            stack.enter_context(patch.object(server, name, value))
+            stack.enter_context(patch.object(server.state, name, value))
         stack.enter_context(own_runners(server))
         stack.enter_context(patch.object(server, "task_root", return_value=self.root))
-        stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
+        stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
         stack.enter_context(patch.object(server, "read_options", return_value={}))
         self.scheduled = {}
         stack.enter_context(patch.object(server, "scheduled_chat_activity", side_effect=lambda: self.scheduled))
         for task_id, days, extra in (("20260101T000000Z-aaaaaaaa", 20, {}), ("20260102T000000Z-bbbbbbbb", 20, {"pinned": True}),
                                      ("20260103T000000Z-cccccccc", 1, {}), ("20260104T000000Z-dddddddd", 12, {})):
-            server.tasks[task_id] = chat(task_id, days, **extra)
+            server.state.tasks[task_id] = chat(task_id, days, **extra)
             (self.root / task_id).mkdir(parents=True)
             (self.root / task_id / "prompt.txt").write_text("hi", encoding="utf-8")
-        self.ids = list(server.tasks)
+        self.ids = list(server.state.tasks)
         # The chat that is past its end has shown its warning; no pass has noted a time on the others.
-        server.tasks[self.ids[0]][retention.WARNED_SINCE] = ago(9)
-        self.times = server.DATA_ROOT / "chat_retention.json"
+        server.state.tasks[self.ids[0]][retention.WARNED_SINCE] = ago(9)
+        self.times = server.paths.data_root / "chat_retention.json"
         self.off_for(1 / 24)
 
     def off_for(self, days):
@@ -187,7 +187,7 @@ class ServerTests(unittest.TestCase):
         """Return the warning that the page gets for the chat this many days after NOW."""
         with patch.object(self.server.time, "time", return_value=NOW.timestamp() + day * DAY):
             context = self.server.retention_context()
-        return self.server.task_payload(self.server.tasks[task_id], summary=True, deletion=context)["deletion_warning"]
+        return self.server.task_payload(self.server.state.tasks[task_id], summary=True, deletion=context)["deletion_warning"]
 
     def test_after_a_long_stop_a_due_chat_waits_three_days_with_one_fixed_date(self):
         date = (NOW + timedelta(days=3)).isoformat(timespec="seconds")
@@ -209,13 +209,13 @@ class ServerTests(unittest.TestCase):
         for name, fields, scheduled, days in cases:
             with self.subTest(name):
                 self.off_for(1 / 24)
-                self.server.tasks.clear()
-                self.server.tasks[chat_id] = chat(chat_id, 20, **fields)
+                self.server.state.tasks.clear()
+                self.server.state.tasks[chat_id] = chat(chat_id, 20, **fields)
                 self.scheduled = scheduled
                 self.server.read_options.return_value = {"chat_retention_days": days}
                 self.assertEqual(self.pass_on_day(0), [])
                 self.assertIsNone(self.warning_on_day(0, chat_id))
-                self.server.tasks[chat_id]["pinned"] = False
+                self.server.state.tasks[chat_id]["pinned"] = False
                 self.scheduled = {}
                 self.server.read_options.return_value = {"chat_retention_days": 14}
                 date = (NOW + timedelta(days=4)).isoformat(timespec="seconds")
@@ -226,20 +226,20 @@ class ServerTests(unittest.TestCase):
 
     def test_warning_time_survives_restart_when_added_and_removed(self):
         chat_id = self.ids[0]
-        task = self.server.tasks[chat_id]
-        self.server.tasks.clear()
-        self.server.tasks[chat_id] = task
+        task = self.server.state.tasks[chat_id]
+        self.server.state.tasks.clear()
+        self.server.state.tasks[chat_id] = task
         task.pop(retention.WARNED_SINCE)
         self.assertEqual(self.pass_on_day(0), [])
-        self.server.tasks.clear()
+        self.server.state.tasks.clear()
         self.server.load_task_index()
         self.assertEqual(self.pass_on_day(1), [])
         self.assertEqual(self.warning_on_day(1, chat_id)["days_left"], 2)
-        self.server.tasks[chat_id]["pinned"] = True
+        self.server.state.tasks[chat_id]["pinned"] = True
         self.assertEqual(self.pass_on_day(2), [])
-        self.server.tasks.clear()
+        self.server.state.tasks.clear()
         self.server.load_task_index()
-        self.server.tasks[chat_id]["pinned"] = False
+        self.server.state.tasks[chat_id]["pinned"] = False
         self.assertEqual(self.pass_on_day(3), [])
         self.assertEqual(self.warning_on_day(3, chat_id)["days_left"], 3)
         for day in (4, 5):
@@ -260,7 +260,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.warning_on_day(day, self.ids[0]), {"deletes_at": date, "days_left": left})
         # The first pass after a wait that the app was on for deletes the chat and ends the wait.
         self.assertEqual(self.pass_on_day(8), [self.ids[0]])
-        self.assertEqual(sorted(self.server.tasks), sorted(self.ids[1:]))
+        self.assertEqual(sorted(self.server.state.tasks), sorted(self.ids[1:]))
         self.assertNotIn("not_before", json.loads(self.times.read_text(encoding="utf-8")))
 
     def test_a_stop_of_some_hours_waits_for_nothing(self):
@@ -287,17 +287,17 @@ class ServerTests(unittest.TestCase):
     def test_only_the_expired_unpinned_chat_goes_with_its_files(self):
         deleted = self.server.delete_expired_chats(NOW.timestamp())
         self.assertEqual(deleted, [self.ids[0]])
-        self.assertEqual(sorted(self.server.tasks), sorted(self.ids[1:]))
+        self.assertEqual(sorted(self.server.state.tasks), sorted(self.ids[1:]))
         self.assertFalse((self.root / self.ids[0]).exists())
         for kept in self.ids[1:]:
             self.assertTrue((self.root / kept / "prompt.txt").exists())
 
     def test_a_chat_with_a_message_waiting_in_the_queue_is_kept(self):
         entry = {"task_id": self.ids[0], "queue_id": "q1", "turn_id": "t1"}
-        self.server.message_queue.append(entry)
+        self.server.state.message_queue.append(entry)
         self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [])
-        self.assertIn(self.ids[0], self.server.tasks)
-        self.assertEqual(self.server.message_queue, [entry])
+        self.assertIn(self.ids[0], self.server.state.tasks)
+        self.assertEqual(self.server.state.message_queue, [entry])
 
     def test_a_chat_that_waits_on_the_owner_is_kept_without_a_warning(self):
         due_id, warned_id = self.ids[0], self.ids[3]
@@ -306,13 +306,13 @@ class ServerTests(unittest.TestCase):
         for name, fields in cases:
             with self.subTest(name):
                 self.off_for(1 / 24)
-                self.server.tasks[due_id] = chat(due_id, 20, **{retention.WARNED_SINCE: ago(9)}, **fields)
-                self.server.tasks[warned_id] = chat(warned_id, 12, **fields)
+                self.server.state.tasks[due_id] = chat(due_id, 20, **{retention.WARNED_SINCE: ago(9)}, **fields)
+                self.server.state.tasks[warned_id] = chat(warned_id, 12, **fields)
                 self.assertIsNone(self.warning_on_day(0, warned_id))
                 self.assertEqual(self.pass_on_day(0), [])
                 self.assertTrue((self.root / due_id / "prompt.txt").exists())
                 # The wait ends with no new message: the chat first shows its whole warning.
-                self.server.tasks[due_id].update(status="completed", approvals=[])
+                self.server.state.tasks[due_id].update(status="completed", approvals=[])
                 self.assertEqual(self.pass_on_day(0.5), [])
                 self.assertEqual(self.warning_on_day(0.5, due_id)["days_left"], 3)
 
@@ -322,7 +322,7 @@ class ServerTests(unittest.TestCase):
         for name, latest, noted in (("unreadable", None, True), ("resumed", {chat_id: float("inf")}, False)):
             with self.subTest(name):
                 self.off_for(1 / 24)
-                self.server.store.write_task(chat_id, self.server.tasks[chat_id])
+                self.server.store.write_task(chat_id, self.server.state.tasks[chat_id])
                 with patch.object(self.server, "scheduled_chat_activity", side_effect=[{}, latest]):
                     self.assertEqual(self.pass_on_day(0), [])
                 self.assertTrue((self.root / chat_id / "prompt.txt").exists())
@@ -330,7 +330,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(retention.WARNED_SINCE in saved, noted)
 
     def test_a_chat_that_is_no_longer_due_is_kept_when_the_lock_is_taken(self):
-        self.server.tasks[self.ids[0]]["pinned"] = True
+        self.server.state.tasks[self.ids[0]]["pinned"] = True
         self.assertEqual(self.server.delete_chat(self.ids[0], lambda _id: False)[0], "active")
         self.assertTrue((self.root / self.ids[0] / "prompt.txt").exists())
 
@@ -341,13 +341,13 @@ class ServerTests(unittest.TestCase):
         def pin_after_first_look(*args, **kwargs):
             result = real(*args, **kwargs)
             if not calls:
-                self.server.tasks[self.ids[0]]["pinned"] = True
+                self.server.state.tasks[self.ids[0]]["pinned"] = True
             calls.append(1)
             return result
 
         with patch.object(self.server.retention, "expired_ids", side_effect=pin_after_first_look):
             self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [])
-        self.assertIn(self.ids[0], self.server.tasks)
+        self.assertIn(self.ids[0], self.server.state.tasks)
 
     def test_a_message_queued_after_the_first_look_stops_the_deletion(self):
         real = self.server.retention.expired_ids
@@ -357,30 +357,30 @@ class ServerTests(unittest.TestCase):
         def queue_after_first_look(*args, **kwargs):
             result = real(*args, **kwargs)
             if not calls:
-                self.server.message_queue.append(entry)
+                self.server.state.message_queue.append(entry)
             calls.append(1)
             return result
 
         with patch.object(self.server.retention, "expired_ids", side_effect=queue_after_first_look):
             self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [])
-        self.assertIn(self.ids[0], self.server.tasks)
-        self.assertEqual(self.server.message_queue, [entry])
+        self.assertIn(self.ids[0], self.server.state.tasks)
+        self.assertEqual(self.server.state.message_queue, [entry])
 
     def test_the_chats_attachments_go_with_it(self):
-        uploads = self.server.ATTACHMENTS_ROOT / self.ids[0] / "turn-1"
+        uploads = self.server.paths.attachments_root / self.ids[0] / "turn-1"
         uploads.mkdir(parents=True)
         (uploads / "photo.png").write_bytes(b"x")
-        kept = self.server.ATTACHMENTS_ROOT / self.ids[2] / "turn-1"
+        kept = self.server.paths.attachments_root / self.ids[2] / "turn-1"
         kept.mkdir(parents=True)
         (kept / "photo.png").write_bytes(b"x")
         self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [self.ids[0]])
-        self.assertFalse((self.server.ATTACHMENTS_ROOT / self.ids[0]).exists())
+        self.assertFalse((self.server.paths.attachments_root / self.ids[0]).exists())
         self.assertTrue((kept / "photo.png").exists())
 
     def test_nothing_is_deleted_when_the_schedules_cannot_be_read(self):
         with patch.object(self.server, "scheduled_chat_activity", return_value=None):
             self.assertEqual(self.server.delete_expired_chats(NOW.timestamp()), [])
-        self.assertEqual(len(self.server.tasks), 4)
+        self.assertEqual(len(self.server.state.tasks), 4)
 
     def test_a_scheduled_chat_survives(self):
         self.scheduled = {self.ids[0]: float("inf")}
@@ -388,15 +388,15 @@ class ServerTests(unittest.TestCase):
 
     def test_the_payload_carries_the_warning_only_in_the_last_days(self):
         context = (NOW.timestamp(), 14, {})
-        warned = self.server.task_payload(self.server.tasks[self.ids[3]], summary=True, deletion=context)
+        warned = self.server.task_payload(self.server.state.tasks[self.ids[3]], summary=True, deletion=context)
         self.assertEqual(warned["deletion_warning"]["days_left"], 2)
         for kept in self.ids[1:3]:
-            self.assertIsNone(self.server.task_payload(self.server.tasks[kept], summary=True, deletion=context)["deletion_warning"])
-        self.assertIsNone(self.server.task_payload(self.server.tasks[self.ids[3]], summary=True)["deletion_warning"])
+            self.assertIsNone(self.server.task_payload(self.server.state.tasks[kept], summary=True, deletion=context)["deletion_warning"])
+        self.assertIsNone(self.server.task_payload(self.server.state.tasks[self.ids[3]], summary=True)["deletion_warning"])
 
     def test_the_delete_route_keeps_its_answers(self):
         self.assertEqual(self.server.delete_chat("nope")[0], "missing")
-        self.server.tasks[self.ids[2]]["status"] = "running"
+        self.server.state.tasks[self.ids[2]]["status"] = "running"
         self.assertEqual(self.server.delete_chat(self.ids[2])[0], "active")
 
 

@@ -13,6 +13,11 @@ from typing import Any, Callable
 
 import full_access
 import policy as protected_policy
+from worker_constants import (
+    BACKUP_RETENTION_DAYS_RANGE, CLI_DEFAULT_MODEL, ChatModel, DEFAULT_CHAT_SETTINGS, EFFORT_RE,
+    REASONING_SUMMARIES, RETIRED_MODELS, SIMULTANEOUS_CHATS_RANGE, SOL_MODEL_RE,
+)
+from worker_state import WorkerPaths, WorkerState
 
 # The last model, level and Fast choice the owner made in the chat page's picker. A new chat starts on it, as in the
 # ChatGPT desktop app, while no model_pin and no Model option set the model. The same file keeps the permission mode
@@ -26,18 +31,8 @@ class ModelSettings:
     def __init__(
         self,
         *,
-        default_options: Callable[[], dict[str, Any]],
-        effort_re: Callable[[], Any],
-        reasoning_summaries: Callable[[], set[str]],
-        backup_retention_days_range: Callable[[], tuple[int, int]],
-        simultaneous_chats_range: Callable[[], tuple[int, int]],
-        retired_models: Callable[[], dict[str, str]],
-        cli_default_model: Callable[[], str],
-        sol_model_re: Callable[[], Any],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        data_root: Callable[[], Path],
-        lock: Callable[[], Any],
-        tasks: Callable[[], dict[str, Any]],
+        paths: WorkerPaths,
+        state: WorkerState,
         read_options: Callable[[], dict[str, Any]],
         live_models: Callable[[], Any],
         live_default: Callable[[], Any],
@@ -52,18 +47,8 @@ class ModelSettings:
         task_options_fn: Callable[[str], dict[str, Any]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._default_options = default_options
-        self._effort_re = effort_re
-        self._reasoning_summaries = reasoning_summaries
-        self._backup_retention_days_range = backup_retention_days_range
-        self._simultaneous_chats_range = simultaneous_chats_range
-        self._retired_models = retired_models
-        self._cli_default_model = cli_default_model
-        self._sol_model_re = sol_model_re
-        self._default_chat_settings = default_chat_settings
-        self._data_root = data_root
-        self._lock = lock
-        self._tasks = tasks
+        self._paths = paths
+        self._state = state
         self._read_options = read_options
         self._live_models = live_models
         self._live_default = live_default
@@ -84,9 +69,9 @@ class ModelSettings:
         a plain level name falls back to the default; a model that lacks the level runs on medium
         (resolve_chat_settings).
         """
-        effort = str(options.get("model_reasoning_effort") or self._default_options()["model_reasoning_effort"]).strip().lower()
-        if not self._effort_re().fullmatch(effort):
-            return self._default_options()["model_reasoning_effort"]
+        effort = str(options.get("model_reasoning_effort") or self._state.default_options["model_reasoning_effort"]).strip().lower()
+        if not EFFORT_RE.fullmatch(effort):
+            return self._state.default_options["model_reasoning_effort"]
         return effort
 
     def configured_effort(self, options: dict[str, Any]) -> str | None:
@@ -101,13 +86,13 @@ class ModelSettings:
             return self.model_reasoning_effort(options)
         if choice == "account default":
             effort = self.model_reasoning_effort(options)
-            return None if effort == self._default_options()["model_reasoning_effort"] else effort
-        return choice if self._effort_re().fullmatch(choice) else None
+            return None if effort == self._state.default_options["model_reasoning_effort"] else effort
+        return choice if EFFORT_RE.fullmatch(choice) else None
 
     def reasoning_summary(self, options: dict[str, Any]) -> str:
         """Return the add-on's reasoning summary level, falling back to the default."""
-        value = str(options.get("reasoning_summary") or self._default_options()["reasoning_summary"]).strip().lower()
-        return value if value in self._reasoning_summaries() else self._default_options()["reasoning_summary"]
+        value = str(options.get("reasoning_summary") or self._state.default_options["reasoning_summary"]).strip().lower()
+        return value if value in REASONING_SUMMARIES else self._state.default_options["reasoning_summary"]
 
     def backup_retention_days(self, options: dict[str, Any] | None = None) -> int:
         """Return how many days backups are kept, within the supported range."""
@@ -115,22 +100,22 @@ class ModelSettings:
         try:
             days = int(value)
         except (TypeError, ValueError):
-            days = self._default_options()["backup_retention_days"]
-        low, high = self._backup_retention_days_range()
+            days = self._state.default_options["backup_retention_days"]
+        low, high = BACKUP_RETENTION_DAYS_RANGE
         return min(high, max(low, days))
 
     def simultaneous_chats(self) -> int:
         """Return how many chats can work at the same time; a missing value or one out of range gives the default."""
         value = self._read_options().get("simultaneous_chats")
-        low, high = self._simultaneous_chats_range()
+        low, high = SIMULTANEOUS_CHATS_RANGE
         if type(value) is int and low <= value <= high:
             return value
-        return self._default_options()["simultaneous_chats"]
+        return self._state.default_options["simultaneous_chats"]
 
     def current_model(self, model: Any) -> Any:
         """Return the model that replaces one that is no longer offered."""
-        while isinstance(model, str) and model in self._retired_models():
-            model = self._retired_models()[model]
+        while isinstance(model, str) and model in RETIRED_MODELS:
+            model = RETIRED_MODELS[model]
         return model
 
     def configured_model(self, options: dict[str, Any]) -> str:
@@ -169,7 +154,7 @@ class ModelSettings:
         model = self.configured_model(options)
         if model in {"default", "gpt-5.3-codex"}:
             # The add-on leaves the choice to Codex: its pick for the account, else the newest Sol it offers.
-            return self._codex_default_model_fn() or self.newest_sol_model(self._live_models() or ()) or self._cli_default_model()
+            return self._codex_default_model_fn() or self.newest_sol_model(self._live_models() or ()) or CLI_DEFAULT_MODEL
         return model
 
     def codex_default_model(self) -> str:
@@ -181,7 +166,7 @@ class ModelSettings:
     def newest_sol_model(self, models: tuple[ChatModel, ...]) -> str:
         """Return the Sol model with the highest version in a model list, or an empty string when it has none."""
         versions = {model: tuple(int(part) for part in match.group(1).split("."))
-                    for model in (entry.id for entry in models) if (match := self._sol_model_re().fullmatch(model))}
+                    for model in (entry.id for entry in models) if (match := SOL_MODEL_RE.fullmatch(model))}
         return max(versions, key=versions.__getitem__) if versions else ""
 
     def model_pin(self, options: dict[str, Any]) -> str:
@@ -284,10 +269,10 @@ class ModelSettings:
         A model or level of None follows the add-on default. A model that is no
         longer offered is replaced, and an unsupported choice raises ValueError.
         """
-        settings = payload.get("chat_settings", (task or {}).get("chat_settings", self._default_chat_settings()))
-        if not isinstance(settings, dict) or set(settings) - set(self._default_chat_settings()):
+        settings = payload.get("chat_settings", (task or {}).get("chat_settings", DEFAULT_CHAT_SETTINGS))
+        if not isinstance(settings, dict) or set(settings) - set(DEFAULT_CHAT_SETTINGS):
             raise ValueError("chat_settings must contain only model, reasoning_effort and fast.")
-        settings = {**self._default_chat_settings(), **settings}
+        settings = {**DEFAULT_CHAT_SETTINGS, **settings}
         model, effort = self.current_model(settings["model"]), settings["reasoning_effort"]
         if model is not None and (not isinstance(model, str) or self._model_efforts(model, wait=True) is None):
             raise ValueError("Select a supported model or use the add-on default.")
@@ -303,7 +288,7 @@ class ModelSettings:
     def last_chat_choice(self) -> dict[str, Any]:
         """Return what the file of the last choice holds, unchecked; empty when it is missing or damaged."""
         try:
-            stored = json.loads((self._data_root() / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
+            stored = json.loads((self._paths.data_root / LAST_CHAT_SETTINGS_NAME).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return stored if isinstance(stored, dict) else {}
@@ -313,12 +298,12 @@ class ModelSettings:
 
         The caller has checked the values (parse_chat_settings, parse_permission_mode). Full access is never kept.
         """
-        chosen = {key: settings.get(key) for key in self._default_chat_settings()} if settings is not None else {}
+        chosen = {key: settings.get(key) for key in DEFAULT_CHAT_SETTINGS} if settings is not None else {}
         if permission_mode not in (None, protected_policy.FULL_ACCESS_MODE):
             chosen["permission_mode"] = permission_mode
         if chosen:
-            with self._lock():
-                self._atomic_json_write(self._data_root() / LAST_CHAT_SETTINGS_NAME, {**self.last_chat_choice(), **chosen})
+            with self._state.lock:
+                self._atomic_json_write(self._paths.data_root / LAST_CHAT_SETTINGS_NAME, {**self.last_chat_choice(), **chosen})
 
     def new_chat_permission_mode(self) -> str:
         """Return the mode a new chat in the page starts with: the one picked last, else Ask for approval."""
@@ -336,10 +321,10 @@ class ModelSettings:
         if self.model_pin(options) or self.configured_model(options) not in {"default", "gpt-5.3-codex"}:
             return None
         stored = self.last_chat_choice()
-        settings = self.current_chat_settings({key: stored.get(key) for key in self._default_chat_settings()})
+        settings = self.current_chat_settings({key: stored.get(key) for key in DEFAULT_CHAT_SETTINGS})
         model, effort = settings["model"], settings["reasoning_effort"]
         if model is not None and self._model_efforts(model) is None:
-            return dict(self._default_chat_settings())
+            return dict(DEFAULT_CHAT_SETTINGS)
         if self.configured_effort(options) or effort not in (self._model_efforts(model or self.default_model(options)) or ()):
             effort = None
         fast = settings["fast"] if isinstance(settings["fast"], bool) else None
@@ -389,8 +374,8 @@ class ModelSettings:
         permission mode, which can widen it, comes from task_mode_settings.
         """
         options = dict(self._read_options())
-        with self._lock():
-            if self.exchange_mode(self._tasks().get(task_id, {})) == 'read-only':
+        with self._state.lock:
+            if self.exchange_mode(self._state.tasks.get(task_id, {})) == 'read-only':
                 options['codex_sandbox'] = 'read-only'
         return options
 
@@ -405,20 +390,20 @@ class ModelSettings:
         switch to be on now.
         """
         options = self._task_options_fn(task_id) if options is None else options
-        with self._lock():
-            mode = self.exchange_mode(self._tasks().get(task_id, {}))
+        with self._state.lock:
+            mode = self.exchange_mode(self._state.tasks.get(task_id, {}))
         return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))
 
     def latest_execution(self, task_id: str, options: dict[str, Any]) -> dict[str, Any]:
         """Return the model and level the task's latest turn runs with, as the app-server turn resolves them."""
-        with self._lock():
-            task = copy.deepcopy(self._tasks().get(task_id, {}))
+        with self._state.lock:
+            task = copy.deepcopy(self._state.tasks.get(task_id, {}))
         turns = task.get("turns") or []
         execution = turns[-1].get("execution_settings") if turns else None
         if execution:
             return execution
         try:
-            return self.resolve_chat_settings(task.get("chat_settings", self._default_chat_settings()), options)
+            return self.resolve_chat_settings(task.get("chat_settings", DEFAULT_CHAT_SETTINGS), options)
         except ValueError:
             # The chat's saved model is not the pinned one; report it as it is.
             return {"model": self.current_model((task.get("chat_settings") or {}).get("model")) or "default"}

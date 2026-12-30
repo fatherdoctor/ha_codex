@@ -78,21 +78,21 @@ class UpdateFrom060(unittest.TestCase):
         # isolated_app_folders() leaves /media alone, and the start makes Codex's working folder there.
         media = root / "media"
         media.mkdir()
-        self.enterContext(patch.object(server, "MEDIA_ROOT", media))
-        self.enterContext(patch.object(server, "CODEX_WORKDIR", media / ".agents" / "codex"))
+        self.enterContext(patch.object(server.paths, "media_root", media))
+        self.enterContext(patch.object(server.paths, "codex_workdir", media / ".agents" / "codex"))
         self.share = root / "share"
         self.share.mkdir()
-        self.enterContext(patch.object(server, "SHARE_ROOT", self.share))
-        self.enterContext(patch.dict(server.working_folder_choice))
-        self.skills = server.ADDON_CONFIG_ROOT / "skills"
-        self.enterContext(patch.dict(server.tasks, clear=True))
-        self.enterContext(patch.object(server, "running_processes", {}))
+        self.enterContext(patch.object(server.paths, "share_root", self.share))
+        self.enterContext(patch.dict(server.state.working_folder_choice))
+        self.skills = server.paths.addon_config_root / "skills"
+        self.enterContext(patch.dict(server.state.tasks, clear=True))
+        self.enterContext(patch.object(server.state, "running_processes", {}))
         self.enterContext(own_runners(server))
-        self.addCleanup(server.message_queue.clear)
+        self.addCleanup(server.state.message_queue.clear)
         self.runner = self.enterContext(patch.object(server, "start_background_task"))
         # Home Assistant answers with the time zone that the schedules were saved in.
         self.enterContext(patch.object(server.schedule_service.worker, "schedule_timezone", lambda: ZONE))
-        self.data = server.DATA_ROOT
+        self.data = server.paths.data_root
         self.write_data()
 
     def write_data(self):
@@ -124,12 +124,12 @@ class UpdateFrom060(unittest.TestCase):
 
     def start(self):
         """Run the worker's start steps that read or write this data, in its order, with nothing in memory yet."""
-        server.tasks.clear()
-        server.message_queue.clear()
-        server.active_task_runners.clear()
+        server.state.tasks.clear()
+        server.state.message_queue.clear()
+        server.state.active_task_runners.clear()
         with contextlib.redirect_stdout(io.StringIO()):
             # run.sh does the skills step (app_paths.py) before it starts the server.
-            app_paths.link_owner_skills(server.CODEX_HOME, self.skills)
+            app_paths.link_owner_skills(server.paths.codex_home, self.skills)
             app_paths.add_starter_skills(WORKER / "starter_skills", self.skills, self.data / "starter_skills_added")
             server.migrate_task_folders()
             server.ensure_runtime_files()
@@ -202,7 +202,7 @@ class UpdateFrom060(unittest.TestCase):
         response = self.request("POST", f"/tasks/{CHAT}/continue", json={"message": "And the porch light?"})
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.runner.assert_called_once_with(CHAT, QUESTION, session_id=SESSION, reply="And the porch light?")
-        self.assertEqual(server.tasks[CHAT]["session_id"], SESSION)
+        self.assertEqual(server.state.tasks[CHAT]["session_id"], SESSION)
         saved = json.loads((self.data / "codex_tasks" / CHAT / "task.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["session_id"], SESSION)
         self.assertEqual([turn["message"] for turn in saved["turns"]], [QUESTION, "And the porch light?"])
@@ -219,7 +219,7 @@ class UpdateFrom060(unittest.TestCase):
         path = self.data / "message_queue.json"
         path.write_text(json.dumps([entry], indent=2), encoding="utf-8")
         self.start()
-        self.assertEqual(server.message_queue, [entry])
+        self.assertEqual(server.state.message_queue, [entry])
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [entry])
 
     # Options and settings
@@ -234,7 +234,7 @@ class UpdateFrom060(unittest.TestCase):
         """Which model that is may change with the model list, so only that there is one is checked."""
         self.start()
         options = server.read_options()
-        for name, settings in (("chat", server.tasks[CHAT]["chat_settings"]),
+        for name, settings in (("chat", server.state.tasks[CHAT]["chat_settings"]),
                                ("options", server.DEFAULT_CHAT_SETTINGS)):
             with self.subTest(settings=name):
                 self.assertTrue(server.resolve_chat_settings(settings, options)["model"])
@@ -269,7 +269,7 @@ class UpdateFrom060(unittest.TestCase):
         self.start()
         notify = Mock(return_value=True)
         with contextlib.redirect_stdout(io.StringIO()):
-            server.old_path_scan.scan_once(self.data, server.AGENTS_PATH, server.CODEX_WORKDIR,
+            server.old_path_scan.scan_once(self.data, server.paths.agents_path, server.paths.codex_workdir,
                                            self.schedules.schedules, notify)
         notify.assert_not_called()
 
@@ -329,15 +329,15 @@ class UpdateFrom060(unittest.TestCase):
     def test_the_new_options_work_with_the_old_data(self):
         """Without the new options the app works as before, apart from two chats at a time; with them nothing is lost."""
         saved = json.loads((self.data / "options.json").read_text(encoding="utf-8"))
-        note = server.CODEX_WORKDIR / "notes.md"
+        note = server.paths.codex_workdir / "notes.md"
         note.parent.mkdir(parents=True)
         note.write_text("Kept\n", encoding="utf-8")
         chosen = self.share / "project"
         cases = (
-            ("not set", {}, server.CODEX_WORKDIR, SHIPPED_SIMULTANEOUS_CHATS, False),
+            ("not set", {}, server.paths.codex_workdir, SHIPPED_SIMULTANEOUS_CHATS, False),
             ("set", {"working_folder": str(chosen), "simultaneous_chats": 3, "terminal": True}, chosen, 3, True),
         )
-        self.enterContext(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": SHIPPED_SIMULTANEOUS_CHATS}))
+        self.enterContext(patch.dict(server.state.default_options, {"simultaneous_chats": SHIPPED_SIMULTANEOUS_CHATS}))
         for name, new, folder, chats, terminal in cases:
             with self.subTest(name):
                 self.add_options(**new)
@@ -360,7 +360,7 @@ class UpdateFrom060(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         server.update_task(CHAT, status="completed", completed_at=server.utc_now(), **{USAGE_FIELD: usage})
         self.start()
-        for name, chat in (("in memory", server.tasks[CHAT]), ("on disk", self.saved_chat(CHAT))):
+        for name, chat in (("in memory", server.state.tasks[CHAT]), ("on disk", self.saved_chat(CHAT))):
             with self.subTest(name):
                 self.assertEqual(chat["turns"][0], before["turns"][0])
                 self.assertEqual([turn.get("command") for turn in chat["turns"]], [None, "compact"])
@@ -387,15 +387,15 @@ class UpdateFrom060(unittest.TestCase):
                                 json={"message": "/compact", "command": "compact", "queue": True})
         self.assertEqual(response.status_code, 202, response.get_data(as_text=True))
         server.update_task(CHAT, status="waiting_for_input", question="How long?", choices=CHOICES)
-        asked_in = server.tasks[CHAT]["current_turn_id"]
+        asked_in = server.state.tasks[CHAT]["current_turn_id"]
         waiting = json.loads((self.data / "message_queue.json").read_text(encoding="utf-8"))
         self.assertEqual([(entry["command"], entry["sent_during_turn_id"]) for entry in waiting], [("compact", asked_in)])
         self.start()
-        self.assertEqual(server.message_queue, waiting)
+        self.assertEqual(server.state.message_queue, waiting)
         response = self.request("POST", f"/tasks/{CHAT}/reply", json={"choice": 0, "turn_id": asked_in})
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.runner.assert_called_once_with(CHAT, QUESTION, session_id=SESSION, reply=CHOICES[0])
-        self.assertEqual(server.message_queue, waiting)
+        self.assertEqual(server.state.message_queue, waiting)
 
     def test_the_picked_permission_mode_is_saved_beside_the_last_choice(self):
         path = self.data / "last_chat_settings.json"
@@ -415,7 +415,7 @@ class UpdateFrom060(unittest.TestCase):
         self.change_saved_chat(RUN_CHAT, {"created_at": old, "updated_at": old})
         self.start()
         self.assertEqual(server.delete_expired_chats(), [])
-        noted = server.tasks[RUN_CHAT][server.retention.WARNED_SINCE]
+        noted = server.state.tasks[RUN_CHAT][server.retention.WARNED_SINCE]
         self.start()
         chats = self.listed_chats()
         self.assertEqual(set(chats), {CHAT, RUN_CHAT})
@@ -438,12 +438,12 @@ class UpdateFrom060(unittest.TestCase):
                                     "spec": {"kind": "cron", "expression": "0 19 * * *"}}, owner=True, now=time.time())
 
     def test_the_skills_folder_comes_beside_what_is_there(self):
-        kept = [server.CODEX_HOME / "skills" / "installed" / "SKILL.md", server.ADDON_CONFIG_ROOT / "AGENTS.md"]
+        kept = [server.paths.codex_home / "skills" / "installed" / "SKILL.md", server.paths.addon_config_root / "AGENTS.md"]
         for path in kept:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Kept\n", encoding="utf-8")
         self.start()
-        loaded = server.CODEX_HOME / "skills" / "owner" / STARTER_SKILL / "SKILL.md"
+        loaded = server.paths.codex_home / "skills" / "owner" / STARTER_SKILL / "SKILL.md"
         self.assertTrue(loaded.is_file())
         loaded.write_text("The owner's text\n", encoding="utf-8")
         self.start()
@@ -456,8 +456,8 @@ class UpdateFrom060(unittest.TestCase):
         The skills folder stays too, the harder case: the restored data no longer says that the first skill was added.
         """
         chosen = self.share / "project"
-        outside = [server.CONFIG_ROOT / "configuration.yaml", server.CONFIG_ROOT / ".codex" / "memory" / "MEMORY.md",
-                   server.ADDON_CONFIG_ROOT / "AGENTS.md", server.CODEX_WORKDIR / "notes.md", chosen / "plan.md"]
+        outside = [server.paths.config_root / "configuration.yaml", server.paths.config_root / ".codex" / "memory" / "MEMORY.md",
+                   server.paths.addon_config_root / "AGENTS.md", server.paths.codex_workdir / "notes.md", chosen / "plan.md"]
         for path in outside:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Kept\n", encoding="utf-8")
@@ -481,11 +481,11 @@ class UpdateFrom060(unittest.TestCase):
         shutil.copytree(backup, self.data, symlinks=True)
         self.start()
         self.assertEqual(set(self.listed_chats()), {CHAT, RUN_CHAT})
-        self.assertEqual(server.tasks[CHAT], old_chat)
+        self.assertEqual(server.state.tasks[CHAT], old_chat)
         self.assertEqual([row["id"] for row in self.schedules.schedules()], [SCHEDULE])
         self.assertEqual(self.schedules.runs(), [self.run_row])
         self.assertEqual(self.request("GET", "/chat-options").json["new_chat_permission_mode"], "default")
-        self.assertEqual(server.codex_workdir(), str(server.CODEX_WORKDIR))
+        self.assertEqual(server.codex_workdir(), str(server.paths.codex_workdir))
         self.assertEqual(skill.read_text(encoding="utf-8"), "The owner's text\n")
         self.assertEqual([path.read_text(encoding="utf-8") for path in outside], ["Kept\n"] * len(outside))
 

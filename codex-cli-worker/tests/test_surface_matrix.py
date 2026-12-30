@@ -158,9 +158,9 @@ def task_started_by_service(prompt: str) -> dict:
     if not payload.get("ok"):
         raise AssertionError(f"/tasks refused the service request: {payload}")
     task_id = payload["task_id"]
-    with server.lock:
-        task = server.tasks.pop(task_id)
-        server.active_task_runners.discard(task_id)
+    with server.state.lock:
+        task = server.state.tasks.pop(task_id)
+        server.state.active_task_runners.discard(task_id)
     started.assert_called_once_with(task_id, prompt)
     return task
 
@@ -208,7 +208,7 @@ class WaysInTests(unittest.TestCase):
         """
         task = task_started_by_service("Turn on a light")
         self.assertNotIn(task.get("task_source"), {"schedule", "lead"})
-        with patch.dict(server.tasks, {task["task_id"]: task}, clear=True):
+        with patch.dict(server.state.tasks, {task["task_id"]: task}, clear=True):
             self.assertFalse(server.background_task(task["task_id"]))
 
     def test_the_service_action_starts_the_same_task_as_the_page(self):

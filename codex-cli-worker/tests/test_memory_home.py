@@ -166,7 +166,7 @@ class MemoryHomeTests(unittest.TestCase):
         def relay_roots():
             return json.loads(server.relay_writable_roots_args()[1].split("=", 1)[1])
 
-        with patch.object(server, "CONFIG_ROOT", config):
+        with patch.object(server.paths, "config_root", config):
             self.assertEqual(relay_roots(), [*server.TASK_WRITABLE_ROOTS, str(home)])
             # A folder that is gone comes back, for a turn and at a look at remote control's process.
             for look in (relay_roots, server.remote_control_supervisor.keep_folders):
@@ -189,8 +189,8 @@ class MemoryHomeTests(unittest.TestCase):
                 elsewhere = self.base / name / "elsewhere"
                 elsewhere.mkdir()
                 chosen = share / "a" / "project"
-                with (patch.object(server, "CONFIG_ROOT", config), patch.object(server, "SHARE_ROOT", share),
-                      patch.dict(server.working_folder_choice, {"folder": chosen})):
+                with (patch.object(server.paths, "config_root", config), patch.object(server.paths, "share_root", share),
+                      patch.dict(server.state.working_folder_choice, {"folder": chosen})):
                     server.make_chosen_folder(str(chosen))
                     shutil.rmtree(share / gone)
                     if link:
@@ -204,7 +204,7 @@ class MemoryHomeTests(unittest.TestCase):
 
     def test_the_start_moves_the_notes_and_tells_the_owner(self):
         config, media, home = self.layout("start", {INDEX: "one"}, {INDEX: "two"})
-        with (patch.object(server, "CONFIG_ROOT", config), patch.object(server, "CODEX_WORKDIR", media),
+        with (patch.object(server.paths, "config_root", config), patch.object(server.paths, "codex_workdir", media),
               patch.object(server, "create_persistent_notification") as notify,
               contextlib.redirect_stdout(io.StringIO())):
             server.ensure_codex_memory()

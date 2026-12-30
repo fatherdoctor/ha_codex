@@ -15,6 +15,13 @@ from flask import Response, jsonify, request
 import codex_host
 import helper_activity
 import policy as protected_policy
+from worker_constants import (
+    CHAT_MODELS, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
+    HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN,
+    PERMISSION_NAMES, QUESTION_NOT_WAITING, RETIRED_CHAT_MODELS, REVIEW_READ_ONLY,
+    SESSION_UNAVAILABLE, USAGE_WINDOW_NAMES,
+)
+from worker_state import WorkerPaths, WorkerState
 
 
 class ChatRoutesParts:
@@ -23,32 +30,10 @@ class ChatRoutesParts:
     def __init__(
         self,
         *,
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        active_task_runners: Callable[[], set[str]],
-        message_queue: Callable[[], list[dict[str, Any]]],
-        task_activity: Callable[[], dict[str, dict[str, Any]]],
+        paths: WorkerPaths,
+        state: WorkerState,
         helper_tracker: Callable[[], Any],
-        live_codex: Callable[[], Any],
-        shared_handoff: Callable[[], str],
-        attachments_root: Callable[[], Path],
-        agents_path: Callable[[], Path],
-        default_chat_settings: Callable[[], dict[str, Any]],
-        continuable_statuses: Callable[[], frozenset[str]],
-        retired_chat_models: Callable[[], dict[str, Any]],
-        chat_models_const: Callable[[], tuple[Any, ...]],
-        permission_names: Callable[[], dict[str, str]],
-        effort_names: Callable[[], dict[str, str]],
-        usage_window_names: Callable[[], tuple[tuple[str, str], ...]],
         usage_unavailable: Callable[[], str],
-        question_not_waiting: Callable[[], str],
-        session_unavailable: Callable[[], str],
-        review_read_only: Callable[[], str],
-        helper_stop_missing: Callable[[], str],
-        helper_stop_idle: Callable[[], str],
-        helper_stop_gone: Callable[[], str],
-        helper_stop_refusals: Callable[[], dict[str, str]],
-        helper_stop_try_again: Callable[[], str],
         shutil_module: Callable[[], Any],
         active_task_ids_locked: Callable[[], set[str]],
         get_task_dir: Callable[[str], Path],
@@ -94,32 +79,10 @@ class ChatRoutesParts:
         child_turn_now_fn: Callable[[Any, str, str], str],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
-        self._tasks = tasks
-        self._lock = lock
-        self._active_task_runners = active_task_runners
-        self._message_queue = message_queue
-        self._task_activity = task_activity
+        self._paths = paths
+        self._state = state
         self._helper_tracker = helper_tracker
-        self._live_codex = live_codex
-        self._shared_handoff = shared_handoff
-        self._attachments_root = attachments_root
-        self._agents_path = agents_path
-        self._default_chat_settings = default_chat_settings
-        self._continuable_statuses = continuable_statuses
-        self._retired_chat_models = retired_chat_models
-        self._chat_models_const = chat_models_const
-        self._permission_names = permission_names
-        self._effort_names = effort_names
-        self._usage_window_names = usage_window_names
         self._usage_unavailable = usage_unavailable
-        self._question_not_waiting = question_not_waiting
-        self._session_unavailable = session_unavailable
-        self._review_read_only = review_read_only
-        self._helper_stop_missing = helper_stop_missing
-        self._helper_stop_idle = helper_stop_idle
-        self._helper_stop_gone = helper_stop_gone
-        self._helper_stop_refusals = helper_stop_refusals
-        self._helper_stop_try_again = helper_stop_try_again
         self._shutil = shutil_module
         self._active_task_ids_locked = active_task_ids_locked
         self._get_task_dir = get_task_dir
@@ -170,8 +133,8 @@ class ChatRoutesParts:
         The outcome is "deleted", "missing", "active" (stop it first) or "failed" (the chat stays listed).
         The retention pass gives `still_due`, which is asked under the lock; a chat that is no longer due stays ("active").
         """
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if task is None:
                 return "missing", "task not found"
             if task.get("status") in {"queued", "running"} or task_id in self._active_task_ids_locked():
@@ -182,26 +145,26 @@ class ChatRoutesParts:
             try:
                 if task_dir.exists():
                     self._shutil().rmtree(task_dir)
-                self._shutil().rmtree(self._attachments_root() / task_id, ignore_errors=True)
+                self._shutil().rmtree(self._paths.attachments_root / task_id, ignore_errors=True)
             except OSError:
                 # The chat stays listed so the user can retry instead of losing track of it.
                 return "failed", "Could not delete the conversation files. Try again."
-            self._tasks().pop(task_id, None)
-            self._task_activity().pop(task_id, None)
+            self._state.tasks.pop(task_id, None)
+            self._state.task_activity.pop(task_id, None)
             self._helper_tracker().clear(task_id)  # The runtime rows of the helpers of this chat go with its files.
             self._save_task_index()
             if self._task_waits_on_owner(task):
                 self._dismiss_wait_notice_async(task_id)
             if self._queue_payload_locked(task_id):
                 # Its waiting message went with the chat's files.
-                self._message_queue()[:] = [entry for entry in self._message_queue() if entry["task_id"] != task_id]
+                self._state.message_queue[:] = [entry for entry in self._state.message_queue if entry["task_id"] != task_id]
                 self._sync_message_queue()
             session_id = str(task.get("session_id") or "")
             self._clear_exchange_info_cache(task_id)
         try:
-            self._live_codex().pause(task_id)
+            self._state.live_codex.pause(task_id)
         except codex_host.HostError:
-            self._live_codex().request_restart("a deleted chat could not unload")
+            self._state.live_codex.request_restart("a deleted chat could not unload")
         self._remove_session_files(session_id)
         return "deleted", ""
 
@@ -218,7 +181,7 @@ class ChatRoutesParts:
         """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason."""
         usage = self._usage_status_payload()
         parts = []
-        for key, name in self._usage_window_names():
+        for key, name in USAGE_WINDOW_NAMES:
             if usage.get(f"{key}_percent"):
                 reset = usage.get(f"{key}_reset")
                 parts.append(f"{name} {usage[f'{key}_percent']}% left" + (f", resets {reset}" if reset else ""))
@@ -226,7 +189,7 @@ class ChatRoutesParts:
 
     def model_rows(self, task: dict[str, Any], options: dict[str, Any]) -> list[tuple[str, str]]:
         """Return the card's rows on the model, the level and Fast that the chat's next message runs with."""
-        settings = task.get("chat_settings") or self._default_chat_settings()
+        settings = task.get("chat_settings") or DEFAULT_CHAT_SETTINGS
         try:
             execution = self._resolve_chat_settings(settings, options)
         except ValueError:
@@ -235,22 +198,22 @@ class ChatRoutesParts:
         model = execution.get("model") or "default"
         model = self._default_model(options) if model == "default" else model
         labels = {entry.id: entry.label
-                  for entry in (*self._retired_chat_models().values(), *self._chat_models_const(), *self._chat_models())}
+                  for entry in (*RETIRED_CHAT_MODELS.values(), *CHAT_MODELS, *self._chat_models())}
         effort = str(execution.get("reasoning_effort") or "")
         fast = self._run_fast(execution.get("fast"), self._model_fast(model))
         return [("Model", labels.get(model, model)),
-                ("Thinking time", self._effort_names().get(effort, effort.capitalize()) or "Default"),
+                ("Thinking time", EFFORT_NAMES.get(effort, effort.capitalize()) or "Default"),
                 ("Fast", "Not available for this model" if fast is None else "On" if fast else "Off")]
 
     def status_card_rows(self, task: dict[str, Any]) -> list[tuple[str, str]]:
         """Return the label and value of each row of a chat's status card."""
         rows = [*self._model_rows(task, self._read_options()),
-                ("Permissions", self._permission_names()[self._parse_permission_mode({}, task)]),
+                ("Permissions", PERMISSION_NAMES[self._parse_permission_mode({}, task)]),
                 ("This chat", self._context_fill_text(task.get("token_usage"))),
                 ("Your plan", self._plan_usage_text()),
                 ("Working folder", self._codex_workdir())]
-        if self._agents_path().is_file():
-            rows.append(("Instructions", str(self._agents_path())))
+        if self._paths.agents_path.is_file():
+            rows.append(("Instructions", str(self._paths.agents_path)))
         return rows
 
     def stored_activity_payload(self, task_id: str, turn_id: str, after: int) -> dict[str, Any]:
@@ -286,28 +249,28 @@ class ChatRoutesParts:
         """
         row = self._helper_tracker().run(task_id, child_id)
         if row is None:
-            return 404, {"ok": False, "error": self._helper_stop_missing()}
+            return 404, {"ok": False, "error": HELPER_STOP_MISSING}
         connection = row.connection
         if connection is None or getattr(connection, "generation", -1) < 0:
             # The connection writes to no process, so an interrupt could not go out and a retry could never work.
-            return 409, {"ok": False, "error": self._helper_stop_gone()}
+            return 409, {"ok": False, "error": HELPER_STOP_GONE}
         # The shared map is authoritative; a session on its own has no map and uses the row's notice.
         turn_id = self._child_turn_now(connection, task_id, child_id)
         if isinstance(connection, codex_host.CodexHost) and not turn_id:
-            return 409, {"ok": False, "error": self._helper_stop_idle()}
+            return 409, {"ok": False, "error": HELPER_STOP_IDLE}
         turn_id = turn_id or row.turn
         # The id of this one interrupt on the wire. The tracker holds it with the mark, so the reply still resolves after
         # the message that started the helper detached, and a late reply to an earlier press does not touch this one.
         request_id = f"{helper_activity.STOP_REQUEST}{uuid.uuid4().hex}"
         outcome = self._helper_tracker().ask_stop(task_id, child_id, revision, turn_id, request_id)
         if outcome != helper_activity.STOP_ASKED:
-            return 409, {"ok": False, "error": self._helper_stop_refusals()[outcome]}
+            return 409, {"ok": False, "error": HELPER_STOP_REFUSALS[outcome]}
         # The one-turn write of the connection that owns the helper: the shared host's own writer on its connection, and
         # the one-turn write of a session on a process of its own. The payload names this helper's thread and its turn
         # alone, and no other request has its id. When Codex refuses it, the row gets a retryable stop_error (snapshot).
         if not connection.interrupt_turn(child_id, turn_id, request_id):
             self._helper_tracker().end_stop(task_id, child_id)  # Nothing went out: the page may press again.
-            return 502, {"ok": False, "error": self._helper_stop_try_again(), "retryable": True}
+            return 502, {"ok": False, "error": HELPER_STOP_TRY_AGAIN, "retryable": True}
         return 200, {"ok": True, "task_id": task_id, "child_id": child_id, "status": helper_activity.STOPPING,
                      "request_id": request_id, "helpers": self._helper_tracker().snapshot(task_id)}
 
@@ -341,13 +304,13 @@ class ChatRoutesParts:
             return jsonify({"ok": False, "error": str(exc)}), 400
         message = "" if choice is not None else payload[field].strip()
         self._check_host_restart()
-        with self._lock():
-            task = self._tasks().get(task_id)
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
             if not task:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             waiting = task.get("status") == "waiting_for_input"
             if turn_id and (not waiting or task.get("current_turn_id") != turn_id):
-                return jsonify({"ok": False, "error": self._question_not_waiting()}), 409
+                return jsonify({"ok": False, "error": QUESTION_NOT_WAITING}), 409
             if waiting_only and not waiting:
                 return jsonify({"ok": False, "error": "task is not waiting for input"}), 409
             if choice is not None:
@@ -355,14 +318,14 @@ class ChatRoutesParts:
                 if not 0 <= choice < len(choices):
                     return jsonify({"ok": False, "error": "choice is not one of the choices this question offers"}), 400
                 message = choices[choice]
-            working = task.get("status") not in self._continuable_statuses()
-            held = bool(self._shared_handoff())
+            working = task.get("status") not in CONTINUABLE_STATUSES
+            held = bool(self._state.shared_handoff)
             if working and payload.get("queue") is not True and not held:
                 return jsonify({"ok": False, "error": "task is still active"}), 409
             session_id = str(task.get("session_id") or "")
             # A new chat has no session in its first seconds; start_queued_message checks it when the message starts.
             if not working and (not session_id or not self._session_available(session_id)):
-                return jsonify({"ok": False, "error": self._session_unavailable()}), 409
+                return jsonify({"ok": False, "error": SESSION_UNAVAILABLE}), 409
             full = self._full_locked(task_id)
             # A handoff holds every send in the queue, whether or not the chat is free; a queued message waits while
             # the page is full or an older message waits for its session.
@@ -371,7 +334,7 @@ class ChatRoutesParts:
                 return jsonify({"ok": False, "error": "another task is already running", **self._working_chats_locked()}), 409
             # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.
             # Only the answer to a question goes ahead of a message that the question holds.
-            if any(entry["task_id"] == task_id and not self._held_by_question(entry) for entry in self._message_queue()):
+            if any(entry["task_id"] == task_id and not self._held_by_question(entry) for entry in self._state.message_queue):
                 return jsonify({"ok": False, "error": "This chat already has a message in the queue. Edit or remove it first."}), 409
             try:
                 settings = self._parse_chat_settings(payload, task)
@@ -379,7 +342,7 @@ class ChatRoutesParts:
                 options = self._read_options()
                 if command == "review" and protected_policy.mode_settings(
                         permission_mode, str(options.get("codex_sandbox") or "workspace-write"))["sandbox"] == "read-only":
-                    raise ValueError(self._review_read_only())
+                    raise ValueError(REVIEW_READ_ONLY)
                 execution = self._resolve_chat_settings(settings, options)
                 uploads = self._parse_uploads(payload)
             except ValueError as exc:
@@ -395,14 +358,14 @@ class ChatRoutesParts:
             turn["execution_settings"] = execution
             if command:
                 turn["command"] = command
-            self._active_task_runners().add(task_id)
+            self._state.active_task_runners.add(task_id)
             try:
                 turn["prompt_attachments"] = self._store_uploads(task_id, turn["turn_id"], uploads)
             except Exception as exc:
                 # The new exchange is not open yet, so a failure recorded now would replace the result of the one before it.
                 print(f"Could not save the files attached to a message for {task_id}: {self._redact(str(exc))}", flush=True)
                 self._shutil().rmtree(self._upload_dir(task_id, turn["turn_id"]), ignore_errors=True)
-                self._active_task_runners().discard(task_id)
+                self._state.active_task_runners.discard(task_id)
                 self._start_next_queued()
                 return jsonify({"ok": False, "task_id": task_id,
                                 "error": "Could not save the attached files, so the message was not sent. Try again."}), 500

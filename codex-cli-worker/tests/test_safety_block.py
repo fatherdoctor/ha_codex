@@ -166,7 +166,7 @@ class WorkerTests(unittest.TestCase):
              patch.object(server, "call_ha_service", return_value=(True, "")) as service, \
              patch.object(server, "drop_credential_backups", wraps=server.drop_credential_backups) as review:
             server.run_task("task", "Read history")
-        return copy.deepcopy(server.tasks["task"]), launch, event, service, review, process, harness
+        return copy.deepcopy(server.state.tasks["task"]), launch, event, service, review, process, harness
 
     def test_notification_block_stops_the_task_and_publishes_one_safe_notice(self):
         self.check_task("error")
@@ -197,13 +197,13 @@ class WorkerTests(unittest.TestCase):
         log = (harness.root / "tasks/task/codex.log").read_text()
         self.assertEqual(log.count("No automatic retry."), 1)
         self.assertNotIn("Synthetic provider detail", log)
-        self.assertNotIn("task", server.running_processes)
-        self.assertNotIn("task", server.approval_sessions)
+        self.assertNotIn("task", server.state.running_processes)
+        self.assertNotIn("task", server.state.approval_sessions)
 
     def test_failed_event_delivery_still_creates_the_persistent_notification(self):
         with patch.object(server, "write_task_log"), \
              patch.object(server, "fire_ha_event", return_value=(False, "unavailable")), \
-             patch.object(server, "read_options", return_value=dict(server.DEFAULT_OPTIONS)), \
+             patch.object(server, "read_options", return_value=dict(server.state.default_options)), \
              patch.object(server, "call_ha_service", return_value=(True, "")) as service, \
              patch("sys.stdout", io.StringIO()):
             server.publish_safety_block("task", "turn")
@@ -211,7 +211,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(service.call_args.args[0], "persistent_notification.create")
 
     def test_a_configured_notify_service_gets_the_block_notice(self):
-        options = {**server.DEFAULT_OPTIONS, "notify_service": "notify.example_phone"}
+        options = {**server.state.default_options, "notify_service": "notify.example_phone"}
         with patch.object(server, "write_task_log"), \
              patch.object(server, "fire_ha_event", return_value=(True, "")), \
              patch.object(server, "read_options", return_value=options), \
