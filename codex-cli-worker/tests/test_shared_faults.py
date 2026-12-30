@@ -93,6 +93,10 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
         self.assertEqual(sum("stderr" in line for line in log.splitlines()), 1)
 
     def test_disconnect_guidance_is_visible_even_before_turn_confirmation(self):
+        def tool_watch_ended():
+            return all(thread.name != "shared-host-tools" for thread in threading.enumerate())
+
+        self.addCleanup(self.wait_for, tool_watch_ended)  # Last of all: it ends after its host and its peer.
         for confirmed in (False, True):
             with self.subTest(confirmed=confirmed):
                 peer = SocketPeer()
