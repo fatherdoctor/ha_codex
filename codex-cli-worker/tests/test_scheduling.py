@@ -4,10 +4,12 @@ import concurrent.futures
 import dataclasses
 from datetime import datetime, timezone
 import io
+import json
 import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -480,7 +482,8 @@ class SchedulingApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 call('list_schedules', {'limit': limit})
 
-    def test_tool_transport_roundtrip_and_ended_exchange(self):
+    def serve_tools(self):
+        """Open an exchange and serve the tools on a real socket; return the task id, thread id and socket path."""
         # The HA pytest harness blocks sockets; allow only this local Unix
         # transport, keeping all IP networking blocked for this test.
         if os.environ.get('PYTEST_CURRENT_TEST'):
@@ -491,12 +494,69 @@ class SchedulingApiTests(unittest.TestCase):
         thread = open_exchange(self, task_id)
         path = self.root / 'schedules.sock'; listener = self.service.serve(path)
         self.addCleanup(listener.server_close); self.addCleanup(listener.shutdown)
+        return task_id, thread, path
+
+    def test_tool_transport_roundtrip_and_ended_exchange(self):
+        task_id, thread, path = self.serve_tools()
         with patch.dict('os.environ', {'CODEX_SCHEDULE_SOCKET': str(path)}):
             response = scheduling_mcp.fetch('propose_schedule', proposal(), thread)
             self.assertTrue(response['ok']); self.assertFalse(response['enabled'])
             server.ha_data.end(task_id)
             self.assertFalse(scheduling_mcp.fetch('list_schedules', {}, thread)['ok'])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_proposal_says_whether_its_save_is_confirmed_refused_or_unknown(self):
+        """Only a proposal that may have reached the service without a usable answer has an unknown outcome."""
+        _, thread, path = self.serve_tools()
+        store, real_answer = self.service.engine().store, self.service.answer
+        saved, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        class ImpatientSocket(socket.socket):
+            """A client that waits for the save, and then only a moment for the reply."""
+
+            def makefile(self, *args, **kwargs):
+                saved.wait(10)
+                self.settimeout(0.05)
+                return super().makefile(*args, **kwargs)
+
+        def held_reply(raw):
+            result = real_answer(raw)
+            saved.set()
+            release.wait(10)
+            return result
+
+        def unusable_reply(raw):
+            real_answer(raw)
+            return []
+
+        def incomplete_reply(raw):
+            real_answer(raw)
+            return {'ok': True}
+
+        impatient = types.SimpleNamespace(AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM, socket=ImpatientSocket)
+        for what, extra, address, answer, client, ok, outcome, rows in (
+            ('confirmed save', {}, path, real_answer, socket, True, None, 1),
+            ('refused before the request is sent', {'approved': True}, path, real_answer, socket, False, None, 0),
+            ('service not reachable', {}, self.root / 'absent.sock', real_answer, socket, False, None, 0),
+            ('saved, reply lost', {}, path, held_reply, impatient, False, 'unknown', 1),
+            ('saved, reply not usable', {}, path, unusable_reply, socket, False, 'unknown', 1),
+            ('saved, reply incomplete', {}, path, incomplete_reply, socket, False, 'unknown', 1),
+        ):
+            with self.subTest(what), patch.dict('os.environ', {'CODEX_SCHEDULE_SOCKET': str(address)}), \
+                    patch.object(self.service, 'answer', side_effect=answer), \
+                    patch.object(scheduling_mcp, 'socket', client):
+                before = len(store.schedules())
+                wakeup = proposal(spec={'kind': 'once', 'at': time.time() + 3600}, **extra)
+                response = scheduling_mcp.respond({'method': 'tools/call', 'params': {
+                    'name': 'propose_schedule', 'arguments': wakeup, '_meta': {'threadId': thread}}})
+                result = json.loads(response['content'][0]['text'])
+                self.assertEqual((result['ok'], response['isError']), (ok, not ok), result)
+                self.assertEqual(result.get('outcome'), outcome)
+                self.assertEqual(len(store.schedules()) - before, rows)
+                if outcome == 'unknown':  # The next step: where to look before another proposal.
+                    self.assertIn('list_schedules', result['error'])
+                    self.assertIn('Schedules', result['error'])
 
     def test_native_session_gets_actual_readonly_sandbox_and_on_request_approvals(self):
         task_id = 'synthetic-task'; server.state.tasks[task_id] = {'status': 'running', 'task_source': 'schedule', 'background_mode': 'read-only', 'current_turn_id': 'synthetic-turn'}

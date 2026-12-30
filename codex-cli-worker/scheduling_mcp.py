@@ -25,11 +25,31 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+UNCONFIRMED = ('The proposal was sent, but no usable answer came back, so the save could not be confirmed. The schedule may '
+               'be saved, and a one-time wakeup may already be on. Do not propose it again before you check: read '
+               'list_schedules, tell the user that the save could not be confirmed, and ask them to look at Schedules on '
+               'the Codex page (Settings > Scheduled runs). A list page without it does not prove that it was not saved.')
+
+
+class SaveUnconfirmed(Exception):
+    """A proposal may have reached the service, but no usable answer came back: it may be saved or not."""
+
+
+def usable_proposal_answer(answer: dict[str, Any]) -> bool:
+    """A confirmation must contain the details the service gives for a saved proposal."""
+    if not answer['ok']:
+        return isinstance(answer.get('error'), str) and bool(answer['error'])
+    return (all(isinstance(answer.get(field), str) and answer[field]
+                for field in ('schedule_id', 'next_run', 'timezone', 'message'))
+            and all(isinstance(answer.get(field), bool) for field in ('approved', 'enabled')))
+
+
 def fetch(name: Any, arguments: Any, thread_id: str) -> Any:
     """Send one tool call to the add-on's scheduling socket and return its decoded answer.
 
     The name and the arguments come from Codex unchecked, so they are checked here first; each refusal is a
-    ValueError with a fixed sentence.
+    ValueError with a fixed sentence. A proposal that fails once sending has begun raises SaveUnconfirmed, because
+    the service saves before it answers.
     """
     tool = next((t for t in TOOLS if t['name'] == name), None)
     if tool is None:
@@ -48,12 +68,22 @@ def fetch(name: Any, arguments: Any, thread_id: str) -> Any:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(10)
         client.connect(os.environ.get('CODEX_SCHEDULE_SOCKET', '/data/schedules.sock'))
-        client.sendall(data)
-        with client.makefile('rb') as response:
-            raw = response.readline(65537)
-    if not raw or len(raw) > 65536:
-        raise ValueError('The scheduling service sent no usable answer.')
-    return json.loads(raw)
+        try:
+            client.sendall(data)
+            with client.makefile('rb') as response:
+                raw = response.readline(65537)
+            if not raw or len(raw) > 65536:
+                raise ValueError('The scheduling service sent no usable answer.')
+            answer = json.loads(raw)
+            if not isinstance(answer, dict) or not isinstance(answer.get('ok'), bool):
+                raise ValueError('The scheduling service sent no usable answer.')
+            if name == 'propose_schedule' and not usable_proposal_answer(answer):
+                raise ValueError('The scheduling service sent no usable answer.')
+        except (OSError, ValueError) as exc:
+            if name == 'propose_schedule':
+                raise SaveUnconfirmed from exc
+            raise
+    return answer
 
 
 def respond(request: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +99,8 @@ def respond(request: dict[str, Any]) -> dict[str, Any]:
         try:
             params = request.get('params', {})
             result = fetch(params.get('name'), params.get('arguments', {}), tool_threads.thread_id_from_call(params))
+        except SaveUnconfirmed:
+            result = {'ok': False, 'outcome': 'unknown', 'error': UNCONFIRMED}
         except OSError:
             result = {'ok': False, 'error': 'The scheduling service is not reachable; the add-on may be restarting.'}
         except json.JSONDecodeError:
