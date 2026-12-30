@@ -134,7 +134,8 @@ class StateTests(unittest.TestCase):
             server.state.auth_process = process
             try:
                 self.assertIs(worker.state.auth_process, process)
-                self.assertIs(server.state.auth_process, process)
+                with patch.object(server, "codex_login_status", return_value={"status_ok": False}):
+                    self.assertTrue(server.auth_status_payload()["process_running"])
             finally:
                 server.state.auth_process = None
             self.assertIsNone(worker.state.auth_process)

@@ -196,7 +196,7 @@ class ReplacedSessionTests(unittest.TestCase):
 
         # 4. turn_model reads replaced codex_default_model and model_efforts
         with (
-            patch.object(server, "codex_default_model", return_value=f"model-{value[:6]}"),
+            patch.object(server.model_settings_engine, "codex_default_model", return_value=f"model-{value[:6]}"),
             patch.object(server, "model_efforts", return_value=("low", "high")),
         ):
             self.assertEqual(server.turn_model("default"), {"model": f"model-{value[:6]}"})

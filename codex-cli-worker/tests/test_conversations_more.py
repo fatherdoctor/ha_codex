@@ -39,7 +39,7 @@ class ChatListAndPageTests(unittest.TestCase):
         # A model the worker has no entry for gets the common levels.
         # gpt-6-luna runs on Fast by default (the built-in list); the worker knows nothing of gpt-7-nova's tiers.
         for model, highest, fast in (("gpt-6-luna", "max", True), ("gpt-7-nova", "xhigh", None)):
-            with self.subTest(model=model), patch.object(server, "codex_default_model", return_value=model):
+            with self.subTest(model=model), patch.object(server.model_settings_engine, "codex_default_model", return_value=model):
                 catalog = self.client.get("/chat-options", headers=self.headers).json
                 self.assertEqual(catalog["default_model"], model)
                 self.assertEqual(catalog["default_efforts"], levels[:levels.index(highest) + 1])
@@ -60,7 +60,7 @@ class ChatListAndPageTests(unittest.TestCase):
                 self.finish(task_id)
         # A model named in the add-on options is the one, whatever the CLI would pick.
         with (patch.object(server, "read_options", return_value={"codex_model": "gpt-6-sol"}),
-              patch.object(server, "codex_default_model", return_value="gpt-6-luna")):
+              patch.object(server.model_settings_engine, "codex_default_model", return_value="gpt-6-luna")):
             catalog = self.client.get("/chat-options", headers=self.headers).json
             self.assertEqual(catalog["default_model"], "gpt-6-sol")
             self.assertEqual(catalog["default_efforts"], levels)
