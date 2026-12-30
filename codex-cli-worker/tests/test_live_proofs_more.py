@@ -1,35 +1,27 @@
 """The proofs that run the pinned Codex CLI on workbooks, the memory folder and the chat threads.
 
-test_live_proofs.py says what each proof checks and how to run them; its helpers and stand-ins are used here.
+test_live_proofs.py says what each proof checks and how to run them; its helpers and stand-ins are used here. The
+remote-control proofs (the folder of the empty Codex home, the search of its end and Codex's own `remote-control`
+commands) stand in test_live_proofs_third.py, which takes the folder search of the end, the wait of each signal and
+the stand-in programs of the search proof from here.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import re
-import signal
-import socket
-import stat
 import subprocess
 import sys
 import tempfile
-import textwrap
 import threading
 import time
-import tomllib
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_live_proofs import (
     CODEX,
-    PINNED_VERSION,
     THREAD,
     WAIT,
     AppServer,
@@ -40,7 +32,6 @@ from test_live_proofs import (
     needs_network_namespace,
     pid_alive,
     process_table,
-    process_tree,
     tool_calls,
     tool_processes,
     wait_ready,
@@ -500,57 +491,6 @@ class LiveProofs(unittest.TestCase):
               f"{json.dumps(asked[0].get('availableDecisions'))}.")
 
 
-# A stdio tool server with two tools, for a chat that gets it from config.toml alone.
-TWO_TOOLS = """
-import json, sys
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    params, result = message.get("params") or {}, {}
-    if message["method"] == "initialize":
-        result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "rivet", "version": "1"}}
-    elif message["method"] == "tools/list":
-        result = {"tools": [{"name": name, "description": name, "inputSchema": {"type": "object", "properties": {}}}
-                            for name in ("look", "change")]}
-    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-"""
-
-
-class HostClient:
-    """A client on the host's Unix socket. It speaks WebSocket, as the ChatGPT app's side of the host does."""
-
-    def __init__(self, path: Path) -> None:
-        import websocket
-
-        raw = socket.socket(socket.AF_UNIX)
-        raw.settimeout(WAIT)
-        raw.connect(str(path))
-        self.connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=WAIT)
-        self.next_id = 0
-        self.request("initialize", {"clientInfo": {"name": "live-proofs", "version": "1"},
-                                    "capabilities": {"experimentalApi": True}})
-        self.connection.send(json.dumps({"method": "initialized"}))
-
-    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send one request and return its result; fail on an error answer."""
-        answer = self.call(method, params)
-        assert "error" not in answer, (method, answer)
-        return answer["result"]
-
-    def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send one request and return its whole answer, which holds a `result` or an `error`."""
-        self.next_id += 1
-        self.connection.send(json.dumps({"id": self.next_id, "method": method, "params": params}))
-        deadline = time.monotonic() + WAIT
-        while time.monotonic() < deadline:
-            answer = json.loads(self.connection.recv())
-            if answer.get("id") == self.next_id and "method" not in answer:
-                return answer
-        raise AssertionError(f"no answer to {method}")
-
-
 def processes_in(folder: Path) -> set[tuple[int, str]]:
     """Return (pid, start time) of every live process that works in `folder`.
 
@@ -590,6 +530,8 @@ def processes_in(folder: Path) -> set[tuple[int, str]]:
     return {(pid, table[pid][2]) for pid in found | children}
 
 
+# The three stand-in programs below serve the search of the end proved in test_live_proofs_third.py, which imports
+# them.
 # A stand-in for a helper of the plugin fetch: it stays and now and then writes a file where it is, as the clone
 # does under codex-home/.tmp, and its command line names no folder of the test.
 WRITER = """\
@@ -617,371 +559,6 @@ for number in itertools.count():
     open(f"{number}.work", "w").close()
     time.sleep(0.05)
 """
-
-
-class RemoteControlFolder(unittest.TestCase):
-    """The empty Codex home of the remote-control proofs, and the end that runs before its folder goes.
-
-    The end stops what is still in the folder: the processes that name it on their command line, the processes that
-    work in it, and the children of each. Codex fetches its plugins in the background, and a helper of that fetch
-    can have its working folder inside the test folder while its command line does not name it; ending only what
-    names the folder left such a helper to write into the folder while it was removed, which fails with
-    "Directory not empty" under codex-home/.tmp. The search needs no Codex; RemoteControlFolderSearch proves it.
-    """
-
-    def setUp(self) -> None:
-        allow_local_sockets()
-        cache = Path.home() / ".cache"
-        with contextlib.suppress(OSError):
-            cache.mkdir(exist_ok=True)
-        folder = tempfile.TemporaryDirectory(dir=cache if os.access(cache, os.W_OK | os.X_OK) else None)
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name).resolve()
-        self.home = self.root / "codex-home"
-        state = self.home / "app-server-daemon"
-        state.mkdir(parents=True, mode=0o700)
-        # Codex's updater is a second process that stays after `stop`. Off, as the app wants it: a new Codex comes
-        # with a new image.
-        (state / "settings.json").write_text(json.dumps({"updater": {"autoUpdateEnabled": False}}), encoding="utf-8")
-        self.socket = self.home / "app-server-control" / "app-server-control.sock"
-        # Runs before the folder goes, also after a failed test.
-        self.addCleanup(self.end)
-
-    def processes(self, word: str = "") -> set[tuple[int, str]]:
-        """Return (pid, start time) of every live process that names this test's folder, and the word when given.
-
-        The proofs use this for their own checks of which processes run; it reads command lines only. The end of the
-        test ends what `search` finds, which also reads the working folder.
-        """
-        table, found = process_table(), set()
-        for pid, (_parent, _group, started) in table.items():
-            with contextlib.suppress(OSError):
-                line = Path(f"/proc/{pid}/cmdline").read_bytes()
-                if str(self.root).encode() in line and word.encode() in line:
-                    found.add((pid, started))
-        return found
-
-    def search(self) -> set[tuple[int, str]]:
-        """Return what the end of the test stops: every process that names this test's folder, every process that
-        works in it, and the children of each."""
-        return processes_in(self.root)
-
-    def end(self) -> None:
-        """End what the search finds, so that nothing is left writing in the folder when it goes."""
-        end_processes(self.search(), timeout=END_WAIT)
-
-
-class RemoteControlFolderSearch(RemoteControlFolder):
-    """The search of the end, proved without the pinned Codex.
-
-    The remote-control proofs run only in the built worker image, so this one runs everywhere: it starts a process
-    for each row of one table and asks both searches what they find. The rows that work in the folder are what the
-    end has to catch and what the command lines alone miss: a helper of the plugin fetch works in the folder while
-    its command line does not name it, whether it works in the folder itself or in a folder under it, and the
-    process such a helper starts belongs to the end too.
-    """
-
-    def test_the_end_ends_what_works_in_the_folder_and_its_children(self) -> None:
-        helper = self.root / "codex-home" / ".tmp" / "plugins-clone-1"
-        helper.mkdir(parents=True)
-        with tempfile.TemporaryDirectory(prefix="ha-remote-control-outside-") as elsewhere:
-            outside = Path(elsewhere).resolve()
-            # Each row: what the process is, where it works, its command line, how many the command-line check finds,
-            # how many the search of the end finds. The process itself counts as one, a child it starts as another.
-            for label, working, arguments, by_lines, by_search in (
-                ("a helper of the plugin fetch, working in a folder under the test folder", helper,
-                 [sys.executable, "-c", WRITER], 0, 1),
-                ("a helper whose working folder is the test folder itself", self.root,
-                 [sys.executable, "-c", WRITER], 0, 1),
-                ("a helper that starts a child working outside the folder", helper,
-                 [sys.executable, "-c", PARENT_OF_A_CHILD], 0, 2),
-                ("a process that works outside the folder", outside,
-                 [sys.executable, "-c", WRITER], 0, 0),
-                ("a process whose command line names the folder", outside,
-                 [sys.executable, "-c", WRITER, str(self.root)], 1, 1),
-            ):
-                with self.subTest(case=label):
-                    started = self.keep(arguments, cwd=working, environment={"KEEP_WORKING": str(outside)})
-                    try:
-                        # A child that the helper starts needs a moment; wait until the search has found all it
-                        # will find.
-                        deadline = time.monotonic() + WAIT
-                        while len(self.search()) < by_search and time.monotonic() < deadline:
-                            time.sleep(0.05)
-                        lines = {pid for pid, _started in self.processes()}
-                        self.assertEqual(len(lines), by_lines, label)
-                        search = {pid for pid, _started in self.search()}
-                        self.assertEqual(len(search), by_search, f"{label}: {sorted(search)}")
-                        self.assertEqual(started[0] in lines, bool(by_lines), label)
-                        self.assertEqual(started[0] in search, bool(by_search), label)
-                        if by_search == 2:
-                            [child] = search - {started[0]}
-                            self.assertEqual(process_table()[child][0], started[0],
-                                             "the search did not follow the child")
-                    finally:
-                        # End the row while its helper still runs, so the search finds the helper's child too.
-                        end_processes(self.search() | {started}, timeout=END_WAIT)
-        # The end of the test itself: it ends what the search finds, so no writer is left in the folder. This helper
-        # lets SIGTERM pass, so the end has to stop it with SIGKILL and still not raise.
-        with self.subTest(case="the end of the test"):
-            clone = self.root / "codex-home" / ".tmp" / "plugins-clone-2"
-            clone.mkdir(parents=True)
-            started = self.keep([sys.executable, "-c", STUBBORN], cwd=clone)
-            deadline = time.monotonic() + WAIT
-            while not self.search() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            self.end()
-            self.assertFalse(pid_alive(started[0]), "the end of the test left a process that works in the folder")
-            # Nothing works in the folder any more, so the cleanup that removes the folder after the test needs no
-            # retry and hides nothing.
-            self.assertFalse(self.search(), "the search of the end still finds a process that works in the folder")
-
-    def keep(self, arguments: list[str], cwd: Path,
-             environment: dict[str, str] | None = None) -> tuple[int, str]:
-        """Start one process that stays for the check and return (pid, start time); the caller ends it."""
-        child = subprocess.Popen(arguments, cwd=cwd, env={**os.environ, **(environment or {})},
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # Wait until the process is in the process table, so the checks below do not race its start.
-        deadline = time.monotonic() + WAIT
-        while child.pid not in process_table() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        return child.pid, process_table()[child.pid][2]
-
-
-@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
-class RemoteControlCommands(RemoteControlFolder):
-    """`codex remote-control start|pair|stop` in an empty home: no account, and no Home Assistant name.
-
-    Without an account the host runs and answers on its socket, but it cannot reach the ChatGPT service.
-    """
-
-    def codex(self, *arguments: str) -> tuple[int, dict[str, Any] | None]:
-        """Run one command; return its exit code and its one JSON object, or None when it printed nothing."""
-        env = {"HOME": str(self.root), "CODEX_HOME": str(self.home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
-        done = subprocess.run([CODEX, *arguments], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=90, check=False)
-        self.errors = "\n".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
-        return done.returncode, json.loads(done.stdout) if done.stdout.strip() else None
-
-    def start(self) -> None:
-        """Start the host. Exit code 1 says that it is not connected, not that it does not run: ask `version`."""
-        code, answer = self.codex("remote-control", "start", "--json")
-        if code == 0:
-            self.assertLessEqual({"mode", "status", "serverName", "environmentId", "timedOut", "daemon"}, set(answer))
-            self.assertIn(answer["status"], ("connecting", "errored"))
-        else:
-            self.assertEqual((code, answer), (1, None), self.errors)
-        self.assertEqual(self.version(), "running", self.errors)
-
-    def version(self) -> str:
-        """Return `running`, or `down` for the exit code 1 with nothing on stdout that means no host."""
-        started_errors = getattr(self, "errors", "")
-        code, answer = self.codex("app-server", "daemon", "version")
-        if code == 0:
-            self.assertEqual((answer["status"], answer["appServerVersion"]), ("running", PINNED_VERSION))
-            return "running"
-        self.assertEqual((code, answer), (1, None), self.errors)
-        self.errors = f"{started_errors}\n{self.errors}"
-        return "down"
-
-    def test_start_pair_and_stop_answer_what_the_worker_reads(self) -> None:
-        start, pair, stop = (("remote-control", name, "--json") for name in ("start", "pair", "stop"))
-        version = ("app-server", "daemon", "version")
-        common = {"status", "managedCodexPath", "socketPath", "cliVersion"}
-        ready = {"mode", "status", "serverName", "environmentId", "timedOut", "daemon"}
-        # Exit code 1 of `start` does not say whether the host runs, so `version` follows each one.
-        started = {(0, "connecting"), (0, "errored"), (1, None)}
-        # Each row: the command, each (exit code, status) it may give, the fields of its JSON object, and what the
-        # worker uses. The status is None when stdout is empty.
-        steps = (
-            (version, {(1, None)}, set(), "exit code: no host"),
-            (stop, {(0, "notRunning")}, common, "exit code: no host is left"),
-            (start, started, ready, "status and serverName, with exit code 0 only"),
-            (version, {(0, "running")}, common | {"appServerVersion"}, "exit code and status: the host runs"),
-            (start, started, ready, "the same; the running host stays"),
-            (version, {(0, "running")}, common | {"appServerVersion"}, "exit code and status: the host runs"),
-            (pair, {(1, None)}, set(), "exit code: no account, so no code"),
-            (stop, {(0, "stopped")}, common, "exit code: no host is left"),
-            (version, {(1, None)}, set(), "exit code: no host"),
-        )
-        hosts: set[tuple[int, str]] = set()
-        said = ""
-        for number, (command, outcomes, fields, use) in enumerate(steps, 1):
-            code, answer = self.codex(*command)
-            said += f"\n{number}. {' '.join(command)} ({use}): {code} {self.errors}"
-            self.assertIn((code, None if answer is None else answer["status"]), outcomes, said)
-            self.assertLessEqual(fields if code == 0 else set(), set(answer or {}), said)
-            if command != version:
-                continue
-            # Codex also starts `git` for its plugin list, so count only the host and its updater.
-            found = self.processes("app-server")
-            self.assertEqual(len(found), 1 if code == 0 else 0, f"one host and no updater, or nothing{said}")
-            if code == 0:
-                self.assertEqual(answer["appServerVersion"], PINNED_VERSION)
-                self.assertEqual(stat.S_IMODE(self.socket.parent.stat().st_mode), 0o700)
-                self.assertEqual(found, hosts or found, f"a second start leaves the running host alone{said}")
-            hosts = found
-
-    def test_start_works_after_the_host_was_killed(self) -> None:
-        self.start()
-        [(host, _started)] = self.processes("app-server")
-        os.kill(host, signal.SIGKILL)
-        end_processes(self.processes())
-        records = [path.read_text(encoding="utf-8") for path in (self.home / "app-server-daemon").glob("*.pid")]
-        self.assertTrue(any(re.search(rf'"pid":\s*{host}\b', record) for record in records),
-                        "the killed host's process number is still on file")
-        # A new container has an empty /tmp, where the socket itself is; the link to it is in the kept folder.
-        self.socket.resolve().unlink(missing_ok=True)
-        self.assertTrue(self.socket.is_symlink())
-        self.assertEqual(self.version(), "down")
-        self.start()
-
-    def test_a_chat_gets_its_tools_folders_and_sandbox_from_the_app(self) -> None:
-        tool = self.root / "two_tools.py"
-        tool.write_text(TWO_TOOLS, encoding="utf-8")
-        extra = self.root / "extra"
-        extra.mkdir()
-        (self.home / "config.toml").write_text(textwrap.dedent(f"""\
-            sandbox_mode = "workspace-write"
-            [sandbox_workspace_write]
-            writable_roots = ["{extra}"]
-            [mcp_servers.rivet]
-            command = "{sys.executable}"
-            args = ["{tool}"]
-            required = false
-            [mcp_servers.rivet.tools.look]
-            approval_mode = "approve"
-            [mcp_servers.rivet.tools.change]
-            approval_mode = "prompt"
-            """), encoding="utf-8")
-        self.start()
-        client = HostClient(self.socket)
-        self.addCleanup(client.connection.close)
-        chat = client.request("thread/start", {"cwd": str(self.root)})
-        self.assertIn(str(extra), chat["sandbox"]["writableRoots"])
-        servers = client.request("mcpServerStatus/list", {"threadId": chat["thread"]["id"]})["data"]
-        self.assertEqual([(server["name"], set(server["tools"])) for server in servers],
-                         [("rivet", {"look", "change"})])
-        self.assertEqual(client.request("remoteControl/status/read", {})["serverName"], socket.gethostname())
-        # The programs between the host and a running command show which bwrap started it.
-        with ThreadPoolExecutor(1) as pool:
-            command = pool.submit(client.request, "command/exec",
-                                  {"command": ["sleep", "3"], "cwd": str(extra)})
-            programs: set[str] = set()
-            while not command.done():
-                for pid, _started in {found for host, _ in self.processes() for found in process_tree(host)}:
-                    with contextlib.suppress(OSError):
-                        programs.add(os.readlink(f"/proc/{pid}/exe"))
-                time.sleep(0.1)
-            self.assertEqual(command.result()["exitCode"], 0, command.result())
-        self.assertEqual({name for name in programs if "bwrap" in name}, {"/opt/codex-sandbox/bwrap.real"})
-
-    def test_a_session_gets_write_access_but_no_more_than_the_managed_rules_allow(self) -> None:
-        """Why server.py starts no host while the app option is read-only: a session over its socket may write."""
-        rules = tomllib.loads(Path("/etc/codex/requirements.toml").read_text(encoding="utf-8"))
-        sandboxes = {"readOnly": "read-only", "workspaceWrite": "workspace-write",
-                     "dangerFullAccess": "danger-full-access"}
-        work = self.root / "work"
-        work.mkdir()
-        # The sandbox that ensure_runtime_files() writes, whatever the option says.
-        (self.home / "config.toml").write_text('sandbox_mode = "workspace-write"\n', encoding="utf-8")
-        self.start()
-        client = HostClient(self.socket)
-        self.addCleanup(client.connection.close)
-        full, never = {"sandbox": "danger-full-access"}, {"approvalPolicy": "never"}
-        cases = (  # name, what the session asks for, the sandbox it must get, or None for any that the rules allow
-            ("nothing", {}, "workspaceWrite"),
-            ("Full access", full, None),
-            ("another approval policy", never, None),
-            ("another reviewer", {"approvalsReviewer": "auto_review"}, None),
-            ("all three", {**full, **never, "approvalsReviewer": "auto_review"}, None),
-        )
-        for name, asked, sandbox in cases:
-            with self.subTest(name):
-                answer = client.call("thread/start", {"cwd": str(work), **asked})
-                if sandbox is None and "error" in answer:
-                    continue  # A refusal gives nothing.
-                got = answer["result"]
-                self.assertIn(got["sandbox"]["type"], [sandbox] if sandbox else sandboxes)
-                self.assertIn(sandboxes[got["sandbox"]["type"]], rules["allowed_sandbox_modes"])
-                self.assertIn(got["approvalPolicy"], rules["allowed_approval_policies"])
-                self.assertIn(got["approvalsReviewer"], rules["allowed_approvals_reviewers"])
-        # The same for one command that brings its own sandbox: the file outside the work folder never appears.
-        outside = self.root / "outside.txt"
-        client.call("command/exec", {"command": ["touch", str(outside)], "cwd": str(work),
-                                     "sandboxPolicy": {"type": "dangerFullAccess"}})
-        self.assertFalse(outside.exists())
-
-    def test_the_feature_decisions_from_outside_stay_off(self) -> None:
-        """Codex knows the key in /etc/codex/managed_config.toml, and a client that asks for it does not get it."""
-        env = {"HOME": str(self.root), "CODEX_HOME": str(self.home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
-        for name, asked in (("nothing asked", []), ("asked for", ["-c", "features.statsig_gates=true"])):
-            with self.subTest(name):
-                done = subprocess.run([CODEX, *asked, "features", "list"], env=env, cwd=self.root, text=True,
-                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                rows = [line.split() for line in done.stdout.splitlines() if line.strip()]
-                self.assertEqual([row[-1] for row in rows if row[0] == "statsig_gates"], ["false"], done.stdout)
-
-    def write_worker_config(self) -> list[str]:
-        """Let the worker's own start write config.toml in this home; return the options of the terminal's Codex."""
-        import server
-        from app_folders import isolated_app_folders
-
-        media = self.root / "media"
-        media.mkdir()
-        # hass-mcp needs a Supervisor, so its option is off, as in worker_app_server_args.
-        options = {**server.state.default_options, "home_assistant_mcp": False}
-        with (isolated_app_folders(server, self.root / "app"),
-              patch.multiple(server.paths, codex_home=self.home, codex_config_path=self.home / "config.toml",
-                             media_root=media, codex_workdir=media / ".agents" / "codex"),
-              patch.object(server, "read_options", lambda: dict(options))):
-            server.ensure_runtime_files()
-            return server.terminal_launch()[2][1:]
-
-    def test_the_person_stays_the_reviewer_when_a_chat_names_none(self) -> None:
-        """Since 0.180.0 Codex takes its own reviewer for a workspace-write chat on OpenAI's service that names none.
-
-        The last row of the table is that choice, without the worker's setting: it shows that the others could fail.
-        """
-        (self.root / "workspace").mkdir()
-        terminal = self.write_worker_config()
-        page, _names = worker_app_server_args(self.root)
-        config = self.home / "config.toml"
-        written = config.read_text(encoding="utf-8")
-        without = "".join(line for line in written.splitlines(keepends=True)
-                          if not line.startswith("approvals_reviewer"))
-        self.assertNotEqual(without, written)
-        # Only OpenAI's own provider gets the new choice. No turn runs, so nothing is sent to the stand-in's address.
-        stand_in: Any = SimpleNamespace(base_url="http://127.0.0.1:9/v1")
-        openai = ["-c", 'model_provider="openai"']
-        cwd = {"cwd": str(self.root / "workspace")}
-
-        def check(answer: dict[str, Any], reviewer: str) -> None:
-            # On another provider Codex keeps the person, so the check would prove nothing there.
-            self.assertEqual(answer["modelProvider"], "openai")
-            self.assertEqual((answer["sandbox"]["type"], answer["approvalPolicy"], answer["approvalsReviewer"]),
-                             ("workspaceWrite", "on-request", reviewer))
-
-        for name, text, arguments, reviewer in (
-            ("the page's process", written, page, "user"),
-            ("the command line in the terminal", written, terminal, "user"),
-            ("Codex's own choice", without, [], "auto_review"),
-        ):
-            with self.subTest(name):
-                config.write_text(text, encoding="utf-8")
-                app = AppServer(self.root, stand_in, openai, arguments, self.home)
-                try:
-                    app.initialize()
-                    check(app.request("thread/start", cwd), reviewer)
-                finally:
-                    app.close()
-        with self.subTest("the host's socket"):
-            config.write_text(written, encoding="utf-8")
-            self.start()
-            client = HostClient(self.socket)
-            self.addCleanup(client.connection.close)
-            check(client.request("thread/start", cwd), "user")
 
 
 if __name__ == "__main__":
