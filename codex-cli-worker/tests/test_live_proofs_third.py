@@ -26,6 +26,7 @@ Codex: it puts a stand-in binary in its place. HA_TEST_CODEX=<path to the codex 
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -399,6 +400,25 @@ class HostClient:
         raise AssertionError(f"no answer to {method}")
 
 
+def remove_folder(folder: tempfile.TemporaryDirectory[str], wait: float = 5) -> None:
+    """Remove a throwaway folder, also when a late write puts a file in it during the removal.
+
+    Only "Directory not empty" is tried again, for `wait` seconds; then the rest of the folder stays, with a line in
+    the output. Every other error is raised.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return folder.cleanup()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+            if time.monotonic() >= deadline:
+                print(f"\nA late writer kept a throwaway test folder from going: {error}")
+                return
+        time.sleep(0.05)
+
+
 class RemoteControlFolder(unittest.TestCase):
     """The empty Codex home of the remote-control proofs, and the end that runs before its folder goes.
 
@@ -407,6 +427,11 @@ class RemoteControlFolder(unittest.TestCase):
     can have its working folder inside the test folder while its command line does not name it; ending only what
     names the folder left such a helper to write into the folder while it was removed, which fails with
     "Directory not empty" under codex-home/.tmp. The search needs no Codex; RemoteControlFolderSearch proves it.
+
+    One search is not enough. The fetch is a row of short git commands (`init`, `fetch`, `reset --hard`, ...), and the
+    host still runs while the end waits for it, so it can start the next command after the search. That command
+    outlives the host and writes the clone's files. So the end searches again until it finds nothing, and
+    remove_folder tolerates a write that comes even later.
     """
 
     def setUp(self) -> None:
@@ -415,7 +440,7 @@ class RemoteControlFolder(unittest.TestCase):
         with contextlib.suppress(OSError):
             cache.mkdir(exist_ok=True)
         folder = tempfile.TemporaryDirectory(dir=cache if os.access(cache, os.W_OK | os.X_OK) else None)
-        self.addCleanup(folder.cleanup)
+        self.addCleanup(remove_folder, folder)
         self.root = Path(folder.name).resolve()
         self.home = self.root / "codex-home"
         state = self.home / "app-server-daemon"
@@ -447,8 +472,13 @@ class RemoteControlFolder(unittest.TestCase):
         return processes_in(self.root)
 
     def end(self) -> None:
-        """End what the search finds, so that nothing is left writing in the folder when it goes."""
-        end_processes(self.search(), timeout=END_WAIT)
+        """End what the search finds, and search again until it finds nothing: a process can start another one after
+        the search and before its own end."""
+        deadline = time.monotonic() + WAIT
+        while found := self.search():
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"new processes keep starting in the test folder: {sorted(found)}")
+            end_processes(found, timeout=END_WAIT)
 
 
 # A stand-in for a helper of the plugin fetch: it stays and now and then writes a file where it is, as the clone
@@ -476,6 +506,20 @@ import itertools, signal, time
 signal.signal(signal.SIGTERM, lambda _number, _frame: None)
 for number in itertools.count():
     open(f"{number}.work", "w").close()
+    time.sleep(0.05)
+"""
+
+# A host that starts the next step of the fetch after the search has run: here at its SIGTERM, so always too late for
+# a single search. The new writer (its code is the first argument) outlives the host.
+LATE_STARTER = """\
+import signal, subprocess, sys, time
+def start_the_next(_number, _frame):
+    subprocess.Popen([sys.executable, "-c", sys.argv[1]], start_new_session=True)
+    open("started", "w").close()
+    sys.exit()
+signal.signal(signal.SIGTERM, start_the_next)
+open("ready", "w").close()
+while True:
     time.sleep(0.05)
 """
 
@@ -541,9 +585,52 @@ class RemoteControlFolderSearch(RemoteControlFolder):
                 time.sleep(0.05)
             self.end()
             self.assertFalse(pid_alive(started[0]), "the end of the test left a process that works in the folder")
-            # Nothing works in the folder any more, so the cleanup that removes the folder after the test needs no
-            # retry and hides nothing.
             self.assertFalse(self.search(), "the search of the end still finds a process that works in the folder")
+
+    def test_the_end_ends_a_writer_that_starts_after_the_first_search(self) -> None:
+        clone = self.root / "codex-home" / ".tmp" / "plugins-clone-3"
+        clone.mkdir(parents=True)
+        self.keep([sys.executable, "-c", LATE_STARTER, WRITER], cwd=clone)
+        deadline = time.monotonic() + WAIT
+        while not (clone / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.end()
+        self.assertTrue((clone / "started").exists(), "no late writer was started, so this proves nothing")
+        self.assertFalse(self.search(), "the end left the writer that started after its first search")
+
+    def test_a_late_write_does_not_fail_the_removal_of_the_folder(self) -> None:
+        real_rmdir = os.rmdir
+        # Each row: what happens when `plugins` is about to go, how often, the error it raises itself, and whether
+        # the folder is gone at the end. No process search can find this writer.
+        for label, times, failure, gone in (
+            ("a writer that stops", 2, None, True),
+            ("a writer that never stops", float("inf"), None, False),
+            ("another error", 1, errno.EIO, False),
+        ):
+            with self.subTest(case=label):
+                folder = tempfile.TemporaryDirectory(dir=self.root)
+                plugins = Path(folder.name) / "plugins-clone-4" / "plugins"
+                plugins.mkdir(parents=True)
+                hits = 0
+
+                def rmdir(path: Any, *, dir_fd: int | None = None) -> None:
+                    nonlocal hits
+                    if Path(os.fsdecode(path)).name == "plugins" and hits < times:
+                        hits += 1
+                        if failure is not None:
+                            raise OSError(failure, os.strerror(failure))
+                        (plugins / "late").write_text("late", encoding="utf-8")
+                    real_rmdir(path, dir_fd=dir_fd)
+
+                with patch.object(os, "rmdir", rmdir):
+                    if failure is None:
+                        remove_folder(folder, wait=WAIT if gone else 0.3)
+                    else:
+                        with self.assertRaises(OSError) as raised:
+                            remove_folder(folder)
+                        self.assertEqual(raised.exception.errno, failure)
+                self.assertGreaterEqual(hits, 1, "the late write never happened")
+                self.assertEqual(not Path(folder.name).exists(), gone)
 
     def keep(self, arguments: list[str], cwd: Path,
              environment: dict[str, str] | None = None) -> tuple[int, str]:
