@@ -137,6 +137,7 @@ RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/
 # The GitHub sign-in: the worker side, the stdio tool Codex calls, git's askpass helper, and the
 # kit's push guard, read-only in /usr/share/ha_codex. Every push the worker makes for Codex runs that guard first.
 COPY github_access.py github_local.py github_options.py github_mcp.py /
+COPY github_access_parts.py /
 # The device sign-in, the HTTP wrapper and the private store, which github_access.py imports by name.
 COPY github_signin.py /
 # The reading of what a sign-in reaches (account, repositories, permissions), which github_access.py imports by name.
