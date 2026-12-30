@@ -1,5 +1,7 @@
-"""The guide names each slash command of the page, the README's links into the guide reach a heading, and the docs
-a user reads say what 0.7 does with Home Assistant access."""
+"""The guide names each slash command of the page, the README's links into the guide reach a heading, the docs
+a user reads say what 0.7 does with Home Assistant access, the setup parts of the guide and of the pages that
+repeat it keep the one order: Open Web UI, then the restart, then Discovered:, and the root page's download
+note ends its step range at the step that adds the integration."""
 import re
 import unittest
 from pathlib import Path
@@ -136,6 +138,66 @@ class HomeAssistantAccessDocsTests(unittest.TestCase):
                 if pattern.search(line):
                     found.append(f"{path.relative_to(self.ROOT).as_posix()}:{lineno}")
         self.assertEqual(found, [])
+
+
+class SetupOrderTests(unittest.TestCase):
+    """The setup part of the guide, the two setup parts of the root page, and the integration's page all put
+    **Open Web UI** before the restart and the restart before **Discovered:** — the chat is signed in and used
+    first, and the integration comes only after. One row per place; the check is the order of the three marks in
+    the part, never a whole sentence, so the wording around them may change. The two README rows are red on the
+    pre-change pages (Quick start held no "Open Web UI" at all, and Installation chose it in step 5 after the
+    restart in step 3); the guide and the integration page already held the order, and their rows guard that it
+    stays."""
+
+    ROOT = WORKER.parent
+
+    CASES = (
+        ("codex-cli-worker/DOCS.md", ("section", "## Install and sign in")),
+        ("README.md", ("section", "## Quick start")),
+        ("README.md", ("section", "## Installation")),
+        ("custom_components/codex_cli/README.md", ("section", "## Installation")),
+    )
+
+    MARKS = ("Open Web UI", "restart", "Discovered:")
+
+    def section(self, text, heading):
+        """The part of a document from a heading line up to the next heading of level one or two."""
+        self.assertIn(heading, text, heading)
+        start = text.index(heading) + len(heading)
+        end = re.compile(r"\n#{1,2} ").search(text, start)
+        return text[start:end.start() if end else len(text)]
+
+    def test_web_ui_before_restart_before_discovered(self):
+        for name, locator in self.CASES:
+            part = self.section((self.ROOT / name).read_text(encoding="utf-8"), locator[1]).lower()
+            positions = {mark: part.find(mark.lower()) for mark in self.MARKS}
+            with self.subTest(doc=name, place=locator):
+                for mark, position in positions.items():
+                    self.assertGreaterEqual(position, 0, f"{mark} is missing")
+                self.assertLess(positions["Open Web UI"], positions["restart"])
+                self.assertLess(positions["restart"], positions["Discovered:"])
+
+
+class StepRangeTests(unittest.TestCase):
+    """The note under "If a download is missing" names the Installation steps the app's own integration install
+    spans. Its last named step must be the step that adds the integration, so a renumbering of the steps turns
+    this red until the note names the right ones. The check is the step numbers and where "Discovered:" stands,
+    never a whole sentence."""
+
+    README = Path(__file__).resolve().parent.parent.parent / "README.md"
+
+    def test_the_note_names_the_step_that_adds_the_integration(self):
+        text = self.README.read_text(encoding="utf-8")
+        section = text.split("\n## Installation\n", 1)[1].split("\n## ", 1)[0]
+        note = next(line for line in section.splitlines() if "integration install (steps" in line)
+        between = note.split("integration install (steps", 1)[1].split(")", 1)[0]
+        numbers = [int(number) for number in re.findall(r"\d+", between)]
+        steps = {int(number): body for number, body in re.findall(r"^(\d+)\. (.*)$", section, re.MULTILINE)}
+        self.assertTrue(numbers)
+        for number in numbers:
+            with self.subTest(step=number):
+                self.assertIn(number, steps)
+        self.assertIn("Discovered:", steps[numbers[-1]])
 
 
 if __name__ == "__main__":

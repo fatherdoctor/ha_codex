@@ -19,13 +19,15 @@ and choose **Add**. Check that it opens the Home Assistant you want and offers
 `https://github.com/fatherdoctor/ha_codex`.
 
 If the link doesn't open, add it yourself: go to **Settings** > **Apps** > **Install app** > menu (top right) >
-**Repositories** and enter `https://github.com/fatherdoctor/ha_codex`. If it's already listed, look for
-**Codex for Home Assistant** under **Settings** > **Apps**.
+**Repositories** and enter `https://github.com/fatherdoctor/ha_codex`. **Settings** > **Apps** lists the apps you
+installed, so if the repository is already listed, choose **Install app** there and look for **Codex for Home
+Assistant**.
 
 ### 2. Install the app and start it
 
-Open **Codex for Home Assistant**, review its options, then choose **Install** and **Start**. Wait for **Open Web UI**
-to appear. On the app's **Info** page, you can turn on **Show in sidebar** for quick access.
+Open **Codex for Home Assistant**, choose **Install**, wait for it to finish, then choose **Start**. No option must be
+changed first; the **Configuration** tab comes with the installation. On the app's **Info** page, turn on
+**Show in sidebar** if you want quick access, and once **Open Web UI** appears, choose it.
 
 - If the install fails, the image for that version may not be published yet, or your machine isn't `amd64` or
   `aarch64`. Wait a bit and try again.
@@ -51,12 +53,22 @@ you're signed in. If your phone sleeps and the page expires, tap **Reload**.
 
 ### 4. Ask your first question
 
-Pick **Read only** with the **Permissions** button so Codex won't change anything yet. Try asking:
+Pick **Read only** with the **Permissions** button so Codex won't change anything yet. Try these questions, easiest
+first; each one works as you can copy it into the empty chat:
 
-> What is the current state of [an entity ID from Developer Tools > States]? Include its unit if available. Change nothing.
+> List my lights and switches and show which ones are on. Change nothing.
 
-Compare the reply with **Developer Tools** > **States** right then. (`unavailable` or `unknown` is still a real state,
-so Codex should report it.)
+Then ask about one entity that is there today:
+
+> What is the current state of [an entity ID]? Include its unit if available. Change nothing.
+
+Compare the reply with **Tools** > **States** right then. The page stands under **Settings**, and its name is
+**Tools** since Home Assistant 2026.8 (before that, **Developer Tools**); this app needs 2026.5 or later.
+(`unavailable` or `unknown` is still a real state, so Codex should report it.)
+
+Then, when the first answers look right:
+
+> Explain what my automations do. Change nothing.
 
 - If a card asks for something you didn't expect, choose **Deny**.
 - If it can't find the entity, check the ID under **States** and try again.
@@ -264,11 +276,14 @@ on Home Assistant's own screens, never in the chat.
 ## Chats
 
 - **Two chats at once:** By default, 2 chats can run together (**Chats at the same time** on the **Configuration** tab
-  sets 1, 2, or 3). More parallel chats use your quota faster and need more memory. Don't let two chats edit the same files.
+  sets 1, 2, or 3, but shows only after you turn on **Show unused optional configuration options** on that tab).
+  More parallel chats use your quota faster and need more memory. Don't let two chats edit the same files.
 - **Queueing messages:** You can send one follow-up message while a chat is working, or start a message in another chat
   when all slots are busy. Waiting chats show under **In queue** in the chat list, where you can edit or remove them before they start.
-- **Archive or delete several chats:** Open a chat's **⋯** menu > **Select chats**, check idle chats, and pick **Archive**
-  or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and can't be undone).
+- **Archive or delete several chats:** Open a chat's **⋯** menu — the button in the chat's title row, or a long press
+  on the chat in the list, because the list hides that button on a phone — then choose **Select chats**, check idle
+  chats, and pick **Archive** or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and
+  can't be undone).
 - **Sending and drafts:** Press **Enter** to send on a computer. On a phone or tablet, **Enter** makes a new line and
   **Send** sends. Unsent text survives a page reload until you close the browser tab, though attached files don't.
 
@@ -343,8 +358,9 @@ appears above **Settings**.
 - Codex starts each chat in `/media/.agents/codex` for notes and drafts. In **Ask for approval** and **Approve for me**,
   it can write in `/homeassistant`, `/share`, `/media`, and `/addon_config` without asking. Automatic Home Assistant
   backups skip `/media` unless you include it.
-- To change where Codex starts, set **Working folder** on the **Configuration** tab (within those four folders; created
-  if missing) and restart. Folders inside `/share` or `/homeassistant` are included in backups, so big drafts make backups larger. If a
+- To change where Codex starts, set **Working folder** on the **Configuration** tab (it shows only after you turn on
+  **Show unused optional configuration options** there; within those four folders; created if missing) and restart.
+  Folders inside `/share` or `/homeassistant` are included in backups, so big drafts make backups larger. If a
   path can't be used, a notification explains why and Codex uses the default.
 - Put your own rules in `AGENTS.md` under **Settings** > **Workspace instructions** > **Workspace rules**. New installs
   get a starter file you can edit or delete (**Load starter** puts the current starter back after asking before
@@ -377,9 +393,10 @@ other people before adding them, because Codex follows what they say.
 
 ## Scheduled runs
 
-Open a chat's **⋯** menu > **Schedule**, describe what it should do, choose **Every day**, **Weekdays**, **Every week**,
-or **Once** with a time, and tap **Done**. **More options** adds **Every N minutes**, **Every N hours**, **Cron line**,
-and **Runs in** > **A new chat each run**.
+Open a chat's **⋯** menu — the button in the chat's title row, or a long press on the chat in the list, because the
+list hides that button on a phone — then choose **Schedule**. Describe what it should do, choose **Every day**,
+**Weekdays**, **Every week**, or **Once** with a time, and tap **Done**. **More options** adds **Every N minutes**,
+**Every N hours**, **Cron line**, and **Runs in** > **A new chat each run**.
 
 Each run continues in that chat (or starts a new one if deleted, archived, or set to **A new chat each run**), using the
 schedule's model at the app's reasoning level.

@@ -5,9 +5,9 @@ Ask OpenAI's Codex, in a chat right inside Home Assistant, to explain your setup
 ## Quick Start
 
 1. Add `https://github.com/fatherdoctor/ha_codex` to your Home Assistant app repositories, then install and start this app.
-2. Choose **Open Web UI**, and turn on **Show in sidebar** if you want it in your sidebar.
+2. Turn on **Show in sidebar** if you want it in your sidebar — **Open Web UI** leaves this page — then choose **Open Web UI**.
 3. Sign in to ChatGPT on the page that opens.
-4. Switch to **Read only** and ask one question, then compare the answer with **Developer Tools** > **States**.
+4. Switch to **Read only** and ask: "List my lights and switches and show which ones are on. Change nothing."
 
 The chat works on its own; the Home Assistant integration is optional and adds entities, `codex_cli.*` actions, and notifications. You can walk through every click in the [Documentation](DOCS.md#install-and-sign-in) tab.
 
@@ -29,7 +29,7 @@ The chat works on its own; the Home Assistant integration is optional and adds e
 
 ## Features
 
-- A chat page with saved conversations, image attachments, and four permission modes.
+- A chat page with saved conversations, pictures and files, and four permission modes.
 - Home Assistant access through the app's own keys (`SUPERVISOR_TOKEN` and `HA_TOKEN`), using Home Assistant tools and shell commands (`ha`, `curl`, `ha-ws`). In **Ask for approval**, any Home Assistant write or shell command using those keys shows a card first.
 - Edits files in your configuration folder. In **Ask for approval** and **Read only**, it asks an administrator before any step that needs more access. In **Approve for me**, Codex's own reviewer decides; **Full access** asks nothing.
 - Checks YAML changes and keeps a copy of files before editing them (still keep your own Home Assistant backups).
