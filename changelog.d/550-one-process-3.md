@@ -1,0 +1,1 @@
+**Open chats show Remote Control messages, steps, and replies as they happen and after reload.** A page message waits in the queue while Remote Control is working in the same chat. If an older turn cannot be matched to a saved page message, it appears separately in shared history.

@@ -32,6 +32,7 @@ class MessageQueue:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        shared_blocked_locked: Callable[[str], bool],
         store: Callable[[], Any],
         shutil_module: Callable[[], Any],
         time_module: Callable[[], Any],
@@ -72,6 +73,7 @@ class MessageQueue:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
         self._state = state
+        self._shared_blocked_locked = shared_blocked_locked
         self._store = store
         self._shutil = shutil_module
         self._time = time_module
@@ -226,7 +228,8 @@ class MessageQueue:
             # A handoff to or from the shared host is under way: no page message starts until it is over.
             return None
         return next((index for index, entry in enumerate(self._state.message_queue)
-                     if entry["task_id"] not in active and not self._held_by_question(entry)), None)
+                     if entry["task_id"] not in active and not self._held_by_question(entry)
+                     and not self._shared_blocked_locked(entry["task_id"])), None)
 
     def message_ready_locked(self) -> bool:
         """Whether a queued message waits only for a free place, so a new request belongs behind it."""

@@ -187,6 +187,32 @@ async function takeBackChat(id) {
   if (failure && state.id === id) showError(failure);
 }
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
+let sharedChatRead = false;
+
+async function refreshSharedChat() {
+  if (sharedChatRead || document.hidden || !state.id || state.loading || state.busy
+      || state.settingsBusy || taskActive() || !(state.task?.shared_possible || state.task?.shared_live)) return;
+  sharedChatRead = true;
+  try {
+    await fetchSelected(false, {shared: true});
+  } catch {
+    // The next refresh retries while the saved chat stays on screen.
+  } finally {
+    sharedChatRead = false;
+  }
+}
+poll("sharedChat", refreshSharedChat, () => 5000);
+polls.sharedChat.after(5000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) polls.sharedChat.run();
+});
+
+function currentPageTurn() {
+  const task = state.task;
+  return task?.turns?.find(turn => turn.turn_id === task.current_turn_id && !turn.shared_source)
+    || (!task?.current_turn_id && task?.turns?.findLast(turn => !turn.shared_source));
+}
+
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
@@ -198,7 +224,7 @@ function renderTask(force = false) {
     ? "In queue · not sent yet"
     : `${task.permission_required ? "Permission needed" : labels[task.status] || task.status} · ${dateLabel(task.updated_at, true)}${queued ? " · next message in queue" : ""}`;
   const signature = JSON.stringify([
-    task.turns, task.task_source, task.history_incomplete, task.status, task.phone_holds_chat,
+    task.turns, task.task_source, task.history_incomplete, task.shared_history_gap, task.status, task.phone_holds_chat,
     queued && [queued.queue_id, queued.message, queued.prompt_attachments],
     state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
@@ -223,12 +249,20 @@ function renderTask(force = false) {
   if (task.history_incomplete)
     area.append(textNode("p", "This chat predates conversation history. Available messages and the latest saved " +
       "response are shown; some earlier responses may be missing.", "history-note"));
+  if (task.shared_history_gap && task.shared_possible)
+    area.append(textNode("p", "Some Remote Control history is still missing.", "history-note"));
   const turns = task.turns || [];
+  const current = currentPageTurn()?.turn_id;
+  const pageTurns = turns.filter(turn => !turn.shared_source);
+  let pageIndex = 0;
   let newCard = null;
   let waitsAboveAnswer = false;
   let hintWaits = false;
-  for (const [index, turn] of turns.entries()) {
-    const latest = index === turns.length - 1;
+  for (const turn of turns) {
+    const previous = pageTurns[pageIndex - 1];
+    const next = pageTurns[pageIndex + 1];
+    if (!turn.shared_source) pageIndex++;
+    const latest = turn.turn_id === current && !turn.shared_source;
     const exchange = textNode("section", "", "exchange");
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
@@ -237,8 +271,17 @@ function renderTask(force = false) {
     if (sent.length) exchange.append(
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
-    if (turn.message && !chosenChoice(turns[index - 1], turn)) exchange.append(renderMarkdown(turn.message, "message user"));
-    exchange.append(helperMount(turn.turn_id));
+    if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    if (turn.shared_source) exchange.append(textNode("p",
+      turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
+    for (const input of turn.shared_inputs || []) exchange.append(renderMarkdown(input.text, "message user"));
+    if (!turn.shared_source) {
+      exchange.append(helperMount(turn.turn_id));
+    }
+    if (turn.shared_source) {
+      const worked = renderWorked(turn, task.task_id);
+      if (worked) exchange.append(worked);
+    }
     const active = latest && task.status === "running";
     const attachments = imageAttachments(turn.attachments);
     // A configuration check is an answer of its own, so an exchange that holds one is never drawn empty.
@@ -264,7 +307,7 @@ function renderTask(force = false) {
     if (hasAnswer) {
       // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
       if (latest) exchange.append(activityBlock(), activityText());
-      else {
+      else if (!turn.shared_source) {
         const worked = renderWorked(turn, task.task_id);
         if (worked) exchange.append(worked);
       }
@@ -288,7 +331,7 @@ function renderTask(force = false) {
         // A question of Codex waits for its answer too, so the note above the message box stays away while it waits.
         if (waits) hintWaits = true;
         // While an answer waits in the queue, the question is still open but takes no second answer.
-        answer.append(renderChoiceCard(turn, turns[index + 1], waits, waits && (!queued || heldByQuestion(task))));
+        answer.append(renderChoiceCard(turn, next, waits, waits && (!queued || heldByQuestion(task))));
       } else if (showsQuestionApart(turn)) answer.append(renderMarkdown(turn.question, "message question"));
       if (configCheck) answer.append(configCheck);
       if (later.length) answer.append(renderAttachments(task.task_id, later));
@@ -296,7 +339,8 @@ function renderTask(force = false) {
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
       exchange.append(answer);
     } else if (["queued", "running"].includes(turn.status)) {
-      const working = task.permission_required ? "Waiting for your permission…" : "Working on your request…";
+      const working = turn.shared_source ? "Working…"
+        : task.permission_required ? "Waiting for your permission…" : "Working on your request…";
       const pending = textNode("p", turn.status === "queued" ? "Getting started…" : working, "pending");
       if (latest) {
         pending.id = "pending";
@@ -304,6 +348,8 @@ function renderTask(force = false) {
       }
       exchange.append(pending);
       if (latest) exchange.append(activityBlock(), activityText());
+    } else if (turn.shared_source) {
+      exchange.append(textNode("div", labels[turn.status] || turn.status, "turn-meta"));
     }
     if (!hasAnswer) exchange.append(...cards);
     const stopped = renderStoppedEarly(turn);

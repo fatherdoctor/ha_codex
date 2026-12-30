@@ -6,7 +6,10 @@ stay in server.py.
 """
 from __future__ import annotations
 
+import copy
+import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,6 +18,9 @@ from flask import Response, jsonify, request
 import codex_host
 import helper_activity
 import policy as protected_policy
+import remote_host
+import task_store
+from message_session import input_signature
 from worker_constants import (
     CHAT_MODELS, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
     HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN,
@@ -32,6 +38,7 @@ class ChatRoutesParts:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        shared_blocked_locked: Callable[[str], bool],
         helper_tracker: Callable[[], Any],
         usage_unavailable: Callable[[], str],
         shutil_module: Callable[[], Any],
@@ -81,6 +88,7 @@ class ChatRoutesParts:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
         self._state = state
+        self._shared_blocked_locked = shared_blocked_locked
         self._helper_tracker = helper_tracker
         self._usage_unavailable = usage_unavailable
         self._shutil = shutil_module
@@ -329,7 +337,8 @@ class ChatRoutesParts:
             full = self._full_locked(task_id)
             # A handoff holds every send in the queue, whether or not the chat is free; a queued message waits while
             # the page is full or an older message waits for its session.
-            wait = held or (payload.get("queue") is True and (full or self._message_ready_locked()))
+            wait = held or self._shared_blocked_locked(task_id) or (
+                payload.get("queue") is True and (full or self._message_ready_locked()))
             if full and not wait:
                 return jsonify({"ok": False, "error": "another task is already running", **self._working_chats_locked()}), 409
             # This holds for a direct request too, so nothing can change the chat ahead of its waiting message.
@@ -382,3 +391,423 @@ class ChatRoutesParts:
             self._start_next_queued()
             return jsonify({"ok": False, "task_id": task_id, "error": "Could not start the task worker"}), 500
         return jsonify({"ok": True, "task_id": task_id, "turn_id": turn["turn_id"], "status": "queued"})
+
+
+SHARED_END_STATES = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}
+SHARED_STEP_TYPES = {
+    "agentMessage": "agent_message", "commandExecution": "command_execution", "fileChange": "file_change",
+    "mcpToolCall": "mcp_tool_call", "webSearch": "web_search", "reasoning": "reasoning",
+    "contextCompaction": "context_compaction",
+}
+
+
+class SharedChatTurns:
+    """Keep a saved view of the host thread without changing the page runner's current exchange."""
+
+    def __init__(self, state, store, allowed, load_params, tool_programs, step_from_item, redact, now, start_queue):
+        self.state = state
+        self.store = store
+        self.allowed = allowed
+        self.load_params = load_params
+        self.tool_programs = tool_programs
+        self.step_from_item = step_from_item
+        self.redact = redact
+        self.now = now
+        self.start_queue = start_queue
+        self.pending: set[str] = set()
+        self.refresh_again: set[str] = set()
+        self.retries: set[str] = set()
+        self.observed: dict[str, tuple[remote_host.SharedHost, int, bool | str]] = {}
+
+    def _connection(self, task_id):
+        task = self.state.tasks.get(task_id) or {}
+        host = self.state.live_codex
+        thread_id = task.get("session_id")
+        if not thread_id or not isinstance(host, remote_host.SharedHost):
+            return None, thread_id, False
+        chat = host.chats.get(task_id)
+        return host, thread_id, bool(host.running and chat and chat.live and chat.thread_id == thread_id)
+
+    def open_locked(self, task_id):
+        """Return enablement and subscription state, starting any work off the request thread."""
+        possible = bool(self.state.tasks.get(task_id, {}).get("session_id") and self.allowed())
+        if not possible:
+            return False, False
+        host, _, live = self._connection(task_id)
+        seen = self.observed.get(task_id)
+        task = self.state.tasks[task_id]
+        if host and (not live or not seen or seen[:2] != (host, host.generation)
+                     or task.get("shared_history_gap", True)
+                     or len(task.get("shared_turns") or {}) != len(task.get("shared_history_ids") or [])):
+            self._schedule_locked(task_id)
+        return True, live
+
+    def _schedule_locked(self, task_id):
+        if task_id not in self.pending:
+            self.pending.add(task_id)
+            threading.Thread(target=self._refresh, args=(task_id,), daemon=True, name="shared-chat-read").start()
+
+    def blocked_locked(self, task_id):
+        possible, live = self.open_locked(task_id)
+        if not possible:
+            return False
+        host = self.state.live_codex
+        seen = self.observed.get(task_id)
+        blocked = not live or not seen or seen[:2] != (host, host.generation) or seen[2] is not False
+        if blocked and any(entry["task_id"] == task_id for entry in self.state.message_queue):
+            self._schedule_retry_locked(task_id)
+        return blocked
+
+    def _refresh(self, task_id):
+        host = None
+        generation = None
+        try:
+            with self.state.lock:
+                host, thread_id, _ = self._connection(task_id)
+            if not host or not self.allowed() or not host.join():
+                return
+            generation = host.generation
+            host.follow(task_id, thread_id)
+            host.wake(task_id, {**self.load_params(task_id), "threadId": thread_id}, self.tool_programs())
+            with self.state.lock:
+                before = self.observed.get(task_id)
+            read = host._call("thread/read", {"threadId": thread_id, "includeTurns": False})
+            status = (read.get("thread") or {}).get("status") or {}
+            with self.state.lock:
+                if not self._current(task_id, host, generation, thread_id):
+                    return
+                if self.observed.get(task_id) is before:
+                    self.observed[task_id] = (host, generation, status.get("type") not in remote_host.QUIET_STATUS)
+                observation = self.observed.get(task_id)
+                coverage = self.state.tasks[task_id].get("shared_history_ids") or []
+            turns = self._history(host, thread_id, set(coverage))
+            with self.state.lock:
+                if self._current(task_id, host, generation, thread_id):
+                    self._merge_history(task_id, turns, coverage)
+                    if self.observed.get(task_id) is observation:
+                        active = next((turn["id"] for turn in reversed(turns) if turn.get("status") == "inProgress"), None)
+                        if active:
+                            self.observed[task_id] = (host, generation, active)
+        except (codex_host.HostError, OSError, ValueError, TypeError, AttributeError):
+            with self.state.lock:
+                if host and self._current(task_id, host, generation, thread_id):
+                    try:
+                        self._save(task_id, shared_history_gap=True)
+                    except OSError:
+                        pass
+        finally:
+            with self.state.lock:
+                self.pending.discard(task_id)
+                if task_id in self.refresh_again:
+                    self.refresh_again.discard(task_id)
+                    self._schedule_locked(task_id)
+                queued = any(entry["task_id"] == task_id for entry in self.state.message_queue)
+                connection = self._connection(task_id)
+                seen = self.observed.get(task_id)
+                ready = (connection[2] and seen and seen[:2] == (connection[0], connection[0].generation)
+                         and seen[2] is False)
+                if queued and not ready:
+                    self._schedule_retry_locked(task_id)
+            if queued and ready:
+                self.start_queue()
+
+    def _schedule_retry_locked(self, task_id):
+        if task_id not in self.retries:
+            self.retries.add(task_id)
+            timer = threading.Timer(5, self._retry_queued, args=(task_id,))
+            timer.daemon = True
+            timer.start()
+
+    def _retry_queued(self, task_id):
+        with self.state.lock:
+            self.retries.discard(task_id)
+            if not any(entry["task_id"] == task_id for entry in self.state.message_queue):
+                return
+            if self.blocked_locked(task_id):
+                if self._connection(task_id)[0]:
+                    self._schedule_locked(task_id)
+                return
+        self.start_queue()
+
+    def _current(self, task_id, host, generation, thread_id):
+        current, thread, _ = self._connection(task_id)
+        return current is host and host.generation == generation and thread == thread_id and self.allowed()
+
+    @staticmethod
+    def _history(host, thread_id, covered):
+        params = {"threadId": thread_id, "itemsView": "full", "limit": 50}
+        turns, cursors, ids = [], set(), set()
+        while True:
+            page = host._call("thread/turns/list", params)
+            entries = page.get("data")
+            if not isinstance(entries, list):
+                raise ValueError("Invalid turn history")
+            for turn in entries:
+                turn_id = turn.get("id")
+                if not isinstance(turn_id, str) or not turn_id or turn_id in ids:
+                    raise ValueError("Invalid turn identity in history")
+                if turn_id in covered:
+                    return list(reversed(turns))
+                if not isinstance(turn.get("items"), list):
+                    raise ValueError("Missing turn items in history")
+                ids.add(turn_id)
+                turns.append(turn)
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                if covered:
+                    raise ValueError("Saved history is missing on the host")
+                return list(reversed(turns))
+            if not isinstance(cursor, str) or cursor in cursors or not entries:
+                raise ValueError("Invalid turn history cursor")
+            cursors.add(cursor)
+            params["cursor"] = cursor
+
+    def _save(self, task_id, **fields):
+        task = self.state.tasks[task_id]
+        if all(task.get(name) == value for name, value in fields.items()):
+            return
+        self.store.write_task(task_id, {**task, **fields})
+        task.update(fields)
+
+    def _merge_history(self, task_id, turns, coverage):
+        task = self.state.tasks[task_id]
+        rows = copy.deepcopy(task.get("shared_turns") or {})
+        page = task_store.task_turns(task)
+        exact = {turn.get("codex_turn_id") for turn in page}
+        old = [turn for turn in page if not turn.get("codex_turn_id")]
+        matched = self._match_old_turns(old, turns, exact) if not coverage and old else set()
+        exact.update(matched)
+        history = []
+        complete = list(coverage)
+        for turn in turns:
+            turn_id = turn["id"]
+            imported = turn_id not in rows
+            row = self._merge_row(rows, turn_id, turn.get("status"), turn["items"], history=True)
+            for field, target in (("startedAt", "created_at"), ("completedAt", "completed_at")):
+                stamp = turn.get(field)
+                if isinstance(stamp, (float, int)) and 0 < stamp < 253402300799:
+                    row[target] = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+            history.append(turn_id)
+            if imported and turn_id not in exact:
+                row["unattributed"] = bool(old)
+            if len(complete) == len(coverage) + len(history) - 1 and turn.get("status") in SHARED_END_STATES:
+                complete.append(turn_id)
+        missing = set(rows) - set(coverage) - set(history)
+        # Keep notices received ahead of this read, after the range the host returned.
+        ordered = {turn_id: rows[turn_id] for turn_id in [*coverage, *history, *rows] if turn_id in rows}
+        page_fields = {"turns": page, "history_incomplete": task.get("history_incomplete", "turns" not in task)} if matched else {}
+        self._save(task_id, shared_turns=ordered, shared_history_ids=complete,
+                   shared_history_gap=bool(missing), **page_fields)
+
+    def _match_old_turns(self, old, turns, known):
+        """Require a unique exact input and answer pair on both sides before binding an old page turn."""
+        page_pairs = {}
+        host_pairs = {}
+        for turn in old:
+            pair = (turn.get("message"), turn.get("summary"))
+            if all(isinstance(value, str) and value for value in pair):
+                page_pairs.setdefault(pair, []).append(turn)
+        for turn in turns:
+            if turn["id"] in known or turn.get("status") != "completed":
+                continue
+            inputs, answers = [], []
+            for item in turn["items"]:
+                if not isinstance(item, dict):
+                    continue
+                rendered = self._item(item, False) if item.get("type") in ("userMessage", "agentMessage") else None
+                if rendered and "input" in rendered:
+                    inputs.append((item.get("id"), rendered["input"]))
+                if rendered and "answer" in rendered:
+                    answers.append(rendered["answer"])
+            if len(inputs) == len(answers) == 1 and isinstance(inputs[0][0], str):
+                host_pairs.setdefault((inputs[0][1], answers[0]), []).append((turn["id"], inputs[0][0]))
+        matched = set()
+        for pair, records in page_pairs.items():
+            candidates = host_pairs.get(pair, [])
+            if len(records) == len(candidates) == 1:
+                turn_id, item_id = candidates[0]
+                records[0].update(codex_turn_id=turn_id, codex_input_id=item_id)
+                matched.add(turn_id)
+        return matched
+
+    def _merge_row(self, rows, turn_id, status, items, *, history=False, started=False):
+        row = rows.setdefault(turn_id, {"turn_id": uuid.uuid4().hex, "status": "running",
+                                        "created_at": self.now(), "items": {}})
+        if row["status"] == "running" and status in SHARED_END_STATES:
+            row.update(status=SHARED_END_STATES[status], completed_at=self.now())
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_id = item.get("id")
+            if not isinstance(item_id, str) or not item_id:
+                continue
+            previous = row["items"].get(item_id)
+            if previous and (previous["done"] and started
+                             or history and (previous["done"] or status == "inProgress")):
+                continue
+            rendered = self._item(item, started)
+            if rendered:
+                entry = {**rendered, "done": not started and item.get("status") != "inProgress"}
+                if previous != entry and "step" in entry:
+                    row["steps_version"] = row.get("steps_version", 0) + 1
+                row["items"][item_id] = entry
+        if history:
+            saved = row["items"]
+            order = [item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)]
+            row["items"] = {item_id: saved[item_id] for item_id in (*order, *saved) if item_id in saved}
+        return row
+
+    def _item(self, item, started):
+        kind = item.get("type")
+        if kind == "userMessage":
+            text = "\n".join(part["text"] for part in item.get("content") or []
+                             if isinstance(part, dict) and part.get("type") == "text"
+                             and isinstance(part.get("text"), str))
+            return {"input": self.redact(text)} if text else None
+        if kind == "agentMessage" and item.get("phase") != "commentary":
+            text = item.get("text")
+            return {"answer": self.redact(text)} if isinstance(text, str) and text else None
+        if kind not in SHARED_STEP_TYPES:
+            return None
+        mapped = {**item, "type": SHARED_STEP_TYPES[kind], "aggregated_output": item.get("aggregatedOutput"),
+                  "exit_code": item.get("exitCode")}
+        if started or item.get("status") == "inProgress":
+            mapped["status"] = "in_progress"
+        if kind == "reasoning":
+            mapped["text"] = "\n".join(part for part in item.get("summary") or [] if isinstance(part, str))
+        if kind == "fileChange":
+            mapped["changes"] = [{**change, "kind": (change["kind"] or {}).get("type", "update")
+                                  if isinstance(change.get("kind"), dict) else change.get("kind", "update")}
+                                 for change in item.get("changes") or [] if isinstance(change, dict)]
+        step = self.step_from_item(mapped)
+        return {"step": step} if step else None
+
+    def notice(self, host, task_id, method, params, session=None):
+        turn = params.get("turn") or {}
+        turn_id = params.get("turnId") or turn.get("id")
+        if not isinstance(turn_id, str) or not turn_id or not self.allowed():
+            return
+        task = self.state.tasks.get(task_id)
+        if not task or task.get("session_id") != params.get("threadId"):
+            return
+        rows = copy.deepcopy(task.get("shared_turns") or {})
+        was_active = self.observed.get(task_id)
+        was_ended = (rows.get(turn_id) or {}).get("status") in SHARED_END_STATES.values()
+        if not was_ended and (method == "turn/started" or method.startswith("item/") and turn_id not in rows):
+            self.observed[task_id] = (host, host.generation, turn_id)
+        items = [params.get("item") or {}] if method.startswith("item/") else turn.get("items") or []
+        status = turn.get("status")
+        if session is not None and session.turn_params.get("input"):
+            sent = input_signature(session.turn_params["input"])
+            # A page prompt can contain worker instructions. Render its saved user text for an uncertain copy.
+            candidates = getattr(session, "shared_input_matches", {})
+            matched = candidates.setdefault(turn_id, set())
+            matched.update(item["id"] for item in items if isinstance(item, dict)
+                           and item.get("type") == "userMessage" and isinstance(item.get("id"), str)
+                           and input_signature(item.get("content")) == sent)
+            session.shared_input_matches = candidates
+            page = task_store.task_turns(task)
+            current = next((record for record in page if record["turn_id"] == task.get("current_turn_id")), None)
+            if current is not None:
+                items = [{**item, "content": [{"type": "text", "text": current.get("message", "")}]}
+                         if isinstance(item, dict) and item.get("id") in matched else item for item in items]
+                if method == "turn/completed" and current.get("codex_turn_id") == turn_id and len(matched) == 1:
+                    current.setdefault("codex_input_id", next(iter(matched)))
+                    try:
+                        self._save(task_id, turns=page)
+                    except OSError:
+                        pass
+        self._merge_row(rows, turn_id, status, items, started=method == "item/started")
+        try:
+            self._save(task_id, shared_turns=rows)
+        except OSError:
+            pass
+        if method == "turn/completed" and not was_ended and (
+            not was_active or was_active[2] in (turn_id, True)
+        ):
+            # Confirm the thread's status off the reader, including a new turn that raced this completion.
+            self.observed[task_id] = (host, host.generation, True)
+            if task_id in self.pending:
+                self.refresh_again.add(task_id)
+            else:
+                self._schedule_locked(task_id)
+
+    def identify(self, task_id, turn, sent_input, joined=False):
+        with self.state.lock:
+            task = self.state.tasks.get(task_id)
+            if not task or not isinstance(turn.get("id"), str):
+                return joined
+            page = task_store.task_turns(task)
+            for record in page:
+                if record["turn_id"] == task.get("current_turn_id"):
+                    record["codex_turn_id"] = turn["id"]
+                    signature = input_signature(sent_input)
+                    inputs = [item for item in turn.get("items") or [] if isinstance(item, dict)
+                              and item.get("type") == "userMessage" and isinstance(item.get("id"), str)]
+                    matches = [item for item in inputs if signature and input_signature(item.get("content")) == signature]
+                    if len(matches) == 1:
+                        record["codex_input_id"] = matches[0]["id"]
+                        joined = joined or matches[0] is not inputs[0]
+                    if joined:
+                        record["joined_remote_turn"] = True
+                    try:
+                        self._save(task_id, turns=page)
+                    except OSError:
+                        pass
+                    return joined
+            return joined
+
+    @staticmethod
+    def _steps(row):
+        return [{**step, "seq": index, "index": index} for index, step in enumerate(
+            (item["step"] for item in row["items"].values() if "step" in item), 1)]
+
+    def activity(self, task, turn_id, after):
+        for row in (task.get("shared_turns") or {}).values():
+            if row["turn_id"] == turn_id:
+                steps = self._steps(row)
+                return {"ok": True, "turn_id": turn_id, "seq": len(steps), "total": len(steps),
+                        "running": row["status"] == "running", "steps": [step for step in steps if step["seq"] > after]}
+        return None
+
+    def view(self, task, page):
+        rows = task.get("shared_turns") or {}
+        if not rows:
+            return page
+        # Insert host-only turns between the page turns whose identities are known.
+        remaining = {turn["codex_turn_id"]: turn for turn in page if turn.get("codex_turn_id")}
+        result = []
+        page_index = 0
+        for turn_id, row in rows.items():
+            owned = remaining.get(turn_id)
+            inputs = [{"id": item_id, "text": item["input"]} for item_id, item in row["items"].items()
+                      if "input" in item and (not owned or item_id != owned.get("codex_input_id"))]
+            if owned:
+                while page_index < len(page):
+                    current = page[page_index]
+                    page_index += 1
+                    result.append(current)
+                    if current is owned:
+                        break
+                if not owned.get("joined_remote_turn"):
+                    owned["shared_inputs"] = inputs
+                    continue
+                result.remove(owned)
+                if owned.get("message"):
+                    inputs.append({"id": owned["turn_id"], "text": owned["message"]})
+            while page_index < len(page) and not page[page_index].get("codex_turn_id") and (
+                page[page_index].get("created_at") or ""
+            ) <= row["created_at"]:
+                result.append(page[page_index])
+                page_index += 1
+            answers = [item["answer"] for item in row["items"].values() if "answer" in item]
+            result.append({
+                "turn_id": row["turn_id"], "status": row["status"], "message": "",
+                "shared_source": "unattributed" if row.get("unattributed") else "remote",
+                "shared_inputs": inputs, "summary": "\n\n".join(answers),
+                "created_at": row["created_at"], "started_at": row["created_at"],
+                "completed_at": row.get("completed_at"), "shared_steps": len(self._steps(row)),
+                "shared_steps_version": row.get("steps_version", 0),
+            })
+        # Page-only turns are still shown even when the host cannot supply them.
+        return [*result, *page[page_index:]]

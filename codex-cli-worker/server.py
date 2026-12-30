@@ -34,7 +34,6 @@ from flask import Flask, Response, jsonify, request, send_file
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
-from safety_block import SafetyBlockSession
 import codex_host
 import helper_activity
 import full_access
@@ -101,11 +100,11 @@ from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
 from task_records import TaskRecords  # noqa: F401
 from data_keeping import DataKeeping  # noqa: F401
 from activity_events import ACTIVITY_PHASE_TRANSITIONS, ActivityEvents, ActivityPhaseClock  # noqa: F401
-from routes_chats_parts import ChatRoutesParts  # noqa: F401
+from routes_chats_parts import ChatRoutesParts, SharedChatTurns  # noqa: F401
 from routes_chats import ChatRoutes  # noqa: F401
 from routes_control import ControlRoutes  # noqa: F401
 from routes_worker import WorkerRoutes  # noqa: F401
-from message_session import ExchangeEnd, LOADED_ONCE, MessageSession, PROMPT_KINDS, STATUS_TOOLS  # noqa: F401
+from message_session import AppServerSession, ExchangeEnd, LOADED_ONCE, MessageSession, PROMPT_KINDS, STATUS_TOOLS, SharedChatHost  # noqa: F401
 from message_session_parts import MessageSessionParts  # noqa: F401
 from message_stop import MessageStop  # noqa: F401
 from message_run import Cancelled, LaunchRefused, MessageRun, PhoneHolds, PreparedExchange  # noqa: F401
@@ -187,27 +186,6 @@ BUILTIN_INSTRUCTIONS = (Path(__file__).resolve().parent / "builtin_instructions.
 # copy in options.json. A value set after that is kept.
 OLD_DEFAULT_MODEL_PIN = "gpt-6.1-sol"
 INGRESS_PROXY_IP = "172.30.32.2"
-
-
-class AppServerSession(SafetyBlockSession):
-    """The worker's exchange: the command on a permission card is masked by command_redact, all other text by redact."""
-
-    def __init__(self, *args: Any, command_redact: Callable[[str], str] | None = None, **kwargs: Any) -> None:
-        """Keep the rule for commands; without one, redact masks them too."""
-        super().__init__(*args, **kwargs)
-        self.command_redact = command_redact or self.redact
-
-    def _publish_approval(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
-        """Mask a new command by its own rule while its card is made; the caller holds the lock."""
-        if method != COMMAND_APPROVAL or params.get("kind", "command") != "command":
-            super()._publish_approval(request_id, method, params)
-            return
-        command, text_redact = str(params.get("command") or ""), self.redact
-        self.redact = lambda text: self.command_redact(text) if text == command else text_redact(text)
-        try:
-            super()._publish_approval(request_id, method, params)
-        finally:
-            self.redact = text_redact
 
 
 app = Flask(__name__, static_folder=str(paths.web_root / "assets"), static_url_path="/assets")
@@ -931,7 +909,22 @@ helper_tracker = helper_activity.HelperTracker(
 
 
 # Exchange session setup, app-server arguments, and live Codex host coordination (message_session.py).
+shared_chat_turns = SharedChatTurns(
+    state, store, lambda: remote_control_allowed(), lambda task_id: thread_load_params(task_mode_settings(task_id)),
+    lambda: live_tool_programs(), lambda item: activity_step_from_item(item),
+    lambda value: redact(value), lambda: utc_now(), lambda: start_next_queued(),
+)
+
+
+def make_shared_chat_host(**limits):
+    return SharedChatHost(
+        remote_host.host_socket_path(paths.codex_home), enabled=lambda: remote_control_allowed(),
+        observe=shared_chat_turns.notice, identify=shared_chat_turns.identify, **live_host_wiring(**limits),
+    )
+
+
 message_session_engine = MessageSession(
+    shared_host_factory=make_shared_chat_host,
     paths=paths,
     state=state,
     helper_tracker=lambda: helper_tracker,
@@ -1058,7 +1051,7 @@ host_input_rows = message_session_parts_engine.host_input_rows
 write_host_inputs = message_session_parts_engine.write_host_inputs
 check_host_restart = message_session_parts_engine.check_host_restart
 begin_shared_handoff = message_session_parts_engine.begin_shared_handoff
-_joined_host = message_session_parts_engine._joined_host
+_joined_host = message_session_engine.join_shared_host
 _shared_handoff = message_session_parts_engine._shared_handoff
 host_state = message_session_parts_engine.host_state
 fail_shared_handoff = message_session_parts_engine.fail_shared_handoff
@@ -1262,6 +1255,7 @@ backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 
 # Message queue persistence, scheduling/dispatch, and chat-retention deletion loop (message_queue.py).
 message_queue_engine = MessageQueue(
+    shared_blocked_locked=shared_chat_turns.blocked_locked,
     paths=paths,
     state=state,
     store=lambda: store,
@@ -1392,6 +1386,7 @@ worker_routes_engine.register(app)
 
 # Non-route helpers for chats, status cards, stored activity, helper stop, and continue/reply (routes_chats_parts.py).
 chat_routes_parts_engine = ChatRoutesParts(
+    shared_blocked_locked=shared_chat_turns.blocked_locked,
     paths=paths,
     state=state,
     helper_tracker=lambda: helper_tracker,
@@ -1452,6 +1447,7 @@ continue_task_request = chat_routes_parts_engine.continue_task_request
 
 # Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
 chat_routes_engine = ChatRoutes(
+    shared_turns=shared_chat_turns,
     paths=paths,
     state=state,
     require_auth=lambda: require_auth,

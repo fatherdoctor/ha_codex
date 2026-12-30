@@ -34,6 +34,7 @@ class ChatRoutes:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        shared_turns: Any,
         require_auth: Callable[[], Callable[..., Any]],
         helper_tracker: Callable[[], Any],
         share_max_lines: Callable[[], int],
@@ -116,6 +117,7 @@ class ChatRoutes:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
         self._state = state
+        self._shared_turns = shared_turns
         self._require_auth = require_auth
         self._helper_tracker = helper_tracker
         self._share_max_lines = share_max_lines
@@ -524,6 +526,12 @@ class ChatRoutes:
             if result is not None:
                 result["queued_message"] = queued
                 result["helpers"] = helpers
+                if self._is_ingress_request():
+                    possible, live = self._shared_turns.open_locked(task_id)
+                    result.update(shared_possible=possible, shared_live=live)
+                    result["turns"] = self._shared_turns.view(task, result["turns"])
+                result.pop("shared_turns", None)
+                result.pop("shared_history_ids", None)
             elif queued and queued.get("new_chat"):
                 # A chat that is still waiting for its first message to start.
                 result = {
@@ -610,6 +618,10 @@ class ChatRoutes:
             if task is None:
                 return jsonify({"ok": False, "error": "task not found"}), 404
             known = {turn.get("turn_id") for turn in task.get("turns") or []} | {task.get("current_turn_id")}
+            if wanted is not None and self._is_ingress_request():
+                shared = self._shared_turns.activity(task, wanted, after)
+                if shared is not None:
+                    return jsonify(shared)
             if wanted is not None and wanted not in known:
                 return jsonify({"ok": False, "error": "turn not found"}), 404
             record = self._state.task_activity.get(task_id)
