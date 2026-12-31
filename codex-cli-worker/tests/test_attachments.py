@@ -408,24 +408,60 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
         for item_id in ("exec-outside", "exec-text", "exec-failed", "exec-empty"):
             self.assertIn(f"Skipped image generation {item_id}", log)
 
-    def test_size_and_count_limits_are_enforced(self):
-        """Oversized images and images beyond the per-exchange limit are skipped."""
-        task_id = self.create()
+    def test_the_reply_says_which_limit_left_a_picture_out(self):
+        """Each limit alone and both together: the good pictures stay in order, and one note gives each reason."""
         small = png_bytes()
-        large = png_bytes(width=64, height=64)
+        large = png_bytes(width=64, height=64, noise=True)
+        no_picture = b"plain text " * len(large)
+        size, count = "larger than the size limit", "attachment limit reached"
+        advice = {size: "smaller picture", count: "separate request"}
+        # The pictures in their order (named a, b, c, d), whether Codex saved them as files, the two limits, the names
+        # that stay, and the reason of each one left out.
+        cases = (
+            ("over the size", [small, large, small], True, len(large) - 1, 12, "ac", {"b": size}),
+            ("over the size, inline", [small, large, small], False, len(large) - 1, 12, "ac", {"b": size}),
+            ("far over the size, inline", [small, large, small], False, len(small), 12, "ac", {"b": size}),
+            ("exactly the size", [small, large, small], True, len(large), 12, "abc", {}),
+            ("exactly the size, inline", [small, large, small], False, len(large), 12, "abc", {}),
+            ("over the count", [small, large, small], True, len(large), 2, "ab", {"c": count}),
+            ("exactly the count", [small, large], True, len(large), 2, "ab", {}),
+            ("over both", [small, large, small, small], True, len(large) - 1, 2, "ac", {"b": size, "d": count}),
+            ("a large file that is no picture", [small, no_picture], True, len(large), 12, "a", {}),
+        )
+        self.use_workdir()
+        for name, pictures, saved, max_bytes, max_count, kept, left_out in cases:
+            with self.subTest(case=name):
+                self.rollout.write_text("", encoding="utf-8")
+                task_id = self.create()
 
-        def on_wait():
-            """Simulate Codex saving an image and recording it in the rollout."""
-            paths = [self.save_generated(name, data) for name, data in (("a.png", small), ("b.png", large), ("c.png", small))]
-            self.append_rollout(*(rollout_line(path.stem, saved_path=str(path)) for path in paths))
+                def on_wait():
+                    """Simulate Codex making the pictures and recording them in the rollout."""
+                    for item_id, data in zip("abcd", pictures):
+                        if saved:
+                            path = self.save_generated(f"{item_id}.png", data)
+                            self.append_rollout(rollout_line(item_id, saved_path=str(path)))
+                        else:
+                            self.append_rollout(rollout_line(item_id, result=data))
 
-        with patch.object(worker_constants, "ATTACHMENT_MAX_BYTES", len(large) - 1), patch.object(
-            worker_constants, "ATTACHMENTS_PER_TURN_MAX", 1
-        ):
-            self.run_codex(task_id, on_wait=on_wait)
-        self.assertEqual([item["generation_id"] for item in server.state.tasks[task_id]["attachments"]], ["a"])
-        log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
-        self.assertIn("Skipped image generation b: attachment limit reached", log)
+                final = {"status": "completed", "summary": "Here is your sheep.", "details": "Notes", "question": ""}
+                with patch.object(worker_constants, "ATTACHMENT_MAX_BYTES", max_bytes), \
+                     patch.object(worker_constants, "ATTACHMENTS_PER_TURN_MAX", max_count):
+                    self.run_codex(task_id, on_wait=on_wait, final=final)
+                log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
+                for item_id, reason in left_out.items():
+                    self.assertIn(f"Skipped image generation {item_id}: {reason}", log)
+                server.state.tasks.clear()
+                server.load_task_index()
+                loaded = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
+                self.assertEqual((loaded["status"], loaded["error"]), ("completed", ""))
+                for reply in (loaded["turns"][0], self.events[-1]):
+                    self.assertEqual([item["generation_id"] for item in reply["attachments"]], list(kept))
+                    self.assertEqual(reply["summary"], "Here is your sheep.")
+                    # The answer's own details stay, and at most one note follows them.
+                    own, *notes = reply["details"].split("\n\n")
+                    self.assertEqual((own, len(notes)), ("Notes", 1 if left_out else 0))
+                    for reason, step in advice.items():
+                        self.assertEqual(step in "".join(notes), reason in left_out.values())
 
     def test_attachment_paths_outside_the_task_directory_are_rejected(self):
         """Recorded paths that escape the task directory are never served."""
