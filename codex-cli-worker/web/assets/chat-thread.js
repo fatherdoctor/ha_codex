@@ -631,6 +631,7 @@ function renderApproval(approval, taskId, turnId, active) {
   const status = pending ? "Permission needed" : answered || "Expired";
   const card = approvalCard(approval, pending, status, approvalHeadline(approval));
   card.setAttribute("aria-label", "Permission request");
+  card.dataset.approvalId = approval.approval_id; // Names the card apart from its words, which change with the answer.
   // The card holds the waiting answers and the answered details in the same place.
   const body = card;
   if (pending) body.append(textNode("strong", status));

@@ -184,12 +184,12 @@ async function testApprovals(browser, output, errors) {
     await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
     await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
   }
-  await testSavedChoiceCards(approvalPage);
+  await testSavedChoiceCards(approvalPage, output);
   await testStoppedEarly(approvalPage);
   await approvalPage.close();
 }
 /** Check saved approval cards after a reload: wider scopes, older records, one-use choices, and no second decision. */
-async function testSavedChoiceCards(page) {
+async function testSavedChoiceCards(page, output) {
   await page.setViewportSize({width: 1440, height: 950});
   await page.waitForFunction(() => state.task?.status === "completed" && !state.busy);
   const id = await page.evaluate(() => localStorage.getItem("codex-last-chat"));
@@ -313,11 +313,16 @@ async function testSavedChoiceCards(page) {
       assert.equal(await card.locator(".choices").count(), 0, `${item.name}: no second decision group`);
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "saved cards fit desktop");
+    const firstCard = page.locator("details.permission-card.is-answered").first();
+    await firstCard.scrollIntoViewIfNeeded();
+    await page.screenshot({path: path.join(output, "permission-saved-desktop.png")});
     await page.setViewportSize({width: 390, height: 844});
     if (await page.locator("body").evaluate(body => body.classList.contains("sidebar-open")))
       await page.locator("#close-sidebar").click();
     await page.waitForFunction(() => document.querySelector("#sidebar").getBoundingClientRect().right <= 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "saved cards fit mobile");
+    await firstCard.scrollIntoViewIfNeeded();
+    await page.screenshot({path: path.join(output, "permission-saved-mobile.png")});
     assert.equal(await page.evaluate(() => selectedPermissionMode()), modeBefore, "access mode does not change");
   } finally {
     await page.unroute(taskPattern);
