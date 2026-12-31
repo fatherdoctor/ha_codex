@@ -1,5 +1,5 @@
 // Check that an on-screen keyboard does not cover the message box, the list of commands or the GitHub token field,
-// and what Enter does.
+// what Enter does, and that no text field of a dialog is under 16 px on a phone.
 // Run against web_fixture.py; browser_smoke.cjs calls it. A browser cannot open a real
 // keyboard, so each case gives a viewport a smaller visible height, the way an iPad does
 // while its keyboard is open, and sends the events that come with it.
@@ -437,10 +437,90 @@ async function checkEnter(browser, errors) {
   }
 }
 
+// [name, viewport, the text size saved on this device, a touch screen]. A phone zooms the page into a field whose
+// text is small, so each row on a phone names the text size it measures; the last row is a wide window with a mouse.
+const FIELD_SCREENS = [
+  ["phone at Normal", { width: 390, height: 844 }, "normal", true],
+  ["phone at Larger", { width: 390, height: 844 }, "larger", true],
+  ["phone at Largest", { width: 390, height: 844 }, "largest", true],
+  ["wide window with a mouse", { width: 1440, height: 950 }, "", false],
+];
+// The size a field has today, in CSS pixels: the fields of the two windows take the page's own 14 px; the
+// Instructions box keeps its own 12 px, and the shared-lines field takes the 12 px of the label it sits in.
+const TODAY_SIZE = (id) => (id === "agents" || id === "share-lines" ? 12 : 14);
+// The least size of a field on a phone, in CSS pixels.
+const PHONE_FIELD_SIZE = 16;
+
+/**
+ * The computed size, in CSS pixels, of every text field, text box and choice list that chat-dialogs.css covers: the
+ * fields of Settings and of the studio-sheet windows, the Instructions box and the shared-lines field. The query takes
+ * them from the page, so a field added to one of those scopes is measured too.
+ */
+function fieldSizes(page) {
+  return page.evaluate(() => {
+    const field =
+      ':is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"]), select, textarea)';
+    const found = document.querySelectorAll(
+      `:is(#settings, .studio-sheet) ${field}:not(#agents), #agents, #share-lines`,
+    );
+    return [...found].map((node) => [
+      node.id || node.tagName.toLowerCase(),
+      node.tagName.toLowerCase(),
+      parseFloat(getComputedStyle(node).fontSize),
+    ]);
+  });
+}
+
+/**
+ * Each of those fields is 16 px or more on a phone at all three text sizes; on a wide window with a mouse each keeps
+ * the size it has today.
+ */
+async function checkFieldSizes(browser, errors) {
+  for (const [name, viewport, text, touch] of FIELD_SCREENS) {
+    const context = await browser.newContext({ viewport, hasTouch: touch });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    // A device keeps the text size it chose; a touch screen starts at Larger, so every row saves the size it names.
+    if (text) await context.addInitScript((saved) => localStorage.setItem("codex-text-size", saved), text);
+    await page.goto(`${ORIGIN}/preview/`);
+    await page.locator(".chat-row").first().waitFor({ state: "attached" });
+    const fields = await fieldSizes(page);
+    assert.ok(fields.length >= 10, `${name}: only ${fields.length} fields were measured`);
+    const ids = fields.map(([id]) => id);
+    assert.ok(
+      ids.includes("agents") && ids.includes("share-lines"),
+      `${name}: the two fields outside the windows are not measured: ${ids}`,
+    );
+    // A text field, a text box and a choice list are all measured, or the query covers one kind only.
+    const kinds = new Set(fields.map(([, tag]) => tag));
+    assert.ok(
+      ["input", "textarea", "select"].every((tag) => kinds.has(tag)),
+      `${name}: the fields measured are of one kind only: ${[...kinds]}`,
+    );
+    for (const [id, , size] of fields) {
+      const today = TODAY_SIZE(id);
+      if (!touch) {
+        assert(Math.abs(size - today) < 0.05, `${name}: ${id} is ${size} px, not the ${today} px of today`);
+        continue;
+      }
+      // A phone never zooms the page into a field: the size is 16 px or more.
+      assert(size >= PHONE_FIELD_SIZE - 0.05, `${name}: ${id} is ${size} px, under ${PHONE_FIELD_SIZE} px`);
+      // A field whose size today is under 16 px stays at 16 px at every text size, whatever that size is.
+      if (today < PHONE_FIELD_SIZE)
+        assert(
+          Math.abs(size - PHONE_FIELD_SIZE) < 0.05,
+          `${name}: ${id} is ${size} px, not ${PHONE_FIELD_SIZE} px at every text size`,
+        );
+    }
+    await context.close();
+  }
+}
+
 module.exports = async function testKeyboard(browser, output, errors) {
   await checkPage(browser, output, errors);
   await checkTallBox(browser, output, errors);
   await checkSlashFits(browser, errors);
   await checkEnter(browser, errors);
+  await checkFieldSizes(browser, errors);
   await checkFrame(browser, output, errors);
 };
