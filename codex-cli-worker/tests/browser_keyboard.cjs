@@ -437,15 +437,16 @@ async function checkEnter(browser, errors) {
   }
 }
 
-// [name, viewport, the text size saved on this device, a touch screen]. A phone zooms the page into a field whose
-// text is small, so each row on a phone names the text size it measures; the last row is a wide window with a mouse.
+// [name, viewport, the text size saved on this device, its --text-scale, a touch screen]. A phone zooms the page
+// into a field whose text is small, so each row on a phone names the text size it measures; the last row is a wide
+// window with a mouse.
 const FIELD_SCREENS = [
-  ["phone at Normal", { width: 390, height: 844 }, "normal", true],
-  ["phone at Larger", { width: 390, height: 844 }, "larger", true],
-  ["phone at Largest", { width: 390, height: 844 }, "largest", true],
-  ["wide window with a mouse", { width: 1440, height: 950 }, "", false],
+  ["phone at Normal", { width: 390, height: 844 }, "normal", 1, true],
+  ["phone at Larger", { width: 390, height: 844 }, "larger", 1.15, true],
+  ["phone at Largest", { width: 390, height: 844 }, "largest", 1.3, true],
+  ["wide window with a mouse", { width: 1440, height: 950 }, "", 1, false],
 ];
-// The size a field has today, in CSS pixels: the fields of the two windows take the page's own 14 px; the
+// The unscaled size a field has today, in CSS pixels: the fields of the two windows take the page's own 14 px; the
 // Instructions box keeps its own 12 px, and the shared-lines field takes the 12 px of the label it sits in.
 const TODAY_SIZE = (id) => (id === "agents" || id === "share-lines" ? 12 : 14);
 // The least size of a field on a phone, in CSS pixels.
@@ -476,7 +477,7 @@ function fieldSizes(page) {
  * the size it has today.
  */
 async function checkFieldSizes(browser, errors) {
-  for (const [name, viewport, text, touch] of FIELD_SCREENS) {
+  for (const [name, viewport, text, scale, touch] of FIELD_SCREENS) {
     const context = await browser.newContext({ viewport, hasTouch: touch });
     const page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message));
@@ -498,19 +499,18 @@ async function checkFieldSizes(browser, errors) {
       `${name}: the fields measured are of one kind only: ${[...kinds]}`,
     );
     for (const [id, , size] of fields) {
-      const today = TODAY_SIZE(id);
+      const today = Math.round(TODAY_SIZE(id) * scale * 100) / 100;
       if (!touch) {
         assert(Math.abs(size - today) < 0.05, `${name}: ${id} is ${size} px, not the ${today} px of today`);
         continue;
       }
-      // A phone never zooms the page into a field: the size is 16 px or more.
+      // A phone never zooms the page into a field: the size is 16 px or more, and keeps its scaled size above 16 px.
       assert(size >= PHONE_FIELD_SIZE - 0.05, `${name}: ${id} is ${size} px, under ${PHONE_FIELD_SIZE} px`);
-      // A field whose size today is under 16 px stays at 16 px at every text size, whatever that size is.
-      if (today < PHONE_FIELD_SIZE)
-        assert(
-          Math.abs(size - PHONE_FIELD_SIZE) < 0.05,
-          `${name}: ${id} is ${size} px, not ${PHONE_FIELD_SIZE} px at every text size`,
-        );
+      const expected = Math.max(PHONE_FIELD_SIZE, today);
+      assert(
+        Math.abs(size - expected) < 0.05,
+        `${name}: ${id} is ${size} px, not the expected ${expected} px`,
+      );
     }
     await context.close();
   }
