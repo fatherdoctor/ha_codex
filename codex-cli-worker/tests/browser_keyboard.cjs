@@ -314,6 +314,9 @@ async function checkSlashFits(browser, errors) {
         true,
         `${label}: the tap took focus from the message box`,
       );
+      // The tap opened a new chat, whose list has fewer commands. Go back to the chat with the whole list.
+      await view.evaluate((id) => selectChat(id), SLASH_CHAT);
+      await view.waitForFunction(() => chatIdle() && !state.busy && !state.loading);
       await view.locator("#message").fill("/");
     }
     await page.evaluate(() => window.openKeyboard(0));
