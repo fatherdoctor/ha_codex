@@ -29,6 +29,7 @@ from worker_constants import (
     DEFAULT_CHAT_SETTINGS, FULL_ACCESS_STILL_ALLOWED, PHONE_NOT_STOPPED, REMOTE_CHAT_TOOLS,
     REMOTE_NEEDS_WRITE, SUPERVISOR_SELF_URL,
 )
+from worker_signin import sign_in_unknown
 from worker_state import WorkerPaths, WorkerState
 
 
@@ -192,12 +193,18 @@ class ControlRoutes:
 
     def make_remote_host(self) -> remote_host.RemoteHost:
         """Return the Remote Control host with this worker's folders and options; making it runs and writes nothing."""
+
+        def signed_in() -> bool | None:
+            """Say whether Codex is signed in; None when the check did not finish, so nobody knows."""
+            login = self._codex_login_status()
+            return None if sign_in_unknown(login) else bool(login.get("status_ok"))
+
         return remote_host.RemoteHost(
             run=remote_host.command_runner(self._codex_binary(), lambda: self._remote_host_env()),
             codex_home=self._paths.codex_home,
             state_path=self._paths.data_root / "remote_control.json",
             name_factory=lambda: self._read_options().get("remote_control_name"),
-            signed_in=lambda: bool(self._codex_login_status().get("status_ok")),
+            signed_in=signed_in,
             workdir_factory=self._codex_workdir_fn(),
             keep_folders=lambda: memory_home.keep_folders(
                 self._paths.config_root, self._state.working_folder_choice["folder"], self._make_chosen_folder_fn()),
@@ -213,15 +220,16 @@ class ControlRoutes:
         return REMOTE_NEEDS_WRITE if self._read_options().get("codex_sandbox") == "read-only" else ""
 
     def resume_remote_control(self) -> None:
-        """At the add-on's start, start the host if the owner left it on and Codex is signed in, then watch it.
+        """At the add-on's start, start the host if the owner left it on and Codex is not signed out, then watch it.
 
+        A sign-in check that did not finish says nothing about the sign-in, so the host starts then too.
         The watch also runs with the choice off: it keeps the writable folders of config.toml, and it looks at the host
         once the owner turns it on. With the read-only option the host stays down and the saved choice stays.
         """
         refusal = self._remote_control_refusal()
         if refusal and self._remote_control_supervisor().enabled():
             print(refusal, flush=True)
-        elif self._remote_control_supervisor().enabled() and self._remote_control_supervisor().signed_in():
+        elif self._remote_control_supervisor().enabled() and self._remote_control_supervisor().signed_in() is not False:
             self._write_host_inputs()
             self._remote_control_supervisor().resume()
             # The choice is on and the host starts: the page's sends wait while it drains and joins the socket.

@@ -149,16 +149,22 @@ class PageTests(unittest.TestCase):
 
 class StartTests(RemoteCase):
     def test_the_start_follows_the_saved_choice_and_the_sign_in_and_always_watches(self) -> None:
-        cases = (  # name, saved choice, signed in, whether the host starts
-            ("on since before the pause", True, True, True),
-            ("on, signed out", True, False, False),
-            ("off", False, True, False),
-            ("never chosen", None, True, False),
+        yes = {"status_ok": True, "status_known": True}
+        no = {"status_ok": False, "status_known": True}
+        unfinished = {"status_ok": False, "status_known": False}
+        cases = (  # name, saved choice, what the sign-in check says, whether the host starts
+            ("on since before the pause", True, yes, True),
+            ("on, signed out", True, no, False),
+            ("on, the check did not finish", True, unfinished, True),
+            ("off", False, yes, False),
+            ("off, signed out", False, no, False),
+            ("off, the check did not finish", False, unfinished, False),
+            ("never chosen", None, yes, False),
         )
-        for name, choice, signed_in, starts in cases:
-            with self.subTest(name):
+        for name, choice, login, starts in cases:
+            with self.subTest(name), patch.object(server, "codex_login_status", return_value=login):
                 host = self.new_host(choice)
-                host.signed_in = lambda answer=signed_in: answer
+                host.signed_in = server.make_remote_host().signed_in  # The worker's own reading of the check.
                 watching = threading.Event()
                 with patch.object(host, "watch", side_effect=watching.set):
                     server.resume_remote_control()

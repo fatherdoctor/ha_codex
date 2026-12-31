@@ -330,6 +330,26 @@ class CheckTests(unittest.TestCase):
                 self.assertNotIn("can't reach", shown["message"])
                 self.assertEqual(set(house.ran), {"version", "start"}, "a check stops and replaces nothing")
 
+    def test_only_a_clear_no_of_the_sign_in_check_calls_it_signed_out(self):
+        # Each row: what the sign-in check says (None: it did not finish), the host, the state, the reason.
+        rows = (
+            (True, "connected", "ready", ""),
+            (True, "gone", "error", "host_down"),
+            (False, "connected", "error", "signed_out"),
+            (False, "gone", "error", "signed_out"),
+            (None, "connected", "ready", ""),
+            (None, "gone", "error", "host_down"),
+        )
+        for signed_in, there, state, reason in rows:
+            with self.subTest(signed_in=signed_in, host=there):
+                house = House(self)
+                self.assertEqual(house.started()["state"], "ready")
+                house.signed_in = signed_in
+                house.answers["version"] = [RUNS if there == "connected" else DOWN]
+                self.assertTrue(house.host.check())
+                shown = house.host.snapshot()
+                self.assertEqual((shown["state"], shown["down_reason"]), (state, reason))
+
     def test_a_host_that_runs_is_ready_only_while_it_is_connected(self):
         rows = (
             ("connecting", WAITING),

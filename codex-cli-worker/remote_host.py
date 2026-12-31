@@ -201,7 +201,7 @@ class RemoteHost:
         codex_home: Path,
         state_path: Path,
         name_factory: Callable[[], Any],
-        signed_in: Callable[[], bool],
+        signed_in: Callable[[], bool | None],
         workdir_factory: Callable[[], str],
         keep_folders: Callable[[], Any] = lambda: None,
         zone: Callable[[], tzinfo | None] = lambda: None,
@@ -214,10 +214,11 @@ class RemoteHost:
         """Keep the functions the host needs; nothing runs and nothing is written here.
 
         run(arguments, cwd=, timeout=, cancelled=) gives the exit code and stdout (command_runner makes the real
-        one). clock is the time of day, for the pairing code's end and the day of the message; ticks only counts
-        seconds, for waits, so a clock that is set at start does not end them. pause waits, and returns True when
-        its event was set meanwhile. gone says whether nothing listens on the host's socket; without one, the socket
-        below codex_home is probed (socket_gone).
+        one). signed_in answers True, False, or None when the sign-in check did not finish. clock is the time of day,
+        for the pairing code's end and the day of the message; ticks only counts seconds, for waits, so a clock that
+        is set at start does not end them. pause waits, and returns True when its event was set meanwhile. gone says
+        whether nothing listens on the host's socket; without one, the socket below codex_home is probed
+        (socket_gone).
         """
         self.run = run
         self.codex_home = codex_home
@@ -521,11 +522,12 @@ class RemoteHost:
     def _why_down(self, cancel: threading.Event) -> str:
         """Return why the app cannot reach the house, or an empty text when the host runs and is connected."""
         try:
-            signed_in = bool(self.signed_in())
+            signed_in = self.signed_in()
         except Exception:
-            signed_in = True  # Nobody could say; whether the host runs is still worth asking.
-        if not signed_in:
+            signed_in = None
+        if signed_in is False:
             return "signed_out"
+        # With None nobody could say; whether the host runs is still worth asking.
         if self.host == "old":
             return "start_failed"  # A host that would not stop may hold old rules, so it is never called ready.
         # VERSION first, so that a check does not start a host that is gone.
