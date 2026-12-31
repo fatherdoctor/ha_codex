@@ -418,8 +418,8 @@ function renderRow(chat, queued = null) {
     ),
   );
   main.append(meta);
-  // One line for each chat: the last answer is the tooltip instead of a second line.
-  // For a queued message the tooltip also says what it waits for, because the row shows only a dot for that.
+  // One line for each chat: the last answer is the tooltip instead of a second line. A queued row also shows its
+  // message and what it waits for; its tooltip has the whole text of a line that is cut.
   main.title = [title, queued && queueWords(chat, queued), main.querySelector(".row-preview").textContent]
     .filter((part) => part !== null)
     .join(" - ");

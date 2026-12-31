@@ -186,13 +186,28 @@ class MockWorker {
         for (const entry of queue) worker.enqueue(entry);
         await open('chat-b');
         await page.evaluate(() => loadList());
-        const rows = await page.$$eval('.chat-row.queued', found => found.map(row => ({
-          says: row.querySelector('.row-meta > span').textContent,
-          message: row.querySelector('.row-preview').textContent,
-          marked: Boolean(row.querySelector('.unread-dot')),
-        })));
+        const rows = await page.$$eval('.chat-row.queued', found => {
+          // Text that a user can read: not hidden, clipped away or shrunk to a dot.
+          const readable = element => {
+            const {width: wide, height: high} = element.getBoundingClientRect();
+            const {clipPath, fontSize} = getComputedStyle(element);
+            return wide >= 40 && high >= 10 && clipPath === 'none' && parseFloat(fontSize) >= 10;
+          };
+          return found.map(row => {
+            const words = row.querySelector('.row-meta > span');
+            const preview = row.querySelector('.row-preview');
+            return {
+              says: words.textContent,
+              message: preview.textContent,
+              marked: Boolean(row.querySelector('.unread-dot')),
+              wordsReadable: readable(words) && words.scrollWidth <= words.clientWidth,
+              messageReadable: readable(preview),
+            };
+          });
+        });
         assert.deepEqual(rows, queue.map((entry, index) => ({
           says: says[index], message: entry.message, marked: entry.task_id === 'chat-a',
+          wordsReadable: true, messageReadable: true,
         })), `${width} ${name}`);
         if (!held) continue;
         // In the chat itself, the line under the message does not promise a start when another chat finishes.
