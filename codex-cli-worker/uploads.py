@@ -6,7 +6,9 @@ store, the clock and the redactor. The task folders are the store's own look-ups
 the same ones TaskRecords makes). The rollout lookup, the file hash and the plain-folder check are plain functions
 of task_records and start_files, and the log line is written through task_records.write_task_log with the clock and
 the redactor as its inputs; each is read at the moment of the call, so a test that replaces it there reaches this
-code too. The state (the tasks, the lock) stays in server.py; this module never imports it.
+code too. The daily removal, cleanup_attachments, is a plain function of this module that takes the folders; the
+cleanup loop in data_keeping.py calls it directly. The state (the tasks, the lock) stays in server.py; this module
+never imports it.
 """
 from __future__ import annotations
 
@@ -40,6 +42,40 @@ IMAGE_SIGNATURES = (
 UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 DOCUMENT_SUFFIXES = frozenset({'.txt', '.md', '.yaml', '.yml', '.json', '.csv', '.log',
                                '.py', '.js', '.html', '.css', '.xml', '.pdf'})
+
+
+def cleanup_attachments(paths: WorkerPaths, now: float | None = None) -> int:
+    """Delete attachments a person uploaded more than ATTACHMENT_KEEP_DAYS days ago; return how many.
+
+    The age is the file's own modified time. Folders left empty are removed too, on the
+    run after they were last changed by an hour or more.
+
+    A message waiting in the queue is no exception to the age: the queue reads every file its message recorded
+    before the message starts, and one whose file is gone here does not start. It keeps the message and names the
+    files, so the person can attach them again (message_queue.missing_upload_names).
+    """
+    now_time = time.time() if now is None else now
+    cutoff = now_time - worker_constants.ATTACHMENT_KEEP_DAYS * 86400
+    removed = 0
+    if not paths.attachments_root.is_dir():
+        return 0
+    for path in sorted(paths.attachments_root.rglob("*"), reverse=True):
+        try:
+            if path.is_symlink():
+                continue
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+            elif path.is_dir() and path.stat().st_mtime < now_time - worker_constants.ATTACHMENT_FOLDER_GRACE_SECONDS:
+                # A folder changed in the last hour stays: a new upload's folder is empty for
+                # a moment before its file is written, and a folder just emptied here is
+                # removed by the next run. Fails, and is skipped, while the folder holds anything.
+                path.rmdir()
+        except OSError:
+            continue
+    if removed:
+        print(f"Removed {removed} attachment(s) older than {worker_constants.ATTACHMENT_KEEP_DAYS} days.", flush=True)
+    return removed
 
 
 class Uploads:
@@ -427,37 +463,8 @@ class Uploads:
         return None
 
     def cleanup_attachments(self, now: float | None = None) -> int:
-        """Delete attachments a person uploaded more than ATTACHMENT_KEEP_DAYS days ago; return how many.
-
-        The age is the file's own modified time. Folders left empty are removed too, on the
-        run after they were last changed by an hour or more.
-
-        A message waiting in the queue is no exception to the age: the queue reads every file its message recorded
-        before the message starts, and one whose file is gone here does not start. It keeps the message and names the
-        files, so the person can attach them again (message_queue.missing_upload_names).
-        """
-        now_time = time.time() if now is None else now
-        cutoff = now_time - worker_constants.ATTACHMENT_KEEP_DAYS * 86400
-        removed = 0
-        if not self._paths.attachments_root.is_dir():
-            return 0
-        for path in sorted(self._paths.attachments_root.rglob("*"), reverse=True):
-            try:
-                if path.is_symlink():
-                    continue
-                if path.is_file() and path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    removed += 1
-                elif path.is_dir() and path.stat().st_mtime < now_time - worker_constants.ATTACHMENT_FOLDER_GRACE_SECONDS:
-                    # A folder changed in the last hour stays: a new upload's folder is empty for
-                    # a moment before its file is written, and a folder just emptied here is
-                    # removed by the next run. Fails, and is skipped, while the folder holds anything.
-                    path.rmdir()
-            except OSError:
-                continue
-        if removed:
-            print(f"Removed {removed} attachment(s) older than {worker_constants.ATTACHMENT_KEEP_DAYS} days.", flush=True)
-        return removed
+        """Delete the attachments past their age; return how many (the plain function of this module)."""
+        return cleanup_attachments(self._paths, now)
 
     def migrate_attachments(self) -> int:
         """Move uploads that earlier versions kept under the task folder into ATTACHMENTS_ROOT.
