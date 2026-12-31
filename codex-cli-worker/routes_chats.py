@@ -680,6 +680,11 @@ class ChatRoutes:
         # The text a steer added to the turn shows beneath the original message, in submission order; a text whose
         # delivery did not settle as acceptance stays out of the transcript.
         for turn in payload["turns"]:
+            turn_id = str(turn.get("turn_id") or "")
+            withheld = {f"steer:{record.get('submission_id')}" for record in task_store.steer_records(turn)
+                        if record.get("state") != STEER_DELIVERED}
+            if withheld and turn_id in steps_by_turn:
+                steps_by_turn[turn_id] = [step for step in steps_by_turn[turn_id] if step.get("id") not in withheld]
             added = [str(record.get("text") or "").strip()
                      for record in task_store.steer_records(turn) if record.get("state") == STEER_DELIVERED]
             if any(added):
