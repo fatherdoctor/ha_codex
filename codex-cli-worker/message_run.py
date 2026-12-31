@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable
 
 import policy as protected_policy
 import safety_block
 import tool_threads
+from exchange_types import Cancelled, LaunchRefused, PhoneHolds, PreparedExchange
 from exchange_wait import stall_summary
 from turn_answer import apply_status_calls, end_without_question, parse_final
 from worker_constants import (
@@ -32,41 +33,6 @@ def exchange_failure_summary(error: Exception) -> str:
     return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
 
 
-class Cancelled(Exception):
-    """The owner stopped the exchange. run_task ends at once and publishes nothing: the cancel route has done that."""
-
-
-class LaunchRefused(Exception):
-    """A step before Codex runs could not prepare the exchange; run_task records it once, with fail_task_launch."""
-
-    def __init__(self, cause: Exception, summary: str = "Could not start the Codex CLI executable.",
-                 detail_prefix: str | None = None) -> None:
-        super().__init__(str(cause))
-        self.cause = cause
-        self.summary = summary
-        self.detail_prefix = detail_prefix
-
-
-class PhoneHolds(Exception):
-    """The chat's thread has an active writer: the phone holds the chat. run_task records the sentence, not the error."""
-
-    def __init__(self, cause: Exception) -> None:
-        super().__init__(str(cause))
-        self.cause = cause
-
-
-class PreparedExchange(NamedTuple):
-    """What the preflight hands to the launch and to the steps after it."""
-
-    task_dir: Path
-    final_file: Path
-    prompt_file: Path
-    options: dict[str, Any]
-    permissions: str
-    rules: str
-    exchange_info_revision: str = ""
-
-
 class MessageRun:
     """Exchange preflight, process launch, run_task flow, and background task runners."""
 
@@ -79,10 +45,6 @@ class MessageRun:
         helper_tracker: Callable[[], Any],
         unattended_note: Callable[[], str],
         sign_in_expired_summary: Callable[[], str],
-        cancelled_exc: Callable[[], type[Exception]],
-        launch_refused_exc: Callable[[], type[Exception]],
-        phone_holds_exc: Callable[[], type[Exception]],
-        prepared_exchange_cls: Callable[[], type[PreparedExchange]],
         exchange_end_cls: Callable[[], Any],
         subprocess_module: Callable[[], Any],
         threading_module: Callable[[], Any],
@@ -176,10 +138,6 @@ class MessageRun:
         self._helper_tracker = helper_tracker
         self._unattended_note = unattended_note
         self._sign_in_expired_summary = sign_in_expired_summary
-        self._cancelled_exc = cancelled_exc
-        self._launch_refused_exc = launch_refused_exc
-        self._phone_holds_exc = phone_holds_exc
-        self._prepared_exchange_cls = prepared_exchange_cls
         self._exchange_end = exchange_end_cls
         self._subprocess = subprocess_module
         self._threading = threading_module
@@ -269,7 +227,7 @@ class MessageRun:
     def checkpoint(self, task_id: str) -> None:
         """Raise Cancelled when the owner has stopped this exchange."""
         if self._task_cancellation_requested(task_id):
-            raise self._cancelled_exc()
+            raise Cancelled()
 
     def begin_exchange(self, task_id: str) -> None:
         """Mark the task running and prepare its tool state and activity record."""
@@ -313,8 +271,8 @@ class MessageRun:
         try:
             final_file.unlink(missing_ok=True)
         except OSError as exc:
-            raise self._launch_refused_exc()(exc, "Could not prepare the Codex task output.",
-                                             "Could not reset the Codex final response") from exc
+            raise LaunchRefused(exc, "Could not prepare the Codex task output.",
+                                "Could not reset the Codex final response") from exc
 
     def write_exchange_message(self, task_id: str, prepared: PreparedExchange, prompt: str, reply: str | None,
                                session_id: str | None, backup_dir: Path | None) -> str:
@@ -349,17 +307,16 @@ class MessageRun:
                 encoding="utf-8",
             )
         except OSError as exc:
-            raise self._launch_refused_exc()(exc, "Could not prepare the Codex task input.",
-                                             "Could not write the Codex task prompt") from exc
+            raise LaunchRefused(exc, "Could not prepare the Codex task input.",
+                                "Could not write the Codex task prompt") from exc
         return details.revision
 
     def check_model_pin(self, task_id: str, options: dict[str, Any]) -> None:
         """Stop before Codex starts: a run on another model is an error, never a quiet fallback."""
         pin_error = self._model_pin_error(self._latest_execution(task_id, options), options)
         if pin_error:
-            raise self._launch_refused_exc()(
-                ValueError(pin_error), "Stopped: this run asked for a model the assistant is not set up to use.",
-                "Model pin")
+            raise LaunchRefused(ValueError(pin_error),
+                                "Stopped: this run asked for a model the assistant is not set up to use.", "Model pin")
 
     def prepare_exchange(self, task_id: str, prompt: str, session_id: str | None, reply: str | None) -> PreparedExchange:
         """The preflight: mark the task running, save the snapshot, write Codex's message.
@@ -386,7 +343,7 @@ class MessageRun:
             if self._unattended_run(self._state.tasks.get(task_id, {})):
                 permissions += self._unattended_note()
         rules = self._rules_stamp(self._build_page_instructions())
-        prepared = self._prepared_exchange_cls()(task_dir, final_file, prompt_file, options, permissions, rules)
+        prepared = PreparedExchange(task_dir, final_file, prompt_file, options, permissions, rules)
         revision = self._write_exchange_message(task_id, prepared, prompt, reply, session_id, backup_dir)
         self._checkpoint(task_id)
         self._check_model_pin(task_id, options)
@@ -401,8 +358,8 @@ class MessageRun:
         readiness = self._sandbox_readiness()
         self._checkpoint(task_id)
         if readiness["required"] and not readiness["ready"]:
-            raise self._launch_refused_exc()(RuntimeError(str(readiness["message"])), SANDBOX_MISSING_SUMMARY,
-                                             "Codex sandbox preflight failed")
+            raise LaunchRefused(RuntimeError(str(readiness["message"])), SANDBOX_MISSING_SUMMARY,
+                                "Codex sandbox preflight failed")
         return args
 
     def start_codex_process(self, task_id: str, args: list[str]) -> Any:
@@ -423,7 +380,7 @@ class MessageRun:
                 bufsize=1,
             )
         except OSError as exc:
-            raise self._launch_refused_exc()(exc) from exc
+            raise LaunchRefused(exc) from exc
         with self._state.lock:
             cancel_after_launch = bool(self._state.tasks.get(task_id, {}).get("cancellation_requested"))
             if not cancel_after_launch:
@@ -433,7 +390,7 @@ class MessageRun:
             if not self._terminate_and_reap_process(proc):
                 with self._state.lock:
                     self._state.running_processes[task_id] = proc
-            raise self._cancelled_exc()
+            raise Cancelled()
         return proc
 
     def run_process_exchange(self, task_id: str, proc: Any, session: Any, timeout: float,
@@ -545,13 +502,13 @@ class MessageRun:
             known_image_ids = {item["id"] for item in self._image_generation_items(session_id or "")}
             ended = self._launch_exchange(task_id, args, prepared, session_id, session_holder, status_calls, timeout,
                                           stall_seconds)
-        except self._cancelled_exc():
+        except Cancelled:
             return
-        except self._launch_refused_exc() as refused:
+        except LaunchRefused as refused:
             self._fail_task_launch(task_id, refused.cause, session_id=session_id, summary=refused.summary,
                                    detail_prefix=refused.detail_prefix)
             return
-        except self._phone_holds_exc() as held:
+        except PhoneHolds as held:
             # The phone holds this chat's thread. The page keeps the message and offers Take back.
             self._fail_phone_holds_chat(task_id, held.cause)
             return

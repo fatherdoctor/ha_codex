@@ -17,10 +17,12 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
+import exchange_types  # noqa: E402
 import message_run  # noqa: E402
 import message_session  # noqa: E402
 import message_session_parts  # noqa: E402
 import message_stop  # noqa: E402
+import task_records  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -332,12 +334,12 @@ class ReplacedRunTests(unittest.TestCase):
         value = uuid.uuid4().hex
         task_id = "20261229T000000Z-run00001"
 
-        # 1. checkpoint raises replaced server.Cancelled
+        # 1. checkpoint raises replaced message_run.Cancelled
         class CustomCancelled(Exception):
             pass
 
         with (
-            patch.object(server, "Cancelled", CustomCancelled),
+            patch.object(message_run, "Cancelled", CustomCancelled),
             patch.object(server, "task_cancellation_requested", return_value=True),
         ):
             with self.assertRaises(CustomCancelled):
@@ -418,6 +420,44 @@ class ReplacedRunTests(unittest.TestCase):
                 server.open_task(task_id, "Title", f"prompt-{value}", {"model": "default"}, {"turn_id": "a" * 32})
                 self.assertEqual((tdir / "user-prompt.txt").read_text(encoding="utf-8"), f"prompt-{value}")
                 self.assertEqual(updates[0]["prompt"], f"prompt-{value}")
+
+
+class ExchangeTypesTests(unittest.TestCase):
+    """Shared exchange types live in exchange_types.py with one class identity across modules."""
+
+    def test_exchange_types_standalone_and_shared_identity(self) -> None:
+        forbidden = {"server", "task_records", *ALL_MESSAGE_MODULES}
+        self.assertEqual(sorted(imported_module_names(WORKER / "exchange_types.py") & forbidden), [])
+
+        identities = (
+            ("Cancelled", (exchange_types, message_run, server)),
+            ("LaunchRefused", (exchange_types, task_records, message_run, server)),
+            ("PhoneHolds", (exchange_types, message_run, server)),
+            ("PreparedExchange", (exchange_types, message_run, server)),
+        )
+        for name, modules in identities:
+            expected = getattr(exchange_types, name)
+            for mod in modules:
+                with self.subTest(name=name, module=mod.__name__):
+                    self.assertIs(getattr(mod, name), expected)
+
+        task_id = "20261229T000000Z-exch0001"
+        review_task = {
+            "task_id": task_id,
+            "permission_mode": "read-only",
+            "current_turn_id": "t1",
+            "turns": [{"turn_id": "t1", "command": "review"}],
+        }
+
+        class CustomLaunchRefused(Exception):
+            pass
+
+        with patch.dict(server.state.tasks, {task_id: review_task}, clear=True):
+            with self.assertRaises(exchange_types.LaunchRefused):
+                server.check_command(task_id, dict(server.state.default_options))
+            with patch.object(task_records, "LaunchRefused", CustomLaunchRefused):
+                with self.assertRaises(CustomLaunchRefused):
+                    server.check_command(task_id, dict(server.state.default_options))
 
 
 if __name__ == "__main__":

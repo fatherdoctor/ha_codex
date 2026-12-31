@@ -257,7 +257,7 @@ class TheChatHoldsNoKey(unittest.TestCase):
     def test_run_task_puts_no_key_in_the_environment(self):
         source = Path(server.__file__).with_name("message_run.py").read_text(encoding="utf-8")
         # The exchange's stages (preflight, launch, run_task) sit between these two lines of message_run.py.
-        body = source[source.index("class Cancelled("):source.index("def _run_background_task(")]
+        body = source[source.index("class MessageRun:"):source.index("def _run_background_task(")]
         self.assertNotIn("_CAPABILITY", body)
         self.assertIn("env=without_remote_control(codex_env()),", body)
 
