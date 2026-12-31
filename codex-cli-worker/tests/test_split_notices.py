@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import notices  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -135,7 +136,7 @@ class NoticeBehaviorAndPatchTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(server.state, "tasks", {task_id: waiting_task}))
             stack.enter_context(patch.object(server, "notify", capture_notify))
-            stack.enter_context(patch.object(server, "schedule_name", lambda _tid, _turn: f"Sched-{value}"))
+            stack.enter_context(patch.object(server.notices_engine, "schedule_name", lambda _tid, _turn: f"Sched-{value}"))
             server.notify_stopped_early(task_id)
 
         self.assertEqual(len(sent), 1)
@@ -152,10 +153,14 @@ class NoticeBehaviorAndPatchTests(unittest.TestCase):
 
         self.assertEqual(dismissed, [f"codex_cli_wait_{task_id}"])
 
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "BACKGROUND_SOURCES", frozenset({"custom_source"})))
-            self.assertEqual(server.unattended_mode({"task_source": "custom_source"}), "default")
-            self.assertIsNone(server.unattended_mode({"task_source": "schedule"}))
+        for source in ("schedule", "older channel"):
+            with self.subTest(source=source):
+                self.assertEqual(notices.unattended_mode({"task_source": source}), "default")
+                self.assertTrue(notices.unattended_run({"task_source": source}))
+        for task in ({}, {"task_source": None}, {"task_source": ""}):
+            with self.subTest(task=task):
+                self.assertIsNone(notices.unattended_mode(task))
+                self.assertFalse(notices.unattended_run(task))
 
         perm_calls: list[tuple[str, dict]] = []
         event = threading.Event()
