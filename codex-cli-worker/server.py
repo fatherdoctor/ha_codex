@@ -98,7 +98,7 @@ from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIO
                        RULES_POINTER, SCHEDULING_PARAGRAPH, SESSION_EXCHANGE_KEYS, UNATTENDED_NOTE,
                        RunWords, SessionDetails)
 from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
-from task_records import TaskRecords  # noqa: F401
+from task_records import TaskRecords, file_hash  # noqa: F401 (the tests read file_hash here)
 from data_keeping import DataKeeping  # noqa: F401
 from activity_events import ACTIVITY_PHASE_TRANSITIONS, ActivityEvents, ActivityPhaseClock  # noqa: F401
 from routes_chats_parts import ChatRoutesParts, SharedChatTurns  # noqa: F401
@@ -228,7 +228,7 @@ workdir_fallback_line = start_files_engine.workdir_fallback_line
 _first_link_below_media = start_files_engine._first_link_below_media
 _make_workdir_below_media = start_files_engine._make_workdir_below_media
 _folders_below = start_files_engine._folders_below
-is_plain_folder = start_files_engine.is_plain_folder
+is_plain_folder = start_files.is_plain_folder
 working_folder = start_files_engine.working_folder
 codex_workdir = start_files_engine.codex_workdir
 task_writable_roots = start_files_engine.task_writable_roots
@@ -265,23 +265,16 @@ ingress_admin = access.ingress_admin
 require_ingress = access.require_ingress
 
 # The attachment storage (uploads.py): the files a person sends, the pictures Codex makes, their records, their
-# daily removal and the one-time move of old uploads. It holds one class and takes the server names it uses as
-# small functions that read the name at the moment of the call, so a test that replaces a name on server reaches
-# them. The methods are bound here, before their first use below; server.py and the tests keep every moved name
-# reachable as a name of this module.
-uploads_engine = Uploads(
-    paths=paths, state=state,
-    get_task_dir=lambda task_id: get_task_dir(task_id), get_run_dir=lambda task_id: get_run_dir(task_id),
-    session_rollout_path=lambda session_id: session_rollout_path(session_id),
-    is_plain_folder=lambda folder: is_plain_folder(folder),
-    write_task_log=lambda task_id, stream, text: write_task_log(task_id, stream, text),
-    file_hash=lambda path: file_hash(path), utc_now=lambda: utc_now(), task_turns=lambda task: task_turns(task),
-    write_uploaded_document=lambda task_id, turn_id, name, content: _write_uploaded_document(task_id, turn_id,
-                                                                                            name, content),
-)
+# daily removal and the one-time move of old uploads. It holds one class and takes the folders, the state, the
+# chat store, the clock and the redactor; its rollout lookup, file hash, folder check and log line are plain
+# functions of task_records and start_files, read at the moment of the call. The methods are bound here, before
+# their first use below; server.py and the tests keep every moved name reachable as a name of this module.
+uploads_engine = Uploads(paths=paths, state=state, store=store,
+                         redact=lambda text: redact(text), utc_now=lambda: utc_now())
 upload_dir = uploads_engine.upload_dir
 attachment_base = uploads_engine.attachment_base
 generated_images_dir = uploads_engine.generated_images_dir
+remove_session_files = uploads_engine.remove_session_files
 image_generation_items = uploads_engine.image_generation_items
 sniff_image = uploads_engine.sniff_image
 _image_generation_source = uploads_engine._image_generation_source
@@ -504,7 +497,6 @@ task_records_engine = TaskRecords(
     retention_times=lambda: retention_times(),
     current_chat_settings=lambda settings: current_chat_settings(settings),
     task_turns=lambda task: task_turns(task),
-    generated_images_dir=lambda session_id: generated_images_dir(session_id),
     simultaneous_chats=lambda: simultaneous_chats(),
     task_root=lambda: task_root(),
     codex_workdir=lambda: codex_workdir(),
@@ -512,11 +504,9 @@ task_records_engine = TaskRecords(
     restore_saved_task_fn=lambda: restore_saved_task,
     stored_secret_diff_fn=lambda: stored_secret_diff,
     expire_saved_approvals_fn=lambda task: expire_saved_approvals(task),
-    write_task_log_fn=lambda task_id, stream, text: write_task_log(task_id, stream, text),
     get_task_dir_fn=lambda task_id: get_task_dir(task_id),
     turn_command_fn=lambda task_id: turn_command(task_id),
     get_run_dir_fn=lambda task_id: get_run_dir(task_id),
-    session_rollout_path_fn=lambda session_id: session_rollout_path(session_id),
     public_check_fn=lambda entry: public_check(entry),
     active_task_ids_locked_fn=lambda: _active_task_ids_locked(),
     ordered_active_ids_locked_fn=lambda: _ordered_active_ids_locked(),
@@ -554,7 +544,6 @@ task_payload = task_records_engine.task_payload
 update_task = task_records_engine.update_task
 normalize_title = task_records_engine.normalize_title
 save_task_fields = task_records_engine.save_task_fields
-remove_session_files = task_records_engine.remove_session_files
 task_cancellation_requested = task_records_engine.task_cancellation_requested
 _active_task_ids_locked = task_records_engine._active_task_ids_locked
 _ordered_active_ids_locked = task_records_engine._ordered_active_ids_locked
@@ -562,7 +551,6 @@ full_locked = task_records_engine.full_locked
 working_chats_locked = task_records_engine.working_chats_locked
 active_task_id = task_records_engine.active_task_id
 active_task_count = task_records_engine.active_task_count
-file_hash = task_records_engine.file_hash
 config_entries = task_records_engine.config_entries
 create_snapshot = task_records_engine.create_snapshot
 secret_file_path = task_records_engine.secret_file_path

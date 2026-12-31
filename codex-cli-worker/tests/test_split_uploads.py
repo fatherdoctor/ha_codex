@@ -15,6 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import start_files  # noqa: E402
+import task_records  # noqa: E402
 import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
@@ -24,7 +26,7 @@ MOVED_NAMES = ("upload_dir", "attachment_base", "generated_images_dir", "image_g
                "_image_generation_source", "_write_attachment_file", "attachment_record", "store_attachment",
                "upload_name", "document_type", "parse_uploads", "_write_uploaded_document", "store_uploads",
                "prompt_attachment_paths", "collect_generated_images", "find_attachment", "cleanup_attachments",
-               "migrate_attachments")
+               "migrate_attachments", "remove_session_files")
 
 # A picture the sniffing rules accept: the PNG signature and enough bytes to measure against a limit.
 PICTURE = b"\x89PNG\r\n\x1a\n" + b"0123456789"
@@ -57,13 +59,26 @@ class ReplacedNameTests(unittest.TestCase):
     """A replaced server name takes effect in the moved code, in one table of like cases."""
 
     def test_each_replaced_name_reaches_the_moved_code(self):
-        """The uploads folder, the image size limit and the document writer are read at the moment of the call.
+        """The uploads folder, the image size limit, the document writer, the rollout lookup, the file hash, the
+        folder check and the log line are read at the moment of the call, wherever they stand now.
 
-        Each row replaces one or more names on server, makes one call through the moved code and expects the
-        answer of the replaced names, not of the ones the module was built with.
+        Each row replaces one or more names, makes one call through the moved code and expects the answer of the
+        replaced names, not of the ones the module was built with.
         """
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            value = "x" * 40
+            logged: list[tuple[str, str, str]] = []
+            picture = root / "tasks" / "chat" / "picture.png"
+            picture.parent.mkdir(parents=True)
+            picture.write_bytes(PICTURE)
+            rollout_target = root / "rollout.jsonl"
+            rollout_target.write_bytes(b"")
+            item = {"id": "exec-1", "revised_prompt": "a sheep"}
+            # A real plain working folder, so the folder-check row below answers the replaced predicate only:
+            # with the real predicate the picture would go to /media and no worker line would be written.
+            workdir = Path(temporary).resolve() / "workdir"
+            workdir.mkdir()
 
             def fake_document(task_id, turn_id, name, content):
                 """Write the document where the real writer would, and answer with the invented id."""
@@ -75,6 +90,14 @@ class ReplacedNameTests(unittest.TestCase):
             def stored_as_bytes(result):
                 """Reduce a stored picture to its MIME type and its bytes, or None when nothing was stored."""
                 return None if result is None else (result[2], result[1].read_bytes())
+
+            def fake_rollout(codex_home, session_id):
+                """Answer with the one rollout file of this case, for the one session of this case."""
+                return rollout_target if session_id == SESSION_ID else None
+
+            def record_log(task_dir, stream, text, *, clock, redact):
+                """Keep the folder, the stream and the text of one log line; the clock and the redactor stay out."""
+                logged.append((str(task_dir), stream, text))
 
             cases = (
                 # label, the replacements, the call, the expected answer
@@ -93,14 +116,33 @@ class ReplacedNameTests(unittest.TestCase):
                           for record in server.store_uploads("chat", "turn", [("notes.txt", b"hello")])],
                  [{"attachment_id": ATTACHMENT_ID, "kind": "file", "name": "notes.txt",
                    "mime_type": "text/plain", "store": "data", "path": "turn/notes.txt"}]),
+                ("the rollout lookup", (("codex_home", root / "codex"), ("session_rollout_path", fake_rollout)),
+                 lambda: (server.remove_session_files(SESSION_ID), rollout_target.exists())[1],
+                 False),
+                ("the file hash", (("task_root", lambda: root / "tasks"), ("file_hash", lambda path: value)),
+                 lambda: server.attachment_record("chat", ATTACHMENT_ID, picture, "image/png",
+                                                  name="picture.png", origin="codex")["sha256"],
+                 value),
+                ("the folder check and its log line",
+                 (("task_root", lambda: root / "tasks"), ("codex_workdir", workdir),
+                  ("is_plain_folder", lambda folder: False), ("write_task_log", record_log)),
+                 lambda: (server.store_attachment("chat", PICTURE, item) is not None,
+                          [entry[1] for entry in logged]),
+                 (True, ["worker"])),
             )
             for label, replacements, call, expected in cases:
                 with self.subTest(case=label), ExitStack() as stack:
                     for name, replacement in replacements:
                         if name == "ATTACHMENT_MAX_BYTES":
                             target = worker_constants
-                        elif name == "attachments_root":
+                        elif name in ("attachments_root", "codex_home", "codex_workdir"):
                             target = server.paths
+                        elif name in ("session_rollout_path", "file_hash", "write_task_log"):
+                            target = task_records
+                        elif name == "is_plain_folder":
+                            target = start_files
+                        elif name == "_write_uploaded_document":
+                            target = server.uploads_engine
                         else:
                             target = server
                         stack.enter_context(patch.object(target, name, replacement))
@@ -206,6 +248,27 @@ class MovedCodeTests(unittest.TestCase):
             attachments = server.collect_generated_images("chat", SESSION_ID, set(), (2, 0))
         self.assertEqual(len(attachments), 1)
         self.assertEqual(attachments[0]["generation_id"], "exec-1")
+
+    def test_the_move_reads_the_old_upload_from_the_store_task_folder(self):
+        """migrate_attachments takes the old record from the store's task folder, moves the file and writes task.json."""
+        task_id = "a" * 32
+        name = "b" * 32
+        task_dir = server.get_task_dir(task_id)
+        legacy = task_dir / "turns" / "turn1" / "attachments" / f"{name}.png"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(PICTURE)
+        record = {"attachment_id": name, "kind": "image", "origin": "user",
+                  "path": legacy.relative_to(task_dir).as_posix()}
+        task = {"task_id": task_id, "turns": [{"turn_id": "turn1", "prompt_attachments": [record]}]}
+        with patch.dict(server.state.tasks, {task_id: task}):
+            self.assertEqual(server.migrate_attachments(), 1)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(record["store"], "data")
+        self.assertEqual(record["path"], f"turn1/{name}.png")
+        moved = server.paths.attachments_root / task_id / "turn1" / f"{name}.png"
+        self.assertEqual(moved.read_bytes(), PICTURE)
+        written = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["turns"][0]["prompt_attachments"][0]["store"], "data")
 
 
 if __name__ == "__main__":

@@ -73,6 +73,11 @@ def data_disk_full(data_root: Path, error: Exception) -> bool:
     )
 
 
+def is_plain_folder(folder: Path) -> bool:
+    """Whether folder exists with no link in any part of its path, so a link cannot point Codex somewhere else."""
+    return folder.is_dir() and folder.resolve() == folder
+
+
 def compact_index(store: task_store.TaskStore) -> None:
     """Keep only chats that cannot be restored from their own files. The caller holds the store lock."""
     fallback = {}
@@ -656,7 +661,7 @@ class StartFiles:
         root = next((root for root in roots if folder.is_relative_to(root)), None)
         if root is None:
             raise ValueError(f"it must be one of {', '.join(map(str, roots))}, or a folder inside one")
-        if not self.is_plain_folder(root):
+        if not is_plain_folder(root):
             raise ValueError(f"{root} is missing or is not a plain folder")
         for part in self._folders_below(root, folder):
             if part.is_symlink():
@@ -678,7 +683,7 @@ class StartFiles:
             except OSError as err:
                 print(f"Cannot create {self._paths.codex_workdir}; Codex works from {self.codex_workdir()}: {err}", flush=True)
                 return
-        if not self.is_plain_folder(self._paths.codex_workdir):
+        if not is_plain_folder(self._paths.codex_workdir):
             print(self.workdir_fallback_line(), flush=True)
 
     def ensure_codex_memory(self) -> None:
@@ -686,7 +691,7 @@ class StartFiles:
         try:
             if not memory_home.prepare(self._paths.config_root):
                 return
-            workdir = self._paths.codex_workdir if self.is_plain_folder(self._paths.codex_workdir) else None
+            workdir = self._paths.codex_workdir if is_plain_folder(self._paths.codex_workdir) else None
             moves = memory_home.move_old(self._paths.config_root, workdir)
             if moves:
                 self._create_persistent_notification("Codex: the memory has moved",
@@ -738,19 +743,15 @@ class StartFiles:
             folders.append(folder)
         return folders
 
-    def is_plain_folder(self, folder: Path) -> bool:
-        """Whether folder exists with no link in any part of its path, so a link cannot point Codex somewhere else."""
-        return folder.is_dir() and folder.resolve() == folder
-
     def working_folder(self) -> Path:
         """The folder that Codex's texts name: the chosen one while it is a real folder, else the default CODEX_WORKDIR."""
         chosen = self._state.working_folder_choice["folder"]
-        return chosen if chosen is not None and self.is_plain_folder(chosen) else self._paths.codex_workdir
+        return chosen if chosen is not None and is_plain_folder(chosen) else self._paths.codex_workdir
 
     def codex_workdir(self) -> str:
         """The folder each Codex process starts in: working_folder(), or CONFIG_ROOT when the default is not a real folder."""
         folder = self.working_folder()
-        return str(folder if self.is_plain_folder(folder) else self._paths.config_root)
+        return str(folder if is_plain_folder(folder) else self._paths.config_root)
 
     def task_writable_roots(self) -> list[str]:
         """TASK_WRITABLE_ROOTS, and the chosen working folder at the end while it is a real folder.

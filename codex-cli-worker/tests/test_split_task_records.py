@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 from chat_stores import own_runners  # noqa: E402
+import task_records  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -28,7 +29,7 @@ MOVED_NAMES = (
     "atomic_json_write", "new_turn", "parse_command", "turn_command", "command_fields",
     "check_command", "get_run_dir", "session_rollout_path", "session_available",
     "public_check", "retention_context", "task_payload", "update_task",
-    "normalize_title", "save_task_fields", "remove_session_files",
+    "normalize_title", "save_task_fields",
     "task_cancellation_requested", "_active_task_ids_locked", "_ordered_active_ids_locked",
     "full_locked", "working_chats_locked", "active_task_id", "active_task_count",
     "file_hash", "config_entries", "create_snapshot", "secret_file_path",
@@ -58,6 +59,38 @@ class MovedNameTests(unittest.TestCase):
         for name in MOVED_NAMES:
             with self.subTest(name=name):
                 self.assertTrue(hasattr(server, name), f"server.{name} is gone")
+
+
+class RolloutLookupTests(unittest.TestCase):
+    """The TaskRecords rollout entry point delegates to the plain lookup of the module, with CODEX_HOME."""
+
+    def test_the_entry_point_finds_the_session_through_the_plain_lookup(self):
+        """The method reads CODEX_HOME at the moment of the call, answers what the plain lookup answers, and
+        calls the module's plain function when a test replaces it."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            home = root / "codex"
+            rollout = home / "sessions" / "2026" / "09" / "22" / f"rollout-2026-09-22T12-20-55-{SESSION_ID}.jsonl"
+            rollout.parent.mkdir(parents=True)
+            rollout.write_text("", encoding="utf-8")
+            unknown = uuid.uuid4().hex
+            with patch.object(server.paths, "codex_home", home):
+                self.assertEqual(server.session_rollout_path(SESSION_ID), rollout)
+                self.assertTrue(server.session_available(SESSION_ID))
+                self.assertIsNone(server.session_rollout_path(unknown))
+                self.assertFalse(server.session_available(unknown))
+            seen: list[tuple[Path, str]] = []
+
+            def fake_lookup(codex_home, session_id):
+                """Record its two inputs and answer with a marker of its own, whatever the folders hold."""
+                seen.append((codex_home, session_id))
+                return root / "marked.jsonl"
+
+            with (patch.object(server.paths, "codex_home", home),
+                  patch.object(task_records, "session_rollout_path", fake_lookup)):
+                self.assertEqual(server.session_rollout_path(SESSION_ID), root / "marked.jsonl")
+                self.assertEqual(seen, [(home, SESSION_ID)])
+                self.assertTrue(server.session_available(SESSION_ID))
 
 
 class ReplacedNameTests(unittest.TestCase):
