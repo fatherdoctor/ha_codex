@@ -275,7 +275,7 @@ class ConfigEntriesTests(unittest.TestCase):
     def test_the_archive_leaves_out_links_excluded_and_secret_files(self):
         run_dir = self.root / "run"
         run_dir.mkdir()
-        with patch.object(server, "get_run_dir", return_value=run_dir):
+        with patch.object(server.task_records_engine, "get_run_dir", return_value=run_dir):
             snapshot = server.create_snapshot("chat")
         with tarfile.open(snapshot["path"]) as archive:
             self.assertEqual(archive.getnames(), ["automations.yaml", "packages/lights.yaml"])

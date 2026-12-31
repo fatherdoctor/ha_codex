@@ -70,7 +70,7 @@ class SnapshotAndBackupTests(unittest.TestCase):
         for rel in ("automations.yaml", "secrets.yaml", "packages/secrets.yaml", ".storage/lovelace.kitchen",
                     ".storage/core.restore_state"):
             self.write(self.config, rel)
-        with patch.object(server, "get_run_dir", return_value=self.run_dir):
+        with patch.object(server.task_records_engine, "get_run_dir", return_value=self.run_dir):
             snapshot = server.create_snapshot("chat")
         with tarfile.open(snapshot["path"]) as archive:
             self.assertEqual(archive.getnames(), ["automations.yaml"])
