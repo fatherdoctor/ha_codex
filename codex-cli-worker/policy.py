@@ -14,17 +14,18 @@ from __future__ import annotations
 NEEDS_SUPPORT = "needs_support"
 
 # The four permission modes of the ChatGPT app, with the same names. Each one is
-# only the Codex settings below, passed when the worker starts Codex for a chat
-# turn. The worker adds no check of its own to any of them (the
-# owner's decision: "just pass the flags"). The app option codex_sandbox can narrow the sandbox of
-# "default" and "auto-review" to read-only (mode_settings). The page calls the four, in this order: Ask for approval,
-# Approve for me, Read only and Full access.
+# the Codex settings below, passed when the worker starts Codex for a chat turn.
+# Full access uses "on-request" so a tool server's own question reaches the chat's
+# question card; the worker (approvals.py) allows every other approval request in
+# Full access without a card. The app option codex_sandbox can narrow the sandbox
+# of "default" and "auto-review" to read-only (mode_settings). The page calls the
+# four, in this order: Ask for approval, Approve for me, Read only and Full access.
 MODES: dict[str, dict[str, str]] = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},
     "auto-review": {"sandbox": "workspace-write", "approval_policy": "on-request",
                     "approvals_reviewer": "auto_review"},
     "read-only": {"sandbox": "read-only", "approval_policy": "on-request", "approvals_reviewer": "user"},
-    "full-access": {"sandbox": "danger-full-access", "approval_policy": "never", "approvals_reviewer": "user"},
+    "full-access": {"sandbox": "danger-full-access", "approval_policy": "on-request", "approvals_reviewer": "user"},
 }
 DEFAULT_MODE = "default"
 FULL_ACCESS_MODE = "full-access"

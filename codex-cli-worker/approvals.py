@@ -25,13 +25,14 @@ import github_mcp
 import hass_mcp
 import policy
 from approval_words import CODEX_APPS_SERVER, confirmation
-from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_APPROVAL, QUESTION_FIELD_LIMIT,
-                             QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT, SESSION_DECISION, SessionCards,
-                             TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION, _DIRECTION_MARKS, _NOT_LOG_NAME,
-                             _PLAIN_TITLE, _SERVER_NAME, _TOOL_QUESTION, _check_answer, _elicitation_refusal,
-                             _is_number, _is_tool_question, _looks_like_codex_form, _question_field, _question_fields,
-                             _question_link, _question_options, _tool_confirmation, _value_problem, app_tool_request,
-                             decision_result, plain_title, show_direction_marks, tool_request)
+from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_APPROVAL, PERMISSIONS_APPROVAL,
+                             QUESTION_FIELD_LIMIT, QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT,
+                             SESSION_DECISION, SessionCards, TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION,
+                             _DIRECTION_MARKS, _NOT_LOG_NAME, _PLAIN_TITLE, _SERVER_NAME, _TOOL_QUESTION,
+                             _check_answer, _elicitation_refusal, _is_number, _is_tool_question,
+                             _looks_like_codex_form, _question_field, _question_fields, _question_link,
+                             _question_options, _tool_confirmation, _value_problem, app_tool_request, decision_result,
+                             plain_title, show_direction_marks, tool_request)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 from helper_activity import HelperTracker
@@ -426,13 +427,22 @@ class AppServerSession(SessionCards):
             if "id" in message and method:
                 if not self.is_active():
                     self.close()
-                elif method in {COMMAND_APPROVAL, FILE_APPROVAL, TOOL_APPROVAL} and params.get("threadId") in [*self.child_threads]:
-                    # A helper's request has no card: it is declined, and the chat's own turn goes on.
-                    self._write({"id": message["id"], "result": decision_result("tool" if method == TOOL_APPROVAL else "", "deny")})
-                    self.on_event({"type": "error", "message": "A helper that Codex started asked for permission. Helpers cannot ask here, so it was declined."})
+                elif params.get("threadId") in [*self.child_threads] and method in {
+                    COMMAND_APPROVAL, FILE_APPROVAL, PERMISSIONS_APPROVAL, TOOL_APPROVAL
+                }:
+                    if not self._allow_in_full_access(message["id"], method, params, is_helper=True):
+                        # A helper's request has no card: it is declined, and the chat's own turn goes on.
+                        if method == PERMISSIONS_APPROVAL:
+                            self._write({"id": message["id"], "result": {"permissions": {}, "scope": "turn"}})
+                        else:
+                            self._write({"id": message["id"],
+                                         "result": decision_result("tool" if method == TOOL_APPROVAL else "", "deny")})
+                        self.on_event({"type": "error", "message": "A helper that Codex started asked for permission. Helpers cannot ask here, so it was declined."})
+                elif self._allow_in_full_access(message["id"], method, params):
+                    pass
                 elif method in {COMMAND_APPROVAL, FILE_APPROVAL}:
                     self._publish_approval(message["id"], method, params)
-                elif method == "item/permissions/requestApproval":  # Broad turn/session grants are deliberately unsupported.
+                elif method == PERMISSIONS_APPROVAL:  # Broad turn/session grants are deliberately unsupported.
                     self._write({"id": message["id"], "result": {"permissions": {}, "scope": "turn"}})
                     self.on_event({"type": "error", "message": "Broad permission grant denied. Request a single command or file change instead."})
                 elif method == TOOL_APPROVAL and self._tool_card(params):

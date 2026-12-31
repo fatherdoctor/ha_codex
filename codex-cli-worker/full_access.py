@@ -1,16 +1,18 @@
 """Full access: an owner switch that lets a chat or a scheduled run use Codex without its sandbox.
 
 Off by default. When it is on, a chat or a schedule whose permission mode is Full access runs
-Codex as the ChatGPT app's Full access does: the danger-full-access sandbox and
-the "never" approval policy (policy.MODES). Its commands reach /homeassistant, the
-network and everything the app's container can reach, with no sandbox around
-them, and Codex does not ask before it runs them. The switch is a warning the
-owner confirms, not a grant layer: it adds no rule to any mode.
+Codex in the danger-full-access sandbox with the "on-request" approval policy
+(policy.MODES), so a tool server's own question can reach the page while the
+worker approves every other request without a card. Its commands reach
+/homeassistant, the network and everything the app's container can reach, with
+no sandbox around them, and do not wait for a card before running. The switch
+is a warning the owner confirms, not a grant layer: it adds no rule to any mode.
 
-Codex's managed requirements must allow that sandbox and that approval policy,
-so the worker writes them at start, and again on each change, from the copy
-that ships in the image. While the setting is off the written file is that
-shipped copy, byte for byte.
+Codex's managed requirements must allow that sandbox and, for chats from the
+ChatGPT app over Remote Control, the "never" approval policy, so the worker
+writes them at start, and again on each change, from the copy that ships in the
+image. While the setting is off the written file is that shipped copy, byte for
+byte.
 
 The setting is kept in /data, which no sandboxed command can write, so a
 sandboxed Codex cannot turn it on. It counts as on only when the file holds

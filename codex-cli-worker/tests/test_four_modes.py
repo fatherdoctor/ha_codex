@@ -36,7 +36,7 @@ EXPECTED_MODES = {
     "default": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "user"},
     "auto-review": {"sandbox": "workspace-write", "approval_policy": "on-request", "approvals_reviewer": "auto_review"},
     "read-only": {"sandbox": "read-only", "approval_policy": "on-request", "approvals_reviewer": "user"},
-    "full-access": {"sandbox": "danger-full-access", "approval_policy": "never", "approvals_reviewer": "user"},
+    "full-access": {"sandbox": "danger-full-access", "approval_policy": "on-request", "approvals_reviewer": "user"},
 }
 
 
@@ -358,17 +358,17 @@ class SessionTests(unittest.TestCase):
         return [json.loads(call.args[0]) for call in self.writer.write.call_args_list]
 
     def test_full_access_settings_reach_codex(self):
-        thread = {"sandbox": "danger-full-access", "approvalPolicy": "never", "approvalsReviewer": "user"}
-        turn = {"input": [], "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "never",
+        thread = {"sandbox": "danger-full-access", "approvalPolicy": "on-request", "approvalsReviewer": "user"}
+        turn = {"input": [], "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "on-request",
                 "approvalsReviewer": "user"}
         session = self.session(thread, turn)
         session.receive({"id": "worker-1", "result": {}})
-        session.receive({"id": "worker-2", "result": {"thread": {"id": "thread"}, "approvalPolicy": "never",
+        session.receive({"id": "worker-2", "result": {"thread": {"id": "thread"}, "approvalPolicy": "on-request",
                                                       "approvalsReviewer": "user"}})
         methods = [message.get("method") for message in self.sent()]
         self.assertEqual(methods, ["initialize", "initialized", "thread/start", "turn/start"])
         self.assertEqual(self.sent()[2]["params"]["sandbox"], "danger-full-access")
-        self.assertEqual(self.sent()[3]["params"]["approvalPolicy"], "never")
+        self.assertEqual(self.sent()[3]["params"]["approvalPolicy"], "on-request")
 
     def review(self, method, thread="thread", turn="turn", **review):
         return {"method": method, "params": {

@@ -183,20 +183,28 @@ class StandInCodex:
             self.session.receive({"method": "item/autoApprovalReview/completed",
                                   "params": {**review, "review": {"status": review_status, "riskLevel": "high"}}})
             return self.run(arguments) if review_status == "approved" else None
+        before = len(self.transport.messages())
         self.asked = arguments
         self.session.receive({"id": "call-1", "method": "mcpServer/elicitation/request", "params": {
             "threadId": "thread", "turnId": "turn", "serverName": self.server_name, "mode": "form",
             "message": f'Allow the {self.server_name} MCP server to run tool "{self.tool}"?', "requestedSchema": {},
             "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments,
                       **({"persist": ["session", "always"]} if self.auto else {})}}})
+        replies = [message for message in self.transport.messages()[before:] if message.get("id") == "call-1"]
+        if replies and replies[-1].get("result", {}).get("action") == "accept":
+            self.asked = None
+            return self.run(arguments)
         return None
 
     def answered(self):
         """Run the asked call when the client's answer to it is accept; return the tool's result, or None."""
+        if self.asked is None:
+            return None
         replies = [message for message in self.transport.messages() if message.get("id") == "call-1"]
         if replies and replies[-1].get("result", {}).get("action") == "accept":
             self.remembered = self.auto and (replies[-1]["result"].get("_meta") or {}).get("persist") == "session"
-            return self.run(self.asked)
+            asked, self.asked = self.asked, None
+            return self.run(asked)
         return None
 
 

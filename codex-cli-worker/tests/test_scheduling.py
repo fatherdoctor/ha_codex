@@ -388,7 +388,7 @@ class SchedulingApiTests(unittest.TestCase):
         chat = 'sample-chat'
         read_only = ('read-only', 'readOnly', 'on-request', 'user')
         automatic = ('workspace-write', 'workspaceWrite', 'on-request', 'auto_review')
-        full = ('danger-full-access', 'dangerFullAccess', 'never', 'user')
+        full = ('danger-full-access', 'dangerFullAccess', 'on-request', 'user')
         server.state.tasks[chat] = {
             'task_id': chat, 'status': 'completed', 'title': 'Sample chat', 'prompt': 'First message',
             'session_id': THREAD, 'chat_settings': dict(server.DEFAULT_CHAT_SETTINGS), 'permission_mode': 'read-only',
