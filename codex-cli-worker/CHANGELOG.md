@@ -8,6 +8,7 @@ A test build of 0.8 for the maintainer. The changes since 0.7.1 are listed here.
 
 - **Turn on the backup option in the update window**, so you can go back if you need to.
 - **Restart Home Assistant once after the update.**
+- Stored data: 0.7.1 can read what this version saves, with two exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. To go back for sure, restore the backup.
 
 ### New
 
@@ -21,7 +22,7 @@ A test build of 0.8 for the maintainer. The changes since 0.7.1 are listed here.
 
 - **Text you did not send stays when the app closes.**
 - **You can drop a file on the message box, and send files without a text.**
-- **A message whose files were removed says so,** and the page asks for a file again when it can't save it anymore.
+- **A message whose files were removed says so** and asks you to attach them again.
 - **Waiting messages are kept** when the saved list can't be read at the start.
 - **Your saved chats open even when the disk is full.**
 - **A stopped chat says Stopping until its work has really ended.**
