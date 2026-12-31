@@ -563,6 +563,7 @@ class KeptDifferenceTests(ModeTestCase):
         for name, task, waits in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
             with self.subTest(task=name), patch.dict(server.state.tasks, {"t": task}, clear=True), \
                     patch.object(server, "schedule_name", return_value="Evening check"), \
+                    patch.object(server.notices_engine, "schedule_name", return_value="Evening check"), \
                     patch.object(server, "notify") as notice, patch.object(server, "notify_question") as question:
                 server.notify_task_outcome("t", "needs_input", "", question="Which door?", choices=["Front", "Back"])
                 self.assertEqual((question.call_count, notice.call_count), (1, 0) if waits else (0, 1))

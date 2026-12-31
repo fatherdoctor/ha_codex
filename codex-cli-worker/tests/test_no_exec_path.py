@@ -59,7 +59,7 @@ class LaunchTests(unittest.TestCase):
                  patch.object(server.store, "save_index"), \
                  patch.object(server, "read_options", return_value={**options, "task_timeout_seconds": 30}), \
                  patch.object(server, "task_options", return_value=options), \
-                 patch.object(server, "background_task", return_value=background), \
+                 patch.object(server.notices_engine, "background_task", return_value=background), \
                  patch.object(server, "sandbox_readiness", return_value={"required": False, "ready": True}), \
                  patch.object(server, "codex_env", return_value={}), \
                  patch.object(server, "write_task_log"), \

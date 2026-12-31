@@ -5,7 +5,7 @@ at the moment of the call, so a test that replaces a name on server reaches this
 tasks dict, locks, process maps, and constants stay in server.py. The rollout lookup, the file hash, the log line,
 the active task ids and the secret-backup guards are plain functions of this module: the class methods that remain
 for them delegate, and the other modules that use them call them directly, so a test that replaces one here reaches
-that code too.
+that code too. The current exchange of a chat and whether it waits on its owner are plain functions of notices.py.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
+import notices
 import retention
 import task_store
 from exchange_types import LaunchRefused
@@ -119,9 +120,7 @@ class TaskRecords:
         utc_now: Callable[[], str],
         redact: Callable[[str], str],
         redact_fn: Callable[[], Callable[[str], str]],
-        task_waits_on_owner: Callable[[dict[str, Any]], bool],
         dismiss_wait_notice_async: Callable[[str], None],
-        current_turn: Callable[[dict[str, Any]], dict[str, Any]],
         task_mode_settings: Callable[[str, dict[str, Any] | None], dict[str, str]],
         current_chat_settings: Callable[[dict[str, Any]], dict[str, Any]],
         task_turns: Callable[[dict[str, Any]], list[dict[str, Any]]],
@@ -156,9 +155,7 @@ class TaskRecords:
         self._utc_now = utc_now
         self._redact = redact
         self._redact_fn = redact_fn
-        self._task_waits_on_owner = task_waits_on_owner
         self._dismiss_wait_notice_async = dismiss_wait_notice_async
-        self._current_turn = current_turn
         self._task_mode_settings = task_mode_settings
         self._current_chat_settings = current_chat_settings
         self._task_turns = task_turns
@@ -202,7 +199,7 @@ class TaskRecords:
         An expired card keeps no changed lines of a secret file. Returns whether such
         a diff was emptied, so that the caller writes the saved record again.
         """
-        waited = self._task_waits_on_owner(task)
+        waited = notices.task_waits_on_owner(task)
         self._expire_saved_approvals(task)
         secrets_forgotten = False
         for record in [task, *(task.get("turns") or [])]:
@@ -214,7 +211,7 @@ class TaskRecords:
             message = "Worker restarted while this task was active."
             task_store.record_result(task, {"status": "failed", "summary": message, "error": message},
                                      str(task.get("updated_at") or self._utc_now()))
-        if waited and not self._task_waits_on_owner(task):
+        if waited and not notices.task_waits_on_owner(task):
             self._dismiss_wait_notice_async(task_id)
         return secrets_forgotten
 
@@ -273,7 +270,7 @@ class TaskRecords:
     def turn_command(self, task_id: str) -> str | None:
         """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
         with self._state.lock:
-            return self._current_turn(self._state.tasks.get(task_id, {})).get("command")
+            return notices.current_turn(self._state.tasks.get(task_id, {})).get("command")
 
     def command_fields(self, command: str, message: str) -> dict[str, Any]:
         """Return the fields of a command's request besides the thread: none for compact, the target for review."""
@@ -352,7 +349,7 @@ class TaskRecords:
         # Present only in the last days before the chat is deleted: {"deletes_at": ISO time in UTC, "days_left": n}.
         # A chat that waits on the owner is not deleted, so it has none.
         result["deletion_warning"] = (
-            retention.deletion_warning(task, *deletion) if deletion and not self._task_waits_on_owner(task) else None)
+            retention.deletion_warning(task, *deletion) if deletion and not notices.task_waits_on_owner(task) else None)
         result["can_continue"] = bool(task.get("session_id")) and task.get("status") in CONTINUABLE_STATUSES
         result["permission_required"] = task.get("status") == "running" and any(
             item.get("status") == "pending" for item in task.get("approvals") or []
