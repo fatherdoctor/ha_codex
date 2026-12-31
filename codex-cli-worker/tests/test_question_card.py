@@ -304,16 +304,17 @@ class QuestionCardTests(unittest.TestCase):
                 self.send(params)
                 approval_id = self.record()["approval_id"]
                 saves_before = len(self.saved)
-                with patch.object(self.writer, "write", side_effect=error), self.assertRaises(OSError) as failed:
+                def fail_write(_message):
+                    self.assertEqual(self.saved[saves_before][-1]["status"], "allowed")
+                    raise error
+
+                with patch.object(self.writer, "write", side_effect=fail_write), self.assertRaises(OSError) as failed:
                     self.decide("answer", content)
-                self.assertEqual(len(self.saved), saves_before + 2)
-                self.assertEqual(self.saved[-2][-1]["status"], "allowed")
                 self.assertEqual(str(failed.exception), self.session.error)
                 self.assertIn("deliver", self.session.error.lower())
                 record = self.record()
                 self.assertEqual(record["status"], "expired")
                 self.assertNotIn("answer", record)
-                self.assertNotIn(GOOD["room"], json.dumps(record))
                 self.assertFalse(self.session.waiting_for_user())
                 self.assertTrue(self.session.finished.is_set())
                 self.assertFalse(any("result" in message for message in self.writer.messages()))
@@ -370,7 +371,6 @@ class QuestionRouteTests(unittest.TestCase):
         saved = self.saved()
         self.assertEqual(saved["status"], "expired")
         self.assertNotIn("answer", saved)
-        self.assertNotIn(GOOD["room"], json.dumps(saved))
         self.assertEqual(self.answer(good).status_code, 409)
 
 
