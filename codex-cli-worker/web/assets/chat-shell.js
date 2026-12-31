@@ -167,7 +167,12 @@ function openChatMenu(id, trigger, point = null) {
   const working =
     ["queued", "running"].includes(chat?.status) || chatWorks(id);
   remove.disabled = working;
-  remove.title = working ? "Stop this task before deleting it." : "";
+  const stopping = chat?.status === "stopping";
+  remove.title = working && !stopping ? "Stop this task before deleting it." : "";
+  remove.textContent = "Delete";
+  // In the menu itself, because a phone shows no tooltip.
+  if (stopping)
+    remove.append(document.createElement("br"), textNode("small", "Still stopping. Delete it once it has stopped.", "muted"));
   const sheet = matchMedia("(max-width:700px)").matches;
   panel.classList.toggle("sheet", sheet);
   panel.style.left = panel.style.top = "";
@@ -505,10 +510,23 @@ function returnMessage(id, text) {
   $("message").value = joined;
   resizeInput();
 }
+/** The chat was stopped: its note says so once the worker no longer holds the chat. The next list tells. */
+function followStop(note) {
+  note.recorded = true;
+  stoppingIds.add(note.id);
+  Object.defineProperty(note, "text", { get: () => (stoppingIds.has(note.id) ? STOPPING : STOPPED) });
+}
+// A chat that was still stopping when it was opened, as after a reload, has no press on this page: note it as one.
+document.addEventListener("chat-view", () => {
+  if (state.task?.status !== "stopping" || stopWords()) return;
+  stopNote = { id: state.id, turn: lastTurn() };
+  followStop(stopNote);
+  controls();
+});
 /** Send one Stop. An answer that comes after the page gave the button back still counts. */
 async function sendStop(note) {
   const data = await api(`tasks/${encodeURIComponent(note.id)}/cancel`, {});
-  note.text = STOPPED;
+  followStop(note);
   // The worker returns the text, and only the names of the files: the files of the message are gone.
   const removed = data.removed_files || [];
   if (data.returned_message) {
@@ -534,9 +552,12 @@ stopButton.onclick = async () => {
   sendStop(note).catch((error) => { failure = error; }).finally(() => { sending = false; });
   const end = Date.now() + STOP_LIMIT_MS;
   // After a failed request the reads of the steps still tell whether the chat stopped.
-  while (Date.now() < end && (sending || (note.text === STOPPING && taskActive())))
+  while (Date.now() < end && (sending || (!note.recorded && taskActive())))
     await new Promise((done) => setTimeout(done, 100));
-  if (note.text === STOPPING) note.text = taskActive() ? STOP_FAILED : STOPPED;
+  if (!note.recorded) {
+    if (taskActive()) note.text = STOP_FAILED;
+    else followStop(note);
+  }
   if (failure && note.text === STOP_FAILED) showError(failure);
   state.busy = false;
   controls();

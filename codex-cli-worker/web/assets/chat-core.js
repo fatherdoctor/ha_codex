@@ -13,8 +13,39 @@ const labels = {
   waiting_for_input: "Needs your reply",
   completed: "Completed",
   failed: "Failed",
+  stopping: "Stopping",
   cancelled: "Stopped",
 };
+// The chats whose stop is recorded while the worker still holds them: their last turn can still write.
+const stoppingIds = new Set();
+/** Let the status of a stopped chat or turn read "stopping" for as long as the worker holds the chat. */
+function markStopping(record, id) {
+  if (record.status !== "cancelled") return;
+  // Read at each drawing, so a record that was fetched earlier follows the newest list.
+  Object.defineProperty(record, "status", {
+    configurable: true,
+    enumerable: true,
+    get: () => (stoppingIds.has(id) ? "stopping" : "cancelled"),
+  });
+}
+/** Take over from an answer of the worker which chats are stopping, and mark the chats that it holds. */
+function noteStopping(data) {
+  const listed = Array.isArray(data.tasks);
+  const chats = listed ? data.tasks : data.task ? [data.task] : [];
+  if (listed) {
+    const one = data.active_task_id ? [data.active_task_id] : [];
+    const active = Array.isArray(data.active_task_ids) ? data.active_task_ids : one;
+    const others = new Set(chats.filter((chat) => chat.status !== "cancelled").map((chat) => chat.task_id));
+    stoppingIds.clear();
+    // One that this page of the list does not show can be the open chat; its own record says whether it was stopped.
+    for (const id of active) if (!others.has(id)) stoppingIds.add(id);
+  }
+  for (const chat of chats) {
+    markStopping(chat, chat.task_id);
+    const turn = chat.current_turn_id && (chat.turns || []).find((entry) => entry.turn_id === chat.current_turn_id);
+    if (turn) markStopping(turn, chat.task_id);
+  }
+}
 // Mirrors the worker's limits for images attached to a message.
 const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const UPLOADS_PER_MESSAGE = 6;
@@ -341,8 +372,9 @@ function chatRevision(chat) {
   if (!chat) return "";
   const turns = chat.turns || [];
   const last = turns.at(-1);
-  // A turn that goes from queued to running has not ended, so the two count as one.
-  const status = ["queued", "running"].includes(last?.status) ? "working" : last?.status || "";
+  // A turn that goes from queued to running has not ended, so the two count as one. So do a stop and its end.
+  const status = ["queued", "running"].includes(last?.status) ? "working"
+    : last?.status === "stopping" ? "cancelled" : last?.status || "";
   return JSON.stringify([chat.title || "", turns.length, last?.turn_id || "", status, chat.queued_message?.queue_id || ""]);
 }
 /** Whether the chat has a message waiting in the queue. */
@@ -608,6 +640,7 @@ async function api(path, body, method, { limitMs } = {}) {
       response.status,
       Boolean(data.error),
     );
+  noteStopping(data);
   return data;
 }
 

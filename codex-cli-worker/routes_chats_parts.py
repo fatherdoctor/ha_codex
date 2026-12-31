@@ -140,7 +140,7 @@ class ChatRoutesParts:
     def delete_chat(self, task_id: str, still_due: Callable[[str], bool] | None = None) -> tuple[str, str]:
         """Delete a finished chat with its files, Codex session and index entry; return (outcome, error text).
 
-        The outcome is "deleted", "missing", "active" (stop it first) or "failed" (the chat stays listed).
+        The outcome is "deleted", "missing", "active" (it works or is still stopping) or "failed" (the chat stays listed).
         The retention pass gives `still_due`, which is asked under the lock; a chat that is no longer due stays ("active").
         """
         with self._state.lock:
@@ -148,6 +148,10 @@ class ChatRoutesParts:
             if task is None:
                 return "missing", "task not found"
             if task.get("status") in {"queued", "running"} or task_id in self._active_task_ids_locked():
+                if task.get("status") == "cancelled":
+                    # The stop is recorded, but the turn can still write until its runner is gone.
+                    return "active", ("This chat is still stopping. Delete it once it has stopped. "
+                                      "That can take until the other chats finish.")
                 return "active", "Stop this task before deleting it."
             if still_due is not None and not still_due(task_id):
                 return "active", "The chat is no longer due for deletion."
