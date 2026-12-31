@@ -64,27 +64,51 @@ function renderRemoteControlName(rc) {
   const note = $("remote-control-name-note");
   if (rc.enabled) delete input.dataset.edited;
   if (!input.dataset.edited) input.value = rc.configured_name || "";
-  input.disabled = $("remote-control-name-save").disabled = Boolean(rc.enabled);
+  input.disabled = Boolean(rc.enabled);
+  // A status poll must not open Save name again while a save is on its way.
+  $("remote-control-name-save").disabled = input.disabled || Boolean(remoteNameSave);
   if (rc.enabled) note.textContent = REMOTE_NAME_LOCKED;
   else if (note.textContent === REMOTE_NAME_LOCKED) note.textContent = "";
 }
 $("remote-control-name").oninput = () => { $("remote-control-name").dataset.edited = "1"; };
+/** The name save that is on its way, or null. One at a time, so an older name never lands after a newer one. */
+let remoteNameSave = null;
 /** Save the name to the add-on option that the Configuration tab also sets. False, with an error shown, on failure. */
-async function saveRemoteControlName() {
+function saveRemoteControlName() {
+  remoteNameSave ??= sendRemoteControlName().finally(() => {
+    remoteNameSave = null;
+    $("remote-control-name-save").disabled = $("remote-control-name").disabled;
+  });
+  return remoteNameSave;
+}
+/** Send the name in the field. Text typed after that stays in the field as an unsaved edit when the reply comes. */
+async function sendRemoteControlName() {
   const input = $("remote-control-name");
+  const note = $("remote-control-name-note");
+  const sent = input.value;
   $("remote-control-name-save").disabled = true;
   try {
     const data = await api("remote-control/name", { name: input.value });
-    delete input.dataset.edited;
+    if (input.value === sent) delete input.dataset.edited;
     renderRemoteControl(data.remote_control);
-    $("remote-control-name-note").textContent = data.notice
-      || `Saved. The ChatGPT app will show “${data.remote_control.configured_name}”.`;
+    const configured = data.remote_control.configured_name;
+    note.textContent = input.dataset.edited
+      ? `Saved “${sent.trim() || configured}”. The newer text in the field is not saved yet.`
+      : data.notice || `Saved. The ChatGPT app will show “${configured}”.`;
     return true;
   } catch (error) {
-    $("remote-control-name-note").textContent = error.message;
-    $("remote-control-name-save").disabled = false;
+    note.textContent = error.message;
     return false;
   }
+}
+/**
+ * Before Turn on: wait for a save that is on its way, then save what was typed after it. The field takes no more
+ * text until Turn on has its answer, since Codex reads the name when it starts. False when a save failed.
+ */
+async function saveNameBeforeStart() {
+  $("remote-control-name").readOnly = true;
+  await remoteNameSave;
+  return !$("remote-control-name").dataset.edited || saveRemoteControlName();
 }
 $("remote-control-name-form").onsubmit = (event) => { event.preventDefault(); saveRemoteControlName(); };
 const ADDON_CONFIGURATION_UNKNOWN =
@@ -110,7 +134,7 @@ async function loadAddonConfiguration() {
 const REMOTE_ACTION_LIMITS = { pair: REMOTE_PAIR_TIMEOUT_MS, stop: REMOTE_STOP_TIMEOUT_MS };
 // Turn on saves a typed name first, since Codex reads the name when it starts; a failed save keeps it off.
 for (const [id, action, prepare] of [
-  ["remote-control-start", "start", () => !$("remote-control-name").dataset.edited || saveRemoteControlName()],
+  ["remote-control-start", "start", saveNameBeforeStart],
   ["remote-control-stop", "stop"], ["remote-control-pair", "pair"]]) {
   $(id).onclick = async () => {
     await busyAction($(id), async () => {
@@ -119,6 +143,7 @@ for (const [id, action, prepare] of [
       renderRemoteControl(data.remote_control);
       settingsError("");
     }, settingsError);
+    if (prepare) $("remote-control-name").readOnly = false;
     polls.remote.run().catch(settingsError);
   };
 }

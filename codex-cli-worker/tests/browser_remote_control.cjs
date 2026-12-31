@@ -85,9 +85,89 @@ async function checkPhoneHolds(browser) {
     fixture.kill('SIGINT');
   }
 }
+
+/**
+ * Text typed while the reply to Save name is held stays, stays unsaved, and is saved before Turn on starts the host.
+ * With REMOTE_CONTROL_SHOTS set to a folder, the window after the reply is saved there as a picture.
+ */
+async function checkHeldNameSave(browser) {
+  const shots = process.env.REMOTE_CONTROL_SHOTS;
+  const cases = [
+    {label:'unchanged', posts:['Lake house','start']},
+    {label:'typed-after', later:'Boat house', posts:['Lake house','Boat house','start']},
+    {label:'turn-on-while-held', later:'Boat house', turnOnWhileHeld:true, posts:['Lake house','Boat house','start']},
+  ];
+  for (const viewport of [{width:390,height:844},{width:1280,height:800}]) for (const row of cases) {
+    const label = `${row.label}-${viewport.width}`;
+    const page = await browser.newPage({viewport});
+    try {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      const posts = [];
+      let remote = {enabled:false,available:true,state:'off',configured_name:'Home Assistant',log:[]};
+      let release;
+      const held = new Promise(done => { release = done; });
+      await page.route('**/remote-control', route => route.fulfill({json:{ok:true,remote_control:remote}}));
+      await page.route('**/remote-control/name', async route => {
+        const {name} = route.request().postDataJSON();
+        posts.push(name);
+        if (posts.length === 1) await held;
+        remote = {...remote,configured_name:name};
+        await route.fulfill({json:{ok:true,remote_control:remote,notice:'The name is saved.'}});
+      });
+      await page.route('**/remote-control/start', route => {
+        posts.push('start');
+        remote = {...remote,enabled:true,state:'ready'};
+        return route.fulfill({json:{ok:true,remote_control:remote}});
+      });
+      await page.goto('http://127.0.0.1:9137/preview/');
+      await page.evaluate(() => openConnection());
+      await page.waitForFunction(() => document.querySelector('#remote-control-name').value === 'Home Assistant');
+      const input = page.locator('#remote-control-name');
+      const save = page.locator('#remote-control-name-save');
+      const turnOn = page.locator('#remote-control-start');
+      const note = page.locator('#remote-control-name-note');
+      const expected = row.later || 'Lake house';
+
+      await input.fill('Lake house');
+      const sent = page.waitForRequest('**/remote-control/name');
+      await save.click();
+      await sent;
+      if (row.later) await input.fill(row.later);
+      if (row.turnOnWhileHeld) await turnOn.click();
+      await page.evaluate(() => pollConnection());
+      assert.equal(await input.inputValue(), expected, `${label}: a status poll keeps the text during the save`);
+      const saveLocked = await save.isDisabled();
+      assert.deepEqual(posts, ['Lake house'], `${label}: nothing else is sent before the reply`);
+      release();
+
+      if (!row.turnOnWhileHeld) {
+        await note.filter({hasText:/saved/i}).waitFor();
+        if (shots) await page.screenshot({path:path.join(shots, `save-name-${label}.png`)});
+        assert.equal(await input.inputValue(), expected, `${label}: the reply keeps the text`);
+        await page.evaluate(() => pollConnection());
+        assert.equal(await input.inputValue(), expected, `${label}: a status poll keeps the text after the reply`);
+        const words = await note.textContent();
+        assert.equal(/not saved/.test(words), Boolean(row.later), `${label}: the note tells of unsaved text only when there is some`);
+        if (row.later) assert.ok(words.includes('Lake house'), `${label}: the note says which name was saved`);
+        assert.equal(await save.isDisabled(), false, `${label}: Save name works again after the reply`);
+        await turnOn.click();
+      }
+      await page.waitForFunction(() => document.querySelector('#remote-control-name').disabled);
+      assert.deepEqual(posts, row.posts, `${label}: the text in the field is saved before the start`);
+      assert.equal(await input.inputValue(), expected, `${label}: the host starts with the text in the field`);
+      assert.equal(saveLocked, true, `${label}: a status poll does not open Save name during the save`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+  console.log('PASS: text typed during a held Save name stays unsaved in the field and is saved before Turn on.');
+}
 (async () => {
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_EXECUTABLE});
   try {
+    await checkHeldNameSave(browser);
     await checkPhoneHolds(browser);
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];
