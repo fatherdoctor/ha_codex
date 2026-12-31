@@ -125,15 +125,15 @@ function checkCardsInNode() {
   ] } };
   const links = chatFileLinks(task);
   const card = links("/f/2024/park visits.xlsx", "The 2024 report");
-  assert.equal(card.textContent, "2024/park visits.xlsx · 1 KB ↓");
+  assert.equal(card.textContent, "The 2024 report · 2024/park visits.xlsx · 1 KB ↓");
   assert.equal(card.title, "The 2024 report");
   assert.equal(card.download, "park visits.xlsx");
   assert.equal(card.href, "tasks/t1/files/2024/park%20visits.xlsx");
   const other = links("/f/2025/park visits.xlsx", "The 2025 report");
-  assert.equal(other.textContent, "2025/park visits.xlsx · 1 KB ↓");
+  assert.equal(other.textContent, "The 2025 report · 2025/park visits.xlsx · 1 KB ↓");
   assert.equal(other.download, "park visits.xlsx");
   const unique = links("/f/2025/other.xlsx", "The other");
-  assert.equal(unique.textContent, "other.xlsx · 1 KB ↓");
+  assert.equal(unique.textContent, "The other · other.xlsx · 1 KB ↓");
   assert.equal(unique.title, "The other");
   assert.equal(unique.href, "tasks/t1/files/2025/other.xlsx");
   const bare = links("/f/2025/park visits.xlsx");
@@ -194,7 +194,7 @@ async function testFileLink(browser, output, errors) {
     for (const { year, label, bytes } of REPORTS) {
       const card = cards.filter({ hasText: year });
       assert.equal(await card.count(), 1, `one card shows ${year}`);
-      assert.equal(await card.textContent(), `${year}/park visits.xlsx · 1 KB ↓`);
+      assert.equal(await card.textContent(), `${label} · ${year}/park visits.xlsx · 1 KB ↓`);
       assert.equal(await card.getAttribute("title"), label);
       // The download name and the address stay the file's own.
       assert.equal(await card.getAttribute("download"), "park visits.xlsx");

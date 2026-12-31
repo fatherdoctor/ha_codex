@@ -44,7 +44,8 @@ function sizeLabel(bytes) {
  * with the card. The saved name is always the file's own, whatever the card shows.
  */
 function fileCard(name, size, href, label = name, title = "") {
-  const card = textNode("a", `${label} · ${sizeLabel(size)} ↓`, "document-attachment");
+  const visibleLabel = title && title !== label ? `${title} · ${label}` : label;
+  const card = textNode("a", `${visibleLabel} · ${sizeLabel(size)} ↓`, "document-attachment");
   card.href = href;
   card.download = name || "document";
   if (title && title !== label) card.title = title;
