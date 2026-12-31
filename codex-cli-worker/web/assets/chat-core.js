@@ -678,6 +678,7 @@ const SHARE_TYPES = {
 async function fileForShare(url, name) {
   // The download of a file for the share sheet: a large file can need more than the short limit.
   const response = await pageFetch(url, { cache: "no-store", limitMs: LONG_REQUEST_TIMEOUT_MS });
+  if (response.status === 410) throw new Error("The attachment was removed. Attach the original file again.");
   if (!response.ok) throw new Error("The file could not be loaded. Try again.");
   const blob = await response.blob();
   const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
