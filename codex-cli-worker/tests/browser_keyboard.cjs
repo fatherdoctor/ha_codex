@@ -38,9 +38,12 @@ function appHeight(frame) {
   return frame.locator(".app").evaluate((el) => el.getBoundingClientRect().height);
 }
 
-/** The host page of a frame: the same origin as the chat page, as Home Assistant's ingress does. */
+/**
+ * The host page of a frame: the same origin as the chat page, as Home Assistant's ingress does. Without the viewport
+ * tag a phone lays the page out 980 px wide, and the frame then shows the wide page.
+ */
 const HOST_PAGE =
-  '<!doctype html><body style="margin:0"><iframe src="/preview/" style="border:0;width:100vw;height:100vh;display:block"></iframe></body>';
+  '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:0"><iframe src="/preview/" style="border:0;width:100vw;height:100vh;display:block"></iframe></body>';
 
 /** Open the chat page in a frame of a host page, as the Home Assistant app does; give back that frame. */
 async function openInFrame(context, page) {
@@ -273,6 +276,8 @@ async function checkSlashFits(browser, errors) {
       await page.goto(`${ORIGIN}/preview/`);
       await page.locator(".chat-row").first().waitFor({ state: "attached" });
     }
+    const wide = await view.evaluate(() => document.documentElement.clientWidth);
+    assert.equal(wide, viewport.width, `${label}: the page is ${wide} px wide, not as wide as the phone`);
     await view.waitForFunction(
       () => !document.getElementById("picker-button").disabled && state.chats.length,
     );
