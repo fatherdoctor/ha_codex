@@ -13,7 +13,8 @@ worker's server starts, this script:
   custom_components, and swaps the two by renaming, so a failed copy leaves the old folder in place;
 - asks the owner to restart Home Assistant after it writes the folder, because Home Assistant loads an
   integration's files only when it starts, and asks again at later starts until the notice is shown;
-- removes its 'left as installed' notice once the folder is the app's again.
+- removes its 'left as installed' notice once the folder is the app's again, and its install failure notice
+  once the folder holds this app's copy; a removal that fails is tried again at the next start.
 
 Run with --announce (run.sh starts it in the background), it announces the app to Home Assistant through
 Supervisor discovery, so the integration offers setup under Settings > Devices & services. It waits until
@@ -412,8 +413,9 @@ def dismiss_notice(notification_id: str, token: str) -> bool:
 def read_state(state_path: Path) -> dict:
     """Return what earlier starts recorded about notices, or an empty record when there is none.
 
-    Keys: "kept_notice_version", the app version the 'left as installed' notice was shown for; and
-    "restart_notice", a restart notice [id, title, message] that has not been shown yet.
+    Keys: "kept_notice_version", the app version the 'left as installed' notice was shown for;
+    "restart_notice", a restart notice [id, title, message] that has not been shown yet; and
+    "failed_notice", present while an install failure notice may still be open in Home Assistant.
     """
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -423,9 +425,14 @@ def read_state(state_path: Path) -> dict:
 
 
 def write_state(state_path: Path, state: dict) -> None:
-    """Save the notice record; a failure is logged, and at worst a notice is shown again."""
+    """Save the notice record; a failure is logged, and at worst a notice is shown again.
+
+    The record is replaced by renaming, so a failed write on a full disk does not empty the earlier one.
+    """
+    new_path = state_path.with_suffix(".new")
     try:
-        state_path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+        new_path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+        os.replace(new_path, state_path)
     except OSError as exc:
         log(f"could not save {state_path}: {exc}")
 
@@ -458,9 +465,24 @@ def kept_notice_outdated(result: SyncResult, state: dict) -> bool:
     return result.action in ("current", "installed", "updated") and "kept_notice_version" in state
 
 
+def failed_notice_outdated(result: SyncResult, state: dict) -> bool:
+    """Return whether an install failure notice may still be open although the folder is right again.
+
+    A copy that was just written clears the notice without a record of it, because the full disk that
+    stopped the earlier copy can also have stopped the record from being saved.
+    """
+    return result.action in ("installed", "updated") or (result.action == "current" and "failed_notice" in state)
+
+
 def record_notice(result: SyncResult, app_version: str, state: dict, notice, shown: bool) -> dict:
-    """Return the notice record after this start: what was shown, and which restart notice is still owed."""
+    """Return the notice record after this start: what was shown, and which restart notice is still owed.
+
+    A failure notice is recorded even when Home Assistant did not confirm it: a request that timed out may
+    still have shown it, and dismissing a notice that is not there does nothing.
+    """
     state = dict(state)
+    if result.action in ("failed", "restore_failed"):
+        state["failed_notice"] = True
     if result.action == "foreign" and shown:
         state["kept_notice_version"] = app_version
     if notice is not None and notice[0] == NOTICE_RESTART:
@@ -513,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     new_state = record_notice(result, app_version, state, notice, shown)
     if kept_notice_outdated(result, new_state) and token and dismiss_notice(NOTICE_KEPT, token):
         del new_state["kept_notice_version"]
+    if failed_notice_outdated(result, new_state):
+        if token and dismiss_notice(NOTICE_FAILED, token):
+            new_state.pop("failed_notice", None)
+        else:
+            new_state["failed_notice"] = True
     if new_state != state:
         write_state(NOTICE_STATE_PATH, new_state)
     return 0
