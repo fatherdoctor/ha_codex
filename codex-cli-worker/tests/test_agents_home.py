@@ -150,7 +150,7 @@ class AgentsHome(unittest.TestCase):
 
 
 class AgentsFileWritableWithoutCard(unittest.TestCase):
-    """The owner's ruling of 2026-11-22: Codex writes the app's AGENTS.md in its own folder.
+    """Codex writes the app's AGENTS.md in its own folder.
 
     In workspace-write, Codex's sandbox lets a write through without a permission card only inside the turn's
     writable roots, so the check is that the app's folder is one of them, on the page and over remote control.

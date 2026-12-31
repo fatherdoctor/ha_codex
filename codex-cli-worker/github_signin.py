@@ -26,7 +26,7 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 HTTP_TIMEOUT = 10
 # An approved sign-in that cannot be stored yet is tried again until its code expires, and at least this long.
 APPROVAL_HOLD_SECONDS = 120
-# F4: the shape of a repository name; valid_repository and the access check both read it.
+# The shape of a repository name; valid_repository and the access check both read it.
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
 
 

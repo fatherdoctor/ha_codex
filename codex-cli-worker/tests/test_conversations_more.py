@@ -359,7 +359,7 @@ class ChatListAndPageTests(unittest.TestCase):
                 self.assertEqual(asset.status_code, 200)
 
     def test_chat_scripts_load_in_order_before_the_page_extensions(self):
-        """The cut chat script shares one scope: each file may use only earlier files while it loads (CX-RF-JS)."""
+        """The cut chat script shares one scope: each file may use only earlier files while it loads."""
         response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/test"}, environ_overrides={"REMOTE_ADDR": server.INGRESS_PROXY_IP})
         scripts = [name.decode() for name in re.findall(rb'<script src="assets/([^"]+)" defer>', response.data)]
         first = scripts.index(CHAT_SCRIPTS[0])

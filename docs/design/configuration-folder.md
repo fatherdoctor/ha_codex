@@ -1,4 +1,4 @@
-# Home Assistant's configuration at /homeassistant (CX-HA-PATH)
+# Home Assistant's configuration at /homeassistant
 
 Design only. Nothing in this document is built yet. Base: `release/0.6` at `d130c6d2`, the target of the 0.6 release.
 
@@ -51,7 +51,7 @@ container. Three groups:
 | `.git/config`, `config.yaml` | File names, not the mount point |
 | `chat.js` line 1679, a comment that quotes "Allowed once: ls /config" | Rewrite the example to `/homeassistant`, as a comment fix |
 
-The build checks the stay list with one test (section 4, step 1) instead of by eye.
+The build checks the stay list with one test instead of by eye.
 
 ### 1c. Tests and documents
 
@@ -106,7 +106,7 @@ own instructions and schedules.`
 
 | Failure | How the design catches it |
 |---|---|
-| A `/config` path is missed in code, so a command or a write fails at run time | The step 1 test fails on any `/config` in the worker's Python, shell and page files outside the stay list; the container check fails when `/config` exists in the image |
+| A `/config` path is missed in code, so a command or a write fails at run time | A test fails on any `/config` in the worker's Python, shell and page files outside the stay list; the container check fails when `/config` exists in the image |
 | A frontend URL such as `/config/app/<slug>/config` is changed by mistake, so the Configuration link breaks | The stay list is in the test, and `browser_fb2_split.cjs` and `browser_update_banner.cjs` already assert the two URLs |
 | The sandbox roots, masks or AppArmor rules still name `/config`, so writes fail or a mask covers nothing | `test_bwrap.py`, `test_tasks_home.py` and `apparmor_317_check.py` assert `/homeassistant`; the lab pass repeats the sandbox write in `SANDBOX_TESTING.md` |
 | An old chat resumes and Codex uses `/config/...` from its earlier turns | `cwd` is sent on resume; the page-instruction sentence maps the old path; the command fails with "No such file", never writes elsewhere |
@@ -119,19 +119,3 @@ own instructions and schedules.`
 | Supervisor maps another default path in a later version | The goal is the Supervisor default; the document says so, and a later change is one line in `config.yaml` plus the constant |
 
 No new limit is added: the same folders are writable, under a new name.
-
-## 4. Build plan
-
-One pull request to `release/0.6`, after the sync of `release/0.4` into `release/0.6`, rebased over the `server.py`
-refactor pull requests that merge first. No version line.
-
-| Step | What | Points |
-|---|---|---|
-| 1 | `config.yaml` map; `CONFIG_ROOT` and every path in 1a from it; `apparmor.txt`, `codex-bwrap`, `index.html`, `starter_agents.md` paths; a test that lists every `/config` in the worker's `.py`, `.sh`, `codex-bwrap`, `apparmor.txt`, `web/` files and fails on one outside the stay list of 1b; the container check asserts `/config` does not exist and `/homeassistant` is mapped | 1.5 |
-| 2 | The tests in 1c moved to `/homeassistant`; the page-instruction sentence and a test that it is sent on resume; `task_root` read with the `/config/` to `/homeassistant/` mapping, with a test | 0.75 |
-| 3 | The one-time scan, the log lines and the notification, with the marker and its removal date; tests: a planted `/config/` line in each place is counted, `/config/app/` is not, the text never reaches the log or the notification, a second start does not scan | 0.5 |
-| 4 | Documents of 1c, the CHANGELOG upgrade note, the rollback paragraph, and one lab step in `SANDBOX_TESTING.md`: after the upgrade, `ls /config` fails, `pwd` in Read only prints the working folder, a write under `/homeassistant` in `workspace-write` needs no card | 0.25 |
-| | Total | 3 |
-
-Steps 1 and 2 must land together: step 1 alone leaves the suite red. Step 3 may be its own commit in the same pull
-request.

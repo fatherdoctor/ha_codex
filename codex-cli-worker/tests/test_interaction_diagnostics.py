@@ -12,7 +12,7 @@ import interaction_diagnostics as diag
 class DiagnosticsTests(unittest.TestCase):
 
     def test_a_path_in_the_configuration_folder_keeps_its_category(self):
-        """Codex reports absolute paths under /homeassistant since 0.6 (CX-HA-PATH); the category must survive."""
+        """Codex reports absolute paths under /homeassistant since 0.6; the category must survive."""
         from diagnostics_scrub import path_categories
         self.assertEqual(path_categories(['/homeassistant/scripts/x.yaml']), [{'folder': 'scripts', 'extension': '.yaml'}])
         self.assertEqual(path_categories(['/config/scripts/x.yaml', '/share/x.yaml']), [])

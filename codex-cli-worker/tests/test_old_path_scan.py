@@ -1,4 +1,4 @@
-"""The one-time scan for old /config/ paths in the owner's own text after the move to /homeassistant (CX-HA-PATH)."""
+"""The one-time scan for old /config/ paths in the owner's own text after the move to /homeassistant."""
 import contextlib
 import io
 import json

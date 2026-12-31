@@ -1,4 +1,4 @@
-"""Home Assistant's configuration folder has one name in the worker: CONFIG_ROOT, /homeassistant (CX-HA-PATH).
+"""Home Assistant's configuration folder has one name in the worker: CONFIG_ROOT, /homeassistant.
 
 Versions before 0.6 mapped it at /config. A path left at /config fails at run time, so this test lists every
 "/config" in the worker's code, page, shell and protection files and fails on one that is not a known non-folder

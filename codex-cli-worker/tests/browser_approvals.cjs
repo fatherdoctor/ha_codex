@@ -70,7 +70,7 @@ async function testApprovals(browser, output, errors) {
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.match(await approvalPage.locator(".permission-command").textContent(), /<img src=x onerror=alert\(1\)>/);
   assert.match(await approvalPage.locator(".permission-scope").textContent(), /^Allow once:.*outside the configured sandbox/);
-  // CX-APPROVE-CHAT: a command offers the chat-wide answer after Allow once and Deny, with what it means. The
+  // A command offers the chat-wide answer after Allow once and Deny, with what it means. The
   // fixture runs each exchange in its own Codex process, so the worker names it for this message.
   const answers = await approvalPage.locator(".permission-action").allTextContents();
   assert.deepEqual(answers, ["Allow once", "Deny", "Allow for this message"]);
@@ -151,7 +151,7 @@ async function testApprovals(browser, output, errors) {
   assert.equal(JSON.parse(toolArguments).data.message, "Dinner is ready.\n<img src=x onerror=alert(1)>");
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.equal(await approvalPage.getByRole("button", {name: "Allow once", exact: true}).isDisabled(), false);
-  // CX-APPROVE-CHAT: a tool request has no chat-wide answer.
+  // A tool request has no chat-wide answer.
   assert.deepEqual(await approvalPage.locator(".permission-action").allTextContents(), ["Allow once", "Deny"]);
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();

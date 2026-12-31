@@ -144,7 +144,7 @@ class Migration(Sandbox):
         self.assertTrue((self.data / "codex_tasks" / "chat-b" / "task.json").is_file())
 
     def test_a_saved_value_under_the_old_mount_point_reads_as_the_same_folder_now(self):
-        """Before 0.6 the configuration folder was /config in the container; it is CONFIG_ROOT now (CX-HA-PATH)."""
+        """Before 0.6 the configuration folder was /config in the container; it is CONFIG_ROOT now."""
         roots = server.old_task_roots({"task_root": "/config/codex_chats"})
         self.assertEqual(roots, [self.config / "codex_tasks", self.config / "codex_chats"])
 

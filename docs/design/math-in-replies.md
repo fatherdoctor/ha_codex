@@ -1,8 +1,5 @@
 # Show math in chat replies as typeset math
 
-Design only. No code changes. Estimate: 0.5 point for this note, 0.3 point for its second round; the build plan
-below is about 1.7 points.
-
 ## The problem
 
 Codex writes equations in LaTeX between `\( ... \)` (in a sentence) or `\[ ... \]` and `$$ ... $$` (on their own
@@ -65,8 +62,8 @@ reply looks worse than in 0.4.0.
    and the token cache does not keep built elements. So a second cache keeps the typeset element of each formula
    (keyed by the formula and the display mode, at most 500 entries, cleared when full, as the token cache is), and a
    redraw inserts a copy of the cached element (`cloneNode(true)`) instead of typesetting again. A formula that fell
-   back is cached as a fallback too. In the closer's Chromium test the first render took 190 ms (the cold start of
-   the script) and 200 renders after it took 21 ms; the browser check of step 4 times both.
+   back is cached as a fallback too. In a Chromium test the first render took 190 ms (the cold start of
+   the script) and 200 renders after it took 21 ms; the browser check times both.
 4. **Fallback.** Show the original text, delimiters kept, as inline code or a code block, exactly as 0.4.0 does.
    The fallback is used when KaTeX throws, when the formula is longer than 2,000 characters, when the time limit of
    item 3 is used up, or when the browser has no MathML support (`typeof MathMLElement === "undefined"`).
@@ -107,16 +104,3 @@ None on Codex. The 2,000-character cap, the 300 ms typesetting limit, `trust: fa
 limit only how the page draws a reply that Codex already wrote. They exist because the page shows untrusted text;
 the sandbox and AGENTS.md act on what Codex does, not on what the page draws, so they cannot carry these. A formula
 over a limit still shows in full, as code.
-
-## Build plan
-
-This is the step-2 card `CX-MATH` (vendored KaTeX). Each step is for one build run; the whole card is about 1.7
-points.
-
-| Step | Work | Points |
-|---|---|---|
-| 1 | Vendor the newest KaTeX release: `web/assets/vendor/katex.min.js` and its MIT license file; check the license, the size (target: under 300 KB uncompressed) and that `katex.render` builds nodes with no `innerHTML` in the MathML path. Vendor Noto Sans Math as one woff2 (about 270 KB) with its OFL 1.1 license file, unchanged. Pin the version and SHA-256 of both files in `tests/test_fork_pins.py`; load KaTeX with `defer` next to marked | 0.5 |
-| 2 | `markdown.js`: token types `inlineMath` and `displayMath`, the render call with the options above, the fallback, the 2,000-character cap, the 300 ms typesetting limit per message, the element cache and the `MathMLElement` check | 0.6 |
-| 3 | `chat.css`: the `@font-face` rule and `math` font family; display math centered, 1.1 em, horizontal scroll; inline math line height | 0.1 |
-| 4 | Browser check `tests/browser_math.cjs` on the fixture: the quadratic formula gives a `math` element (inline and display); a `\left(` around a fraction is at least as high as the fraction; `\href{https://example.com}{x}` gives no `a` and its text has the text color; an unknown command and a 2,001-character formula fall back to code; a phone-width page scrolls a wide matrix; dark theme; the first render and 200 formulas timed, with formulas past the limit shown as code; a redraw does not call `katex.render` again. Each check fails on the code of today, and the bracket check also fails without the `@font-face` rule | 0.4 |
-| 5 | `DOCS.md` (what math looks like, the fallback) and a changelog line under the unreleased version | 0.1 |

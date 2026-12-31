@@ -88,7 +88,7 @@ class ToolCardTests(unittest.TestCase):
         self.assertEqual(plain["effect"], "This turns off light.kitchen_ceiling.")
 
     def test_plain_words_name_every_id_the_target_holds(self):
-        """The three plain lines never name fewer places than the call reaches (review F1)."""
+        """The three plain lines never name fewer places than the call reaches."""
         cases = {  # data: (where, what the effect line says it turns off)
             "an entity and an area": (
                 {"entity_id": "light.kitchen_ceiling", "area_id": "upstairs"},
@@ -187,7 +187,7 @@ class ToolCardTests(unittest.TestCase):
         self.assertTrue(self.session.waiting_for_user())
 
     def test_question_without_the_approval_kind_is_declined(self):
-        """The exact sentence, form mode and the arguments, but no codex_approval_kind: no card (review F4)."""
+        """The exact sentence, form mode and the arguments, but no codex_approval_kind: no card."""
         reply = self.ask(_meta={"tool_params": tool_params()})
         self.assertEqual(reply, [{"id": 7, "result": {"action": "decline"}}])
         self.assertEqual(self.events[-1]["type"], "error")

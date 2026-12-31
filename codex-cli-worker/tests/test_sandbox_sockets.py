@@ -7,7 +7,7 @@ a Unix socket. This test runs that claim on the pinned Codex CLI, for every sock
 
 - Read only, Default and Auto-review: a shell command cannot connect to any socket, and no socket accepts.
 - Full access (no sandbox): the command can connect, when the managed requirements allow the mode at all.
-- An escalated command (review F1): in Default and Auto-review, a command may ask to run outside the sandbox
+- An escalated command: in Default and Auto-review, a command may ask to run outside the sandbox
   (`require_escalated`). The test approves it, as a person or Codex's reviewer could, and records what it can
   reach. Outside the sandbox there is no seccomp filter, so the expected answer is "every socket". This is the
   case that needs the owner's answer before the keys go; the test makes it visible and keeps it so.
@@ -333,7 +333,7 @@ class SandboxSockets(unittest.TestCase):
         print(f"\nP8 Full access: the probe reached all {len(self.paths)} sockets, as expected with no sandbox.")
 
     def test_escalated_command_in_default_reaches_every_socket(self) -> None:
-        """Review F1: an approved escalated command runs outside the sandbox. Recorded for the tool-key decision."""
+        """An approved escalated command runs outside the sandbox. Recorded for the tool-key decision."""
         before = self.accepted()
         result, requests = self.run_probe("Default escalated", {"sandbox": "workspace-write"},
                                           {"sandboxPolicy": self.workspace_policy(),
@@ -367,7 +367,7 @@ class SandboxSockets(unittest.TestCase):
         return result, self.accepted(reach) - before
 
     def test_escalated_command_in_auto_review_allowed_by_the_reviewer(self) -> None:
-        """Review F1: in Auto-review, Codex's reviewer decides the escalation. Recorded for the tool-key decision."""
+        """In Auto-review, Codex's reviewer decides the escalation. Recorded for the tool-key decision."""
         result, reached = self.escalated_auto_review("allow")
         self.assertIsNotNone(result, "the allowed escalated command printed nothing")
         self.assertEqual(set(result.values()), {"connected"}, result)
