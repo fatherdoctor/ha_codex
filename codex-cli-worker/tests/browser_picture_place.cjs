@@ -22,10 +22,14 @@ function picture(number, place, missing = false) {
   };
 }
 
+// The worker's note about pictures left out of a reply (left_out_note in uploads.py) comes as the reply's details.
+const LEFT_OUT = "3 pictures were left out of this reply: 1 is larger than 25 MB and 2 are over the limit of 12 for one " +
+  "reply. Ask for a smaller picture, or ask for the rest in a separate request.";
+
 const CASES = [
   { name: "no picture", pictures: [], order: ["text", "end"] },
   { name: "no place", pictures: [picture(1)], order: ["text", "1", "end"] },
-  { name: "before", pictures: [picture(1, FIRST)], order: ["1", "text", "end"], capture: true },
+  { name: "before", pictures: [picture(1, FIRST)], order: ["1", "text", "end"], capture: "picture-place" },
   { name: "one of each", pictures: [picture(1), picture(2, FIRST)], order: ["2", "text", "1", "end"] },
   { name: "two of each", pictures: [picture(1, FIRST), picture(2), picture(3, FIRST), picture(4)],
     order: ["1", "3", "text", "2", "4", "end"] },
@@ -33,6 +37,11 @@ const CASES = [
   { name: "before, missing file", pictures: [picture(1, FIRST, true)], order: ["missing", "text", "end"] },
   { name: "no place, missing file", pictures: [picture(1, undefined, true)], order: ["text", "missing", "end"] },
   { name: "before, no text", pictures: [picture(1, FIRST)], summary: "", order: ["1", "end"] },
+  // The same reply without and with the note: the before and after pictures of the change that added it.
+  { name: "left out, no note", pictures: [picture(1, FIRST), picture(2)], order: ["1", "text", "2", "end"],
+    capture: "picture-left-out-before" },
+  { name: "left out, with the note", pictures: [picture(1, FIRST), picture(2)], details: LEFT_OUT,
+    order: ["1", "text", "note", "2", "end"], capture: "picture-left-out-after" },
 ];
 
 /** Open the chat, and stop the reads that would put the fixture's own chat back over an invented one. */
@@ -53,11 +62,11 @@ async function openChat(browser, size, errors) {
 }
 
 /** Draw one finished exchange, and wait until each picture is loaded or known as missing. */
-async function draw(page, { pictures, summary = TEXT }) {
-  await page.evaluate(({ pictures, summary }) => {
+async function draw(page, { pictures, summary = TEXT, details = "" }) {
+  await page.evaluate(({ pictures, summary, details }) => {
     const time = "2026-01-01T10:00:00+00:00";
     const turn = {
-      turn_id: "picture-place", message: "Draw a sheep", status: "completed", summary, attachments: pictures,
+      turn_id: "picture-place", message: "Draw a sheep", status: "completed", summary, details, attachments: pictures,
       created_at: time, started_at: time, completed_at: time,
     };
     state.task = { ...state.task, title: "Invented chat", status: "completed", turns: [turn], queued_message: null };
@@ -69,7 +78,7 @@ async function draw(page, { pictures, summary = TEXT }) {
     renderTask(true);
     // A picture outside the view would wait for a scroll.
     for (const img of document.querySelectorAll("#messages .answer img")) img.loading = "eager";
-  }, { pictures, summary });
+  }, { pictures, summary, details });
   await page.waitForFunction(() => [...document.querySelectorAll("#messages .answer .attachment")].every((node) =>
     node.querySelector(".attachment-missing") || node.querySelector("img")?.naturalWidth > 0));
 }
@@ -78,7 +87,7 @@ async function draw(page, { pictures, summary = TEXT }) {
 function measure(answer) {
   const bounds = answer.getBoundingClientRect();
   const name = (node) => {
-    if (node.matches(".message")) return "text";
+    if (node.matches(".message")) return node.matches(".details") ? "note" : "text";
     if (node.matches(".turn-meta")) return "end";
     return node.querySelector("img")?.getAttribute("src").at(-1) || "missing";
   };
@@ -110,8 +119,10 @@ module.exports = async function checkPicturePlace(browser, output, errors) {
       for (const gap of measured.gaps)
         assert.ok(Math.abs(gap - GAP) <= GAP_TOLERANCE, `${label}: uneven space ${measured.gaps}`);
       assert.deepEqual(measured.wide, [], `${label}: wider than the answer`);
+      if (item.details)
+        assert.ok((await answer.innerText()).includes(item.details), `${label}: the whole note shows`);
       if (item.capture)
-        await answer.screenshot({ path: path.join(output, `picture-place-${size.width}.png`), animations: "disabled" });
+        await answer.screenshot({ path: path.join(output, `${item.capture}-${size.width}.png`), animations: "disabled" });
     }
     await page.close();
   }

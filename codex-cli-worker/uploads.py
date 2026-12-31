@@ -42,6 +42,32 @@ IMAGE_SIGNATURES = (
 UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 DOCUMENT_SUFFIXES = frozenset({'.txt', '.md', '.yaml', '.yml', '.json', '.csv', '.log',
                                '.py', '.js', '.html', '.css', '.xml', '.pdf'})
+# Why a generated picture is not in the reply; left_out_note turns these into the sentence a person reads.
+PICTURE_TOO_LARGE = "larger than the size limit"
+PICTURE_PAST_COUNT = "attachment limit reached"
+
+
+def left_out_note(omitted: list[str]) -> str:
+    """Say how many generated pictures a reply left out, why, and what to ask for; empty when none was left out."""
+    if not omitted:
+        return ""
+    size = f"{worker_constants.ATTACHMENT_MAX_BYTES / (1024 * 1024):g} MB"
+    reasons = (
+        (PICTURE_TOO_LARGE, f"larger than {size}", "ask for a smaller picture"),
+        (PICTURE_PAST_COUNT, f"over the limit of {worker_constants.ATTACHMENTS_PER_TURN_MAX} for one reply",
+         "ask for the rest in a separate request"),
+    )
+    causes = []
+    advice = []
+    for reason, cause, step in reasons:
+        count = omitted.count(reason)
+        if count:
+            subject = "it is" if len(omitted) == 1 else f"{count} {'is' if count == 1 else 'are'}"
+            causes.append(f"{subject} {cause}")
+            advice.append(step)
+    total = "1 picture was" if len(omitted) == 1 else f"{len(omitted)} pictures were"
+    steps = ", or ".join(advice)
+    return f"{total} left out of this reply: {' and '.join(causes)}. {steps[:1].upper()}{steps[1:]}."
 
 
 def cleanup_attachments(paths: WorkerPaths, now: float | None = None) -> int:
@@ -197,15 +223,43 @@ class Uploads:
                     return path
             except OSError:
                 pass
-        result = str(item.get("result") or "")
-        if result.startswith("data:"):
-            result = result.split(",", 1)[-1]
-        if not result or len(result) > worker_constants.ATTACHMENT_MAX_BYTES * 4 // 3 + 4:
+        result = self._inline_result(item)
+        if not result or self._inline_too_long(result):
             return None
         try:
             return base64.b64decode(result, validate=True)
         except (ValueError, binascii.Error):
             return None
+
+    def _inline_result(self, item: dict[str, Any]) -> str:
+        """Return the base64 text of an item's inline result, without a data URL prefix."""
+        result = str(item.get("result") or "")
+        return result.split(",", 1)[-1] if result.startswith("data:") else result
+
+    def _inline_too_long(self, result: str) -> bool:
+        """Whether base64 text is certain to hold more bytes than the size limit, so it is not decoded."""
+        return len(result) > worker_constants.ATTACHMENT_MAX_BYTES * 4 // 3 + 4
+
+    def _size_and_header(self, source: Path | bytes) -> tuple[int, bytes]:
+        """Return the size of a picture and the first bytes that tell its type."""
+        if isinstance(source, Path):
+            size = source.stat().st_size
+            with source.open("rb") as handle:
+                return size, handle.read(16)
+        return len(source), source[:16]
+
+    def _picture_too_large(self, source: Path | bytes | None, item: dict[str, Any]) -> bool:
+        """Whether an item that was not stored is a real picture over the size limit, not unusable content."""
+        if source is not None:
+            size, header = self._size_and_header(source)
+            return size > worker_constants.ATTACHMENT_MAX_BYTES and self.sniff_image(header) is not None
+        result = self._inline_result(item)
+        if not self._inline_too_long(result):
+            return False
+        try:
+            return self.sniff_image(base64.b64decode(result[:24], validate=True)) is not None
+        except (ValueError, binascii.Error):
+            return False
 
     def _write_attachment_file(
         self, task_id: str, source: Path | bytes, turn_id: str | None = None, *, uploaded: bool = False,
@@ -217,13 +271,7 @@ class Uploads:
         the content is empty, too large, or not a supported image.
         Failed writes attempt to remove partial files before re-raising the original error.
         """
-        if isinstance(source, Path):
-            size = source.stat().st_size
-            with source.open("rb") as handle:
-                header = handle.read(16)
-        else:
-            size = len(source)
-            header = source[:16]
+        size, header = self._size_and_header(source)
         sniffed = self.sniff_image(header)
         if sniffed is None or size == 0 or size > worker_constants.ATTACHMENT_MAX_BYTES:
             return None
@@ -420,15 +468,20 @@ class Uploads:
 
     def collect_generated_images(
         self, task_id: str, session_id: str, known_ids: set[str], reported: tuple[int, int] = (0, 0),
+        omitted: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Attach the images this exchange generated, skipping earlier turns' items.
 
         reported is how many pictures Codex reported in the turn, and how many of them before the answer text. The ids in
         the report and in the session file may differ, so the two lists are tied by count and order, skipped items
         included. When the counts differ, no picture gets a place.
+
+        omitted, when given, receives the reason of each picture left out by the size or the count limit, for
+        left_out_note.
         """
         if not session_id:
             return []
+        omitted = [] if omitted is None else omitted
         attachments: list[dict[str, Any]] = []
         items = [item for item in self.image_generation_items(session_id) if item["id"] not in known_ids]
         reported_count, before_answer = reported
@@ -440,16 +493,21 @@ class Uploads:
                 self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: status={item['status'] or 'unknown'}")
                 continue
             if len(attachments) >= worker_constants.ATTACHMENTS_PER_TURN_MAX:
-                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: attachment limit reached")
+                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: {PICTURE_PAST_COUNT}")
+                omitted.append(PICTURE_PAST_COUNT)
                 continue
             try:
-                attachment = self.store_attachment(task_id, self._image_generation_source(item, session_id), item,
-                                                   index < before_answer)
+                source = self._image_generation_source(item, session_id)
+                attachment = self.store_attachment(task_id, source, item, index < before_answer)
+                too_large = attachment is None and self._picture_too_large(source, item)
             except Exception as exc:
                 self.write_task_log(task_id, "worker", f"Could not attach image generation {item['id']}: {exc}")
                 continue
             if attachment is None:
-                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: no usable image content")
+                reason = PICTURE_TOO_LARGE if too_large else "no usable image content"
+                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: {reason}")
+                if too_large:
+                    omitted.append(PICTURE_TOO_LARGE)
                 continue
             attachments.append(attachment)
         return attachments

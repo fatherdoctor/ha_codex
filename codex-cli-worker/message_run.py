@@ -16,6 +16,7 @@ import tool_threads
 from exchange_types import Cancelled, LaunchRefused, PhoneHolds, PreparedExchange
 from exchange_wait import stall_summary
 from turn_answer import apply_status_calls, end_without_question, parse_final
+from uploads import left_out_note
 from worker_constants import (
     EMPTY_CONFIG_CHECK, PHONE_THREAD_HELD, SANDBOX_MISSING_SUMMARY, SNAPSHOT_FILE, WORKING_FILES,
 )
@@ -637,13 +638,18 @@ class MessageRun:
             or session_id
             or tasks_map.get(task_id, {}).get("session_id", "")
         )
+        omitted: list[str] = []
         try:
             attachments = self._collect_generated_images(
                 task_id, session_id, known_image_ids,
-                (approval_session.image_count, approval_session.images_before_answer))
+                (approval_session.image_count, approval_session.images_before_answer), omitted)
         except Exception as exc:
             attachments = []
             self._write_task_log(task_id, "worker", f"Could not collect generated images: {exc}")
+        if omitted:
+            # Added after the error is set: a picture left out is a note in the reply, never why a task failed.
+            final["details"] = "\n\n".join(
+                part for part in (str(final.get("details") or "").strip(), left_out_note(omitted)) if part)
         no_checks = self._no_turn_checks()
         if self._update_task(
             task_id,
