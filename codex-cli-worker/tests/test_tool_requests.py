@@ -50,7 +50,7 @@ CORPUS = [
     ("two ids joined", CHAT * 2, "refuse", "size"),
     ("a very long text", "x" * 100000, "refuse", "size"),
     ("two ids with a comma between them", CHAT + "," + OTHER, "refuse", "separators"),
-    # Reviewer cases of the second read.
+    # Other forms of a value.
     ("an id with a carriage return after it", CHAT + "\r", "refuse", "form"),
     ("the id as bytes", CHAT.encode(), "refuse", "nesting"),
     ("a boolean", True, "refuse", "nesting"),
@@ -422,7 +422,7 @@ class TheWorkerBindsAndReleases(TwoChats):
 
 
 class TheEndAndTheLog(TwoChats):
-    """Addendum A2 and A3 of the closer: a late event at the end of an exchange, and a refused bind."""
+    """A late event at the end of an exchange, and a refused bind."""
 
     def setUp(self):
         super().setUp()

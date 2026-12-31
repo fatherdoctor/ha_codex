@@ -73,7 +73,7 @@ class GitHubRouteTests(unittest.TestCase):
                 self.assertEqual(self.ingress("POST", path, user="").status_code, 403)
 
     def test_a_refused_change_says_what_the_owner_does_next(self):
-        """Astro F3: the refusal names GitHub, not permission requests or browser permissions."""
+        """The refusal names GitHub, not permission requests or browser permissions."""
         response = self.client.post("/github/connect", json={}, headers=self.worker)
         self.assertEqual(response.json["error"], "Open Codex through Home Assistant to make this change.")
         response = self.ingress("POST", "/github/connect", user="synthetic-user")

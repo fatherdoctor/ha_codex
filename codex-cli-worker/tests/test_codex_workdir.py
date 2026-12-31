@@ -123,7 +123,7 @@ class CodexWorkdirTests(unittest.TestCase):
         self.assertTrue(any(SHIPPED_WORKDIR.is_relative_to(root) for root in server.TASK_WRITABLE_ROOTS))
 
     def test_media_and_the_working_folders_parent_are_writable_roots(self) -> None:
-        """The owner's ruling of 2026-11-22: /media is a writable root.
+        """/media is a writable root.
 
         Codex's sandbox keeps a folder named .agents read-only when it sits directly in a root, so the working
         folder's parent is a root of its own, built from the constant. This checks the list the turn gets; the

@@ -102,7 +102,7 @@ class PushTests(GitRunnerCase):
                 self.assertEqual(seen, expected)
 
     def test_pull_never_checks_out(self):
-        """C1: pull is a credentialed fetch only; a filter planted in the repository never runs in the worker."""
+        """Pull is a credentialed fetch only; a filter planted in the repository never runs in the worker."""
         self.assertTrue(self.runner.push(str(self.repo))["ok"])
         git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         other = Path(self.temp.name) / "other"

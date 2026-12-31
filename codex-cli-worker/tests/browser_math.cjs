@@ -1,4 +1,4 @@
-// Math in chat replies is typeset by the bundled KaTeX as MathML, with the bundled math font (CX-MATH-RENDER).
+// Math in chat replies is typeset by the bundled KaTeX as MathML, with the bundled math font.
 // Run with tests/web_fixture.py serving the page on port 9137. The messages are built by the page's own
 // renderMarkdown, the function that draws every chat message, and shown in a box the width of a message.
 // 1. The quadratic formula gives a math element, in a sentence (\( \)) and on its own line (\[ \] and $$ $$).

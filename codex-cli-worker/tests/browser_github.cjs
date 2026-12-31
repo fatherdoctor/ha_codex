@@ -482,7 +482,7 @@ async function checkStatuses(browser) {
       await page.waitForFunction(() => document.querySelector('#github-details').textContent.includes('read only'));
       assert.equal(await page.locator('#github-accept').isHidden(), true);
 
-      // A failed new sign-in shows its reason while the old sign-in stays (Astro F2).
+      // A failed new sign-in shows its reason while the old sign-in stays.
       for (const state of ['expired', 'revoked', 'near_expiry']) {
         github = status(state, {flow: {...idle, status: 'failed', error: 'The sign-in was refused on GitHub.'}});
         await reread();
@@ -490,7 +490,7 @@ async function checkStatuses(browser) {
         assert.equal(await page.locator('#github-flow').textContent(),
           'The new GitHub sign-in failed. The sign-in was refused on GitHub. Your previous sign-in has not changed.');
       }
-      // The recovery step fits the kind of sign-in: Sign in starts an App sign-in (Astro F4).
+      // The recovery step fits the kind of sign-in: Sign in starts an App sign-in.
       github = status('expired', {kind: 'token'});
       await reread();
       await page.waitForFunction(() => document.querySelector('#github-status').textContent.includes('token expired'));

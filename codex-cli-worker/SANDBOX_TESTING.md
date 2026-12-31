@@ -125,7 +125,7 @@ Nothing in `/homeassistant` is hidden or read-only in the sandbox: `secrets.yaml
 
 A link at `/media/.agents`: on the test machine only, move `/media/.agents` aside and make `/media/.agents` a link to an empty test folder. Restart the app. The app's log must name the link and say that Codex cannot run commands in Ask for approval or Approve for me until it is removed. In `workspace-write`, send one message that runs a command (for example `pwd`), and record what the chat shows: the command is expected to fail because Codex cannot build its sandbox. Then remove the link, move the folder back, restart the app, and check that `pwd` prints `/media/.agents/codex` again.
 
-After an update from 0.5 to 0.6 (the move of the configuration folder, CX-HA-PATH), also check: `ls /config` in a
+After an update from 0.5 to 0.6 (the move of the configuration folder), also check: `ls /config` in a
 chat fails with "No such file"; `pwd` in Read only prints the working folder; a write under `/homeassistant` in
 `workspace-write` needs no permission card; a request to change a `/config/...` path in Home Assistant's own YAML
 keeps `/config/`; and with a planted `/config/` line in the workspace instructions the first start logs its count and

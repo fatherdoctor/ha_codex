@@ -144,15 +144,15 @@ state = WorkerState(
     interaction_logs=RollingDiagnostics(paths.data_root / "interaction-diagnostics.json", repair=False),
 )
 
-# Where a workspace-write task may write without an approval. /share is the owner's ruling of 2026-11-16:
-# the add-on gets /share access (clones live there). /media is the ruling of
-# 2026-11-22, for the same reason: the add-on writes anywhere in /media, and Codex's working folder
+# Where a workspace-write task may write without an approval. /share is one of these places because
+# the add-on gets /share access (clones live there). /media is one for the same reason:
+# the add-on writes anywhere in /media, and Codex's working folder
 # is there. The working folder's parent is a root of its own because Codex's sandbox keeps a folder named
 # .agents (like .git and .codex) read-only when it sits directly in a writable root: with /media alone,
 # /media/.agents/claude and a new file in /media/.agents would need a card. A project's .agents folder holds
 # skills Codex loads; /media/.agents is not a project folder, and nothing in /media/.agents outside the working
 # folder is loaded as instructions (the working folder's own AGENTS.md is).
-# /addon_config, the app's own folder, is the ruling of 2026-11-22: the add-on writes its own addon_config
+# /addon_config, the app's own folder, is one too: the add-on writes its own addon_config
 # folder, so Codex may change the owner's AGENTS.md there without a permission card. The editor under Settings
 # already wrote it without one, and CONFIG_ROOT, which Home Assistant runs, needs no card either.
 # /data/github stays masked by codex-bwrap and is never a writable root.

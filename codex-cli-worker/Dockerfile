@@ -1,11 +1,11 @@
-# Base image pinned by digest (fatherdoctor fork, CG-6): the multi-arch index that
+# Base image pinned by digest: the multi-arch index that
 # ghcr.io/home-assistant/base:latest pointed to on 2026-11-06. Moving it is a release of ours.
 ARG BUILD_FROM=ghcr.io/home-assistant/base:latest@sha256:58422480a299b16b6ea376c2167463206d430619ed02b40cd687c8bd6875519e
 FROM $BUILD_FROM
 
 ARG BUILD_VERSION=dev
 ARG BUILD_ARCH=amd64
-# Codex CLI pinned (fatherdoctor fork, CG-6): the packaged build from OpenAI's GitHub release,
+# Codex CLI pinned: the packaged build from OpenAI's GitHub release,
 # checked against these SHA-256 sums. The npm build cannot run `codex remote-control`.
 ARG CODEX_VERSION=0.180.0
 ENV ADDON_VERSION=${BUILD_VERSION} CODEX_VERSION=${CODEX_VERSION}

@@ -1,4 +1,4 @@
-"""Every Codex action refuses a user who is not an administrator (CG-3), and tells its caller why it failed."""
+"""Every Codex action refuses a user who is not an administrator, and tells its caller why it failed."""
 import importlib.util
 import re
 import sys

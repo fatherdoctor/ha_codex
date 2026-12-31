@@ -1,4 +1,4 @@
-"""Pins the fatherdoctor fork keeps (CG-6): base image by digest, packaged Codex CLI by version and checksum,
+"""Pins this app keeps: base image by digest, packaged Codex CLI by version and checksum,
 no self-update, the vendored math files by version and checksum, and one version for the app and the integration."""
 
 import hashlib

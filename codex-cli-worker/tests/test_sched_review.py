@@ -1,4 +1,4 @@
-"""Regression checks for the review findings F1–F9 of scheduled runs."""
+"""Regression checks for scheduled runs."""
 from datetime import datetime
 from html.parser import HTMLParser
 import importlib.util

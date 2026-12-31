@@ -344,7 +344,7 @@ class LiveProofs(unittest.TestCase):
               f"of thread/start ({servers}); scheduled runs are off by default, so the scheduling tool is not offered.")
 
     def test_a_sub_agent_names_its_own_thread(self) -> None:
-        """Review F2 of the design: a sub-agent is its own thread, so its tool calls carry its own id."""
+        """A sub-agent is its own thread, so its tool calls carry its own id."""
         app = self.start()
         thread_id = self.thread(app)
         self.model.scripts["p9sub"] = [{"spawn": "[script:p9child] read the exchange info"}, {"final": "parent"}]

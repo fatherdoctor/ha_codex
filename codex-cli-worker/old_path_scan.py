@@ -1,4 +1,4 @@
-"""Tell the owner once where their own text still names the old mount point after the move (CX-HA-PATH).
+"""Tell the owner once where their own text still names the old mount point after the move.
 
 Version 0.6 maps Home Assistant's configuration folder at CONFIG_ROOT instead of OLD_CONFIG_ROOT. The app never rewrites the owner's text:
 a wrong rewrite inside a prompt is worse than a path that fails with "No such file". At the first start of 0.6 it

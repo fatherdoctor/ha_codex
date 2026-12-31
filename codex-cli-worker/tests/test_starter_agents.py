@@ -167,7 +167,7 @@ class StarterAgentsText(unittest.TestCase):
 
     def test_it_tells_codex_how_to_keep_a_memory(self):
         section = self.section("Memory")
-        self.assertNotIn("one fact per file", section)   # CX-MEMORY-RULE: Mike's install wrote ~200 files
+        self.assertNotIn("one fact per file", section)   # that rule gave one install about 200 files
         for words in ("`/homeassistant/.codex/memory/`:", "one topic per file",
                       "a list, such as the devices you found, is one file",
                       "Don't copy what Home Assistant already records", "an index `MEMORY.md` there",

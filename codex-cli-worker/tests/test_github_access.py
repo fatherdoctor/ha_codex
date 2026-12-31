@@ -79,7 +79,7 @@ CONFIGURE_URL = "https://github.com/settings/installations/7"
 
 
 def app_answers(repos=(REPO,), permissions=None, admin=True, push=True, user_status=200):
-    """Canned GitHub answers for an App user token. The owner owns the repositories, so admin is true (F2)."""
+    """Canned GitHub answers for an App user token. The owner owns the repositories, so admin is true."""
     return {
         gh.API + "/user": Response(user_status, {"login": "example-owner", "id": 1}),
         gh.API + "/user/installations": Response(200, {"installations": [
@@ -326,7 +326,7 @@ class CheckTests(ServiceCase):
         result = self.service.read_test()["last_test"]
         self.assertFalse(result["ok"])
         self.assertIn("HTTP 404", result["text"])
-        # Astro F5: a plain summary and a next step, with the HTTP number kept as the detail.
+        # A plain summary and a next step, with the HTTP number kept as the detail.
         self.assertTrue(result["text"].startswith(f"Read failed: GitHub did not return {REPO} (HTTP 404)."))
         self.assertIn("Look at the repositories listed on the card", result["text"])
         self.assertNotIn("Check now", result["text"])
@@ -346,7 +346,7 @@ class TokenFallbackTests(ServiceCase):
         self.assertEqual(status["add_repositories_url"], "")
 
     def test_a_token_ends_the_page_message_of_an_earlier_app_sign_in(self):
-        """Astro F2: a failed App sign-in no longer shows once a token connected; a waiting one stays."""
+        """A failed App sign-in no longer shows once a token connected; a waiting one stays."""
         self.http.gets = token_answers()
         self.service.flow = gh.DeviceFlow(self.http, "Iv23liExampleClient", self.service._complete_app)
         self.service.flow.finish("failed", "The sign-in was refused on GitHub.")

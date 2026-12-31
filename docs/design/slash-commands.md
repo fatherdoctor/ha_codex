@@ -1,7 +1,5 @@
 # Bring slash commands back to the chat page
 
-Design only. No code changes in this pull request. Target: version 0.6; a later version is acceptable.
-
 ## Recommendation
 
 Turn the slash list on again with a short set of commands that do what the Codex CLI's commands of the same name
@@ -125,34 +123,10 @@ Codex as text, as in 0.5. This design adds no limit and keeps none.
 | The command list hides a control that a user needs | Every removed page command keeps its control on the page (text size, Settings, pin). |
 | A screen reader user cannot use the list | The list keeps today's `aria` attributes, which 0.5 removed when it turned the list off. |
 
-## Build plan
-
-Each step is its own pull request into the working branch, with tests that fail without it. Points: 1 point is a
-small unit of build effort on the maintainer's scale.
-
-1. **Page list and page commands** (1 point). Turn the list on; keep `/new`, `/stop`, `/model`, `/rename`,
-   `/export`, `/archive`, `/delete`, `/status` (`/usage`); remove `/reasoning`, `/size`, `/settings`, `/pin`,
-   `/connection` from the list. `/status` opens the usage panel until step 3. Update `tests/browser_slash.cjs`,
-   `docs/app-reference.md` and the changelog.
-2. **Worker route and module** (1.5 points). `slash_commands.py` and `POST /tasks/<task_id>/command`, with
-   `/mcp` (`mcpServerStatus/list`) as the first command and the page card for it. Unit tests for the request shape,
-   the refusal while busy and both `warm_start` settings.
-3. **`/status`** (1 point). Record the last `thread/tokenUsage/updated` for each chat; build the status card. Test
-   the token-shaped value case.
-4. **`/compact` and `/review`** (2.5 points). Both as exchanges of their own kind; show the compaction line and the
-   review answer. `/review` maps no text to `uncommittedChanges` and text to `custom`; the worker reports whether
-   the working folder is a git repository, and the list shows `/review` only then. `/compact` with text after it
-   goes to Codex as text. Tests with a fake `app-server` for each item, for "no changes", for both review targets,
-   and for a working folder with and without a repository.
-5. **Lab check** (0.5 point). On a test machine: each command once, with `warm_start` on and off. Record what the
-   chat shows in `codex-cli-worker/SANDBOX_TESTING.md`.
-
-Total about 6.5 points.
-
 ## Open points
 
 - `/stop`: in the page it stops the running answer; in the CLI it stops background terminals and the Escape key
   stops the answer. This design keeps the page meaning, because users of the page already know it and the page has
   no background-terminal view. A later design can rename it if the two meanings confuse users.
 - The starter `AGENTS.md` that the app ships (`codex-cli-worker/starter_agents.md`) could name the page's
-  commands, so the model points users to real ones. That is one sentence in step 1 or its own small pull request.
+  commands, so the model points users to real ones.

@@ -1,4 +1,4 @@
-"""What the Codex entities show to every Home Assistant user (CX-04-V8 F1, F3, F4, F5).
+"""What the Codex entities show to every Home Assistant user.
 
 A state and its attributes reach every signed-in user and the recorder, so they must not carry the sign-in code,
 the chat's own text or a piece of the status screen. All values here are invented.

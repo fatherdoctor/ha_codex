@@ -265,7 +265,7 @@ class ApprovalApiTests(unittest.TestCase):
             "type": "workspaceWrite", "networkAccess": False, "writableRoots": ["/homeassistant", "/share", "/media", "/media/.agents", "/addon_config"]})
 
     def test_a_task_can_write_under_share_but_never_the_github_folder(self):
-        """Owner ruling 2026-11-16: /share is writable like /homeassistant; /data/github never is, and read-only stays read-only."""
+        """/share is writable like /homeassistant; /data/github never is, and read-only stays read-only."""
         roots = self.session.turn_params["sandboxPolicy"]["writableRoots"]
         self.assertIn("/share", roots)
         self.assertIn("/homeassistant", roots)

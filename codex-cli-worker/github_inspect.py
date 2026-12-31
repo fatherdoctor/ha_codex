@@ -201,7 +201,7 @@ def inspect_access(http, token: str, kind: str, token_repository: str | None = N
     """Read what the credential reaches now. Raises Revoked on a 401, Unreachable on a network error or an answer
     that says only that GitHub cannot answer now (_passing).
 
-    F2: repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
+    Repository `permissions` describe the signed-in user, not the credential, so `admin` is never used.
     Each repository gets its own entry with what works there. permission_problem is set only when none is
     writable. More permissions or more repositories are never a problem.
     """

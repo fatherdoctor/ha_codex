@@ -81,8 +81,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(thread["method"], "thread/resume")
         self.assertEqual(thread["params"]["threadId"], "thread")
         self.assertEqual(thread["params"]["developerInstructions"], server.PAGE_INSTRUCTIONS)
-        # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean
-        # (CX-HA-PATH).
+        # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean.
         self.assertEqual(thread["params"]["cwd"], server.codex_workdir())
         self.assertIn(server.old_config_note(), thread["params"]["developerInstructions"])
         self.assertEqual(turn["params"]["input"], [{"type": "text", "text": OWNER_TEXT}])
@@ -92,7 +91,7 @@ class FixedTextTests(unittest.TestCase):
     """The fixed rules hold nothing that changes from one message to the next."""
 
     def test_the_rules_map_an_old_config_path_and_keep_home_assistants_own_yaml(self):
-        """Since 0.6 the folder is /homeassistant; /config/ in Home Assistant's own YAML stays (CX-HA-PATH)."""
+        """Since 0.6 the folder is /homeassistant; /config/ in Home Assistant's own YAML stays."""
         text = server.PAGE_INSTRUCTIONS
         self.assertIn("Home Assistant configuration: /homeassistant\n", text)
         self.assertIn("Home Assistant's configuration folder is /homeassistant. /config does not exist here; a path "
@@ -466,7 +465,7 @@ class StatusToolBridgeTests(unittest.TestCase):
 
 
 class StatusCallTests(unittest.TestCase):
-    """Which tool calls the worker uses, and in which order (F3.3, F3.4)."""
+    """Which tool calls the worker uses, and in which order."""
 
     def test_only_a_finished_good_call_to_the_worker_tools_counts(self):
         """A call in progress or failed, to another server, or over the limits is not used."""
