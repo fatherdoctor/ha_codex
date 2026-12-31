@@ -95,6 +95,7 @@ async function checkHeldNameSave(browser) {
   const cases = [
     {label:'unchanged', posts:['Lake house','start']},
     {label:'typed-after', later:'Boat house', posts:['Lake house','Boat house','start']},
+    {label:'restart-needed', later:'Boat house', restart:true, posts:['Lake house','Boat house','start']},
     {label:'turn-on-while-held', later:'Boat house', turnOnWhileHeld:true, posts:['Lake house','Boat house','start']},
   ];
   for (const viewport of [{width:390,height:844},{width:1280,height:800}]) for (const row of cases) {
@@ -113,7 +114,8 @@ async function checkHeldNameSave(browser) {
         posts.push(name);
         if (posts.length === 1) await held;
         remote = {...remote,configured_name:name};
-        await route.fulfill({json:{ok:true,remote_control:remote,notice:'The name is saved.'}});
+        const notice = row.restart ? 'The name is saved. It shows here after the app restarts.' : 'The name is saved.';
+        await route.fulfill({json:{ok:true,remote_control:remote,notice}});
       });
       await page.route('**/remote-control/start', route => {
         posts.push('start');
@@ -149,7 +151,8 @@ async function checkHeldNameSave(browser) {
         assert.equal(await input.inputValue(), expected, `${label}: a status poll keeps the text after the reply`);
         const words = await note.textContent();
         assert.equal(/not saved/.test(words), Boolean(row.later), `${label}: the note tells of unsaved text only when there is some`);
-        if (row.later) assert.ok(words.includes('Lake house'), `${label}: the note says which name was saved`);
+        assert.ok(words.includes('Lake house'), `${label}: the note says which name was saved`);
+        if (row.restart) assert.match(words, /after the app restarts/, `${label}: the restart instruction stays`);
         assert.equal(await save.isDisabled(), false, `${label}: Save name works again after the reply`);
         await turnOn.click();
       }

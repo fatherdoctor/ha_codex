@@ -92,9 +92,8 @@ async function sendRemoteControlName() {
     if (input.value === sent) delete input.dataset.edited;
     renderRemoteControl(data.remote_control);
     const configured = data.remote_control.configured_name;
-    note.textContent = input.dataset.edited
-      ? `Saved “${sent.trim() || configured}”. The newer text in the field is not saved yet.`
-      : data.notice || `Saved. The ChatGPT app will show “${configured}”.`;
+    note.textContent = `Saved “${sent.trim() || configured}”. ${data.notice || ""}`
+      + (input.dataset.edited ? " The newer text in the field is not saved yet." : "");
     return true;
   } catch (error) {
     note.textContent = error.message;
