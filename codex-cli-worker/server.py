@@ -824,8 +824,9 @@ PAGE_INSTRUCTIONS = build_page_instructions()  # for callers that read it at imp
 
 # The one runtime tracker of the helpers the chats started. The host feeds it from its reader, an exchange that runs
 # on a process of its own feeds it from its session, and both GET reads and the activity route project its rows.
+# The line of a helper is masked by the function that masks the steps of a chat, the value after a label included.
 helper_tracker = helper_activity.HelperTracker(
-    redact=lambda text: redact(text),
+    redact=lambda text: shared_chat_turns._mask(text),
     owner_of=lambda thread_id: state.live_codex.chat_for_thread(thread_id) if hasattr(state.live_codex, "chat_for_thread") else "",
     lock=state.lock,
 )
