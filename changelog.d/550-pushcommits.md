@@ -1,1 +1,0 @@
-**A commit is checked and pushed as it is; a replacement git was given for it is not read.** Every git command the worker runs, the push check included, is told to ignore replacement objects, so the text that is read is the text that goes to GitHub.

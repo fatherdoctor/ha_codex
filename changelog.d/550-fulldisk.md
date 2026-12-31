@@ -1,1 +1,0 @@
-**Open saved chats when the add-on starts with a full disk.** If startup runs out of space, the chat page stays available so you can read and delete saved chats. Free space, then restart the app to send messages again.

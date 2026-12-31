@@ -1,1 +1,0 @@
-**An undelivered answer to a tool's question is no longer shown as given.** If sending a form answer to Codex fails, the expired card now clears the entered values instead of displaying them as if they were submitted. Saved cards from earlier runs also show answer values only when the question was answered.

@@ -1,1 +1,0 @@
-**The integration README explains how to wait for a task result and lists every entity and event.** The new automation example matches results by task ID. Both guides explain how to filter GitHub access events for one alert per change.

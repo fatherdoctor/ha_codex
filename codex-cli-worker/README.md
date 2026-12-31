@@ -11,11 +11,11 @@ Ask OpenAI's Codex, in a chat right inside Home Assistant, to explain your setup
 
 The chat works on its own; the Home Assistant integration is optional and adds entities, `codex_cli.*` actions, and notifications. You can walk through every click in the [Documentation](DOCS.md#install-and-sign-in) tab.
 
-<p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.7.0/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.7.0/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
+<p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
 
 *The sidebar: saved conversations, plus Codex and GitHub status, remaining quota, and **Settings** at the bottom.*
 
-![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.7.0/screenshots/info-reply-light-desktop.png)
+![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-reply-light-desktop.png)
 
 *The end of an answer and the message box where you ask your next question.*
 

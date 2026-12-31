@@ -1,1 +1,0 @@
-**A stopped chat says Stopping until its work has really ended.** Before, the page said **Stopped** at once, while Delete could still be refused. Now the chat shows **Stopping**, also after a reload, and the menu says why Delete has to wait. Once the chat shows **Stopped**, it can be deleted.
