@@ -418,6 +418,9 @@
       const schedule = scheduleOfChat(id);
       if (schedule) { openEditor(schedule, { chat_id: id }); return; }
       const task = (await api(`tasks/${encodeURIComponent(id)}`)).task;
+      // The run log keeps only the newest runs; the chat itself keeps the ID of the schedule that opened it.
+      const origin = latest.schedules.find((item) => item.id === task.schedule_id);
+      if (origin) { openEditor(origin, { chat_id: id }); return; }
       const first = (task.turns || [])[0];
       openEditor(null, { chat_id: id, name: (task.title || "Untitled chat").slice(0, 80), prompt: first?.message || "" });
     } catch (error) { showError(error); }

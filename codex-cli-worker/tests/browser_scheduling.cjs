@@ -194,6 +194,30 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // A pinned chat whose run has left the run list (it keeps five for each schedule) still finds the schedule that
+      // opened it. A schedule made from the chat comes first, and a deleted schedule gives a new one.
+      const logged=runs, oldRunUrl=`**/tasks/${chatId}`;
+      const oldRun=await page.evaluate(async id=>(await api(`tasks/${id}`)).task,chatId);
+      await page.route(oldRunUrl, route=>route.request().method()==='GET'
+        ? route.fulfill({json:{ok:true,task:{...oldRun,pinned:true,task_source:'schedule',schedule_id:'sample'}}}) : route.fallback());
+      runs=[1,2,3,4,5].map(day=>({created:TODAY_7-day*86400,status:'completed',task_id:`newer-run-${day}`,schedule_id:'sample',error:''}));
+      const origin={...base,chat_id:'',spec:{kind:'cron',expression:'0 7 * * *'}};
+      for (const [label,listed,id] of [
+        ['its schedule is listed',[origin],'sample'],
+        ['another schedule was made from the chat',[origin,{...origin,id:'own',chat_id:chatId}],'own'],
+        ['its schedule was deleted',[],''],
+        ['its schedule was deleted and another is listed',[{...origin,id:'unrelated'}],''],
+      ]) {
+        schedules=listed; edits=0; created=undefined;
+        await openFromTitle();
+        assert.equal(await page.locator('#schedule-id').inputValue(),id,label);
+        assert.equal(await page.locator('#schedule-title').textContent(),id?'Edit schedule':'Schedule this chat',label);
+        await done();
+        assert.deepEqual([edits,created?.chat_id],id?[1,undefined]:[0,chatId],label);
+      }
+      await page.unroute(oldRunUrl);
+      runs=logged;
+
       // The line under "When?" promises a next run only for a schedule that is on, also right after the button.
       const line=()=>page.locator('#schedule-next').textContent();
       const runsNext=/^Next run/, afterSave=/after you save/i;
