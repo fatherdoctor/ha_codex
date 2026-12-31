@@ -376,6 +376,7 @@ class AppServerSession(SessionCards):
                 self._write({"id": request_id, "result": result})
             except (OSError, ValueError):
                 record["status"] = "expired"
+                record.pop("answer", None)
                 self.fail("Could not deliver the permission decision. The exchange was stopped.")
                 raise OSError(self.error) from None
             finally:

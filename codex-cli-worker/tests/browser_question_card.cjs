@@ -18,6 +18,7 @@ const CASES = [
   { name: "redraw while typing", message: FORM, check: redraw },
   { name: "markup, then declined", message: FORM, check: decline },
   { name: "stopped", message: FORM, check: stop },
+  { name: "undelivered answer", message: FORM, check: undelivered },
   { name: "link", message: LINK, check: openLink, picture: "question-link.png" },
   { name: "command", message: COMMAND, check: command },
 ];
@@ -112,6 +113,72 @@ async function decline(page, card, label) {
 async function stop(page, card, label) {
   await page.locator("#cancel").click();
   await closedLine(page, `Expired: ${FORM_LINE}`, label);
+}
+
+/** An expired or declined form shows no answer values, even when an older saved record still holds them. */
+async function undelivered(page, card, label) {
+  const id = await page.evaluate(() => state.id);
+  const approvalRoute = `**/preview/tasks/${id}/approvals/*`;
+  const taskRoute = `**/preview/tasks/${id}`;
+  let cancelStatus = 0;
+  await card.getByLabel("Room").fill("Kitchen");
+  await card.getByLabel("Color").selectOption({ label: "Cold white" });
+  await card.getByLabel("Only at night").check();
+  await page.route(approvalRoute, async (route) => {
+    cancelStatus = (await page.request.post(`${PAGE}tasks/${id}/cancel`)).status();
+    await route.fulfill({
+      status: 503,
+      json: { ok: false, error: "Could not deliver the decision. The exchange was stopped." },
+    });
+  });
+  try {
+    await press(card, "Send answer");
+    await page.locator("#error").waitFor();
+    assert.match(await page.locator("#error").textContent(), /deliver/i, label);
+    await page.waitForFunction(() => !state.busy);
+    assert.equal(cancelStatus, 200, `${label}: cancel succeeded`);
+  } finally {
+    await page.unroute(approvalRoute);
+  }
+  const checkHidden = async (expectedSummary, note) => {
+    await closedLine(page, expectedSummary, note);
+    const details = page.locator("details.question-card");
+    if (!(await details.evaluate((node) => node.open))) await details.locator("summary").click();
+    const shown = await details.innerText();
+    assert.ok(shown.includes(FORM_LINE), `${note}: keeps the question text`);
+    for (const text of ["Room: Kitchen", "Color: Cold white", "Only at night: Yes", "Kitchen", "Cold white"])
+      assert.ok(!shown.includes(text), `${note}: must not show ${text}`);
+    await checkWidth(page, `${note}, open`);
+  };
+  await checkHidden(`Expired: ${FORM_LINE}`, `${label}, undelivered`);
+
+  // Older saved records from before the fix can still carry an answer object on a non-answered form.
+  const staleAnswer = { room: "Kitchen", color: "cold", quiet: true };
+  let staleStatus = "expired";
+  await page.route(taskRoute, async (route) => {
+    try {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const list of [body.task?.approvals, body.task?.turns?.at(-1)?.approvals]) {
+        if (list?.[0]) {
+          list[0].status = staleStatus;
+          list[0].answer = staleAnswer;
+        }
+      }
+      await route.fulfill({ response, json: body });
+    } catch (error) {
+      if (!/disposed|has been closed/.test(error.message)) throw error;
+    }
+  });
+  try {
+    for (const [status, heading] of [["expired", "Expired"], ["denied", "Declined"], ["pending", "Expired"]]) {
+      staleStatus = status;
+      await page.evaluate(() => fetchSelected(true));
+      await checkHidden(`${heading}: ${FORM_LINE}`, `${label}, old ${status} record`);
+    }
+  } finally {
+    await page.unroute(taskRoute);
+  }
 }
 
 /** The link opens exactly its address and answers once; while the page is busy, or for another chat, it does nothing. */

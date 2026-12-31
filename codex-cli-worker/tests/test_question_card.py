@@ -291,6 +291,35 @@ class QuestionCardTests(unittest.TestCase):
                     self.decide("answer", GOOD)
         self.assertFalse(any((message.get("result") or {}).get("action") for message in self.writer.messages()))
 
+    def test_a_broken_write_expires_the_answer_and_clears_its_values(self):
+        """A write that breaks after the first save expires the card without keeping the answer values."""
+        cases = {
+            "os error on form": (question_params(), GOOD, OSError("broken pipe")),
+            "value error on form": (question_params(), GOOD, ValueError("closed stream")),
+            "os error on link": (link_params(), None, OSError("broken pipe")),
+        }
+        for name, (params, content, error) in cases.items():
+            with self.subTest(name):
+                test_tool_card.ToolCardTests.setUp(self)
+                self.send(params)
+                approval_id = self.record()["approval_id"]
+                saves_before = len(self.saved)
+                with patch.object(self.writer, "write", side_effect=error), self.assertRaises(OSError) as failed:
+                    self.decide("answer", content)
+                self.assertEqual(len(self.saved), saves_before + 2)
+                self.assertEqual(self.saved[-2][-1]["status"], "allowed")
+                self.assertEqual(str(failed.exception), self.session.error)
+                self.assertIn("deliver", self.session.error.lower())
+                record = self.record()
+                self.assertEqual(record["status"], "expired")
+                self.assertNotIn("answer", record)
+                self.assertNotIn(GOOD["room"], json.dumps(record))
+                self.assertFalse(self.session.waiting_for_user())
+                self.assertTrue(self.session.finished.is_set())
+                self.assertFalse(any("result" in message for message in self.writer.messages()))
+                with self.assertRaises(LookupError):
+                    self.session.decide(approval_id, "answer", content=content)
+
 
 class QuestionRouteTests(unittest.TestCase):
     """The route hands an answer to the session, and the notification names a question."""
@@ -331,6 +360,18 @@ class QuestionRouteTests(unittest.TestCase):
             server.notify_permission("task", self.saved(), threading.Event())
         self.assertIn("a question", notify.call_args.args[1])
         self.assertNotIn("a command", notify.call_args.args[1])
+
+    def test_a_broken_write_returns_error_clears_the_saved_answer_and_refuses_retry(self):
+        good = {"decision": "answer", "turn_id": "worker-turn", "content": GOOD}
+        with patch.object(self.writer, "write", side_effect=OSError("broken pipe")), redirect_stdout(io.StringIO()):
+            failed = self.answer(good)
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn("deliver", failed.get_json()["error"].lower())
+        saved = self.saved()
+        self.assertEqual(saved["status"], "expired")
+        self.assertNotIn("answer", saved)
+        self.assertNotIn(GOOD["room"], json.dumps(saved))
+        self.assertEqual(self.answer(good).status_code, 409)
 
 
 class FullAccessQuestionTests(unittest.TestCase):
