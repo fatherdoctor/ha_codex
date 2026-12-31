@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from test_approvals import Transport  # first: it sets the import path, and brings the transport of both files
 import approvals
-from approvals import AppServerSession, COMMAND_APPROVAL
+from approvals import AppServerSession, COMMAND_APPROVAL, STEER_NO_ANSWER
 
 
 class SharedConnectionTests(unittest.TestCase):
@@ -369,15 +369,14 @@ class SteerTests(unittest.TestCase):
         with self.assertRaises(ValueError): session.steer("late")  # Codex refused the turn, so nothing is sent silently.
         self.assertEqual([item.get("method") for item in writer.messages()], ["turn/start"])
 
-    def test_an_empty_text_or_a_lost_write_never_reaches_the_turn(self):
-        """The guard refuses an empty text before the write; a write that fails is a refusal, and the turn goes on."""
+    def test_empty_text_is_refused_and_a_write_error_leaves_delivery_unconfirmed(self):
         for text in ("", "   ", "\t\n"):
             with self.subTest(text=repr(text)):
                 with self.assertRaises(ValueError): self.session.steer(text)
         with patch.object(self.session, "_write", side_effect=OSError("stdin closed")):
             lost = self.session.steer("One more thing")
-        self.assertEqual(lost, {"error": {"code": -32000, "message": "stdin closed"}})
-        self.assertEqual(self.steers(), [], "no text may reach the turn")
+        self.assertEqual(lost, {"error": {"code": -32000, "message": STEER_NO_ANSWER}})
+        self.assertEqual(self.steers(), [])
         self.assertEqual((self.session.error, self.session.turn_running), ("", True))
 
     def test_a_late_reply_a_stop_and_a_lost_connection_never_block_the_shared_reader(self):
