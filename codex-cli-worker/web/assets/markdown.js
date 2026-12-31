@@ -133,6 +133,8 @@ function markdownLinkLabel(token) {
   let label = "";
   for (const part of token.tokens || []) {
     if (["text", "escape", "codespan", "inlineMath"].includes(part.type)) label += part.text ?? "";
+    // The only HTML token this parser accepts is a line break.
+    else if (part.type === "br" || part.type === "html") label += " ";
     else if (part.tokens) label += markdownLinkLabel(part);
   }
   return label.trim();

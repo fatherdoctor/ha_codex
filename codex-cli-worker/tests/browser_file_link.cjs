@@ -23,9 +23,8 @@ const REPORTS = [
 
 /**
  * Load the real page scripts that draw a download card in a small stubbed page (node:vm), without a
- * browser, a fixture or Playwright: marked stands in for the vendor parser, which the card code never
- * calls, and elements are plain objects. The scripts load in the order the card code needs, not the
- * page's: chat-core.js before chat-thread.js, so fileCard and chatFileLinks see textNode and
+ * browser, a fixture or Playwright. Use the bundled parser and plain objects as elements.
+ * Load the scripts in the order the card code needs, starting with chat-core.js before chat-thread.js, so fileCard and chatFileLinks see textNode and
  * offerAppSave and the load-time poll() registration sees poll; then chat-thread.js; then markdown.js,
  * with the __card export appended after all three. Returns the functions the browser check reaches
  * through the page.
@@ -78,13 +77,13 @@ function loadCardCode() {
     clearTimeout,
     AbortController,
     fetch: () => new Promise(() => {}),
-    marked: { Marked: function () { this.use = () => {}; } },
+    marked: require(path.join(assets, "vendor", "marked.umd.js")),
   });
   const load = (name, extra = "") =>
     vm.runInContext(fs.readFileSync(path.join(assets, name), "utf8") + extra, context, { filename: name });
   load("chat-core.js");
   load("chat-thread.js");
-  load("markdown.js", "\n;globalThis.__card = { fileCard, chatFileLinks, markdownLinkLabel, markdownFileCard };");
+  load("markdown.js", "\n;globalThis.__card = { fileCard, chatFileLinks, markdownLinkLabel, markdownFileCard, renderMarkdown };");
   return context.__card;
 }
 
@@ -98,7 +97,7 @@ function loadCardCode() {
  * taken out or turned around.
  */
 function checkCardsInNode() {
-  const { fileCard, chatFileLinks, markdownLinkLabel, markdownFileCard } = loadCardCode();
+  const { fileCard, chatFileLinks, markdownLinkLabel, markdownFileCard, renderMarkdown } = loadCardCode();
   // 1. The words a link or an image writes for itself: the text of a link's label, an image's alt text.
   assert.equal(markdownLinkLabel({ type: "link", tokens: [{ type: "text", text: "The 2024 report" }] }),
     "The 2024 report");
@@ -124,6 +123,10 @@ function checkCardsInNode() {
     { path: "2025/other.xlsx", size: 5 },
   ] } };
   const links = chatFileLinks(task);
+  for (const separator of ["\n", "<br>"]) {
+    const message = renderMarkdown(`[Park${separator}visits](/f/2025/other.xlsx)`, "message", links);
+    assert.match(message.children[0].children[0].textContent, /Park visits/);
+  }
   const card = links("/f/2024/park visits.xlsx", "The 2024 report");
   assert.equal(card.textContent, "The 2024 report · 2024/park visits.xlsx · 1 KB ↓");
   assert.equal(card.title, "The 2024 report");
