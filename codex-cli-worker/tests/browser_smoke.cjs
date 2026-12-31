@@ -250,9 +250,11 @@ async function checkPinStays(browser, errors) {
     for (let wait = 0; wait < 100 && (seen = await groupOfRow()) !== groupAtStart; wait++) await page.waitForTimeout(100);
     assert.equal(seen, groupAtStart, name);
     assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: start }], `${name}: the click did not send the choice the menu offered`);
-    // The worker holds the pin the click sent; that is what a fresh load reads from it. The row is past the first
-    // page now, so this reads the worker instead of the list.
-    assert.equal(await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id), start, `${name}: the pin did not stay`);
+    // Load all pages again and check the saved pin puts the row in the expected group.
+    await page.reload();
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
+    assert.equal(await groupOfRow(), groupAtStart, `${name}: the group changed after reload`);
   }
   // Leave the fixture as it was: the chat unpinned and under its seeded title.
   await fromSecondTab(`tasks/${id}/pin`, { pinned: false });
