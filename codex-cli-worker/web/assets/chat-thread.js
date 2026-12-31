@@ -227,12 +227,31 @@ function currentPageTurn() {
   return current ? !current.shared_source && current : turns.findLast(turn => !turn.shared_source);
 }
 
+const STEER_STATE_LABELS = {
+  reserved: "Delivering to the running turn…",
+  "delivered to the running turn": "Delivered to the running turn",
+  refused: "Not delivered to the running turn",
+  unconfirmed: "Delivery unconfirmed · not sent again",
+};
+/** Show texts submitted to a running turn in submission order beneath the original message, with delivery state. */
+function renderSteered(exchange, turn) {
+  for (const record of Array.isArray(turn.steered) ? turn.steered : []) {
+    if (!record || typeof record !== "object") continue;
+    const item = textNode("div", "", "steered-entry");
+    if (record.submission_id) item.dataset.submissionId = record.submission_id;
+    item.dataset.steerState = record.state || "";
+    const cls = record.state === "delivered to the running turn" ? "message user steered" : "message user queued steered";
+    if (record.text) item.append(renderMarkdown(record.text, cls));
+    item.append(textNode("p", STEER_STATE_LABELS[record.state] || String(record.state || ""), "turn-meta steer-state"));
+    exchange.append(item);
+  }
+}
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
   const queued = task.queued_message || null;
-  if (state.edit && state.edit.id !== queued?.queue_id) state.edit = null;
+  if (state.edit && (state.edit.id !== queued?.queue_id || queued?.steer)) state.edit = null;
   $("chat-title").textContent = task.title || "Untitled chat";
   showRetentionWarning(task.deletion_warning);
   $("chat-status").textContent = task.status === "in_queue"
@@ -241,12 +260,12 @@ function renderTask(force = false) {
   const signature = JSON.stringify([
     task.turns, task.task_source, task.history_incomplete, task.shared_history_gap, task.status, task.phone_holds_chat,
     task.chat_files?.complete,
-    queued && [queued.queue_id, queued.message, queued.prompt_attachments],
+    queued && [queued.queue_id, queued.message, queued.prompt_attachments, queued.revision, queued.steer],
     state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
   // Keep the old signature while a selection holds the draw, but refresh controls and polling.
   if (!force && (signature === state.signature || holdDrawing())) {
-    const note = queued && $("queued-note");
+    const note = queued && !queued.steer && $("queued-note");
     if (note && note.textContent !== queueNote() && !holdDrawing()) note.textContent = queueNote();
     controls();
     ensureActivity();
@@ -288,6 +307,7 @@ function renderTask(force = false) {
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
     for (const input of turn.shared_inputs || []) exchange.append(renderMarkdown(input.text, "message user"));
@@ -794,9 +814,14 @@ function renderStoppedEarly(turn) {
 }
 /** Show a message that waits in the queue: outlined, so it reads as not sent yet, with controls to edit or remove it. */
 function renderQueued(area, taskId, entry) {
+  const steerState = entry.steer?.state || "";
   const exchange = textNode("section", "", "exchange queued");
+  if (steerState) exchange.dataset.steerState = steerState;
   const label = textNode("p", "", "queued-label");
-  label.append(queueIcon(), textNode("span", "In queue · not sent yet"));
+  const labelText = steerState === "reserved" ? "Delivering to the running turn…"
+    : steerState === "unconfirmed" ? "Delivery unconfirmed · held out of auto-send"
+      : "In queue · not sent yet";
+  label.append(queueIcon(), textNode("span", labelText));
   exchange.append(label);
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
@@ -853,12 +878,52 @@ function renderQueued(area, taskId, entry) {
   } else {
     // A message with only files has no bubble: its pictures and file names above say what waits.
     if (entry.message) exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
-    const note = textNode("span", queueNote(), "queued-note");
+    const noteText = steerState === "reserved" ? "Waiting for Codex to confirm delivery."
+      : steerState === "unconfirmed" ? "Out of auto-send until resolved. Remove it or move it to the message box."
+        : queueNote();
+    const note = textNode("span", noteText, "queued-note");
     note.id = "queued-note";
     actions.append(note);
-    button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
-    button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    if (steerState === "unconfirmed") {
+      button("Move to box", "subtle", () => moveUnconfirmedToBox(entry)).id = "queued-move-box";
+      button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    } else if (steerState !== "reserved") {
+      if (canSteerQueued(state.task, entry))
+        button("Add to running turn", "subtle", () => steerQueued(taskId, entry)).id = "queued-steer";
+      button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
+      button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    }
   }
+}
+function canSteerQueued(task, entry) {
+  const turn = currentPageTurn();
+  if (!task || task.status !== "running" || !turn || turn.command || entry.steer) return false;
+  if (!entry.message?.trim() || entry.prompt_attachments?.length || entry.command || entry.answers_turn_id) return false;
+  const turnMode = turn.permission_mode || task.permission_mode || "default";
+  if ((entry.permission_mode || turnMode) !== turnMode) return false;
+  const a = task.chat_settings || NO_SELECTION, b = entry.chat_settings || NO_SELECTION;
+  return ["model", "reasoning_effort", "fast"].every((field) => (a[field] ?? null) === (b[field] ?? null));
+}
+async function steerQueued(taskId, entry) {
+  const turn = currentPageTurn();
+  if (!turn?.turn_id || state.busy) return;
+  const data = await submitSteer(taskId, turn.turn_id, { queue_id: entry.queue_id, revision: entry.revision ?? 0 });
+  if (data?.state === "refused") showError("Could not deliver the message to the running turn; it is back in the queue.");
+  await reloadQueue();
+}
+async function moveUnconfirmedToBox(entry) {
+  if (removing) return;
+  const text = String(entry.message || "");
+  removing = true;
+  showError(null);
+  try {
+    await api(`queue/${encodeURIComponent(entry.queue_id)}`, undefined, "DELETE");
+    if (text) returnMessage(entry.task_id, text);
+  } catch (error) {
+    showError(error);
+  }
+  await reloadQueue();
+  removing = false;
 }
 /** Open the editor for a waiting message, starting from its current text. */
 function startEdit(entry) {

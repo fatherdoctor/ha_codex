@@ -21,6 +21,7 @@ import policy as protected_policy
 import remote_host
 import task_store
 from approvals import COMPACT_REQUEST
+from message_queue import STEER_DELIVERED
 from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
 from worker_constants import (
@@ -841,6 +842,17 @@ class SharedChatTurns:
                     if current is owned:
                         break
                 if not owned.get("joined_remote_turn"):
+                    steered_texts = [self.redact(str(r.get("text") or "").strip())
+                                     for r in task_store.steer_records(owned) if r.get("state") == STEER_DELIVERED]
+                    if steered_texts:
+                        filtered = []
+                        for item in inputs:
+                            text = item["text"].strip()
+                            if text in steered_texts:
+                                steered_texts.remove(text)
+                            else:
+                                filtered.append(item)
+                        inputs = filtered
                     owned["shared_inputs"] = inputs
                     if answers and row["status"] == "completed" and owned.get("status") == "failed" and (
                         owned.get("summary") in LOST_TURN_SUMMARIES

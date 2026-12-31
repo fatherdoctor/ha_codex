@@ -1221,8 +1221,6 @@ enqueue_message = message_queue_engine.enqueue_message
 sync_message_queue = message_queue_engine.sync_message_queue
 start_queued_message = message_queue_engine.start_queued_message
 start_next_queued = message_queue_engine.start_next_queued
-steer_submission = message_queue_engine.steer_submission
-queued_message_missing = message_queue_engine.queued_message_missing_locked
 
 
 # The mailbox is gone. The integration's unread-mail sensor still reads this key from /status, so it stays as
@@ -1365,17 +1363,10 @@ continue_task_request = chat_routes_parts_engine.continue_task_request
 
 # Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
 chat_routes_engine = ChatRoutes(
-    shared_turns=shared_chat_turns,
-    paths=paths,
-    state=state,
-    require_auth=lambda: require_auth,
-    helper_tracker=lambda: helper_tracker,
-    share_max_lines=lambda: SHARE_MAX_LINES,
-    decisions=lambda: DECISIONS,
-    approval_gone=lambda: APPROVAL_GONE,
-    os_module=lambda: os,
-    shutil_module=lambda: shutil,
-    time_module=lambda: time,
+    shared_turns=shared_chat_turns, paths=paths, state=state,
+    require_auth=lambda: require_auth, helper_tracker=lambda: helper_tracker,
+    share_max_lines=lambda: SHARE_MAX_LINES, decisions=lambda: DECISIONS, approval_gone=lambda: APPROVAL_GONE,
+    os_module=lambda: os, shutil_module=lambda: shutil, time_module=lambda: time,
     reap_approval_process=lambda proc: reap_approval_process(proc),
     terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
     retention_context=lambda: retention_context(),
@@ -1446,8 +1437,7 @@ chat_routes_engine = ChatRoutes(
     utc_now=lambda: utc_now(),
     save_message_queue=lambda: save_message_queue(),
     discard_queued_files=lambda entry: discard_queued_files(entry),
-    steer_submission=lambda task_id: steer_submission(task_id),
-    queued_message_missing=lambda: queued_message_missing(),
+    steer_submission=lambda task_id: message_queue_engine.steer_submission(task_id),
 )
 list_tasks = chat_routes_engine.list_tasks
 chat_options = chat_routes_engine.chat_options

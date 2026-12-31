@@ -327,25 +327,68 @@ class SteerDeliveryTests(QueueCase, unittest.TestCase):
         # The queue is untouched: the waiting message still holds its place, in order.
         self.assertEqual([item["queue_id"] for item in server.state.message_queue], [entry["queue_id"]])
 
-    def test_a_delivered_waiting_message_is_consumed_and_its_files_removed(self):
-        """A steer that consumes a waiting message takes the entry out of the queue for good, and removes its files."""
+    def test_a_delivered_waiting_message_is_consumed(self):
+        """A steer that consumes a waiting message takes the entry out of the queue for good."""
         session = SteerSession()
         chat, turn_id = self.running_chat(session)
-        entry = self.waiting_message(chat, attachments=[{"name": "shot.png", "data": PNG}])
-        record, = entry["prompt_attachments"]
-        stored_file = server.paths.attachments_root / chat / record["path"]
-        self.assertTrue(stored_file.is_file())
+        entry = self.waiting_message(chat)
         response = self.steer(chat, turn_id, "sub-1", queue_id=entry["queue_id"], revision=0)
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         self.assertEqual(response.json["state"], "delivered to the running turn")
         self.assertEqual(response.json["queue_id"], entry["queue_id"])
         self.assertEqual(session.replies, ["Waiting message"])
-        # The entry is consumed, and its files go with it.
         self.assertEqual(server.state.message_queue, [])
         self.assertEqual(json.loads(server.paths.message_queue_file.read_text(encoding="utf-8")), [])
-        self.assertFalse(stored_file.exists())
         turn = server.state.tasks[chat]["turns"][0]
         self.assertEqual(task_store.steer_records(turn)[0]["queue_id"], entry["queue_id"])
+
+    def test_blocked_inputs_are_refused_without_touching_the_queue(self):
+        """Attachments, commands, question answers, and mismatched settings cannot be steered into a running turn."""
+        cases = (
+            ("queued attachment", {"message": "With photo", "attachments": [{"name": "shot.png", "data": PNG}]}, {}),
+            ("queued command", {"message": "/compact", "command": "compact"}, {}),
+            ("queued permission mode change", {"message": "Read only next", "permission_mode": "read-only"}, {}),
+            ("queued model change", {"message": "Other model", "chat_settings": {"model": "gpt-6-astra"}}, {}),
+            ("queued question answer", {"message": "Answer"}, {"answers_turn_id": "a" * 32}),
+            ("direct attachment", None, {"text": "Look", "attachments": [{"name": "shot.png", "data": PNG}]}),
+            ("direct command", None, {"text": "/compact", "command": "compact"}),
+            ("direct choice", None, {"text": "Yes", "choice": 0}),
+            ("running command turn", None, {"text": "More", "running_command": "compact"}),
+        )
+        for label, queued_body, extra in cases:
+            with self.subTest(case=label):
+                server.state.tasks.clear()
+                server.state.active_task_runners.clear()
+                server.state.message_queue.clear()
+                session = SteerSession()
+                chat, turn_id = self.running_chat(session)
+                if "running_command" in extra:
+                    server.state.tasks[chat]["turns"][0]["command"] = extra["running_command"]
+                    response = self.steer(chat, turn_id, "sub-1", text=extra["text"])
+                elif queued_body is not None:
+                    if queued_body.get("command"):
+                        # Queue directly when a command is not allowed on a fresh chat without a session.
+                        entry = self.waiting_message(chat, message=queued_body["message"])
+                        entry["command"] = queued_body["command"]
+                    else:
+                        queued = self.post(f"/tasks/{chat}/continue", {**queued_body, "queue": True})
+                        self.assertEqual(queued.status_code, 202, queued.get_data(as_text=True))
+                        entry, = [item for item in server.state.message_queue if item["task_id"] == chat]
+                    if "answers_turn_id" in extra:
+                        entry["answers_turn_id"] = extra["answers_turn_id"]
+                    stored_files = [server.paths.attachments_root / chat / item["path"]
+                                    for item in entry.get("prompt_attachments") or []]
+                    response = self.steer(chat, turn_id, "sub-1", queue_id=entry["queue_id"], revision=0)
+                    self.assertEqual([item["queue_id"] for item in server.state.message_queue], [entry["queue_id"]])
+                    self.assertNotIn("steer", entry)
+                    for stored in stored_files:
+                        self.assertTrue(stored.is_file())
+                else:
+                    response = self.steer(chat, turn_id, "sub-1", **extra)
+                self.assertEqual(response.status_code, 409, response.get_data(as_text=True))
+                self.assertFalse(response.json["ok"])
+                self.assertEqual(session.replies, [])
+                self.assertEqual(task_store.steer_records(server.state.tasks[chat]["turns"][0]), [])
 
     def test_a_repeated_submission_gives_the_outcome_back_and_writes_nothing(self):
         """A second click on the same submission gets the recorded outcome and writes no second record."""
@@ -362,6 +405,11 @@ class SteerDeliveryTests(QueueCase, unittest.TestCase):
         self.assertEqual(session.replies, ["One more thing"])  # The wait for Codex happened once.
         self.assertEqual(server.state.tasks[chat], before)
         self.assertEqual((server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8"), stored)
+        # Even after the turn completes (for example, after a reconnect), the same submission still returns its outcome.
+        self.finish(chat)
+        after_end = self.steer(chat, turn_id, "sub-1", text="One more thing")
+        self.assertEqual((after_end.status_code, after_end.json["state"]), (200, "refused"))
+        self.assertEqual(session.replies, ["One more thing"])
 
     def test_a_duplicate_click_waits_for_the_first_request(self):
         """Two clicks on one submission while the first still waits for Codex: both get the one outcome, and the
@@ -569,6 +617,11 @@ class SteerDeliveryTests(QueueCase, unittest.TestCase):
         self.assertEqual(restored["queue_id"], entry["queue_id"])
         self.assertEqual(restored["steer"]["state"], "unconfirmed")
         self.assertEqual(task_store.steer_records(server.state.tasks[chat]["turns"][0])[0]["state"], "unconfirmed")
+        saved = json.loads((server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual(task_store.steer_records(saved["turns"][0])[0]["state"], "unconfirmed")
+        # A repeated submission after restart returns the reconciled unconfirmed state without writing again.
+        again = self.steer(chat, turn_id, "sub-1", queue_id=entry["queue_id"], revision=0)
+        self.assertEqual((again.status_code, again.json["state"]), (200, "unconfirmed"))
         # The reconciled entry is out of auto-send until a person resolves it.
         server.start_next_queued()
         self.runner.assert_not_called()

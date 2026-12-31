@@ -117,7 +117,6 @@ class ChatRoutes:
         save_message_queue: Callable[[], None],
         discard_queued_files: Callable[[dict[str, Any]], None],
         steer_submission: Callable[[str], Response],
-        queued_message_missing: Callable[[], Response],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -202,7 +201,6 @@ class ChatRoutes:
         self._save_message_queue = save_message_queue
         self._discard_queued_files = discard_queued_files
         self._steer_submission = steer_submission
-        self._queued_message_missing = queued_message_missing
 
     def register(self, app: Any) -> None:
         """Register the chat, task, file, share, helper-stop, approval, and queue routes on app."""
@@ -863,7 +861,11 @@ class ChatRoutes:
 
     def _queued_message_missing_locked(self) -> Response:
         """Answer for a message that is not in the queue: it is gone, or the stored queue could not be read."""
-        return self._queued_message_missing()
+        try:
+            self._queue_payload_locked()
+        except OSError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 503
+        return jsonify({"ok": False, "error": worker_constants.QUEUED_MESSAGE_GONE}), 404
 
     def edit_queued_message(self, queue_id: str) -> Response:
         """Replace the text of a message that is still waiting in the queue."""
@@ -909,7 +911,7 @@ class ChatRoutes:
                 # A reservation is out of removal while its delivery is being settled.
                 return jsonify({"ok": False, "error": STEER_ALREADY_DELIVERING}), 409
             # An unconfirmed reservation is the person's to resolve: removing the message ends its wait.
-            entry =self._state.message_queue.pop(index)
+            entry = self._state.message_queue.pop(index)
             try:
                 self._save_message_queue()
             except OSError:
