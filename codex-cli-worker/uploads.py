@@ -104,6 +104,20 @@ def cleanup_attachments(paths: WorkerPaths, now: float | None = None) -> int:
     return removed
 
 
+def attachment_base(
+    paths: WorkerPaths, task_dir: Callable[[str], Path], task_id: str, attachment: dict[str, Any],
+) -> Path:
+    """Return the folder an attachment record's relative path starts from.
+
+    task_dir is called only for a record without a store, which an older version kept in the task's folder.
+    """
+    if attachment.get("store") == "data":
+        return paths.attachments_root / task_id
+    if attachment.get("store") == "media":
+        return media_files.files_root(paths.codex_workdir)
+    return task_dir(task_id)
+
+
 class Uploads:
     """The attachment storage of the worker: where an attachment lives, what its record says, and when it goes."""
 
@@ -135,12 +149,8 @@ class Uploads:
         return self._paths.attachments_root / task_id / turn_id
 
     def attachment_base(self, task_id: str, attachment: dict[str, Any]) -> Path:
-        """Return the folder an attachment record's relative path starts from."""
-        if attachment.get("store") == "data":
-            return self._paths.attachments_root / task_id
-        if attachment.get("store") == "media":
-            return media_files.files_root(self._paths.codex_workdir)
-        return self._store.task_dir(task_id)
+        """Return the folder an attachment record's relative path starts from (the plain function of this module)."""
+        return attachment_base(self._paths, self._store.task_dir, task_id, attachment)
 
     def generated_images_dir(self, session_id: str) -> Path:
         """Codex saves built-in image generation output here by default."""

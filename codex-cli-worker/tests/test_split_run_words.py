@@ -1,5 +1,5 @@
-"""The split of the run words: run_words.py never imports server, and every name a test replaces on server
-reaches the moved code at the moment of the call.
+"""The split of the run words: run_words.py never imports server, and every name a test replaces reaches the moved
+code at the moment of the call, on server or where the name stands now.
 """
 from __future__ import annotations
 
@@ -10,9 +10,12 @@ import unittest
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import media_files  # noqa: E402
+import task_records  # noqa: E402
+import uploads  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -72,7 +75,7 @@ class MovedNameTests(unittest.TestCase):
 
 
 class ReplacedNameTests(unittest.TestCase):
-    """Replaced server names take effect in run_words at the moment of the call."""
+    """Replaced names of server and of the run-words instance take effect in run_words at the moment of the call."""
 
     def test_replaced_server_names_reach_run_words(self):
         value = uuid.uuid4().hex
@@ -96,9 +99,10 @@ class ReplacedNameTests(unittest.TestCase):
                 self.assertIn(str(agents_file), server.owner_instructions_note())
 
             with ExitStack() as stack:
-                stack.enter_context(patch.object(server, "backup_instructions", lambda _dir: f"backup-{value}"))
-                stack.enter_context(patch.object(server, "attached_image_note", lambda _tid: f"attach-{value}"))
-                stack.enter_context(patch.object(server, "build_page_instructions", lambda: f"rules-{value}"))
+                engine = server.run_words_engine
+                stack.enter_context(patch.object(engine, "backup_instructions", lambda _dir: f"backup-{value}"))
+                stack.enter_context(patch.object(engine, "attached_image_note", lambda _tid: f"attach-{value}"))
+                stack.enter_context(patch.object(engine, "build_page_instructions", lambda: f"rules-{value}"))
                 info = server.exchange_info(f"task-{value}", root / "b", include_rules=True, permissions="read")
             self.assertEqual(info["backups"], f"backup-{value}")
             self.assertEqual(info["attachments"], f"attach-{value}")
@@ -109,7 +113,7 @@ class ReplacedNameTests(unittest.TestCase):
                 stack.enter_context(patch.object(server.state, "exchange_info_cache", cache))
                 stack.enter_context(
                     patch.object(
-                        server,
+                        server.run_words_engine,
                         "exchange_info",
                         lambda tid, bdir, include_rules=False, permissions="": {
                             "task_id": tid,
@@ -122,6 +126,64 @@ class ReplacedNameTests(unittest.TestCase):
                 self.assertIn(f"task-{value}", cache)
                 server.clear_exchange_info_cache(f"task-{value}")
                 self.assertNotIn(f"task-{value}", cache)
+
+
+class DirectCallTests(unittest.TestCase):
+    """RunWords reaches the plain helpers of task_records and uploads, and the store, at the moment of the call."""
+
+    def test_replaced_helpers_and_store_reach_run_words(self):
+        value = uuid.uuid4().hex
+        task_id = f"task-{value}"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            document = root / "notes.txt"
+            document.write_text("hello", encoding="utf-8")
+            turn = {"prompt_attachments": [{"kind": "file", "path": document.name}]}
+            cases = (
+                # label, the module, the helper, its replacement, the call, the text its answer holds
+                ("the files folder", task_records, "chat_files_dir", lambda _task_dir: root,
+                 lambda: server.chat_files_note(task_id), f"{root}/"),
+                ("the writable root", task_records, "private_writable_root", lambda folder, _task_root: [str(folder)],
+                 lambda: server.chat_files_note(task_id), f"{root / task_id}/"),
+                ("the attachment folder", uploads, "attachment_base", lambda *_args: root,
+                 lambda: server._document_attachment_note(task_id, turn), str(document)),
+            )
+            for label, module, name, replacement, read, expected in cases:
+                with (self.subTest(case=label), patch.object(server, "task_root", return_value=root),
+                      patch.object(module, name, replacement)):
+                    self.assertIn(expected, read())
+
+        for notes, writes in ((None, []), ({}, [call(task_id, {"told_exchange_info": value}, touch=True)])):
+            with (self.subTest(read=notes is not None), patch.object(server.store, "update") as update,
+                  patch.object(server.ha_data, "exchange_info_read", return_value=notes)):
+                server.record_exchange_info_read(task_id, value)
+                self.assertEqual(update.call_args_list, writes)
+
+    def test_the_folders_are_read_only_when_they_are_needed(self):
+        """The task root is read only for a real folder, and the task's folder only for a record without a store."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            folder = root / "folder"
+            folder.mkdir()
+            link = root / "link"
+            link.symlink_to(folder, target_is_directory=True)
+            task_root = Mock(return_value=root)
+            for label, path, expected, reads in (("a link", link, [], 0), ("no folder", root / "gone", [], 0),
+                                                 ("a folder", folder, [str(folder)], 1)):
+                with self.subTest(case=label):
+                    task_root.reset_mock()
+                    self.assertEqual(task_records.private_writable_root(path, task_root), expected)
+                    self.assertEqual(task_root.call_count, reads)
+
+            task_dir = Mock(return_value=folder)
+            for record, expected, reads in (
+                    ({"store": "data"}, server.paths.attachments_root / "chat", 0),
+                    ({"store": "media"}, media_files.files_root(server.paths.codex_workdir), 0),
+                    ({}, folder, 1)):
+                with self.subTest(record=record):
+                    task_dir.reset_mock()
+                    self.assertEqual(uploads.attachment_base(server.paths, task_dir, "chat", record), expected)
+                    self.assertEqual(task_dir.call_count, reads)
 
 
 if __name__ == "__main__":

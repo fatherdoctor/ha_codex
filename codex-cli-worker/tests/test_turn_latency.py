@@ -112,7 +112,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
         recorded_sets: list[dict] = []
         keep_set = server.ha_data.set_exchange_info
         with (
-            patch.object(server, "exchange_info", wraps=server.exchange_info) as info_spy,
+            patch.object(server.run_words_engine, "exchange_info", wraps=server.exchange_info) as info_spy,
             patch.object(server.ha_data, "set_exchange_info",
                          side_effect=lambda tid, info: (recorded_sets.append(dict(info)), keep_set(tid, info))),
             patch.object(server.subprocess, "Popen",
@@ -137,7 +137,7 @@ class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
         # A second independent chat builds its own exchange_info once.
         other_id = self._create_chat("Check the kitchen light")
         with (
-            patch.object(server, "exchange_info", wraps=server.exchange_info) as other_spy,
+            patch.object(server.run_words_engine, "exchange_info", wraps=server.exchange_info) as other_spy,
             patch.object(server.subprocess, "Popen",
                          return_value=StubAppServer(OTHER_SESSION_ID, {"status": "completed", "summary": "Done"})),
         ):

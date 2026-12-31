@@ -785,25 +785,18 @@ If these tools are not available, ask your question or explain the failure in yo
 
 
 # The instructions, exchange info, and message texts (run_words.py). Each reader reads the name in server.py at the
-# moment of the call, so a test that replaces a name on server reaches the moved code too.
+# moment of the call. RunWords calls its own methods, the store, and the plain functions of task_records and uploads
+# directly, so a test replaces those on this instance, on the store, or in their module.
 run_words_engine = RunWords(
     paths=paths,
     state=state,
+    store=store,
     start_files=start_files_engine,
-    attachment_base=lambda task_id, attachment: attachment_base(task_id, attachment),
     old_config_root=lambda: OLD_CONFIG_ROOT,
     page_instructions_template=lambda: _PAGE_INSTRUCTIONS_TEMPLATE,
-    chat_files_dir=lambda task_id: chat_files_dir(task_id),
-    private_writable_root=lambda folder: private_writable_root(folder),
     ha_docs=lambda: ha_docs,
     github_service=lambda: github_service,
     ha_data=lambda: ha_data,
-    update_task=lambda task_id, **fields: update_task(task_id, **fields),
-    attached_image_note_fn=lambda task_id: attached_image_note(task_id),
-    backup_instructions_fn=lambda backup_dir: backup_instructions(backup_dir),
-    build_page_instructions_fn=lambda: build_page_instructions(),
-    exchange_info_fn=lambda task_id, backup_dir, include_rules=False, permissions="": exchange_info(
-        task_id, backup_dir, include_rules=include_rules, permissions=permissions),
 )
 _document_attachment_note = run_words_engine._document_attachment_note
 _image_attachment_note = run_words_engine._image_attachment_note

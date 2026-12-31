@@ -1,8 +1,8 @@
 """Task records, snapshots, chat files, active-chat state, and secret-backup guards.
 
 This module never imports server: TaskRecords calls its own methods directly, uses the module-level helpers
-for rollout lookup, file hash, log line, the turn's command, active task ids, and secret-backup guards, reads task
-turns through task_store.task_turns, and reads model settings through the worker's ModelSettings instance. The task store,
+for rollout lookup, file hash, log line, the turn's command, active task ids, secret-backup guards, the chat's files
+folder, and the private writable root, reads task turns through task_store.task_turns, and reads model settings through the worker's ModelSettings instance. The task store,
 redaction, clock, dismissal callback, start folder, and policy inputs are passed as readers, and the paths and
 state stay with the worker. The current exchange of a chat and whether it waits on its owner are plain
 functions of notices.py.
@@ -113,6 +113,23 @@ def drop_credential_backups(run_dir: Path) -> None:
                 path.unlink()
             except OSError:
                 pass
+
+
+def private_writable_root(folder: Path, task_root: Callable[[], Path]) -> list[str]:
+    """A folder of a chat under the app's private /data as an extra writable root for workspace-write.
+
+    Used for the exchange's backup folder and the chat's files folder, when the worker made them. Only that one
+    folder is opened for writing; the rest of /data stays read-only and its hidden files stay hidden (codex-bwrap
+    masks them after Codex's binds). task_root is read only for a real folder that is not a link.
+    """
+    if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(task_root().resolve()):
+        return []
+    return [str(folder)]
+
+
+def chat_files_dir(task_dir: Path) -> Path:
+    """Return the folder in a task's folder that holds the files Codex made for the person in this chat."""
+    return task_dir / CHAT_FILES_DIR
 
 
 class TaskRecords:
@@ -472,19 +489,12 @@ class TaskRecords:
         return folder
 
     def private_writable_root(self, folder: Path) -> list[str]:
-        """A folder of this chat under the app's private /data as an extra writable root for workspace-write.
-
-        Used for the exchange's backup folder and the chat's files folder, when the worker made them. Only that one
-        folder is opened for writing; the rest of /data stays read-only and its hidden files stay hidden (codex-bwrap
-        masks them after Codex's binds).
-        """
-        if folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(self._task_root().resolve()):
-            return []
-        return [str(folder)]
+        """A folder of this chat as an extra writable root for workspace-write (the plain function of this module)."""
+        return private_writable_root(folder, self._task_root)
 
     def chat_files_dir(self, task_id: str) -> Path:
         """Return the folder that holds the files Codex made for the person in this chat."""
-        return self.get_task_dir(task_id) / CHAT_FILES_DIR
+        return chat_files_dir(self.get_task_dir(task_id))
 
     def prepare_chat_files_dir(self, task_id: str) -> bool:
         """Create the chat's files folder before a message runs; False when it cannot be used."""
