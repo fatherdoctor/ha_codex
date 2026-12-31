@@ -1,0 +1,1 @@
+**Two files with one name are told apart on their download cards.** A card shows the file's path in the chat's files folder instead of its name when more than one listed file shares that name, so the cards never read alike. The downloaded file keeps its own name, and the words the link wrote for itself stay visible on the card.

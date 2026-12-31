@@ -1,0 +1,1 @@
+**A chat menu closes when another tab or device changes the chat's pin, so its pin action cannot undo that change.**

@@ -88,6 +88,9 @@ const menu = {
   id: null,
   trigger: null,
   point: null,
+  // The pin value the menu offered when it opened, the opposite of the chat's pin at that moment;
+  // the click sends this value, so an action the menu offered cannot undo a pin change since.
+  pinChoice: null,
   returnId: null,
   // The title row's button that opened the menu, for the focus after a dialog; null for a row's menu.
   returnButton: null,
@@ -137,6 +140,7 @@ function closeChatMenu(focus = false) {
   menu.id = null;
   menu.trigger = null;
   menu.point = null;
+  menu.pinChoice = null;
   for (const button of $("chat-list").querySelectorAll(
     '.row-menu[aria-expanded="true"]',
   ))
@@ -160,6 +164,7 @@ function openChatMenu(id, trigger, point = null) {
   menu.point = point;
   const panel = $("chat-menu");
   $("chat-menu-title").textContent = chat?.title || "New chat";
+  menu.pinChoice = !chat?.pinned;
   panel.querySelector('[data-action="pin"]').textContent = chat?.pinned
     ? "Unpin chat"
     : "Pin chat";
@@ -319,18 +324,19 @@ $("chat-menu").addEventListener("click", async (event) => {
   if (!button || button.disabled) return;
   const id = menu.id;
   const action = button.dataset.action;
+  const pinChoice = menu.pinChoice; // The choice the menu offered, read before the menu closes.
   menu.returnId = id;
   menu.returnButton = titleMenus.find((item) => item === menu.trigger) || null;
   closeChatMenu(action === "close" || action === "pin");
-  if (action === "pin") await togglePin(id);
+  if (action === "pin") await togglePin(id, pinChoice);
   else if (action === "rename") openRename(id);
   else if (action === "delete") openDelete(id);
   else if (action === "share") openShare(id);
   else if (action === "select") startSelecting(id);
   else document.dispatchEvent(new CustomEvent("thread-action", {detail: {action, id}}));
 });
-/** Pin or unpin a chat through the worker API and re-sort the list. */
-async function togglePin(id) {
+/** Send the pin value the menu offered for a chat, through the worker API, and re-sort the list. */
+async function togglePin(id, choice) {
   const chat = chatOf(id);
   if (!chat) return;
   // The sidebar's error line is out of sight while a phone shows the chat.
@@ -338,7 +344,7 @@ async function togglePin(id) {
   showFailure(null);
   try {
     const data = await api(`tasks/${encodeURIComponent(id)}/pin`, {
-      pinned: !chat.pinned,
+      pinned: choice,
     });
     chat.pinned = data.pinned;
     state.chats.sort(chatOrder);
