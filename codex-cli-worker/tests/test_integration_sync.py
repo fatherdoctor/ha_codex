@@ -216,18 +216,6 @@ class FailureTests(SyncTestCase):
         with patch.object(integration_sync.shutil, "copytree", side_effect=OSError(28, "No space left on device")):
             self.assert_old_folder_kept(self.sync())
 
-    def test_a_failed_swap_puts_the_old_folder_back(self):
-        """If the new folder cannot be renamed into place, the old folder is renamed back."""
-        real_rename = os.rename
-
-        def rename(src, dst):
-            if Path(src).name == "new":
-                raise OSError(13, "Permission denied")
-            return real_rename(src, dst)
-
-        with patch.object(integration_sync.os, "rename", side_effect=rename):
-            self.assert_old_folder_kept(self.sync())
-
     def test_leftover_folders_from_a_crash_are_replaced(self):
         """Folders left in the work folder by a start that stopped part way do not block the next sync."""
         for name in ("new", "old"):
@@ -374,6 +362,60 @@ class MainTests(SyncTestCase):
     def notices(self) -> list[str]:
         """Return the ids of the notifications shown."""
         return [p["notification_id"] for path, p in self.posts if path.endswith("persistent_notification/create")]
+
+    def test_a_failed_replacement_preserves_the_old_integration_until_retry(self):
+        real_rename = os.rename
+        for case, blocked in (
+            ("replacement only", {self.work / "new"}),
+            ("replacement and restore", {self.work / "new", self.work / "old"}),
+        ):
+            with self.subTest(case=case):
+                self.make_bundle("0.1.0", "old code")
+                self.sync("0.1.0")
+                self.make_bundle("0.2.0", "new code")
+                self.posts.clear()
+
+                def rename(src, dst):
+                    if dst == self.target and src in blocked:
+                        raise PermissionError(13, "Permission denied")
+                    return real_rename(src, dst)
+
+                with patch.object(integration_sync.os, "rename", side_effect=rename):
+                    self.assertEqual(integration_sync.main([]), 0)
+                self.assertEqual(self.notices(), [integration_sync.NOTICE_FAILED])
+                message = self.posts[-1][1]["message"].lower()
+                self.assertIn("permissions", message)
+                self.assertIn("restart the codex app", message)
+                if case == "replacement only":
+                    old_copy = self.target
+                    self.assertEqual(self.leftovers(), [])
+                else:
+                    self.assertFalse(self.target.exists())
+                    old_copy = self.work / "old"
+                    self.assertIn("missing", message)
+                    self.assertIn("backup", message)
+                    self.assertRegex(message, r"before restarting home assistant")
+                for folder in (old_copy, self.backup):
+                    self.assertEqual((folder / "__init__.py").read_text(), "old code")
+                    self.assertEqual(json.loads((folder / MARKER).read_text())["version"], "0.1.0")
+
+                if not self.target.exists():
+                    self.posts.clear()
+                    with patch.object(integration_sync, "tree_digest", side_effect=OSError(5, "Input/output error")):
+                        self.assertEqual(integration_sync.main([]), 0)
+                    self.assertEqual(self.notices(), [integration_sync.NOTICE_FAILED])
+                    retry_message = self.posts[-1][1]["message"].lower()
+                    self.assertIn("missing", retry_message)
+                    self.assertIn("before restarting home assistant", retry_message)
+                    self.assertFalse(self.target.exists())
+                    self.assertEqual((old_copy / "__init__.py").read_text(), "old code")
+
+                self.posts.clear()
+                self.assertEqual(integration_sync.main([]), 0)
+                self.assertEqual(self.notices(), [integration_sync.NOTICE_RESTART])
+                self.assertEqual((self.target / "__init__.py").read_text(), "new code")
+                self.assertEqual((self.backup / "__init__.py").read_text(), "old code")
+                self.assertEqual(self.leftovers(), [])
 
     def test_fresh_install_shows_the_restart_notice_and_leaves_discovery_to_announce(self):
         """A first start installs and asks for a restart; it does not post discovery, which --announce does."""
