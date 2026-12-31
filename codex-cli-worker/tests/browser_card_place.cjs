@@ -21,7 +21,7 @@ const SIZES = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
 // Two gaps may differ by this much (rounding of the layout).
 const GAP_TOLERANCE = 2;
 
-/** One invented request; its scope names it in the measured order. */
+/** One invented request; the word after "card-place-" in its id names it in the measured order. */
 function request(name, status) {
   return {
     approval_id: `card-place-${name}`, status, scope: name, can_allow: true,
@@ -86,7 +86,7 @@ async function draw(page, turns, force = true) {
 function measure(exchange) {
   const bounds = exchange.getBoundingClientRect();
   const name = (node) => {
-    if (node.matches(".permission-card")) return node.querySelector(".permission-scope").textContent;
+    if (node.matches(".permission-card")) return node.dataset.approvalId.split("-")[2];
     if (node.matches(".answer")) return "answer";
     if (node.matches(".message.user")) return "message";
     return node.matches(".activity, .activity-text, .worked-line, .pending") ? "work" : node.className;
@@ -156,7 +156,7 @@ async function checkView(page, size) {
   const exchange = (second, summary = lines) => [turn("t1", {
     ...RUNNING, message: lines, summary, approvals: [request("one", "allowed"), ...(second ? [second] : [])],
   })];
-  const waiting = { ...request("two", "pending"), approval_id: `card-place-new-${size.width}` };
+  const waiting = { ...request("two", "pending"), approval_id: `card-place-two-${size.width}` };
   const allowed = { ...waiting, status: "allowed" };
   const place = () => page.evaluate(() => {
     const area = document.getElementById("messages");

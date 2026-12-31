@@ -577,11 +577,50 @@ function renderQuestion(approval, taskId, turnId, active) {
 document.addEventListener("chat-view", () => {
   for (const link of document.querySelectorAll(".question-link")) link.setAttribute("aria-disabled", String(link.disabled));
 });
+/** True when a saved approval was allowed for a chat or a message rather than once. */
+function allowedWider(approval, pending) {
+  const chosen = typeof approval.allowed_for === "string" ? approval.allowed_for.trim() : "";
+  return !pending && approval.status === "allowed" && Boolean(chosen) && chosen !== "Allowed once";
+}
+/** Prefix a pending choice's text with its button label unless it already starts with it. */
+function labelChoice(button, text) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  const label = typeof button === "string" ? button.trim() : "";
+  if (!trimmed || !label) return trimmed;
+  return trimmed.startsWith(`${label}:`) ? trimmed : `${label}: ${trimmed}`;
+}
+/** Return the scope line for a card: the pending choice labeled by button, or the saved scope of the choice made. */
+function approvalScope(approval, pending) {
+  if (allowedWider(approval, pending)) {
+    const choice = approval.allowed_for.trim();
+    const saved = typeof approval.chat_scope === "string" ? approval.chat_scope.trim() : "";
+    if (!saved) return choice;
+    // Replace the pending button label ("Allow for this chat:") with the saved decision ("Allowed for this chat:").
+    const prefix = (typeof approval.chat_label === "string" && approval.chat_label.trim())
+      || (typeof approval.chat_span === "string" && approval.chat_span.trim() ? `Allow for ${approval.chat_span.trim()}` : "");
+    if (prefix && saved.startsWith(`${prefix}:`)) return `${choice}:${saved.slice(prefix.length + 1)}`;
+    const matched = saved.match(/^Allow for (?:this chat|this message):([\s\S]*)$/);
+    if (matched) return `${choice}:${matched[1]}`;
+    return saved.startsWith(`${choice}:`) ? saved : `${choice}: ${saved}`;
+  }
+  const scope = typeof approval.scope === "string" ? approval.scope.trim() : "";
+  return pending && approval.can_allow ? labelChoice("Allow once", scope) : scope;
+}
+// Sentences in a saved note that only describe a one-use decision (approvals_parts.py).
+const ONE_USE_NOTE = /\b(?:Allow once|approve (?:future requests|the next call)|runs this call only|asks again)\b/i;
+/** Return the card's note, leaving out one-use promises when the saved choice covered a chat or a message. */
+function approvalNote(approval, pending) {
+  const note = typeof approval.note === "string" ? approval.note.trim() : "";
+  if (!note || !allowedWider(approval, pending)) return note;
+  const parts = (note.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [note]).map(part => part.trim()).filter(Boolean);
+  return parts.filter(sentence => !ONE_USE_NOTE.test(sentence)).join(" ");
+}
 /**
  * Show a native permission request as text, with its precise action and scope. While it waits for the owner it is a full
  * card with its answers: Allow once and Deny, and the worker's chat-wide answer when it offers one (its label and meaning
- * come from the worker). Once answered (or expired) it shrinks to one closed line, such as "Allowed once: ls
- * /homeassistant", that opens to the same details. A tool's own question has a card of its own (renderQuestion).
+ * come from the worker), with each pending choice labeled by its button. Once answered (or expired) it shrinks to one
+ * closed line, such as "Allowed once: ls /homeassistant", that opens to the details of the choice that was made. A tool's
+ * own question has a card of its own (renderQuestion).
  */
 function renderApproval(approval, taskId, turnId, active) {
   if (approval.kind === "question") return renderQuestion(approval, taskId, turnId, active);
@@ -592,6 +631,7 @@ function renderApproval(approval, taskId, turnId, active) {
   const status = pending ? "Permission needed" : answered || "Expired";
   const card = approvalCard(approval, pending, status, approvalHeadline(approval));
   card.setAttribute("aria-label", "Permission request");
+  card.dataset.approvalId = approval.approval_id; // Names the card apart from its words, which change with the answer.
   // The card holds the waiting answers and the answered details in the same place.
   const body = card;
   if (pending) body.append(textNode("strong", status));
@@ -600,7 +640,7 @@ function renderApproval(approval, taskId, turnId, active) {
     if (plain[key]) body.append(textNode("p", `${label}: ${plain[key]}`, "permission-plain"));
   }
   if (approval.reason) body.append(textNode("p", `Codex says: ${approval.reason}`));
-  body.append(textNode("p", approval.scope || "", "permission-scope"));
+  body.append(textNode("p", approvalScope(approval, pending), "permission-scope"));
   if (approval.cwd) body.append(textNode("p", `Working folder: ${approval.cwd}`, "permission-folder"));
   if (approval.network) body.append(textNode("p", `Network host: ${approval.network}`));
   if (approval.command) body.append(...cardBox(approval.command, "permission-command"));
@@ -612,8 +652,10 @@ function renderApproval(approval, taskId, turnId, active) {
     if (change.move_path) body.append(textNode("p", `Move to: ${change.move_path}`, "permission-folder"));
     body.append(...cardBox(change.diff || "No diff available", "permission-diff"));
   }
-  if (approval.note) body.append(textNode("p", approval.note, "permission-note"));
-  if (pending && approval.can_allow_chat && approval.chat_scope) body.append(textNode("p", approval.chat_scope, "permission-note"));
+  const note = approvalNote(approval, pending);
+  if (note) body.append(textNode("p", note, "permission-note"));
+  if (pending && approval.can_allow_chat && approval.chat_scope)
+    body.append(textNode("p", labelChoice(approval.chat_label, approval.chat_scope), "permission-note"));
   if (pending) {
     const actions = textNode("div", "", "choices");
     actions.setAttribute("role", "group");
