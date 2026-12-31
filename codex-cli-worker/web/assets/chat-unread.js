@@ -532,9 +532,14 @@ async function loadList(older = false, closing = false) {
   // longer returns, such as a chat deleted here or in another tab.
   const kept = older || state.chats.length > 500 ? state.chats : [];
   const hadSelected = state.chats.some((chat) => chat.task_id === state.id);
+  // The pin of the menu's chat before this read; undefined when the loaded list did not hold it.
+  const menuPinned = menu.id ? chatById(menu.id)?.pinned : undefined;
   const merged = new Map(kept.map((chat) => [chat.task_id, chat]));
   for (const chat of data.tasks) merged.set(chat.task_id, chat);
   state.chats = [...merged.values()].sort(chatOrder);
+  // A pin change of the menu's chat dismisses it, because the action the menu offers would be
+  // stale. Any other change of the list keeps the menu open.
+  if (menuPinned !== undefined && menuPinned !== chatById(menu.id)?.pinned) closeChatMenu();
   state.next = state.chats.length < data.total ? state.chats.length : null;
   const worked = chatWorks(state.id);
   noteWorking(data);

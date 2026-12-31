@@ -170,6 +170,96 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   await context.close();
 }
 
+// The pin menu check's chat; earlier checks leave newer chats on the shared fixture, so it sits past the first
+// page and the check loads the older pages. Another chat stays pinned, so an unpinned row shows under "Recent".
+const PIN_MENU_CHAT = "preview-10";
+const PIN_MENU_CASES = [
+  { name: "pinned in the second tab", start: false },
+  { name: "unpinned in the second tab", start: true },
+];
+/** The pin menu stays right after a refresh: it goes when the pin of its chat changes and stays on anything else; the change is not undone; reopening offers the action of the moment and sends it. */
+async function checkPinStays(browser, errors) {
+  const id = PIN_MENU_CHAT;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  // A second tab that is not the app: a page of the same origin to send the requests from.
+  const second = await context.newPage();
+  await second.route("http://127.0.0.1:9137/preview/pin-second-tab", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Second tab</title>" }));
+  await second.goto("http://127.0.0.1:9137/preview/pin-second-tab");
+  /** Send one request from the second tab, as another device would; the worker answers 200. */
+  const fromSecondTab = async (path, body) => {
+    const status = await second.evaluate(async ({ path, body }) =>
+      (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status,
+      { path, body });
+    assert.equal(status, 200, `the second tab's ${path} was refused`);
+  };
+  // The bodies of the page's own pin requests, in order; the second tab's are not here.
+  const pinBodies = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/tasks\/[^/]+\/pin$/.test(new URL(request.url).pathname)) pinBodies.push(request.postData());
+  });
+  /** The text of the group heading the chat's row shows under, in the page's list. */
+  const groupOfRow = () =>
+    page.evaluate((id) => {
+      let group = "";
+      for (const node of document.getElementById("chat-list").children) {
+        if (node.classList.contains("list-group")) group = node.textContent;
+        else if (node.querySelector(`[data-task-id="${CSS.escape(id)}"]`)) return group;
+      }
+      return `no row for ${id}`;
+    }, id);
+  /** Open the menu of the chat from its row's button, as a desktop does. */
+  const openMenu = async () => {
+    await page.locator(`.chat-row:has([data-task-id="${id}"])`).hover();
+    await page.locator(`[data-menu-for="${id}"]`).click();
+    await page.locator("#chat-menu").waitFor({ state: "visible" });
+  };
+  for (const { name, start } of PIN_MENU_CASES) {
+    // The chat starts in the given pin state, and the loaded page shows it.
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
+    await page.goto("http://127.0.0.1:9137/preview/");
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
+    await openMenu();
+    assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), start ? "Unpin chat" : "Pin chat", name);
+    // An update of anything else keeps the menu: a rename in the second tab reaches the page. loadList()
+    // is called directly; a click on the refresh button would close the open menu first.
+    const title = `Renamed in the second tab, ${start ? "first" : "second"} case`;
+    await fromSecondTab(`tasks/${id}/title`, { title });
+    await page.evaluate(() => loadList());
+    await page.waitForFunction(([id, title]) => document.querySelector(`[data-task-id="${CSS.escape(id)}"] .row-title`)?.textContent.trim() === title, [id, title]);
+    assert.equal(await page.locator("#chat-menu").isVisible(), true, `${name}: an update of the title closed the menu`);
+    // The second tab changes the pin while the menu is open; the next list read brings the change.
+    const flipped = !start;
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
+    await page.evaluate(() => loadList());
+    await page.locator("#chat-menu").waitFor({ state: "hidden" }); // The menu goes; its offered action is stale.
+    const workerPin = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id);
+    assert.equal(workerPin, flipped, `${name}: the change from the second tab was undone`);
+    assert.equal(await groupOfRow(), flipped ? "Pinned" : "Recent", name);
+    // Reopening offers the action of the moment, the opposite of the one before the change.
+    await openMenu();
+    assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), flipped ? "Unpin chat" : "Pin chat", name);
+    // Using it sends the choice the menu offered and puts the row back in the group of the start.
+    pinBodies.length = 0;
+    await page.locator('#chat-menu [data-action="pin"]').click();
+    const groupAtStart = start ? "Pinned" : "Recent";
+    let seen = "";
+    for (let wait = 0; wait < 100 && (seen = await groupOfRow()) !== groupAtStart; wait++) await page.waitForTimeout(100);
+    assert.equal(seen, groupAtStart, name);
+    assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: start }], `${name}: the click did not send the choice the menu offered`);
+    // The worker holds the pin the click sent; that is what a fresh load reads from it. The row is past the first
+    // page now, so this reads the worker instead of the list.
+    assert.equal(await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id), start, `${name}: the pin did not stay`);
+  }
+  // Leave the fixture as it was: the chat unpinned and under its seeded title.
+  await fromSecondTab(`tasks/${id}/pin`, { pinned: false });
+  await fromSecondTab(`tasks/${id}/title`, { title: "Earlier chat 10" });
+  await context.close();
+}
+
 (async () => {
   const output =
     process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
@@ -866,6 +956,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_http_upload.cjs")(browser, errors);
     await require("./browser_dropped_file.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
+    await checkPinStays(browser, errors);
     // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
     for (const [darkMode, color, fill, text] of [
       [false, "#009ac7", "#00708f", "#ffffff"],
@@ -896,7 +987,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press, the pin menu that closes when another tab changes the pin), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
         output,
     );
   } finally {
