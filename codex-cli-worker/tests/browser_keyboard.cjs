@@ -189,12 +189,13 @@ async function checkTallBox(browser, output, errors) {
 }
 
 // Where the list of commands stays: [name, viewport, the text size saved on this device, in a frame, keyboard
-// covered, a photo attached]. 250 px of keyboard on the 320 px phone leaves less room than three rows: the list then
-// keeps three and scrolls.
+// covered, a photo attached, expanded message box].
+// A 250 px keyboard on the smaller phone exercises the short layout.
 const SLASH_SCREENS = [
   ["phone", { width: 390, height: 844 }, "", false, KEYBOARD, false],
   ["phone in the frame", { width: 390, height: 844 }, "", true, KEYBOARD, false],
   ["phone with a photo attached", { width: 390, height: 844 }, "", false, KEYBOARD, true],
+  ["tablet with the message box expanded", IPAD, "", false, KEYBOARD, false, true],
   ["320 px at the largest text", { width: 320, height: 568 }, "largest", false, 250, false],
   ["320 px at the largest text, in the frame", { width: 320, height: 568 }, "largest", true, 250, false],
 ];
@@ -255,7 +256,7 @@ function pageHeight(view) {
  * is as high as before.
  */
 async function checkSlashFits(browser, errors) {
-  for (const [name, viewport, size, inFrame, covered, photo] of SLASH_SCREENS) {
+  for (const [name, viewport, size, inFrame, covered, photo, expanded] of SLASH_SCREENS) {
     const label = `${name}, ${covered} px of keyboard`;
     const context = await browser.newContext({ viewport, hasTouch: true, isMobile: viewport.width < 800 });
     await context.addInitScript(fakeViewport, inFrame);
@@ -293,6 +294,7 @@ async function checkSlashFits(browser, errors) {
       await view.locator("#pending-files .pending-file img").waitFor();
     }
     await page.evaluate((covered) => window.openKeyboard(covered), covered);
+    if (expanded) await view.locator("#message-size").click();
     await view.locator("#message").fill("/");
     const open = await slashPlace(view);
     assert(open.top >= 0, `${label}: the list starts above the page, at ${open.top}`);
