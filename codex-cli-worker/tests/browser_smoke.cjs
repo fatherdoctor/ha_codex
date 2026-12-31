@@ -180,7 +180,7 @@ async function checkPinStays(browser, errors) {
   };
   const pinBodies = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && /\/tasks\/[^/]+\/pin$/.test(new URL(request.url).pathname)) pinBodies.push(request.postData());
+    if (request.method() === "POST" && /\/tasks\/[^/]+\/pin$/.test(new URL(request.url()).pathname)) pinBodies.push(request.postData());
   });
   const groupOfRow = () =>
     page.evaluate((id) => {
