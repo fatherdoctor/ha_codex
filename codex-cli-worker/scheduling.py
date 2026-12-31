@@ -399,16 +399,26 @@ class Store:
             self.set_timezone(zone, time.time())
 
     def set_timezone(self, zone: str, now: float) -> None:
-        """Save the Home Assistant time zone; when it changed, recompute the next due time of each enabled cron."""
+        """Save the Home Assistant time zone; when it changed, recompute future cron runs in the new zone.
+
+        An already due, unclaimed cron run stays due so a busy chat or a restart across a zone change does not drop
+        it; later occurrences are computed in the new zone once it is claimed.
+        """
         ZoneInfo(zone)
         with self.connect() as db:
             previous = db.execute("SELECT value FROM settings WHERE key='ha_timezone'").fetchone()
             if (previous is None and zone != 'UTC') or (previous is not None and previous[0] != zone):
-                for row in db.execute('SELECT id,spec FROM schedules WHERE enabled=1'):
+                for row in db.execute('SELECT id,spec,next_due FROM schedules WHERE enabled=1'):
                     spec = json.loads(row['spec'])
-                    if spec['kind'] == 'cron':
-                        due = next_due(spec, now, zone)
-                        db.execute('UPDATE schedules SET next_due=? WHERE id=?', (due, row['id']))
+                    if spec['kind'] != 'cron':
+                        continue
+                    due = row['next_due']
+                    if due is not None and due <= now and not db.execute(
+                        "SELECT 1 FROM runs WHERE schedule_id=? AND due=? AND status!='deferred'",
+                        (row['id'], due),
+                    ).fetchone():
+                        continue
+                    db.execute('UPDATE schedules SET next_due=? WHERE id=?', (next_due(spec, now, zone), row['id']))
             db.execute("INSERT OR REPLACE INTO settings VALUES('ha_timezone',?)", (zone,))
         self.timezone = zone
 

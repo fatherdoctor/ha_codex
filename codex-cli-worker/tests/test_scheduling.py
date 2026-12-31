@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 from test_server import server
 from test_web_ui_repairs import run_js
@@ -147,6 +148,59 @@ class ScheduleStoreTests(unittest.TestCase):
         self.assertEqual(len(self.worker.sent), 1)
         self.assertEqual(self.store.schedules()[0]['next_due'], NOW + 6 * 3600)
         self.engine.tick(NOW + 5 * 3600); self.assertEqual(len(self.worker.sent), 1)
+
+    def test_timezone_change_keeps_waiting_due_run_and_recomputes_later_ones(self):
+        """A waiting due cron run survives a zone change live or on reopen; future and reserved runs never replay."""
+        chicago, winnipeg, denver = ZoneInfo('America/Chicago'), ZoneInfo('America/Winnipeg'), ZoneInfo('America/Denver')
+        saved_at = datetime(2027, 3, 1, 8, 0, tzinfo=chicago).timestamp()
+        before_due = datetime(2027, 3, 1, 8, 30, tzinfo=chicago).timestamp()
+        due_chicago = datetime(2027, 3, 1, 9, 0, tzinfo=chicago).timestamp()
+        after_due = datetime(2027, 3, 1, 9, 1, tzinfo=chicago).timestamp()
+        free_at = datetime(2027, 3, 1, 9, 2, tzinfo=chicago).timestamp()
+        next_winnipeg = datetime(2027, 3, 2, 9, 0, tzinfo=winnipeg).timestamp()
+        today_denver = datetime(2027, 3, 1, 9, 0, tzinfo=denver).timestamp()
+        cron = {'kind': 'cron', 'expression': '0 9 * * *'}
+        cases = (
+            ('busy live Chicago to Winnipeg', 'America/Winnipeg', False, 'busy', after_due,
+             due_chicago, 1, next_winnipeg, [('queued', due_chicago)]),
+            ('busy reopen Chicago to Winnipeg', 'America/Winnipeg', True, 'busy', after_due,
+             due_chicago, 1, next_winnipeg, [('queued', due_chicago)]),
+            ('busy live Chicago to Denver', 'America/Denver', False, 'busy', after_due,
+             due_chicago, 1, today_denver, [('queued', due_chicago)]),
+            ('future run', 'America/Denver', False, 'future', before_due,
+             today_denver, 0, today_denver, []),
+            ('reserved run', 'America/Winnipeg', True, 'reserved', after_due,
+             next_winnipeg, 0, next_winnipeg, [('interrupted', due_chicago)]),
+        )
+        for index, (what, new_zone, reopen, state, change_at, due_after_change, sent_count,
+                    due_after_tick, expected_runs) in enumerate(cases):
+            with self.subTest(what):
+                db_path = Path(self.temp.name) / f'zone-{index}.sqlite3'
+                worker = FakeWorker()
+                with patch.object(scheduling.time, 'time', return_value=saved_at):
+                    store = scheduling.Store(db_path, zone='America/Chicago')
+                engine = scheduling.Engine(store, worker)
+                schedule = store.save(proposal(spec=cron), owner=True, now=saved_at)
+                self.assertEqual(schedule['next_due'], due_chicago)
+                if state == 'busy':
+                    worker.blocked = True
+                    engine.tick(after_due)
+                    self.assertEqual((worker.sent, store.runs()), ([], []))
+                elif state == 'reserved':
+                    self.assertIsNotNone(store.reserve(due_chicago, schedule['id']))
+                if reopen:
+                    with patch.object(scheduling.time, 'time', return_value=change_at):
+                        store = scheduling.Store(db_path, zone=new_zone)
+                    engine = scheduling.Engine(store, worker)
+                else:
+                    store.set_timezone(new_zone, change_at)
+                self.assertEqual(store.timezone, new_zone)
+                self.assertEqual(store.schedules()[0]['next_due'], due_after_change)
+                worker.blocked = False
+                engine.tick(free_at)
+                self.assertEqual(len(worker.sent), sent_count)
+                self.assertEqual(store.schedules()[0]['next_due'], due_after_tick)
+                self.assertEqual([(run['status'], run['due']) for run in store.runs()], expected_runs)
 
     def test_crash_between_reservation_and_task_save_is_not_retried(self):
         value = self.save(); claim = self.store.reserve(NOW + 3600, value['id'])
