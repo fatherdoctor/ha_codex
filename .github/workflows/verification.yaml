@@ -172,7 +172,7 @@ jobs:
         # Version 0.4 removed the dashboard screenshots, and with them Chromium and Playwright.
         run: docker run --rm --entrypoint sh verification-test -c '! command -v chromium-browser && ! test -e /opt/verification && ! test -e /browser.cjs'
       - name: Check the image has no /config folder
-        # Since 0.6 Home Assistant's configuration is mapped at /homeassistant (CX-HA-PATH). Nothing in the image
+        # Since 0.6 Home Assistant's configuration is mapped at /homeassistant. Nothing in the image
         # may create /config or a link there, so a stale path fails at build check time.
         run: docker run --rm --entrypoint sh verification-test -c '! test -e /config && ! test -L /config'
       - name: Check the terminal answers on a UNIX socket
