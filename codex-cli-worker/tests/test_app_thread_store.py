@@ -20,6 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from test_server import server
+import start_files  # noqa: E402
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals
@@ -562,6 +563,92 @@ class StatusCallTests(unittest.TestCase):
             plain = 'Done. Example of the old answer:\n\n```json\n{"status": "failed", "summary": "example"}\n```'
             final_file.write_text(plain)
             self.assertEqual(server.parse_final(final_file, 0), {"status": "completed", "summary": plain, "details": ""})
+
+
+class WorkFolderStartTests(unittest.TestCase):
+    """The start's folder reads: the chosen working folder and the memory move each ask the plain-folder
+    predicate of start_files at the moment of the call, so the predicate they reach is the one a test replaces there."""
+
+    def test_the_chosen_folder_wins_only_while_it_is_a_plain_folder(self):
+        """working_folder() answers the chosen folder while it is a real folder, and the default CODEX_WORKDIR otherwise."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            default = root / "media" / "codex"
+            default.mkdir(parents=True)
+            chosen = root / "media" / "chosen"
+            chosen.mkdir()
+            missing = root / "media" / "gone"
+            with (patch.object(server.paths, "codex_workdir", default),
+                  patch.dict(server.state.working_folder_choice, {"folder": None})):
+                self.assertEqual(server.working_folder(), default)
+                with patch.dict(server.state.working_folder_choice, {"folder": chosen}):
+                    self.assertEqual(server.working_folder(), chosen)
+                with patch.dict(server.state.working_folder_choice, {"folder": missing}):
+                    self.assertEqual(server.working_folder(), default)
+
+    def test_the_memory_move_uses_the_work_folder_only_while_it_is_plain(self):
+        """Old notes move and the owner is told while CODEX_WORKDIR is a plain folder; a folder that is a link is left alone."""
+        for name, link in (("plain", False), ("link", True)):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                config = root / "config"
+                config.mkdir()
+                real = root / "elsewhere"
+                (real / "memory").mkdir(parents=True)
+                (real / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+                workdir = root / "media" / "codex"
+                workdir.parent.mkdir(parents=True)
+                if link:
+                    workdir.symlink_to(real, target_is_directory=True)
+                else:
+                    (workdir / "memory").mkdir(parents=True)
+                    (workdir / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+                with (patch.object(server.paths, "config_root", config),
+                      patch.object(server.paths, "codex_workdir", workdir),
+                      patch.object(server, "create_persistent_notification") as notify):
+                    server.ensure_codex_memory()
+                if link:
+                    notify.assert_not_called()
+                    self.assertTrue((real / "memory" / "MEMORY.md").is_file())
+                    self.assertFalse((real / "memory.moved-0.6").exists())
+                else:
+                    notify.assert_called_once()
+                    self.assertTrue((workdir / "memory").is_symlink())
+                    self.assertEqual((workdir / "memory.moved-0.6" / "MEMORY.md").read_text(encoding="utf-8"), "notes")
+                    self.assertTrue((config / ".codex" / "memory" / "MEMORY.md").is_file())
+
+    def test_the_folder_reads_ask_the_module_predicate_at_the_moment_of_the_call(self):
+        """working_folder and the memory move call start_files.is_plain_folder as it stands when they run:
+        a replaced predicate is the one that answers, whatever the real folders would say."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            default = root / "media" / "codex"
+            default.mkdir(parents=True)
+            missing = root / "media" / "gone"
+
+            def always_plain(folder):
+                """Call every folder plain, so only the replaced predicate answers as it does."""
+                return True
+
+            with (patch.object(server.paths, "codex_workdir", default),
+                  patch.dict(server.state.working_folder_choice, {"folder": missing}),
+                  patch.object(start_files, "is_plain_folder", always_plain)):
+                self.assertEqual(server.working_folder(), missing)
+
+            config = root / "config"
+            config.mkdir()
+            real = root / "elsewhere"
+            (real / "memory").mkdir(parents=True)
+            (real / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+            workdir = root / "media" / "linked"
+            workdir.symlink_to(real, target_is_directory=True)
+            with (patch.object(server.paths, "config_root", config),
+                  patch.object(server.paths, "codex_workdir", workdir),
+                  patch.object(server, "create_persistent_notification") as notify,
+                  patch.object(start_files, "is_plain_folder", always_plain)):
+                server.ensure_codex_memory()
+            notify.assert_called_once()
+            self.assertEqual((workdir / "memory.moved-0.6" / "MEMORY.md").read_text(encoding="utf-8"), "notes")
 
 
 if __name__ == "__main__":

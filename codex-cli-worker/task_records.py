@@ -2,14 +2,15 @@
 
 This module never imports server: TaskRecords receives small reader functions that read the worker's names
 at the moment of the call, so a test that replaces a name on server reaches this code too. The task store,
-tasks dict, locks, process maps, and constants stay in server.py.
+tasks dict, locks, process maps, and constants stay in server.py. The rollout lookup, the file hash and the
+log line are plain functions of this module: the class methods delegate to them, and the other modules that
+use them call them directly, so a test that replaces one here reaches that code too.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import os
-import shutil
 import stat
 import tarfile
 import tempfile
@@ -25,6 +26,32 @@ from worker_constants import (
     SNAPSHOT_FILE, SNAPSHOT_MAX_BYTES, TITLE_MAX_LENGTH, UUID_RE,
 )
 from worker_state import WorkerPaths, WorkerState
+
+
+def file_hash(path: Path) -> str:
+    """Return the SHA-256 hex digest of a file's content."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def session_rollout_path(codex_home: Path, session_id: str) -> Path | None:
+    """Locate the rollout file in which Codex records a session's items."""
+    sessions = codex_home / "sessions"
+    if UUID_RE.fullmatch(session_id) is None or not sessions.is_dir():
+        return None
+    return next(iter(sessions.rglob(f"*-{session_id}.jsonl")), None)
+
+
+def write_task_log(task_dir: Path, stream: str, text: str, *, clock: Callable[[], str], redact: Callable[[str], str]) -> None:
+    """Append a redacted, timestamped line to the codex.log in the task's folder."""
+    task_dir.mkdir(parents=True, exist_ok=True)
+    path = task_dir / "codex.log"
+    line = f"[{clock()}] {stream}: {redact(text.rstrip())}\n"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line)
 
 
 class TaskRecords:
@@ -50,7 +77,6 @@ class TaskRecords:
         retention_times: Callable[[], tuple[float, float]],
         current_chat_settings: Callable[[dict[str, Any]], dict[str, Any]],
         task_turns: Callable[[dict[str, Any]], list[dict[str, Any]]],
-        generated_images_dir: Callable[[str], Path],
         simultaneous_chats: Callable[[], int],
         task_root: Callable[[], Path],
         codex_workdir: Callable[[], str],
@@ -58,11 +84,9 @@ class TaskRecords:
         restore_saved_task_fn: Callable[[], Callable[[str, dict[str, Any]], bool]],
         stored_secret_diff_fn: Callable[[], Callable[[dict[str, Any]], bool]],
         expire_saved_approvals_fn: Callable[[dict[str, Any]], None],
-        write_task_log_fn: Callable[[str, str, str], None],
         get_task_dir_fn: Callable[[str], Path],
         turn_command_fn: Callable[[str], str | None],
         get_run_dir_fn: Callable[[str], Path],
-        session_rollout_path_fn: Callable[[str], Path | None],
         public_check_fn: Callable[[Any], Any],
         active_task_ids_locked_fn: Callable[[], set[str]],
         ordered_active_ids_locked_fn: Callable[[], list[str]],
@@ -95,7 +119,6 @@ class TaskRecords:
         self._retention_times = retention_times
         self._current_chat_settings = current_chat_settings
         self._task_turns = task_turns
-        self._generated_images_dir = generated_images_dir
         self._simultaneous_chats = simultaneous_chats
         self._task_root = task_root
         self._codex_workdir = codex_workdir
@@ -103,11 +126,9 @@ class TaskRecords:
         self._restore_saved_task_fn = restore_saved_task_fn
         self._stored_secret_diff_fn = stored_secret_diff_fn
         self._expire_saved_approvals = expire_saved_approvals_fn
-        self._write_task_log = write_task_log_fn
         self._get_task_dir = get_task_dir_fn
         self._turn_command = turn_command_fn
         self._get_run_dir = get_run_dir_fn
-        self._session_rollout_path = session_rollout_path_fn
         self._public_check = public_check_fn
         self._active_task_ids_locked_fn = active_task_ids_locked_fn
         self._ordered_active_ids_locked_fn = ordered_active_ids_locked_fn
@@ -174,12 +195,7 @@ class TaskRecords:
 
     def write_task_log(self, task_id: str, stream: str, text: str) -> None:
         """Append a redacted, timestamped line to the codex.log in the task's folder."""
-        task_dir = self._get_task_dir(task_id)
-        task_dir.mkdir(parents=True, exist_ok=True)
-        path = task_dir / "codex.log"
-        line = f"[{self._utc_now()}] {stream}: {self._redact(text.rstrip())}\n"
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
+        write_task_log(self._get_task_dir(task_id), stream, text, clock=self._utc_now, redact=self._redact)
 
     def get_task_dir(self, task_id: str) -> Path:
         """Return the folder that holds a task's files."""
@@ -234,14 +250,11 @@ class TaskRecords:
 
     def session_rollout_path(self, session_id: str) -> Path | None:
         """Locate the rollout file in which Codex records a session's items."""
-        sessions = self._paths.codex_home / "sessions"
-        if UUID_RE.fullmatch(session_id) is None or not sessions.is_dir():
-            return None
-        return next(iter(sessions.rglob(f"*-{session_id}.jsonl")), None)
+        return session_rollout_path(self._paths.codex_home, session_id)
 
     def session_available(self, session_id: str) -> bool:
         """Avoid CLI fallback to a fresh conversation when a rollout is missing."""
-        return self._session_rollout_path(session_id) is not None
+        return self.session_rollout_path(session_id) is not None
 
     def public_check(self, entry: Any) -> Any:
         """Return a check without exact blocked-request details, saved scopes or grants.
@@ -359,24 +372,6 @@ class TaskRecords:
             self._save_task_index()
             return task, None
 
-    def remove_session_files(self, session_id: str) -> None:
-        """Best-effort removal of the Codex session a deleted chat could resume."""
-        if not session_id:
-            return
-        rollout = self._session_rollout_path(session_id)
-        targets = [rollout] if rollout else []
-        images = self._generated_images_dir(session_id)
-        if UUID_RE.fullmatch(session_id) and images.is_dir():
-            targets.append(images)
-        for target in targets:
-            try:
-                if target.is_dir():
-                    shutil.rmtree(target)
-                else:
-                    target.unlink()
-            except OSError as exc:
-                print(f"Could not remove session data {target}: {exc}", flush=True)
-
     def task_cancellation_requested(self, task_id: str) -> bool:
         """Return whether cancellation won the task's terminal-state race."""
         return self._store().cancellation_requested(task_id)
@@ -427,14 +422,6 @@ class TaskRecords:
         """Return how many tasks are active."""
         with self._state.lock:
             return len(self._active_task_ids_locked_fn())
-
-    def file_hash(self, path: Path) -> str:
-        """Return the SHA-256 hex digest of a file's content."""
-        hasher = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                hasher.update(chunk)
-        return hasher.hexdigest()
 
     def config_entries(self, root_path: Path, own_dir: str) -> list[tuple[str, Path, os.stat_result]]:
         """List the files that a full snapshot may hold: no links, no excluded folders or types, no task files, no big files."""
@@ -534,7 +521,7 @@ class TaskRecords:
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._write_task_log(task_id, "worker", f"Could not create the files folder: {exc}")
+            self.write_task_log(task_id, "worker", f"Could not create the files folder: {exc}")
             return False
         return bool(self._private_writable_root(folder))
 
