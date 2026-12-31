@@ -163,7 +163,9 @@ class ServerTests(unittest.TestCase):
         stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
         stack.enter_context(patch.object(server, "read_options", return_value={}))
         self.scheduled = {}
-        stack.enter_context(patch.object(server, "scheduled_chat_activity", side_effect=lambda: self.scheduled))
+        # The deletion pass reads the name on server; the page's warning reads the data-keeping instance.
+        for target in (server, server.data_keeping_engine):
+            stack.enter_context(patch.object(target, "scheduled_chat_activity", side_effect=lambda: self.scheduled))
         for task_id, days, extra in (("20260101T000000Z-aaaaaaaa", 20, {}), ("20260102T000000Z-bbbbbbbb", 20, {"pinned": True}),
                                      ("20260103T000000Z-cccccccc", 1, {}), ("20260104T000000Z-dddddddd", 12, {})):
             server.state.tasks[task_id] = chat(task_id, days, **extra)

@@ -2,9 +2,10 @@
 
 This module never imports server: TaskRecords receives small reader functions that read the worker's names
 at the moment of the call, so a test that replaces a name on server reaches this code too. The task store,
-tasks dict, locks, process maps, and constants stay in server.py. The rollout lookup, the file hash and the
-log line are plain functions of this module: the class methods delegate to them, and the other modules that
-use them call them directly, so a test that replaces one here reaches that code too.
+tasks dict, locks, process maps, and constants stay in server.py. The rollout lookup, the file hash, the log line,
+the active task ids and the secret-backup guards are plain functions of this module: the class methods that remain
+for them delegate, and the other modules that use them call them directly, so a test that replaces one here reaches
+that code too.
 """
 from __future__ import annotations
 
@@ -54,6 +55,57 @@ def write_task_log(task_dir: Path, stream: str, text: str, *, clock: Callable[[]
         handle.write(line)
 
 
+def active_task_ids_locked(state: WorkerState) -> set[str]:
+    """Return the ids of tasks that are queued or running or still hold a runner or process; call with the lock held."""
+    active = set(state.active_task_runners)
+    active.update(state.running_processes)
+    active.update(
+        task_id
+        for task_id, task in state.tasks.items()
+        if task.get("status") in {"queued", "running"}
+    )
+    return active
+
+
+def secret_file_path(relative: str) -> bool:
+    """Whether a path under CONFIG_ROOT is a secret file, of which the add-on never keeps a readable copy.
+
+    These are every secrets.yaml (or secrets.yml), in any folder, and every file
+    under .storage, where Home Assistant keeps sign-ins, tokens and integration
+    credentials beside dashboards and other state. The full snapshot leaves them
+    out, and a copy in the backup folder is
+    deleted when the exchange ends, whoever made it.
+    """
+    path = Path(relative)
+    if path.name in {"secrets.yaml", "secrets.yml"}:
+        return True
+    return bool(path.parts) and path.parts[0] == ".storage"
+
+
+def copied_files(run_dir: Path) -> dict[str, Path]:
+    """The files in an exchange's backup folder by their path under CONFIG_ROOT.
+
+    Codex can write in this folder, so links to folders are not followed.
+    """
+    root = run_dir / BACKUP_DIR
+    if root.is_symlink() or not root.is_dir():
+        return {}
+    return {
+        Path(folder, name).relative_to(root).as_posix(): Path(folder, name)
+        for folder, _, names in os.walk(root) for name in names
+    }
+
+
+def drop_credential_backups(run_dir: Path) -> None:
+    """Delete copies of secret files (secret_file_path), which Codex is told not to make."""
+    for rel, path in copied_files(run_dir).items():
+        if secret_file_path(rel):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
 class TaskRecords:
     """Task record persistence, snapshots, chat files, active-chat state, and secret-backup guards."""
 
@@ -64,7 +116,6 @@ class TaskRecords:
         state: WorkerState,
         store: Callable[[], Any],
         launch_refused: Callable[[], type[Exception]],
-        time_module: Callable[[], Any],
         utc_now: Callable[[], str],
         redact: Callable[[str], str],
         redact_fn: Callable[[], Callable[[str], str]],
@@ -72,9 +123,6 @@ class TaskRecords:
         dismiss_wait_notice_async: Callable[[str], None],
         current_turn: Callable[[dict[str, Any]], dict[str, Any]],
         task_mode_settings: Callable[[str, dict[str, Any] | None], dict[str, str]],
-        scheduled_chat_activity: Callable[[], dict[str, float] | None],
-        chat_retention_days: Callable[[], int],
-        retention_times: Callable[[], tuple[float, float]],
         current_chat_settings: Callable[[dict[str, Any]], dict[str, Any]],
         task_turns: Callable[[dict[str, Any]], list[dict[str, Any]]],
         simultaneous_chats: Callable[[], int],
@@ -106,7 +154,6 @@ class TaskRecords:
         self._state = state
         self._store = store
         self._launch_refused = launch_refused
-        self._time = time_module
         self._utc_now = utc_now
         self._redact = redact
         self._redact_fn = redact_fn
@@ -114,9 +161,6 @@ class TaskRecords:
         self._dismiss_wait_notice_async = dismiss_wait_notice_async
         self._current_turn = current_turn
         self._task_mode_settings = task_mode_settings
-        self._scheduled_chat_activity = scheduled_chat_activity
-        self._chat_retention_days = chat_retention_days
-        self._retention_times = retention_times
         self._current_chat_settings = current_chat_settings
         self._task_turns = task_turns
         self._simultaneous_chats = simultaneous_chats
@@ -279,14 +323,6 @@ class TaskRecords:
                 result[key] = {**entry[key], **{name: labels(entry[key][name]) for name in ("approved", "carried") if name in entry[key]}}
         return result
 
-    def retention_context(self) -> tuple[float, int, dict[str, float], float] | None:
-        """What the deletion warning needs (now, days, schedule facts, the end of a wait after a stop), read once per
-        request; None if the schedules are unreadable."""
-        scheduled = self._scheduled_chat_activity()
-        if scheduled is None:
-            return None
-        return self._time().time(), self._chat_retention_days(), scheduled, self._retention_times()[1]
-
     def task_payload(
         self,
         task: dict[str, Any], *, summary: bool = False, private: bool = True,
@@ -378,14 +414,7 @@ class TaskRecords:
 
     def _active_task_ids_locked(self) -> set[str]:
         """Return the ids of tasks that are queued or running or still hold a runner or process; call with the lock held."""
-        active = set(self._state.active_task_runners)
-        active.update(self._state.running_processes)
-        active.update(
-            task_id
-            for task_id, task in self._state.tasks.items()
-            if task.get("status") in {"queued", "running"}
-        )
-        return active
+        return active_task_ids_locked(self._state)
 
     def _ordered_active_ids_locked(self) -> list[str]:
         """Return the ids of the active tasks, the oldest chat first; call with the lock held."""
@@ -474,20 +503,6 @@ class TaskRecords:
             Path(temporary).unlink(missing_ok=True)
             raise
         return {"path": str(snapshot_path), "file_count": file_count, "created_at": self._utc_now()}
-
-    def secret_file_path(self, relative: str) -> bool:
-        """Whether a path under CONFIG_ROOT is a secret file, of which the add-on never keeps a readable copy.
-
-        These are every secrets.yaml (or secrets.yml), in any folder, and every file
-        under .storage, where Home Assistant keeps sign-ins, tokens and integration
-        credentials beside dashboards and other state. The full snapshot leaves them
-        out, and a copy in the backup folder is
-        deleted when the exchange ends, whoever made it.
-        """
-        path = Path(relative)
-        if path.name in {"secrets.yaml", "secrets.yml"}:
-            return True
-        return bool(path.parts) and path.parts[0] == ".storage"
 
     def codex_backup_dir(self, run_dir: Path, sandbox: str) -> Path | None:
         """The folder Codex copies files into before changing them, or None when it cannot write there."""
@@ -590,28 +605,6 @@ class TaskRecords:
     def safe_relative_path(self, rel: str) -> bool:
         """Whether a path from a task result stays inside the folder it is joined to."""
         return bool(rel) and not rel.startswith("/") and ".." not in Path(rel).parts
-
-    def copied_files(self, run_dir: Path) -> dict[str, Path]:
-        """The files in an exchange's backup folder by their path under CONFIG_ROOT.
-
-        Codex can write in this folder, so links to folders are not followed.
-        """
-        root = run_dir / BACKUP_DIR
-        if root.is_symlink() or not root.is_dir():
-            return {}
-        return {
-            Path(folder, name).relative_to(root).as_posix(): Path(folder, name)
-            for folder, _, names in os.walk(root) for name in names
-        }
-
-    def drop_credential_backups(self, run_dir: Path) -> None:
-        """Delete copies of secret files (secret_file_path), which Codex is told not to make."""
-        for rel, path in self._copied_files(run_dir).items():
-            if self._secret_file_path(rel):
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
 
     def secret_config_path(self, path: Any) -> bool:
         """Whether a path Codex names is a secret file under CONFIG_ROOT.

@@ -98,7 +98,8 @@ from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIO
                        RULES_POINTER, SCHEDULING_PARAGRAPH, SESSION_EXCHANGE_KEYS, UNATTENDED_NOTE,
                        RunWords, SessionDetails)
 from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
-from task_records import TaskRecords, file_hash  # noqa: F401 (the tests read file_hash here)
+from task_records import (TaskRecords, copied_files, drop_credential_backups, file_hash,  # noqa: F401 (for the tests)
+                          secret_file_path)
 from data_keeping import DataKeeping  # noqa: F401
 from activity_events import ACTIVITY_PHASE_TRANSITIONS, ActivityEvents, ActivityPhaseClock  # noqa: F401
 from routes_chats_parts import ChatRoutesParts, SharedChatTurns  # noqa: F401
@@ -484,7 +485,6 @@ task_records_engine = TaskRecords(
     state=state,
     store=lambda: store,
     launch_refused=lambda: LaunchRefused,
-    time_module=lambda: time,
     utc_now=lambda: utc_now(),
     redact=lambda text: redact(text),
     redact_fn=lambda: redact,
@@ -492,9 +492,6 @@ task_records_engine = TaskRecords(
     dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
     current_turn=lambda task: current_turn(task),
     task_mode_settings=lambda task_id, options=None: task_mode_settings(task_id, options),
-    scheduled_chat_activity=lambda: scheduled_chat_activity(),
-    chat_retention_days=lambda: chat_retention_days(),
-    retention_times=lambda: retention_times(),
     current_chat_settings=lambda settings: current_chat_settings(settings),
     task_turns=lambda task: task_turns(task),
     simultaneous_chats=lambda: simultaneous_chats(),
@@ -539,7 +536,6 @@ get_run_dir = task_records_engine.get_run_dir
 session_rollout_path = task_records_engine.session_rollout_path
 session_available = task_records_engine.session_available
 public_check = task_records_engine.public_check
-retention_context = task_records_engine.retention_context
 task_payload = task_records_engine.task_payload
 update_task = task_records_engine.update_task
 normalize_title = task_records_engine.normalize_title
@@ -553,7 +549,6 @@ active_task_id = task_records_engine.active_task_id
 active_task_count = task_records_engine.active_task_count
 config_entries = task_records_engine.config_entries
 create_snapshot = task_records_engine.create_snapshot
-secret_file_path = task_records_engine.secret_file_path
 codex_backup_dir = task_records_engine.codex_backup_dir
 private_writable_root = task_records_engine.private_writable_root
 chat_files_dir = task_records_engine.chat_files_dir
@@ -562,8 +557,6 @@ _visible_part = task_records_engine._visible_part
 chat_files = task_records_engine.chat_files
 open_chat_file = task_records_engine.open_chat_file
 safe_relative_path = task_records_engine.safe_relative_path
-copied_files = task_records_engine.copied_files
-drop_credential_backups = task_records_engine.drop_credential_backups
 secret_config_path = task_records_engine.secret_config_path
 forget_secret_diffs = task_records_engine.forget_secret_diffs
 
@@ -1208,32 +1201,26 @@ start_background_task = message_run_engine.start_background_task
 open_task = message_run_engine.open_task
 open_turn = message_run_engine.open_turn
 
-# Backup and chat retention rules and background cleanup loops (data_keeping.py).
+# Backup and chat retention rules and background cleanup loops (data_keeping.py). After a failed start the schedules
+# are not opened, so neither the deletion pass nor the page's deletion warning gets a schedule service then.
 data_keeping_engine = DataKeeping(
     paths=paths,
     state=state,
+    store=store,
     task_root=lambda: task_root(),
-    time_module=lambda: time,
     read_options=lambda: read_options(),
     redact=lambda text: redact(text),
     backup_retention_days=lambda: backup_retention_days(),
-    active_task_ids_locked=lambda: _active_task_ids_locked(),
-    drop_credential_backups=lambda run_dir: drop_credential_backups(run_dir),
-    get_task_dir=lambda task_id: get_task_dir(task_id),
-    schedule_service=lambda: schedule_service,
-    cleanup_attachments=lambda: cleanup_attachments(),
-    timestamp_seconds_fn=lambda value: timestamp_seconds(value),
-    ended_before_fn=lambda record, cutoff: ended_before(record, cutoff),
-    remove_run_artifacts_fn=lambda run_dir, names: remove_run_artifacts(run_dir, names),
-    cleanup_backups_fn=lambda: cleanup_backups(),
+    schedule_service=lambda: None if startup_notice else schedule_service,
 )
 remove_run_artifacts = data_keeping_engine.remove_run_artifacts
 timestamp_seconds = data_keeping_engine.timestamp_seconds
 ended_before = data_keeping_engine.ended_before
 cleanup_backups = data_keeping_engine.cleanup_backups
 chat_retention_days = data_keeping_engine.chat_retention_days
-scheduled_chat_activity = lambda: None if startup_notice else data_keeping_engine.scheduled_chat_activity()  # noqa: E731
+scheduled_chat_activity = data_keeping_engine.scheduled_chat_activity
 retention_times = data_keeping_engine.retention_times
+retention_context = data_keeping_engine.retention_context
 attachment_cleanup_loop = data_keeping_engine.attachment_cleanup_loop
 backup_cleanup_loop = data_keeping_engine.backup_cleanup_loop
 

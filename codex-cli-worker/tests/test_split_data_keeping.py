@@ -15,10 +15,12 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 from chat_stores import own_runners  # noqa: E402
+import task_records  # noqa: E402
+import uploads as uploads_module  # noqa: E402
 import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
@@ -63,7 +65,7 @@ class ReplacedNameTests(unittest.TestCase):
     """Replaced folders, retention days, grace seconds, and helper functions reach moved code."""
 
     def test_replaced_folders_days_and_helpers_reach_data_keeping(self):
-        """DATA_ROOT, read_options, backup_retention_days, task_root, get_task_dir, and helpers take effect."""
+        """DATA_ROOT, read_options, backup_retention_days, task_root, store.task_dir, and helpers take effect."""
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             root = Path(temporary).resolve()
             data_dir = root / "data"
@@ -101,13 +103,13 @@ class ReplacedNameTests(unittest.TestCase):
             stack.enter_context(own_runners(server))
             stack.enter_context(patch.object(server.state, "running_processes", {}))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
-            stack.enter_context(patch.object(server, "get_task_dir", return_value=alt_dir))
+            stack.enter_context(patch.object(server.store, "task_dir", return_value=alt_dir))
             stack.enter_context(patch.object(server, "backup_retention_days", return_value=5))
 
             calls: list[tuple[str, Path, tuple[str, ...] | None]] = []
-            stack.enter_context(patch.object(server, "remove_run_artifacts",
+            stack.enter_context(patch.object(server.data_keeping_engine, "remove_run_artifacts",
                                              side_effect=lambda rd, names: calls.append(("remove", rd, names))))
-            stack.enter_context(patch.object(server, "drop_credential_backups",
+            stack.enter_context(patch.object(task_records, "drop_credential_backups",
                                              side_effect=lambda rd: calls.append(("drop", rd, None))))
 
             server.cleanup_backups()
@@ -148,8 +150,37 @@ class ReplacedNameTests(unittest.TestCase):
 class RetentionAndCleanupBehaviourTests(unittest.TestCase):
     """Retention limits, removal order, and old folder cleanup stay intact."""
 
+    def test_the_retention_context_reads_the_schedules_only_after_a_good_start(self):
+        """The context holds the time, the days, the schedule facts and the wait; it is None without the schedules."""
+        chat_store = SimpleNamespace(
+            schedules=lambda: [{"id": "s1", "chat_id": "chat-1", "approved": True, "enabled": True}], runs=lambda: [])
+
+        def broken():
+            raise OSError("unreadable")
+
+        cases = (
+            # label, the startup notice, the schedule engine, the expected context, how often the engine is opened
+            ("a good start", "", lambda: SimpleNamespace(store=chat_store), (1000.0, 9, {"chat-1": float("inf")}, 200.0), 1),
+            ("unreadable schedules", "", broken, None, 1),
+            ("a failed start", "The disk is full.", lambda: SimpleNamespace(store=chat_store), None, 0),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary).resolve()
+            (data_dir / server.RETENTION_TIMES_NAME).write_text(
+                json.dumps({"last_pass": 100.0, "not_before": 200.0}), encoding="utf-8")
+            for label, notice, open_engine, expected, opened in cases:
+                with self.subTest(case=label), ExitStack() as stack:
+                    engine = Mock(side_effect=open_engine)
+                    stack.enter_context(patch.object(server.paths, "data_root", data_dir))
+                    stack.enter_context(patch.object(server, "read_options", return_value={"chat_retention_days": 9}))
+                    stack.enter_context(patch.object(server, "startup_notice", notice))
+                    stack.enter_context(patch.object(server, "schedule_service", SimpleNamespace(engine=engine)))
+                    stack.enter_context(patch.object(server.time, "time", return_value=1000.0))
+                    self.assertEqual(server.retention_context(), expected)
+                    self.assertEqual(engine.call_count, opened)
+
     def test_retention_limits_and_cleanup_loops_use_server_helpers(self):
-        """chat_retention_days clamps to [1, 365], ended_before honors cutoff, and loops call server helpers."""
+        """chat_retention_days clamps to [1, 365], ended_before honors cutoff, and loops call their cleanup."""
         for raw, expected in ((None, 14), ("bad", 14), (0, 1), ("7", 7), (999, 365)):
             with self.subTest(raw=raw):
                 self.assertEqual(server.chat_retention_days({"chat_retention_days": raw}), expected)
@@ -161,13 +192,13 @@ class RetentionAndCleanupBehaviourTests(unittest.TestCase):
             pass
 
         value = uuid.uuid4().hex
-        for loop_fn, target_name, interval_name in (
-            (server.attachment_cleanup_loop, "cleanup_attachments", "ATTACHMENT_CLEANUP_INTERVAL_SECONDS"),
-            (server.backup_cleanup_loop, "cleanup_backups", "BACKUP_CLEANUP_INTERVAL_SECONDS"),
+        for loop_fn, target, target_name, interval_name in (
+            (server.attachment_cleanup_loop, uploads_module, "cleanup_attachments", "ATTACHMENT_CLEANUP_INTERVAL_SECONDS"),
+            (server.backup_cleanup_loop, server.data_keeping_engine, "cleanup_backups", "BACKUP_CLEANUP_INTERVAL_SECONDS"),
         ):
             with self.subTest(loop=target_name), ExitStack() as stack:
                 stack.enter_context(patch.object(worker_constants, interval_name, 42))
-                stack.enter_context(patch.object(server, target_name, side_effect=RuntimeError(value)))
+                stack.enter_context(patch.object(target, target_name, side_effect=RuntimeError(value)))
                 masked = stack.enter_context(patch.object(server, "redact", return_value="[masked]"))
                 sleeps = stack.enter_context(patch.object(server.time, "sleep", side_effect=StopLoop))
                 with self.assertRaises(StopLoop):

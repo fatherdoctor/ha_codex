@@ -1,20 +1,26 @@
 """Backup and chat retention rules and background cleanup loops.
 
-This module never imports server: DataKeeping receives small reader functions that read the worker's names at
-the moment of the call, so a test that replaces a name on server reaches this code too. Backup locks, constants,
-and the chat-deletion pass that touches the message queue stay in server.py.
+This module never imports server: DataKeeping receives the folders, the state, the chat store, and small reader
+functions that read the worker's names at the moment of the call, so a test that replaces one of those names on
+server reaches this code too. The active chat ids, the removal of secret copies and the attachment cleanup are plain
+functions of task_records and uploads, read at the moment of the call: a test replaces them there. DataKeeping calls
+its own methods directly, so a test replaces those on the instance. Backup locks, constants, and the chat-deletion
+pass that touches the message queue are not here.
 """
 from __future__ import annotations
 
 import json
 import math
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 import retention
+import task_records
 import task_store
+import uploads
 import worker_constants
 from worker_constants import BACKUP_ARTIFACTS, RETENTION_TIMES_NAME, TASK_ID_RE, WORKING_FILES
 from worker_state import WorkerPaths, WorkerState
@@ -28,38 +34,25 @@ class DataKeeping:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        store: task_store.TaskStore,
         task_root: Callable[[], Path],
-        time_module: Callable[[], Any],
         read_options: Callable[[], dict[str, Any]],
         redact: Callable[[str], str],
         backup_retention_days: Callable[[], int],
-        active_task_ids_locked: Callable[[], set[str]],
-        drop_credential_backups: Callable[[Path], None],
-        get_task_dir: Callable[[str], Path],
         schedule_service: Callable[[], Any],
-        cleanup_attachments: Callable[[], int],
-        timestamp_seconds_fn: Callable[[Any], float | None],
-        ended_before_fn: Callable[[dict[str, Any], float], bool],
-        remove_run_artifacts_fn: Callable[[Path, tuple[str, ...]], None],
-        cleanup_backups_fn: Callable[[], None],
     ) -> None:
-        """Keep the readers; each reads the name in server.py at the moment of the call."""
+        """Keep the folders, the state, the store and the readers; each reader reads its name in server.py at the call.
+
+        schedule_service answers None while the worker only serves its recovery page after a failed start.
+        """
         self._paths = paths
         self._state = state
+        self._store = store
         self._task_root = task_root
-        self._time = time_module
         self._read_options = read_options
         self._redact = redact
         self._backup_retention_days = backup_retention_days
-        self._active_task_ids_locked = active_task_ids_locked
-        self._drop_credential_backups = drop_credential_backups
-        self._get_task_dir = get_task_dir
         self._schedule_service = schedule_service
-        self._cleanup_attachments = cleanup_attachments
-        self._timestamp_seconds = timestamp_seconds_fn
-        self._ended_before = ended_before_fn
-        self._remove_run_artifacts = remove_run_artifacts_fn
-        self._cleanup_backups = cleanup_backups_fn
 
     def remove_run_artifacts(self, run_dir: Path, names: tuple[str, ...]) -> None:
         """Delete the named files and folders of one exchange, without following links."""
@@ -82,7 +75,7 @@ class DataKeeping:
 
     def ended_before(self, record: dict[str, Any], cutoff: float) -> bool:
         """Whether an exchange ended before the given time; one without a readable time did not."""
-        ended = self._timestamp_seconds(record.get("completed_at") or record.get("updated_at") or record.get("created_at"))
+        ended = self.timestamp_seconds(record.get("completed_at") or record.get("updated_at") or record.get("created_at"))
         return ended is not None and ended <= cutoff
 
     def cleanup_backups(self) -> None:
@@ -94,11 +87,11 @@ class DataKeeping:
         if not self._state.backup_cleanup_lock.acquire(blocking=False):
             return
         try:
-            cutoff = self._time().time() - self._backup_retention_days() * 86400
+            cutoff = time.time() - self._backup_retention_days() * 86400
             root = self._task_root()
             finished: list[tuple[str, str, bool]] = []
             with self._state.lock:
-                active = self._active_task_ids_locked()
+                active = task_records.active_task_ids_locked(self._state)
                 for task_id, task in self._state.tasks.items():
                     if TASK_ID_RE.fullmatch(task_id) is None:
                         continue
@@ -108,22 +101,22 @@ class DataKeeping:
                     # exchanges in the chat's own folder, also after it was continued.
                     early = [turn for turn in turns if str(turn.get("turn_id") or "").startswith("legacy")] if "turns" in task else [task]
                     if early and not task.get("backups_removed") and not (running and not task.get("current_turn_id")):
-                        finished.append((task_id, "", self._ended_before(early[-1], cutoff)))
+                        finished.append((task_id, "", self.ended_before(early[-1], cutoff)))
                     for turn in turns:
                         turn_id = str(turn.get("turn_id") or "")
                         if turn.get("backups_removed") or task_store.TURN_ID_RE.fullmatch(turn_id) is None:
                             continue
                         if running and turn_id == task.get("current_turn_id"):
                             continue
-                        finished.append((task_id, turn_id, self._ended_before(turn, cutoff)))
+                        finished.append((task_id, turn_id, self.ended_before(turn, cutoff)))
             expired: dict[str, set[str]] = {}
             for task_id, turn_id, old in finished:
                 run_dir = root / task_id / "turns" / turn_id if turn_id else root / task_id
-                self._remove_run_artifacts(run_dir, WORKING_FILES)
+                self.remove_run_artifacts(run_dir, WORKING_FILES)
                 # A stopped exchange, or one a restart cut off, never reached the deletion in run_task.
-                self._drop_credential_backups(run_dir)
+                task_records.drop_credential_backups(run_dir)
                 if old:
-                    self._remove_run_artifacts(run_dir, BACKUP_ARTIFACTS)
+                    self.remove_run_artifacts(run_dir, BACKUP_ARTIFACTS)
                     expired.setdefault(task_id, set()).add(turn_id)
             for task_id, turn_ids in expired.items():
                 with self._state.lock:
@@ -137,7 +130,7 @@ class DataKeeping:
                         if turn.get("turn_id") in turn_ids:
                             turn["backups_removed"] = True
                     try:
-                        task_store.atomic_json_write(self._get_task_dir(task_id) / "task.json", task)
+                        task_store.atomic_json_write(self._store.task_dir(task_id) / "task.json", task)
                     except OSError as exc:
                         print(f"Could not record the backup cleanup for {task_id}: {self._redact(str(exc))}", flush=True)
         finally:
@@ -151,9 +144,13 @@ class DataKeeping:
         """Return the chats that schedules keep in use (see retention.scheduled_activity), or None if unreadable.
 
         The deletion pass skips its run on None: a chat a schedule still uses must never be deleted on a guess.
+        After a failed start there is no schedule service, and the schedules are not opened.
         """
         try:
-            store = self._schedule_service().engine().store
+            service = self._schedule_service()
+            if service is None:
+                return None
+            store = service.engine().store
             return retention.scheduled_activity(store.schedules(), store.runs())
         except Exception as exc:
             print(f"Chat retention could not read the schedules: {self._redact(str(exc))}", flush=True)
@@ -168,20 +165,28 @@ class DataKeeping:
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             return 0.0, 0.0
 
+    def retention_context(self) -> tuple[float, int, dict[str, float], float] | None:
+        """What the deletion warning needs (now, days, schedule facts, the end of a wait after a stop), read once per
+        request; None if the schedules are unreadable."""
+        scheduled = self.scheduled_chat_activity()
+        if scheduled is None:
+            return None
+        return time.time(), self.chat_retention_days(), scheduled, self.retention_times()[1]
+
     def attachment_cleanup_loop(self) -> None:
         """Remove old attachments when the worker starts, then once a day."""
         while True:
             try:
-                self._cleanup_attachments()
+                uploads.cleanup_attachments(self._paths)
             except Exception as exc:
                 print(f"Attachment cleanup failed: {self._redact(str(exc))}", flush=True)
-            self._time().sleep(worker_constants.ATTACHMENT_CLEANUP_INTERVAL_SECONDS)
+            time.sleep(worker_constants.ATTACHMENT_CLEANUP_INTERVAL_SECONDS)
 
     def backup_cleanup_loop(self) -> None:
         """Clean up when the worker starts, and keep doing so while it sits idle."""
         while True:
             try:
-                self._cleanup_backups()
+                self.cleanup_backups()
             except Exception as exc:
                 print(f"Backup cleanup failed: {self._redact(str(exc))}", flush=True)
-            self._time().sleep(worker_constants.BACKUP_CLEANUP_INTERVAL_SECONDS)
+            time.sleep(worker_constants.BACKUP_CLEANUP_INTERVAL_SECONDS)
