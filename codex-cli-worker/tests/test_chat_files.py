@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+from chat_scripts import chat_script
 
 TASK_ID = "20261121T120000Z-0a1b2c3d"
 
@@ -54,7 +55,7 @@ class ChatFilesTests(unittest.TestCase):
         (folder / "task-link.json").symlink_to(self.task_dir / "task.json")
         (folder / "outside").symlink_to(self.task_dir, target_is_directory=True)
         self.assertEqual(server.chat_files(TASK_ID), {
-            "folder": str(folder), "files": [{"path": "2025/visits.xlsx", "size": 11}]})
+            "folder": str(folder), "files": [{"path": "2025/visits.xlsx", "size": 11}], "complete": True})
 
     def test_listing_is_capped(self):
         """A folder with very many files lists only the first CHAT_FILES_LIST_MAX of them."""
@@ -62,6 +63,59 @@ class ChatFilesTests(unittest.TestCase):
         for index in range(server.CHAT_FILES_LIST_MAX + 5):
             (folder / f"part-{index:03}.csv").write_text("a")
         self.assertEqual(len(server.chat_files(TASK_ID)["files"]), server.CHAT_FILES_LIST_MAX)
+
+    def test_the_listing_says_when_it_left_an_eligible_file_out(self):
+        """The list stops at the cap in its order: a visible regular file past the cap makes it incomplete,
+        a hidden name or a link never does, and a list that holds every eligible file never does."""
+        folder = self.make_folder()  # One visible file already: 2025/visits.xlsx.
+        cap = server.CHAT_FILES_LIST_MAX
+        cases = [
+            # label, part files beside the workbook (the workbook is one more visible file), links, hidden files,
+            # complete?
+            ("at the cap", cap - 1, 0, 0, True),
+            ("one past the cap", cap, 0, 0, False),
+            ("at the cap with a hidden file", cap - 1, 0, 1, True),
+            ("one past the cap with a hidden file", cap, 0, 1, False),
+            ("at the cap with links after it", cap - 1, 2, 0, True),
+            ("one past the cap with links after it", cap, 2, 0, False),
+        ]
+        for label, visible, links, hidden, complete in cases:
+            with self.subTest(label):
+                for old in (*folder.glob("part-*.csv"), *folder.glob("zz-link-*.csv"), *folder.glob(".hidden-*.txt")):
+                    old.unlink()
+                for index in range(visible):
+                    (folder / f"part-{index:03}.csv").write_text("a")
+                for index in range(links):
+                    (folder / f"zz-link-{index}.csv").symlink_to(self.task_dir / "task.json")
+                for index in range(hidden):
+                    (folder / f".hidden-{index}.txt").write_text("hidden")
+                listing = server.chat_files(TASK_ID)
+                self.assertIn("complete", listing, label)  # The old listing has no such key at all.
+                # The whole listing: the folder, the first cap files in the walk order with their sizes (the part
+                # files sort before every other name here, each 1 byte; the workbook is 11), and the flag. A link
+                # or a hidden file neither takes the part files' place nor joins the list.
+                if complete:
+                    expected = [{"path": f"part-{index:03}.csv", "size": 1} for index in range(visible)]
+                    expected.append({"path": "2025/visits.xlsx", "size": 11})
+                else:
+                    expected = [{"path": f"part-{index:03}.csv", "size": 1} for index in range(cap)]
+                self.assertEqual(listing, {"folder": str(folder), "files": expected, "complete": complete}, label)
+
+    def test_links_sorted_after_the_cap_never_make_the_list_incomplete(self):
+        """Exactly the cap of visible regular files, links sorted after them and no eligible file past: the list
+        holds every eligible file, so it is complete and the page shows no line for it. The links are still read
+        past the cap and refused as links; they never count as the file the list left out."""
+        self.assertTrue(server.prepare_chat_files_dir(TASK_ID))
+        folder = server.chat_files_dir(TASK_ID)  # No workbook here: the part files are the whole list.
+        cap = server.CHAT_FILES_LIST_MAX
+        for index in range(cap):
+            (folder / f"part-{index:03}.csv").write_text("a")
+        for index in range(2):
+            (folder / f"zz-link-{index}.csv").symlink_to(self.task_dir / "task.json")
+        self.assertEqual(server.chat_files(TASK_ID), {
+            "folder": str(folder),
+            "files": [{"path": f"part-{index:03}.csv", "size": 1} for index in range(cap)],
+            "complete": True})
 
     def test_no_folder_lists_nothing(self):
         """A chat that never ran a message since this version has no folder and no listing."""
@@ -171,6 +225,39 @@ class ChatFilesTests(unittest.TestCase):
             data = self.client.get(f"/tasks/{TASK_ID}", headers=self.headers).get_json()
         self.assertEqual(data["task"]["chat_files"]["folder"], str(folder))
         self.assertEqual(os.path.basename(data["task"]["chat_files"]["files"][0]["path"]), "visits.xlsx")
+
+
+class PageLinesTests(unittest.TestCase):
+    """The page's line about a file list that is not complete, pinned as text.
+
+    Nothing in a Python run executes the page, so the script is read as text, as the other page tests do
+    (chat_scripts). Taking a statement out, or turning its condition around, turns this test red; the browser
+    check tests/browser_file_link.cjs shows the line in a real page at both sizes.
+    """
+
+    def setUp(self):
+        self.thread = chat_script("chat-thread.js")
+
+    def test_the_page_says_when_the_file_list_is_not_complete(self):
+        cases = (
+            # The helper itself: taken out, the draw below calls a name that is gone.
+            ("the helper", "function fileListNote(task) {"),
+            # The helper's guard reads the worker's flag: a listing without the field, or with it true, shows no
+            # line. Turned around, a complete list would show one and an incomplete one none.
+            ("the helper's guard", "if (!listing?.folder || listing.complete !== false) return null;"),
+            # The line's words carry the suggestion: a copy that sorts first in the files folder, linked instead.
+            ("the helper's words", "Ask Codex to copy the report to a name that sorts first in the files"),
+            # The line's class, which the page styles as the other notes in the messages.
+            ("the line's class", "history-note files-incomplete"),
+            # The draw stands the line under the exchanges of the chat.
+            ("the draw's call", "const filesNote = fileListNote(task);"),
+            ("the draw's append", "if (filesNote) area.append(filesNote);"),
+            # The redraw signature follows the flag, so a read that flips it redraws the line.
+            ("the redraw signature", "task.chat_files?.complete,"),
+        )
+        for what, line in cases:
+            with self.subTest(what):
+                self.assertIn(line, self.thread)
 
 
 if __name__ == "__main__":
