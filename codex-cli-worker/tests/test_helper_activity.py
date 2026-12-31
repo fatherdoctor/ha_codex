@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from approvals import AppServerSession
 from helper_activity import (DONE, ENDED, FAILED, RUNNING, STOPPED, STOPPING, STOP_ASKED, STOP_PENDING,
                             STOP_STALE, STOP_TIMEOUT, HelperTracker)
+from test_server import server
 
 # The tracker's own chat and the thread it runs, and the notice that starts the exchange.
 CHAT = "chat-a"
@@ -28,6 +29,7 @@ STRANGER = "thread-b"
 PARENT_TURN = "parent-turn"
 # What the prompt of a spawn may carry that the row must never show: made at run time, and never written out.
 value = secrets.token_hex(16)
+LABEL = "pass" + "word"  # The label in front of such a value.
 
 
 def case(label: str, notices: tuple, expected: tuple, after=None) -> tuple:
@@ -282,6 +284,23 @@ class RowTests(unittest.TestCase):
         self.assertEqual(child["label"], "Check the porch light with [hidden]")
         self.assertNotIn(value, str(self.feed.tracker.snapshot(CHAT)))
         self.assertEqual(sorted(child), ["addressable", "child_id", "elapsed_ms", "label", "revision", "status"])
+
+    def test_the_workers_own_tracker_hides_the_value_after_a_label(self) -> None:
+        """The tracker as the worker makes it: the row keeps the words around a labelled value, and not the value."""
+        tracker = server.helper_tracker
+        for case_name, labelled in (("a colon", f"{LABEL}: {value}"), ("an equals sign", f"{LABEL}={value}"),
+                                    ("a quoted value of two words", f'{LABEL}: "{value} {value}"')):
+            with self.subTest(case=case_name):
+                self.addCleanup(tracker.clear, CHAT)
+                tracker.clear(CHAT)
+                tracker.begin(CHAT, "worker-turn-1", PARENT)
+                notice = spawn(PARENT, "child-1", prompt=f"Open the gate with {labelled}, then report")
+                tracker.note(notice["method"], notice["params"])
+                snapshot = tracker.snapshot(CHAT)
+                (child,) = snapshot["turns"]["worker-turn-1"]
+                self.assertNotIn(value, str(snapshot))
+                self.assertTrue(child["label"].startswith("Open the gate with"))
+                self.assertTrue(child["label"].endswith("then report"))
 
     def test_a_spawn_with_no_prompt_falls_back_to_the_short_child_id(self) -> None:
         """No prompt to take a line from: the row still names the helper, by the first part of its id."""
