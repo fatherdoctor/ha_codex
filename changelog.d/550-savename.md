@@ -1,0 +1,1 @@
+**Text you type after pressing Save name stays in the field.** The page says which name was saved and that the newer text is not saved yet, and **Turn on** saves that text before it starts Remote Control.
