@@ -13,19 +13,23 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       const page = await browser.newPage({viewport:{width,height:844},timezoneId:'Asia/Tokyo'});
       await page.clock.setFixedTime(new Date(NOW));
       const errors=[]; page.on('pageerror', e=>errors.push(e.message));
-      let schedules=[], runs=[], created, edits=0, refusal='', approvedRevision;
+      let schedules=[], runs=[], created, edits=0, refusal='', approvedRevision, reads=0, newer=0;
+      const stamp=()=>`revision-${++newer}`;
       await page.route('**/schedules**', async route => {
         const req=route.request(), path=new URL(req.url()).pathname.replace('/preview/','');
         if (path.startsWith('assets/')) return route.continue();
         const data=req.postDataJSON();
-        if (req.method()==='GET') return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs}});
+        if (req.method()==='GET') { reads++; return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs}}); }
         if (refusal) return route.fulfill({status:400,json:{ok:false,error:refusal}});
+        // The worker checks the revision a change carries against the saved row, and refuses an older one.
+        const stale=()=>data.revision!==undefined&&data.revision!==schedules[0].revision&&route.fulfill(
+          {status:409,json:{ok:false,error:'This schedule changed since you opened it. Open the changed schedule again before changing it.'}});
         if (path==='schedules') { created=data; schedules=[{...data,id:'sample',approved:true,enabled:true,revision:'revision-one',next_due:TOMORROW_7}]; if(data.spec.kind==='once') schedules[0].spec={kind:'once',at:seconds(data.spec.at+'-06:00')}; }
-        else if(req.method()==='PATCH') { edits++; schedules=[{...schedules[0],...data,approved:true,enabled:true}]; }
-        else if(path.endsWith('/pause')) schedules[0].enabled=false;
-        else if(path.endsWith('/resume')) schedules[0].enabled=true;
+        else if(req.method()==='PATCH') { if(stale()) return; edits++; schedules=[{...schedules[0],...data,revision:stamp(),approved:true,enabled:true}]; }
+        else if(path.endsWith('/pause')) { if(stale()) return; schedules[0].enabled=false; schedules[0].revision=stamp(); }
+        else if(path.endsWith('/resume')) { if(stale()) return; schedules[0].enabled=true; schedules[0].revision=stamp(); }
         else if(path.endsWith('/approve')) { approvedRevision=data.revision; schedules[0].approved=true; schedules[0].enabled=true; }
-        else if(path.endsWith('/delete')) schedules=[];
+        else if(path.endsWith('/delete')) { if(stale()) return; schedules=[]; }
         return route.fulfill({json:{ok:true}});
       });
       /** On a phone the chat list slides over the chat; open it unless it is open already. */
@@ -299,6 +303,43 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
         await page.waitForFunction(id=>state.id===id&&!document.querySelector('#settings').open,chatId);
       }
 
+      // The editor keeps the revision it opened with, also after a background refresh: a rename from before a
+      // newer change is refused, the draft stays, and a fresh request works. The list sends the revision it shows.
+      schedules=[{...base,spec:daily}];
+      await openFromTitle();
+      await openMore();
+      await page.locator('#schedule-name').fill('An older rename');
+      // Another window pauses the schedule; a background read brings the newer row, and the editor keeps its own.
+      schedules[0].enabled=false; schedules[0].revision='newer-pause';
+      const seen=reads;
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      for (let wait=0; wait<100 && reads===seen; wait++) await page.waitForTimeout(20);
+      assert.ok(reads>seen,'the background read reached the newer row');
+      await save.click();
+      await page.locator('#schedule-error').getByText(/changed since you opened it/i).waitFor();
+      assert.equal(await page.locator('#schedule-name').inputValue(),'An older rename');
+      assert.equal(schedules[0].enabled,false,'the newer pause stays');
+      await closeEditor();
+      // A fresh request, opened on the changed schedule, works.
+      await openFromTitle();
+      await openMore();
+      await page.locator('#schedule-name').fill('An older rename');
+      await save.click();
+      await editor.waitFor({state:'hidden'});
+      assert.equal(schedules[0].name,'An older rename');
+      assert.equal(schedules[0].enabled,true);
+      // The list: a delete from before the newer change is refused, the row stays, and a fresh delete works.
+      schedules=[{...base,spec:daily}];
+      await openSettings();
+      schedules[0].revision='newer-prompt';
+      await row('Sample schedule').getByRole('button',{name:'Delete',exact:true}).click();
+      await page.locator('#schedule-result').getByText(/changed since you opened it/i).waitFor();
+      assert.equal(await row('Sample schedule').count(),1,'the row stays');
+      await openSettings();  // Closing and opening reads the newer row again, so the buttons carry its revision.
+      await row('Sample schedule').getByRole('button',{name:'Delete',exact:true}).click();
+      await row('Sample schedule').waitFor({state:'detached'});
+      assert.deepEqual(schedules,[]);
+
       // A masked prompt cannot be edited from Settings or from the chat: only read, paused or deleted.
       runs=[]; schedules=[{...base,spec:daily,prompt:'Use [redacted]',prompt_redacted:true}];
       await openSettings();
@@ -352,7 +393,7 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await page.locator('#close-settings').click();
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log(`PASS ${width}px: the menu in the title row, the schedule editor (four choices, other timings, an unchanged save), next runs in the home's zone, the list, a masked prompt and a proposal.`);
+      console.log(`PASS ${width}px: the menu in the title row, the schedule editor (four choices, other timings, an unchanged save), next runs in the home's zone, the list, a masked prompt, a proposal, and an old change refused with the draft kept.`);
     }
   } finally {await browser.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

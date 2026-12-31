@@ -432,12 +432,14 @@ def body() -> dict[str, Any]:
 
 
 def guarded(func: Callable[..., ResponseReturnValue]) -> Callable[..., ResponseReturnValue]:
-    """Turn the errors of a route into JSON answers: busy 409, not found 404, refused 400, anything else 503."""
+    """Turn the errors of a route into JSON answers: busy or a stale revision 409, not found 404, refused 400, anything else 503."""
     @wraps(func)
     def run(*args: Any, **kwargs: Any) -> ResponseReturnValue:
         try:
             return func(*args, **kwargs)
         except scheduling.Busy as exc:
+            return jsonify(ok=False, error=str(exc)), 409
+        except scheduling.Stale as exc:
             return jsonify(ok=False, error=str(exc)), 409
         except LookupError:
             return jsonify(ok=False, error='Record not found.'), 404
@@ -528,9 +530,15 @@ def schedules_create(worker: ScheduleWorker, service: Service) -> ResponseReturn
 
 
 def schedules_edit(worker: ScheduleWorker, service: Service, schedule_id: str) -> ResponseReturnValue:
-    """PATCH /schedules/<schedule_id>: replace a saved schedule with the owner's edit."""
+    """PATCH /schedules/<schedule_id>: replace a saved schedule with the owner's edit.
+
+    The edit carries the revision the editor opened with; a schedule that changed since is refused.
+    """
     require_scheduled_runs()
-    value = service.engine().store.save(owner_schedule(worker, service, body(), schedule_id), owner=True, now=time.time(), schedule_id=schedule_id)
+    data = body()
+    revision = data.pop('revision', None)
+    value = service.engine().store.save(owner_schedule(worker, service, data, schedule_id), owner=True,
+                                        now=time.time(), schedule_id=schedule_id, revision=revision)
     return jsonify(ok=True, schedule=schedule_payload(worker, value))
 
 

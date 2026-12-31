@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import tempfile
 import threading
@@ -16,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_server import server
+from test_web_ui_repairs import run_js
 import scheduling
 import schedule_api
 import scheduling_mcp
@@ -307,6 +309,53 @@ class SchedulingApiTests(unittest.TestCase):
         self.assertEqual(self.request_owner('POST', route + '/resume', {}).status_code, 200)
         self.assertEqual(self.request_owner('POST', route + '/delete', {}).status_code, 200)
         self.assertEqual(self.request_owner('GET', '/schedules').json['schedules'], [])
+
+    def test_an_old_editor_change_is_refused_and_a_fresh_request_works(self):
+        """One table of like cases: a pause followed by an old rename, and a changed prompt followed by an old delete.
+
+        The newer state stays and the answer asks to open the changed schedule again; a request that carries the
+        revision the row has now works. Each case also asks the store itself, so the refusal is checked inside the
+        write transaction: an old toggle and an old delete are refused there too. The test catches the refusal as
+        the ValueError it is and checks it by its name and words, so where the check is missing the test fails on
+        an assertion, not on a name the old code does not have.
+        """
+        store = self.service.engine().store
+        for case in ('a pause followed by an old rename', 'a changed prompt followed by an old delete'):
+            with self.subTest(case=case):
+                renames = case == 'a pause followed by an old rename'
+                schedule_id = self.request_owner('POST', '/schedules', proposal()).json['schedule']['id']
+                route = '/schedules/' + schedule_id
+                opened = next(row['revision'] for row in store.schedules() if row['id'] == schedule_id)
+                if renames:
+                    store.action(schedule_id, 'pause', time.time())  # The newer change of the other window.
+                    # The store itself refuses the old toggle, inside the transaction, and leaves the row paused.
+                    with self.assertRaises(ValueError) as raised:
+                        store.action(schedule_id, 'resume', time.time(), opened)
+                    self.assertEqual(type(raised.exception).__name__, 'Stale')
+                    self.assertIn('Open the changed schedule again', str(raised.exception))
+                    refusal = self.request_owner('PATCH', route, {**proposal(name='Renamed sample'), 'revision': opened})
+                else:
+                    store.save(proposal(prompt='A changed prompt.'), owner=True, now=time.time(),
+                               schedule_id=schedule_id)  # The newer change of the other window.
+                    # The store itself refuses the old delete, inside the transaction, and leaves the row.
+                    with self.assertRaises(ValueError) as raised:
+                        store.action(schedule_id, 'delete', time.time(), opened)
+                    self.assertEqual(type(raised.exception).__name__, 'Stale')
+                    self.assertIn('Open the changed schedule again', str(raised.exception))
+                    refusal = self.request_owner('POST', route + '/delete', {'revision': opened})
+                self.assertEqual(refusal.status_code, 409, refusal.json)
+                self.assertIn('Open the changed schedule again', refusal.json['error'])
+                kept = next(row for row in store.schedules() if row['id'] == schedule_id)  # The newer state stays.
+                self.assertEqual((kept['enabled'], kept['name'], kept['prompt']),
+                                 (False, 'Sample inspection', 'Inspect the sample configuration.') if renames
+                                 else (True, 'Sample inspection', 'A changed prompt.'))
+                fresh = (self.request_owner('PATCH', route, {**proposal(name='Renamed sample'), 'revision': kept['revision']})
+                         if renames else self.request_owner('POST', route + '/delete', {'revision': kept['revision']}))
+                self.assertEqual(fresh.status_code, 200)
+                rows = [row for row in store.schedules() if row['id'] == schedule_id]
+                self.assertEqual(len(rows), int(renames))
+                if renames:
+                    self.assertEqual(rows[0]['name'], 'Renamed sample')
 
     def test_owner_saves_each_of_the_four_modes(self):
         """A new schedule and an edit take each mode, Full access also while its switch is off."""
@@ -626,3 +675,116 @@ class RouteTableTests(unittest.TestCase):
                                  ('post', '/schedules/abc/approve')):
                 with self.subTest(method=method, path=path):
                     self.assertEqual(getattr(client, method)(path, json={}).status_code, 401)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed here")
+class SchedulePageRevisionTests(unittest.TestCase):
+    """The schedule windows send the revision their window showed; an old change is refused and the newer state stays."""
+
+    def test_the_windows_send_the_revision_they_showed(self):
+        """schedules.js runs in the VM harness against a worker mock that refuses an older revision, as the real one does.
+
+        The list delete, the editor toggle and the editor delete each carry the revision their window showed, kept
+        also after a background read brings a newer row; the newer state stays, and a request that carries the
+        revision the row has now works.
+        """
+        result = run_js(r"""
+const ctx = createDom(["settings", "schedule-dialog", "schedule-list", "schedule-runs", "schedule-timezone", "schedule-result"]);
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js", "chat-commands.js", "chat-select.js", "chat-unread.js", "chat-shell.js"]);
+vm.runInContext(`
+  globalThis.sent = [];
+  globalThis.rows = [{ id: "s1", name: "Sample", prompt: "Inspect the sample.", mode: "default", model: null,
+    chat_id: "", author: "owner", approved: true, enabled: true, revision: "one", daily_limit: false,
+    spec: { kind: "interval", seconds: 3600 }, next_due: null }];
+  fetch = async (url, init) => {
+    const path = String(url);
+    const reply = (status, data) => ({ status, ok: status < 400, json: async () => data,
+      clone() { return { arrayBuffer: async () => new ArrayBuffer(0) }; } });
+    if (!path.startsWith("schedules")) {
+      return reply(200, { ok: true, task: { task_id: "x", title: "Chat" }, defaults: { reasoning_effort: "medium" }, models: [] });
+    }
+    if (!init || !init.method || init.method === "GET") {
+      return reply(200, { ok: true, timezone: "UTC", schedules: globalThis.rows.map((item) => ({ ...item })), runs: [] });
+    }
+    const body = JSON.parse(init.body);
+    globalThis.sent.push({ path, method: init.method, revision: body.revision });
+    const row = globalThis.rows.find((item) => item.id === path.split("/")[1]);
+    if (body.revision !== row.revision) {
+      return reply(409, { ok: false, error: "This schedule changed since you opened it. Open the changed schedule again before changing it." });
+    }
+    if (path.endsWith("/delete")) globalThis.rows = globalThis.rows.filter((item) => item.id !== row.id);
+    else if (path.endsWith("/pause")) { row.enabled = false; row.revision = "newer"; }
+    return reply(200, { ok: true });
+  };
+`, ctx);
+// The harness DOM does not keep a select's selectedOptions in step with its options; the editor reads the first.
+ctx.document.getElementById("schedule-chat").selectedOptions = [{ value: "" }];
+loadAssets(ctx, ["schedules.js"]);
+(async () => {
+  await vm.runInContext(`
+    (async () => {
+      const settle = async () => { for (let index = 0; index < 10; index++) await _flush(); };
+      const findButton = (root, label) => {
+        for (const child of root.children || []) {
+          if (child.tagName === "BUTTON" && child.textContent === label) return child;
+          const found = findButton(child, label);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snaps = {};
+      const snap = (name) => {
+        snaps[name] = { editorOpen: $("schedule-dialog").open, error: $("schedule-error").textContent,
+          result: $("schedule-result").textContent,
+          rows: globalThis.rows.map((item) => ({ enabled: item.enabled, revision: item.revision })) };
+      };
+      $("settings").showModal();
+      await settle();
+      // A newer change reaches the worker; the rendered row still shows the revision it was drawn with.
+      globalThis.rows[0].revision = "two";
+      findButton($("schedule-list"), "Delete").click();
+      await settle();
+      snap("list");
+      // The refusal read the list again, so the editor opens on the changed row.
+      findButton($("schedule-list"), "Edit").click();
+      await settle();
+      // A newer pause reaches the worker, and a read brings it while the editor is open.
+      globalThis.rows[0].revision = "three";
+      globalThis.rows[0].enabled = false;
+      $("settings").close();
+      $("settings").showModal();
+      await settle();
+      // The editor still sends the revision it opened with; the worker refuses it and the newer state stays.
+      $("schedule-toggle").click();
+      await settle();
+      snap("toggle");
+      $("schedule-delete").click();
+      await settle();
+      snap("editor");
+      // Opening the changed schedule again: the fresh delete carries the revision the new row shows and works.
+      findButton($("schedule-list"), "Edit").click();
+      await settle();
+      $("schedule-delete").click();
+      await settle();
+      snap("fresh");
+      globalThis.__out = { sent: globalThis.sent, snaps, rowLeft: globalThis.rows.length };
+    })()
+  `, ctx);
+  console.log(JSON.stringify(ctx.__out));
+})();
+""")
+        self.assertEqual([(item["path"], item["method"], item.get("revision")) for item in result["sent"]],
+                         [("schedules/s1/delete", "POST", "one"), ("schedules/s1/pause", "POST", "two"),
+                          ("schedules/s1/delete", "POST", "two"), ("schedules/s1/delete", "POST", "three")])
+        snaps = result["snaps"]
+        self.assertIn("changed since you opened it", snaps["list"]["result"])
+        self.assertEqual(snaps["list"]["rows"], [{"enabled": True, "revision": "two"}])
+        self.assertEqual(snaps["toggle"]["rows"], [{"enabled": False, "revision": "three"}])
+        self.assertIn("changed since you opened it", snaps["toggle"]["error"])
+        self.assertTrue(snaps["toggle"]["editorOpen"])
+        self.assertEqual(snaps["editor"]["rows"], [{"enabled": False, "revision": "three"}])
+        self.assertIn("changed since you opened it", snaps["editor"]["error"])
+        self.assertTrue(snaps["editor"]["editorOpen"])
+        self.assertEqual(snaps["fresh"]["rows"], [])
+        self.assertFalse(snaps["fresh"]["editorOpen"])
+        self.assertEqual(result["rowLeft"], 0)
