@@ -24,6 +24,7 @@ DISPLAY_LIMIT = 32000
 REQUEST_LIMIT = 50
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
+PERMISSIONS_APPROVAL = "item/permissions/requestApproval"
 TOOL_APPROVAL = "mcpServer/elicitation/request"
 # The three limits of a question's fields; QUESTION_CARDS, the switch that decides whether a question is held at all,
 # stays in approvals.py with the method that reads it.
@@ -84,6 +85,13 @@ def _is_tool_question(params: dict[str, Any]) -> bool:
     """True when this is Codex's own form before a tool call, not a question that a tool server asks."""
     meta = params.get("_meta")
     return params.get("mode") == "form" and isinstance(meta, dict) and meta.get("codex_approval_kind") == "mcp_tool_call"
+
+def _is_form_without_fields(params: dict[str, Any]) -> bool:
+    """True for a form that asks for no value. In Full access under "never", Codex itself says yes to it
+    (can_auto_accept_elicitation in codex-rs/codex-mcp/src/elicitation.rs at rust-v0.180.0).
+    """
+    schema = params.get("requestedSchema")
+    return params.get("mode") == "form" and isinstance(schema, dict) and schema.get("properties") == {}
 
 def plain_title(value: Any) -> str:
     """The value when it is a short plain name, else an empty string."""
@@ -229,6 +237,48 @@ class SessionCards:
     AppServerSession inherits this class and sets every attribute the methods here use in its own __init__; this class
     holds no state of its own and defines no __init__ of its own.
     """
+
+    def _is_full_access(self) -> bool:
+        """True only when this exchange runs in the danger-full-access sandbox."""
+        if self.thread_params.get("sandbox") != "danger-full-access":
+            return False
+        sandbox_policy = self.turn_params.get("sandboxPolicy")
+        return sandbox_policy is None or (
+            isinstance(sandbox_policy, dict) and sandbox_policy.get("type") == "dangerFullAccess"
+        )
+
+    def _allow_in_full_access(
+        self, request_id: Any, method: str, params: dict[str, Any], *, is_helper: bool = False,
+    ) -> bool:
+        """In Full access, accept every request with no card, except a tool server's question: a form with fields or a
+        link. A scheduled run is no different here: these are the steps that Codex never asked about in this mode.
+        """
+        if not self._is_full_access():
+            return False
+        same_thread = params.get("threadId") == self.thread_id
+        # Before the turn starts, turn_id is empty and a request without a turnId would match it.
+        ours = bool(self.turn_id) and same_thread and params.get("turnId") == self.turn_id
+        if method in {COMMAND_APPROVAL, FILE_APPROVAL}:
+            result: dict[str, Any] = decision_result("command", "allow")
+        elif method == PERMISSIONS_APPROVAL:
+            granted = params.get("permissions")
+            result = {"permissions": granted if isinstance(granted, dict) else {}, "scope": "turn"}
+        elif method == TOOL_APPROVAL and _is_tool_question(params):
+            result = decision_result("tool", "allow")
+        elif method == TOOL_APPROVAL and _is_form_without_fields(params):
+            # Codex cannot always name the turn of a tool server's form; one of another chat or turn is declined.
+            ours = ours or (same_thread and params.get("turnId") is None)
+            if not (is_helper or ours):
+                return False
+            result = {**decision_result("tool", "allow"), "content": {}}
+        else:
+            return False
+        if request_id in self._pending.values():
+            raise ValueError("duplicate live permission request")
+        if not (is_helper or ours):
+            raise ValueError("permission request does not belong to the active exchange")
+        self._write({"id": request_id, "result": result})
+        return True
 
     def _display(self, value: Any) -> tuple[str, bool]:
         """Redact display text, show direction marks as codes, and signal when review would hide part of an action."""
