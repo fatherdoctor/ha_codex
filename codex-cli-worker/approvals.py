@@ -29,7 +29,7 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
                              QUESTION_FIELD_LIMIT, QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT,
                              SESSION_DECISION, SessionCards, TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION,
                              _DIRECTION_MARKS, _NOT_LOG_NAME, _PLAIN_TITLE, _SERVER_NAME, _TOOL_QUESTION,
-                             _check_answer, _elicitation_refusal, _is_number, _is_tool_question,
+                             _check_answer, _elicitation_refusal, _is_form_without_fields, _is_number, _is_tool_question,
                              _looks_like_codex_form, _question_field, _question_fields, _question_link,
                              _question_options, _tool_confirmation, _value_problem, app_tool_request, decision_result,
                              plain_title, show_direction_marks, tool_request)

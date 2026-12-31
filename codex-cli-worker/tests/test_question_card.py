@@ -415,6 +415,11 @@ class FullAccessQuestionTests(unittest.TestCase):
                 "message": 'Allow the example_tool MCP server to run tool "act"?',
                 "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}},
             }, {"action": "accept", "content": None, "_meta": None}),
+            ("form without fields", TOOL_APPROVAL, question_params(requestedSchema=form({}, required=())),
+             {"action": "accept", "content": {}, "_meta": None}),
+            ("form without fields or turn", TOOL_APPROVAL,
+             question_params(requestedSchema=form({}, required=()), turnId=None),
+             {"action": "accept", "content": {}, "_meta": None}),
         )
         for unattended in (False, True):
             self.start_session(unattended=unattended)

@@ -86,6 +86,13 @@ def _is_tool_question(params: dict[str, Any]) -> bool:
     meta = params.get("_meta")
     return params.get("mode") == "form" and isinstance(meta, dict) and meta.get("codex_approval_kind") == "mcp_tool_call"
 
+def _is_form_without_fields(params: dict[str, Any]) -> bool:
+    """True for a form that asks for no value. In Full access under "never", Codex itself says yes to it
+    (can_auto_accept_elicitation in codex-rs/codex-mcp/src/elicitation.rs at rust-v0.180.0).
+    """
+    schema = params.get("requestedSchema")
+    return params.get("mode") == "form" and isinstance(schema, dict) and schema.get("properties") == {}
+
 def plain_title(value: Any) -> str:
     """The value when it is a short plain name, else an empty string."""
     text = value.strip() if isinstance(value, str) else ""
@@ -243,9 +250,14 @@ class SessionCards:
     def _allow_in_full_access(
         self, request_id: Any, method: str, params: dict[str, Any], *, is_helper: bool = False,
     ) -> bool:
-        """In Full access, accept every approval request except a tool server's own question, with no card."""
+        """In Full access, accept every request with no card, except a tool server's question: a form with fields or a
+        link. A scheduled run is no different here: these are the steps that Codex never asked about in this mode.
+        """
         if not self._is_full_access():
             return False
+        same_thread = params.get("threadId") == self.thread_id
+        # Before the turn starts, turn_id is empty and a request without a turnId would match it.
+        ours = bool(self.turn_id) and same_thread and params.get("turnId") == self.turn_id
         if method in {COMMAND_APPROVAL, FILE_APPROVAL}:
             result: dict[str, Any] = decision_result("command", "allow")
         elif method == PERMISSIONS_APPROVAL:
@@ -253,13 +265,17 @@ class SessionCards:
             result = {"permissions": granted if isinstance(granted, dict) else {}, "scope": "turn"}
         elif method == TOOL_APPROVAL and _is_tool_question(params):
             result = decision_result("tool", "allow")
+        elif method == TOOL_APPROVAL and _is_form_without_fields(params):
+            # Codex cannot always name the turn of a tool server's form; one of another chat or turn is declined.
+            ours = ours or (same_thread and params.get("turnId") is None)
+            if not (is_helper or ours):
+                return False
+            result = {**decision_result("tool", "allow"), "content": {}}
         else:
             return False
         if request_id in self._pending.values():
             raise ValueError("duplicate live permission request")
-        if not is_helper and (
-            not self.turn_id or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id
-        ):
+        if not (is_helper or ours):
             raise ValueError("permission request does not belong to the active exchange")
         self._write({"id": request_id, "result": result})
         return True

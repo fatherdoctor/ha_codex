@@ -17,7 +17,9 @@ NEEDS_SUPPORT = "needs_support"
 # the Codex settings below, passed when the worker starts Codex for a chat turn.
 # Full access uses "on-request" so a tool server's own question reaches the chat's
 # question card; the worker (approvals.py) allows every other approval request in
-# Full access without a card. The app option codex_sandbox can narrow the sandbox
+# Full access without a card. Codex's "granular" policy object cannot do this here:
+# at rust-v0.180.0 its app-server refuses it on a connection that did not ask for the
+# experimental API, which this worker does not ask for. The app option codex_sandbox can narrow the sandbox
 # of "default" and "auto-review" to read-only (mode_settings). The page calls the
 # four, in this order: Ask for approval, Approve for me, Read only and Full access.
 MODES: dict[str, dict[str, str]] = {
